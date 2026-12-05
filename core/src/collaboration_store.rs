@@ -439,6 +439,11 @@ const CANONICAL: &str = "invalid_input: use the canonical task ID, for example T
 /// forever (AUTOINCREMENT never reuses a number); `<KEY>-<n>` names a task by
 /// any key its Project has or had and any number the task had there.
 pub(crate) fn task_key(db: &Connection, reference: &str) -> Result<(String, i64)> {
+    find_task_key(db, reference)?.context("task_not_found: Task does not exist")
+}
+
+/// Resolve the same aliases as task_key, allowing a reference to a task that no longer exists.
+pub(crate) fn find_task_key(db: &Connection, reference: &str) -> Result<Option<(String, i64)>> {
     let by_seq = |seq: i64| {
         db.query_row("SELECT id,seq FROM collaboration_tasks WHERE seq=?1", [seq], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
@@ -468,7 +473,7 @@ pub(crate) fn task_key(db: &Connection, reference: &str) -> Result<(String, i64)
         )
         .optional()?
     };
-    row.context("task_not_found: Task does not exist")
+    Ok(row)
 }
 
 /// `<KEY>-<n>` in any case, so a lowercase key gets the canonical-ID error

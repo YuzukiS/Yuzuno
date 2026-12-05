@@ -345,6 +345,15 @@ async fn paged_history_uses_date_and_sequence_and_resolves_exact_keys() {
     assert_eq!(status, 200, "{bound}");
     assert_eq!(bound["entries"].as_array().unwrap().len(), 1);
     assert_eq!(bound["entries"][0]["card"]["task"]["id"], task);
+
+    let (status, mixed) = get(&app, &format!("{path}?bound=true&tasks=T-999999,{task}")).await;
+    assert_eq!(status, 200, "{mixed}");
+    assert_eq!(mixed, bound);
+    let (status, missing) = get(&app, &format!("{path}?bound=true&tasks=T-999999")).await;
+    assert_eq!(status, 200, "{missing}");
+    assert_eq!(missing["entries"], json!([]));
+    assert!(missing["nextCursor"].is_null());
+    assert_eq!(get(&app, &format!("{path}?bound=true&tasks=T-0,{task}")).await.0, 400);
 }
 
 /// YN-221 S1: Home's bytes and build time with its history whole and as an

@@ -372,7 +372,7 @@ export function KeptCardReplies({
   cardKeys,
   referable,
   historyRevision,
-  liveKeys,
+  liveKeys = cardKeys,
   visible,
 }: {
   projectId: string;
@@ -383,7 +383,7 @@ export function KeptCardReplies({
   /** History entries a reply may still refer to (referableHistory). */
   referable: Section[];
   historyRevision?: string;
-  liveKeys: string[];
+  liveKeys?: string[];
   visible?: boolean;
 }) {
   const t = useStrings(homeText);

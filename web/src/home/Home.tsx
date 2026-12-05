@@ -13,7 +13,7 @@ import { useHistoryBodies, withBodies } from "./history-bodies";
 import { historyRevision, useHistoryPages } from "./history-pages";
 import { readCompactHome } from "./compact-home";
 import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadError } from "./read-recovery";
-import { markOpened, markSeen, saveHomeOrder, type SeenMark } from "./home-api";
+import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
 import { ProjectGlance } from "./ProjectGlance";
@@ -288,7 +288,7 @@ export function Home({
   }, [readOnly, workspaceId, reload]);
   const readInFlight = useRef<{ controller: AbortController | null; again: boolean }>({ controller: null, again: false });
   useEffect(() => {
-    if (readOnly || !workspaceId) return;
+    if (readOnly) return;
     const state = readInFlight.current;
     if (state.controller) {
       state.again = true;
@@ -306,8 +306,12 @@ export function Home({
       recovery.current.pending = false;
       const before = homeRecoveryVersion();
       const historyEpoch = `${historyEvents.current}:${manualReads.current}`;
-      readCompactHome(workspaceId, pinKeys, controller.signal)
-        .then((value) => {
+      // Home can answer before the workspace bootstrap. Keep that first view independent of
+      // local pins and cached deltas; the workspace change aborts it and starts a scoped read.
+      const snapshot = workspaceId
+        ? readCompactHome(workspaceId, pinKeys, controller.signal)
+        : readHome(controller.signal);
+      snapshot.then((value) => {
           if (controller.signal.aborted || activeWorkspace.current !== workspaceId) return;
           // Busy until the read a Refresh asked for has answered, not an older one.
           if (!state.again) setRefreshing(false);

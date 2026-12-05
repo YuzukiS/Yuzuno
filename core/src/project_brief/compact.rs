@@ -89,9 +89,14 @@ pub(super) fn page(store: &Store, workspace: &str, project: &str, query: &Page) 
     let mut entries = home::read_history(store, project, true, |db| {
         let mut ids = Vec::new();
         for key in &tasks {
-            let (id, _) = crate::collaboration_store::task_key(db, key)?;
-            shown_tasks.insert(crate::collaboration_store::task_shown(db, &id));
-            ids.push(id);
+            if let Some((id, _)) = crate::collaboration_store::find_task_key(db, key)? {
+                shown_tasks.insert(crate::collaboration_store::task_number(db, &id)?);
+                ids.push(id);
+            }
+        }
+        // An explicit filter matching no tasks must not become an unfiltered page.
+        if !tasks.is_empty() && ids.is_empty() {
+            return Ok(Vec::new());
         }
         let mut rows = sections::history_page(db, project, query, &ids, before, limit + 1)?;
         if rows.len() > limit {
