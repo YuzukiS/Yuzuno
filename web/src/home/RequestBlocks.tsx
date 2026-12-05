@@ -28,7 +28,7 @@ import { withoutFormIds } from "./AskReply";
 import { HistoryBodyState } from "./HistoryBodyState";
 import { SummaryCard } from "./SummaryCard";
 import {
-  DetailLists, EvidenceList, NextLine, NowLine, ProgressBar, ProjectWord, StaleLine, StateMark, progressText, useFollowUpName,
+  DetailLists, EvidenceList, NextLine, ProgressBar, ProjectWord, StaleLine, StateMark, progressText, useFollowUpName,
 } from "./RequestProgress";
 import { LookLines, RelatedLine, lookText } from "./RequestLook";
 import type { Section } from "./types";
@@ -733,7 +733,7 @@ export function RequestBlockView({
               {block.now?.kind === "bar" ? (
                 <div className="request-block-now">
                   {block.stale && <StaleLine stale={block.stale} />}
-                  <NowLine block={block} />
+                  <ProgressBar now={block.now} dim={!!block.stale} />
                   {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
                 </div>
               ) : block.track ? (

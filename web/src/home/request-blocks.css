@@ -617,8 +617,7 @@
   align-items: start;
   gap: 2px 10px;
 }
-.request-bar[data-dim],
-.request-progress[data-dim] {
+.request-bar[data-dim] {
   opacity: 0.75;
 }
 .request-bar-label {
@@ -698,10 +697,7 @@
 .request-bar-detail:empty {
   display: none;
 }
-.request-progress,
-.request-next,
-.request-reply,
-.request-stats {
+.request-next {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -711,29 +707,6 @@
 }
 .request-next-label {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-stats {
-  color: var(--home-ink-2);
-}
-/* The front desk's newest reply (R-43): at most three lines; the whole of it is in the conversation. */
-.request-reply-text {
-  display: -webkit-box;
-  flex: 1 1 12em;
-  min-width: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-}
-.request-reply-at {
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.request-stats-note {
-  width: 100%;
   font-size: calc(9px + var(--font-adjust, 3px));
 }
 .request-stale {
@@ -888,94 +861,6 @@
   color: var(--home-ink-2);
 }
 
-/* R-45 §3.2: the user's newest follow-up and what came of it, under the progress and before the foot (on a phone,
-   before the action too). Its whole edge is tinted by its state, never a side bar (R-38 §2.7): waiting, the
-   attention colour; answered, done's. */
-.request-follow {
-  grid-area: follow;
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  margin: 2px 14px 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--home-soft) 60%, transparent);
-}
-.request-follow:is([data-state="waiting"], [data-state="unsent"]) {
-  border-color: color-mix(in srgb, var(--home-attention) 55%, var(--line));
-}
-.request-follow[data-state="answered"] {
-  border-color: color-mix(in srgb, var(--state-done, var(--green)) 50%, var(--line));
-}
-.request-follow-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 0;
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-follow-head b {
-  color: var(--ink);
-  font-weight: 600;
-}
-.request-follow-count {
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: calc(8px + var(--font-adjust, 3px));
-}
-.request-follow-said {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-.request-follow-status {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 2px 8px;
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-.request-follow-icon {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
-  border-radius: 5px;
-  background: var(--home-soft);
-  color: var(--home-ink-2);
-}
-.request-follow-status:is([data-kind="waiting"], [data-kind="unsent"]) .request-follow-icon {
-  background: color-mix(in srgb, var(--home-attention) 22%, transparent);
-  color: var(--home-attention-ink);
-}
-.request-follow-status[data-kind="answered"] .request-follow-icon {
-  background: color-mix(in srgb, var(--state-done, var(--green)) 24%, transparent);
-  color: var(--state-done, var(--green));
-}
-.request-follow-lines {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.request-follow-who {
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-follow-who b {
-  color: var(--ink);
-  font-weight: 600;
-}
 /* "The project" (R-45 §3.2): who it is, the front desk or whom a follow-up went to, is in its tip; the dotted line says
    there is one. */
 .request-follow-project {
@@ -985,29 +870,6 @@
   text-underline-offset: 3px;
   cursor: help;
 }
-.request-follow-answer {
-  display: -webkit-box;
-  margin-top: 1px;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-}
-.request-follow-caveat,
-.request-follow-more {
-  display: block;
-  color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
-}
-.request-follow-caveat {
-  font-style: italic;
-}
-.request-follow-foot {
-  display: flex;
-  justify-content: flex-end;
-  margin: 0;
-}
-
 /* R-45 §3.4: what each line of the conversation is, as to the follow-ups, on a row under its words. */
 .request-thread-tags {
   grid-column: 2 / -1;

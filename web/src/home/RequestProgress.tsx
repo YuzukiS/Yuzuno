@@ -1,16 +1,15 @@
 import { useContext, useId, useState, type ReactNode } from "react";
-import { CircleCheck, Hourglass, LoaderCircle, MessageCircle, TriangleAlert } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { useTimeDisplay } from "../time-preferences";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
-import { absolute, duration, relative } from "./format";
+import { absolute, relative } from "./format";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
 import type { BlockCommon } from "./RequestBlocks";
 import {
-  barCells, type BarCell, type BlockFollowUp, type BlockNext, type BlockNow, type BlockStale, type BlockState, type FollowUpItem, type FollowUpTo,
-  type PullFact, type RequestBlock, type Segment, type Who,
+  barCells, type BarCell, type BlockNext, type BlockNow, type BlockStale, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
+  type Segment, type Who,
 } from "./request-blocks";
 
 /**
@@ -25,23 +24,9 @@ export const progressText = strings(
       followUp: "Waiting for a reply", accept: "For you to accept", condition: "Waiting on a condition", team: "Team on it", going: "In progress",
       frontDesk: "With the front desk",
     } as Record<BlockState, string>,
-    /** The follow-up zone (R-45 §3.2). */
-    /** The follow-up zone (R-45 §3.2): the project replies, never an Agent by name (the user's choice on YN-233). */
+    /** A follow-up's words (R-45 §3.2): the project replies, never an Agent by name (the user's choice on YN-233). */
     follow: {
-      label: "Your follow-up and what came of it",
-      one: "You followed up",
-      many: (n: number) => `You followed up ${n} times · newest`,
-      count: (n: number, replied: number) => `${n} follow-ups · ${replied} replied`,
-      project: "the project", projectFirst: "The project",
-      waiting: (project: ReactNode) => <>Delivered · waiting for {project} to reply</>,
-      waited: (time: string) => `waiting ${time}`,
-      others: (k: number) => `${k} more ${k === 1 ? "waits" : "wait"} for the project's reply`,
-      replied: (project: ReactNode) => <>{project} replied</>,
-      later: (project: ReactNode) => <>{project} added a note</>,
-      caveat: "Not marked as a reply to any follow-up",
-      unsent: "Not confirmed delivered", failed: "Not delivered", resend: "Send again",
-      show: "Show in the conversation →",
-      showLabel: (n: number) => `Show follow-up #${n} in the conversation`,
+      resend: "Send again",
       deskTip: (who: string) => `The project's front desk: ${who}`,
       toTip: (names: string) => `Delivered to: ${names}`,
       list: (names: string[]) => names.join(", "),
@@ -65,7 +50,6 @@ export const progressText = strings(
       unlinked: (n: number) => `#${n} not linked to the task`,
       ambiguous: (n: number) => `#${n} shared by several repositories, not verifiable`,
     },
-    progress: "Progress",
     bar: (label: string, parts: string[]) => `${label}. ${parts.join("; ")}`,
     part: (name: string, state: string, count: number) => `${name}${count > 1 ? ` and ${count - 1} more` : ""}: ${state}`,
     detail: (name: string, state: string, detail: string | null) => `${name} — ${state}${detail ? `: ${detail}` : ""}`,
@@ -80,7 +64,6 @@ export const progressText = strings(
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
     related: "Related requests",
-    replied: (who: string) => `${who} replied`,
     stale: (time: string, facts: string[]) => `Summary written ${time}${facts.length ? `; since then ${facts.join(", ")}` : ""}: what follows may be out of date`,
     expired: "Summary past its validity",
     fact: {
@@ -89,9 +72,6 @@ export const progressText = strings(
       ended: (task: string) => `${task} ended`,
       followUp: (n: number) => `you followed up ${n === 1 ? "once" : `${n} times`}`,
     },
-    stats: (task: string, who: string | null, prs: number, ago: string) =>
-      `${task}${who ? ` · ${who}` : ""} · ${prs} ${prs === 1 ? "PR" : "PRs"} · last change ${ago}`,
-    noSummary: "No progress summary yet; the line above is Core's count",
     followUp: "↩ Follow up",
     details: (got: number, left: number) => `Details: ${got} got · ${left} left`,
     detailsPlain: "Details",
@@ -112,20 +92,7 @@ export const progressText = strings(
       team: "团队在办", going: "进行中", frontDesk: "前台在看",
     },
     follow: {
-      label: "你的追问和回复",
-      one: "你追问",
-      many: (n) => `你追问 ${n} 次 · 最近一条`,
-      count: (n, replied) => `共 ${n} 条 · ${replied} 条已回复`,
-      project: "项目", projectFirst: "项目",
-      waiting: (project) => <>已送达 · 等{project}回复</>,
-      waited: (time) => `已等 ${time}`,
-      others: (k) => `另 ${k} 条也在等项目回复`,
-      replied: (project) => <>{project}回复</>,
-      later: (project) => <>{project}后续留言</>,
-      caveat: "这条留言没有标明回复的是哪条追问",
-      unsent: "没确认送达", failed: "送达失败", resend: "再发一次",
-      show: "在对话中查看 →",
-      showLabel: (n) => `在对话中查看追问 #${n}`,
+      resend: "再发一次",
       deskTip: (who) => `项目的前台：${who}`,
       toTip: (names) => `送达：${names}`,
       list: (names) => names.join("、"),
@@ -146,7 +113,6 @@ export const progressText = strings(
       unlinked: (n) => `#${n} 任务没有关联这个 PR`,
       ambiguous: (n) => `#${n} 有多个仓库同号，无法核实`,
     },
-    progress: "进度",
     bar: (label, parts) => `${label}。${parts.join("；")}`,
     part: (name, state, count) => `${name}${count > 1 ? `等 ${count} 项` : ""}：${state}`,
     detail: (name, state, detail) => `${name} — ${state}${detail ? `：${detail}` : ""}`,
@@ -161,7 +127,6 @@ export const progressText = strings(
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
     related: "相关请求",
-    replied: (who) => `${who} 回复`,
     stale: (time, facts) => `摘要写于 ${time}${facts.length ? `；之后${facts.join("、")}` : ""}，下面可能已不准`,
     expired: "摘要已过有效期",
     fact: {
@@ -170,8 +135,6 @@ export const progressText = strings(
       ended: (task) => `${task} 已结束`,
       followUp: (n) => `你追问了 ${n} 次`,
     },
-    stats: (task, who, prs, ago) => `${task}${who ? ` · ${who}` : ""} · ${prs} 个 PR · 最后变化 ${ago}`,
-    noSummary: "还没有进度摘要，上一行由 Core 统计",
     followUp: "↩ 追问",
     details: (got, left) => `明细：已得到 ${got} · 还差 ${left}`,
     detailsPlain: "明细",
@@ -328,23 +291,6 @@ export function StaleLine({ stale }: { stale: BlockStale }) {
   );
 }
 
-/** A request with no progress summary (§2.5): Core's own count, and that no summary was written. */
-export function StatsLine({ block }: { block: RequestBlock }) {
-  const language = useLanguage();
-  const t = progressText(language);
-  const agents = useContext(CardAgents);
-  const row = block.tasks[0] ?? block.joined[0];
-  if (!row) return null;
-  const who = row.responsible ? agents.get(row.responsible.agentId)?.name || row.responsible.name : null;
-  const prs = new Set(block.tasks.concat(block.joined).flatMap((r) => r.prs.map((pr) => `${pr.repository}#${pr.number}`))).size;
-  return (
-    <p className="request-stats">
-      <span>{t.stats(row.task.id, who, prs, relative(new Date(block.last).toISOString(), language))}</span>
-      <span className="request-stats-note">{t.noSummary}</span>
-    </p>
-  );
-}
-
 /** One PR of the evidence: its number and title, linked, and when it merged. */
 function PullLine({ pr }: { pr: RequestPull }) {
   const language = useLanguage();
@@ -404,47 +350,6 @@ export function DetailLists({ block }: { block: RequestBlock }) {
   );
 }
 
-/** The first look's progress: the bar, or its task's own progress, or Core's count with no summary. */
-export function NowLine({ block }: { block: RequestBlock }) {
-  const t = progressText(useLanguage());
-  const now = block.now;
-  if (now?.kind === "bar") return <ProgressBar now={now} dim={!!block.stale} />;
-  if (now?.kind === "progress")
-    return (
-      <p className="request-progress" data-dim={block.stale ? "" : undefined}>
-        <span className="request-bar-label">{t.progress}</span>
-        <span>{now.text}</span>
-      </p>
-    );
-  return (
-    <>
-      {block.reply && <ReplyLine reply={block.reply} />}
-      <StatsLine block={block} />
-    </>
-  );
-}
-
-/**
- * The front desk's newest reply (R-43): with no progress yet, the last the project said to the user is its first
- * look, not only in the folded conversation. At most three lines; the whole of it stays in the conversation.
- */
-function ReplyLine({ reply }: { reply: NonNullable<RequestBlock["reply"]> }) {
-  const language = useLanguage();
-  const t = progressText(language);
-  const time = useTimeDisplay();
-  const agents = useContext(CardAgents);
-  const who = agents.get(reply.by.agentId)?.name || reply.by.name;
-  return (
-    <p className="request-reply">
-      <span className="request-bar-label">{t.replied(who)}</span>
-      <span className="request-reply-text">{reply.text}</span>
-      <Tip content={<TipText title={absolute(reply.at, time)} />} describe={false}>
-        <time className="request-reply-at" dateTime={reply.at}>{relative(reply.at, language)}</time>
-      </Tip>
-    </p>
-  );
-}
-
 /** The requests the lead's card names among its common items (R-38 §2.4), each a way to its block. */
 export function RelatedRequests({ related, onShowBlock }: { related: readonly { task: string; n: number }[]; onShowBlock: (n: number) => void }) {
   const t = progressText(useLanguage());
@@ -479,124 +384,5 @@ export function ProjectWord({ tip, children }: { tip: string; children: ReactNod
     <Tip content={<TipText title={tip} />}>
       <b className="request-follow-project">{children}</b>
     </Tip>
-  );
-}
-
-const FOLLOW_ICON: Record<FollowUpItem["state"], typeof Hourglass> = {
-  waiting: Hourglass, unsent: TriangleAlert, answered: CircleCheck, later: MessageCircle,
-};
-
-/**
- * The user's newest follow-up and what came of it, in the block's first look (R-45 §3.2): how many there are and how
- * many the project replied to; its words, two lines at most; then that it waits for the project's reply and since when,
- * or the project's reply (three lines at most), or the project's later note, said to reply to none, or that it is not
- * confirmed delivered, with Send again. Only "the project" speaks here; its tip names the front desk, or, for a
- * follow-up that went to someone else (before R-45), whom it went to. Its link opens the request's conversation at it.
- * Nothing for a request with none.
- */
-export function FollowUpZone({ follow, front, onShow, onResend, resending = false, readOnly = false }: {
-  follow: BlockFollowUp;
-  /** The request's front desk, by ID (`frontAgentId`). */
-  front: string;
-  /** Opens the conversation at follow-up `n`, the lines named with it marked. */
-  onShow: (n: number, marked: string[]) => void;
-  /** Sends follow-up `n` again as Core keeps it. */
-  onResend?: (n: number) => void;
-  resending?: boolean;
-  readOnly?: boolean;
-}) {
-  const language = useLanguage();
-  const t = progressText(language).follow;
-  const time = useTimeDisplay();
-  const nameOf = useFollowUpName();
-  const { latest, items } = follow;
-  const when = (at: string) => (
-    <Tip content={<TipText title={absolute(at, time)} />} describe={false}>
-      <time dateTime={at}>{relative(at, language)}</time>
-    </Tip>
-  );
-  // Who "the project" is: whoever wrote the note, as the front desk; for a follow-up waiting, its front desk, or, when
-  // it went to others, them.
-  const project = (word: string, by: RouteAgent | null) => {
-    const to = latest.to;
-    const tip = by ? t.deskTip(nameOf(by))
-      : to.length && to.every((agent) => agent.agentId === front) ? t.deskTip(nameOf(to[0]))
-        : to.length ? t.toTip(t.list(to.map(nameOf))) : t.deskTip(nameOf({ agentId: front, name: "" }));
-    return <ProjectWord tip={tip}>{word}</ProjectWord>;
-  };
-  const others = items.filter((item) => item.n !== latest.n && item.state === "waiting").length;
-  const Icon = FOLLOW_ICON[latest.state];
-  let status: ReactNode;
-  switch (latest.state) {
-    case "waiting": {
-      const seconds = Math.max(60, (Date.now() - Date.parse(latest.at)) / 1000);
-      status = (
-        <>
-          <span>{t.waiting(project(t.project, null))}</span>{" "}
-          <span className="request-follow-who">· {t.waited(duration(seconds, language))}</span>
-          {others > 0 && <span className="request-follow-more">{t.others(others)}</span>}
-        </>
-      );
-      break;
-    }
-    case "unsent":
-      status = (
-        <>
-          <span>{latest.failed ? t.failed : t.unsent}</span>
-          {onResend && !readOnly && (
-            <>
-              {" · "}
-              <button type="button" className="talk-link" disabled={resending} onClick={() => onResend(latest.n)}>
-                {resending && <LoaderCircle size={12} className="spin" aria-hidden="true" />}
-                {t.resend}
-              </button>
-            </>
-          )}
-        </>
-      );
-      break;
-    case "answered":
-      status = (
-        <>
-          <span className="request-follow-who">{t.replied(project(t.projectFirst, latest.note.by))} · {when(latest.note.at)}</span>
-          <span className="request-follow-answer">{latest.note.note}</span>
-        </>
-      );
-      break;
-    case "later":
-      status = (
-        <>
-          <span className="request-follow-who">{t.later(project(t.projectFirst, latest.note.by))} · {when(latest.note.at)}</span>
-          <span className="request-follow-answer">{latest.note.note}</span>
-          <span className="request-follow-caveat">{t.caveat}</span>
-        </>
-      );
-      break;
-  }
-  // The lines its jump marks: the follow-up, the note that answers it or came after it, and the follow-ups that note
-  // came after alike (R-45 §3.4).
-  const marked =
-    latest.state === "answered" ? [`note:${latest.note.n}`]
-      : latest.state === "later" ? [`note:${latest.note.n}`, ...latest.together.filter((n) => n !== latest.n).map((n) => `reply:${n}`)]
-        : [];
-  return (
-    <section className="request-follow" data-state={latest.state} aria-label={t.label}>
-      <p className="request-follow-head">
-        <b>{items.length > 1 ? t.many(items.length) : t.one}</b> · {when(latest.at)}
-        {items.length > 1 && <span className="request-follow-count">{t.count(items.length, follow.answered)}</span>}
-      </p>
-      <p className="request-follow-said">{latest.text}</p>
-      <div className="request-follow-status" data-kind={latest.state}>
-        <span className="request-follow-icon" aria-hidden="true"><Icon size={12} /></span>
-        <p className="request-follow-lines">
-          {status}
-        </p>
-      </div>
-      <p className="request-follow-foot">
-        <button type="button" className="talk-link" aria-label={t.showLabel(latest.n)} onClick={() => onShow(latest.n, marked)}>
-          {t.show}
-        </button>
-      </p>
-    </section>
   );
 }
