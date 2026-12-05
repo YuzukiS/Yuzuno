@@ -220,6 +220,65 @@ pub(super) fn may_write_card(db: &Connection, row: &Row, agent: &str) -> Result<
     })
 }
 
+/// At most this many tasks' cards in brief_get's `you.cards`, the newest
+/// first; `you.cardsMore` counts the tasks left out.
+pub(super) const YOURS: usize = 20;
+
+/// The tasks of `project`, not archived, whose cards `agent` writes
+/// (`writer`): the one it is the current executor of, then those given to
+/// it while it is no executor and they have none, newest first.
+fn answered(db: &Connection, project: &str, agent: &str) -> Result<Vec<(String, Writer)>> {
+    let open = "SELECT t.id FROM project_tasks p JOIN collaboration_tasks t ON t.id=p.task_id
+        WHERE p.project_id=?1 AND json_extract(t.data,'$.archivedAt') IS NULL";
+    let mut tasks = vec![];
+    if let Some(task) = executor_task(db, agent)? {
+        let here: Option<String> = db.query_row(&format!("{open} AND t.id=?2"), params![project, task], |r| r.get(0)).optional()?;
+        if here.is_some() && writer(db, &task, agent)? == Some(Writer::Executor) {
+            tasks.push((task, Writer::Executor));
+        }
+    }
+    if crate::agent_roles::kind(db, agent)? != crate::agent_roles::EXECUTOR {
+        // writer's Assignee: given to `agent`, with no executor not yet released.
+        let given = db
+            .prepare(&format!("{open} AND json_extract(t.data,'$.assigneeAgentId')=?2 AND NOT EXISTS
+                (SELECT 1 FROM agent_roles r WHERE r.kind='executor' AND r.task_id=t.id AND r.archived_at IS NULL)
+                ORDER BY t.seq DESC"))?
+            .query_map(params![project, agent], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tasks.extend(given.into_iter().map(|task| (task, Writer::Assignee)));
+    }
+    Ok(tasks)
+}
+
+/// The cards `agent` writes in `project` (YN-248 ④), as brief_get's
+/// `you.cards`, and how many tasks' cards are left out past YOURS: for each
+/// task it answers for (`answered`), its card's key (`card_key`), written
+/// or not yet (a put there bound with task makes it, `own_card_binding`),
+/// then as its current executor the other cards a lead bound to it. Exactly
+/// what `may_write_card` lets it write among `rows`, the live sections, and
+/// the keys it may put; a card's key another section holds is not its.
+pub(super) fn yours(db: &Connection, project: &str, agent: &str, rows: &[Row]) -> Result<(Vec<Value>, usize)> {
+    let tasks = answered(db, project, agent)?;
+    let more = tasks.len().saturating_sub(YOURS);
+    let mut cards = vec![];
+    for (task, writer) in tasks.into_iter().take(YOURS) {
+        let shown = crate::collaboration_store::task_shown(db, &task);
+        let key = card_key(db, &task);
+        let ours = |row: &&Row| task_card(row) && row.task_id.as_deref() == Some(task.as_str());
+        match rows.iter().find(|row| row.key == key) {
+            None => cards.push(json!({"key":key,"task":shown,"written":false})),
+            Some(row) if ours(&row) => cards.push(json!({"key":key,"task":shown,"written":true})),
+            Some(_) => {}
+        }
+        if writer == Writer::Executor {
+            for row in rows.iter().filter(ours).filter(|row| row.key != key) {
+                cards.push(json!({"key":row.key,"task":shown,"written":true}));
+            }
+        }
+    }
+    Ok((cards, more))
+}
+
 /// The task the own `task` of the one who answers for it binds (YN-212 C1),
 /// by internal ID: `reference` names a task of `project` that is not
 /// archived, `agent` writes its card (`writer`: its current executor, else

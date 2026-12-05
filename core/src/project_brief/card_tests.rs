@@ -949,3 +949,73 @@ async fn an_older_cores_edit_reads_as_its_owners_not_the_earlier_writers() {
     let authors: Vec<(Value, Value)> = revisions.as_array().unwrap().iter().map(|r| (r["version"].clone(), r["author"]["agentId"].clone())).collect();
     assert_eq!(authors, [(json!(3), json!("a")), (json!(1), json!("a"))], "{revisions}");
 }
+
+/// YN-248 ④: brief_get's you.cards lists exactly the cards a member writes
+/// as the one who answers for their tasks, [] when it answers for none, and
+/// changes nothing it may write. A current executor: its task's key,
+/// written or not yet, and each other card a lead bound to its task. An
+/// assignee with no executor: its task's key alone, unless another section
+/// holds that key. Released: none. Past 20 tasks, the newest are listed and
+/// cardsMore counts the rest.
+#[tokio::test]
+async fn you_cards_are_exactly_the_task_cards_you_write() {
+    let (_dir, ws, project) = lab();
+    set_leads(&ws, &project, &["a"]);
+    let (task, internal) = task_in(&ws, &project, "Build the page");
+    let (given, _) = task_in(&ws, &project, "Write the docs");
+    let (held, _) = task_in(&ws, &project, "Fix the dock");
+    let (key, given_key, held_key) = (task.to_lowercase(), given.to_lowercase(), held.to_lowercase());
+    let yours = |agent: &str| {
+        let you = brief(&ws, agent)["you"].clone();
+        (you["cards"].clone(), you["cardsMore"].clone())
+    };
+    assert_eq!(yours("c"), (json!([]), json!(0)), "c answers for nothing yet");
+
+    role(&ws.store, "c", &internal, "agent:a", "d1", "running", None);
+    assert_eq!(yours("c"), (json!([{"key":key,"task":task,"written":false}]), json!(0)), "its card, to put at its key with task");
+    accept(&ws, "c", input("c1", 0, vec![bound(&key, "status", &task)])).await;
+    accept(&ws, "a", input("a1", 1, vec![bound("notes", "status", &task), put("misc", "status")])).await;
+    assert_eq!(yours("c").0, json!([{"key":key,"task":task,"written":true},{"key":"notes","task":task,"written":true}]));
+    // It writes each listed card, and nothing else as before.
+    accept(&ws, "c", input("c2", 2, vec![edit_note(&key, "Half done."), edit_note("notes", "Mine.")])).await;
+    for (request, change, code) in [
+        ("c-misc", edit_note("misc", "Mine."), "ask_only"),
+        ("c-given", bound(&given_key, "status", &given), "invalid_task"),
+    ] {
+        let refused = reject(&ws, "c", input(request, 3, vec![change])).await;
+        assert_eq!(codes(&refused), [code], "{request}: {refused}");
+    }
+
+    // b is given two tasks with no executor; a section of the lead's holds one's key.
+    task_set(&ws, &given, json!({"assigneeAgentId":"b"}));
+    task_set(&ws, &held, json!({"assigneeAgentId":"b"}));
+    accept(&ws, "a", input("a2", 3, vec![put(&held_key, "status"), bound("pages", "status", &given)])).await;
+    assert_eq!(yours("b"), (json!([{"key":given_key,"task":given,"written":false}]), json!(0)),
+        "neither the held key nor the lead's other card of its task is b's");
+    accept(&ws, "b", input("b1", 4, vec![bound(&given_key, "status", &given)])).await;
+    assert_eq!(yours("b").0, json!([{"key":given_key,"task":given,"written":true}]));
+    for (request, change, code) in [
+        ("b-held", edit_note(&held_key, "Mine."), "ask_only"),
+        ("b-pages", edit_note("pages", "Mine."), "ask_only"),
+    ] {
+        let refused = reject(&ws, "b", input(request, 5, vec![change])).await;
+        assert_eq!(codes(&refused), [code], "{request}: {refused}");
+    }
+
+    // Released, c answers for none and writes none.
+    ws.store.db.write().unwrap().execute("UPDATE agent_roles SET archived_at='2026-11-13T00:00:00Z' WHERE agent_id='c'", []).unwrap();
+    assert_eq!(yours("c"), (json!([]), json!(0)));
+    assert_eq!(codes(&reject(&ws, "c", input("c3", 5, vec![edit_note(&key, "Still me.")])).await), ["not_card_responsible"]);
+
+    // 21 more tasks given to b: 23 in all, the newest 20 listed.
+    let mut chores = vec![];
+    for n in 0..21 {
+        let (chore, _) = task_in(&ws, &project, &format!("Chore {n}"));
+        task_set(&ws, &chore, json!({"assigneeAgentId":"b"}));
+        chores.push(chore);
+    }
+    let (cards, more) = yours("b");
+    let listed: Vec<&Value> = cards.as_array().unwrap().iter().map(|card| &card["task"]).collect();
+    let newest: Vec<Value> = chores.iter().rev().take(20).map(|chore| json!(chore)).collect();
+    assert_eq!((listed, more), (newest.iter().collect::<Vec<_>>(), json!(3)));
+}

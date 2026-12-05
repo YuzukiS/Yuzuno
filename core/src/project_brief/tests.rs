@@ -305,7 +305,7 @@ async fn only_the_owner_changes_a_section_and_others_add_sub_topics() {
     assert_eq!(section(&read, "round-12")["owner"]["agentId"], "a");
     assert_eq!(section(&read, "round-12/review")["owner"]["agentId"], "b");
     assert_eq!(read["you"], json!({"agentId":"b","ownsKeys":["round-12/review"],"openAsks":0,"repliedAsks":[],"staleStatus":[],"recentlyLeft":[],"recentlyLeftMore":0,
-        "capabilities":{"editContent":true,"requiresTurnUpdate":false,"writeOwnAsk":true},"homeHint":outcome_hint()}));
+        "cards":[],"cardsMore":0,"capabilities":{"editContent":true,"requiresTurnUpdate":false,"writeOwnAsk":true},"homeHint":outcome_hint()}));
     for change in [op("remove", "round-12"), op("claim", "round-12")] {
         let codes = codes(&reject(&ws, "b", input("b3", 2, vec![change])).await);
         assert!(codes == ["not_owner"] || codes == ["not_orphan"], "{codes:?}");
