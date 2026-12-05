@@ -191,8 +191,8 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     return n;
   };
   const one = r.querySelector(":scope > .agent-row-top .agent-line-one");
-  // Line one's words: an executor's name and its task key (R-57).
-  const words1 = r.querySelector(":scope > .agent-row-top .agent-task-line") ?? one;
+  // An executor's task key, line one's words with its name (R-57).
+  const key = r.querySelector(":scope > .agent-row-top .agent-task-key");
   const two = r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state");
   const cut = (el) => !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
   // The words as shown: line one, and line two when it has words; each
@@ -204,7 +204,8 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     const end = el.getBoundingClientRect().bottom + 1;
     return [...range.getClientRects()].filter((x) => x.width > 0 && x.height > 0 && x.bottom <= end);
   };
-  const words = [...shown(words1), ...shown(two)];
+  // Each element's own text: a range round whole elements gives their boxes too.
+  const words = [...shown(one), ...shown(key), ...shown(two)];
   const textMid = words.length ? (Math.min(...words.map((x) => x.top)) + Math.max(...words.map((x) => x.bottom))) / 2 : null;
   const pill = island?.querySelector(".island-pill");
   const outline = r.querySelector(":scope > .island-shell");
@@ -212,10 +213,12 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
   const mid = (b) => b.top + b.height / 2;
   // Line one's words end before the pill's outline begins.
   const wordsEnd = (() => {
-    if (!words1) return 0;
-    const range = document.createRange();
-    range.selectNodeContents(words1);
-    return Math.max(0, ...[...range.getClientRects()].map((x) => x.right));
+    if (!one) return 0;
+    return Math.max(0, ...[one, key].filter(Boolean).flatMap((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return [...range.getClientRects()].map((x) => x.right);
+    }));
   })();
   return {
     id: r.dataset.agentId, state: island?.dataset.state, form: r.dataset.form, pill: pill?.textContent ?? null, dot: !!island?.querySelector(".island-dot"),
@@ -238,7 +241,7 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     rings: island ? [...island.querySelectorAll("svg circle")].map((c) => c.getAttribute("class")) : [],
     one: one?.textContent ?? null, lines: lines(one) + lines(two), cut: [one, two].some(cut) && !pill,
     clear: !pill || !shell || wordsEnd <= shell.left + 0.5, pillLeft: !pill || !ring || pill.getBoundingClientRect().right <= ring.left + 0.5,
-    height: Math.round(row.height), text: r.textContent, key: r.querySelector(".agent-task-key")?.textContent ?? null,
+    height: Math.round(row.height), text: r.textContent, key: key?.textContent ?? null,
   };
 }));
 
@@ -352,7 +355,7 @@ async function run({ width, height, theme, lang = "zh", rail = 240, density = "d
         r.append(guide);
         // The words' middle, dotted (YN-41): line one, and line two when it has words, clamped lines left out.
         const rects = [];
-        for (const el of [r.querySelector(":scope > .agent-row-top .agent-task-line, :scope > .agent-row-top .agent-line-one"), r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state")]) {
+        for (const el of [r.querySelector(":scope > .agent-row-top .agent-line-one"), r.querySelector(":scope > .agent-row-top .agent-task-key"), r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state")]) {
           if (!el || getComputedStyle(el).display === "none") continue;
           const range = document.createRange();
           range.selectNodeContents(el);
