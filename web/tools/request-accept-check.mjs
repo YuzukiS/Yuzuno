@@ -120,7 +120,8 @@ console.log(`request-accept-check: ${report.runs.length} runs, ${report.runs.red
 
 async function check(run) {
   const state = fixture();
-  const result = { run: run.name, checks: [], shots: [] };
+  // `api` and `console` are what the page asked and said: kept to tell why a step failed.
+  const result = { run: run.name, checks: [], shots: [], api: [], console: [] };
   report.runs.push(result);
   const pass = (name, extra = {}) => {
     result.checks.push({ name, ...extra });
@@ -174,6 +175,7 @@ async function check(run) {
       report.unexpected.push(req.url());
       return route.abort();
     }
+    if (path.startsWith("/api/")) result.api.push(`${method} ${path}`);
     if (path === "/api/workspace") return route.fulfill({ json: { workspace: { id: "ws-accept" }, agents, projects, runtime: { connected: true }, defaultCwd: "/w" } });
     if (path === "/api/home") return route.fulfill({ json: state.home });
     if (path === "/api/home/needs") return route.fulfill({ json: { generatedAt: at(0), needsYou: state.home.needsYou } });
@@ -219,6 +221,7 @@ async function check(run) {
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(`${run.name}: ${error.message}`));
+  page.on("console", (message) => message.type() === "error" && result.console.push(message.text().slice(0, 300)));
   const shot = async (name) => {
     const file = `${run.name}-${name}.png`;
     await page.screenshot({ path: join(output, file), animations: "disabled" });
@@ -326,6 +329,15 @@ async function check(run) {
     assert.equal(fits.sideways, false, JSON.stringify(fits));
     await shot("settings-request-accept");
     pass("Settings → Notifications offers the kind with its words, fitting the pane", fits);
+  } catch (error) {
+    // What the page showed when a step failed, beside the error.
+    await page.screenshot({ path: join(output, `${run.name}-failure.png`) }).catch(() => undefined);
+    result.failure = {
+      message: String(error.message).split("\n")[0],
+      url: page.url(),
+      text: await page.evaluate(() => document.body.innerText.slice(0, 2000)).catch(() => null),
+    };
+    throw error;
   } finally {
     await context.close();
   }
