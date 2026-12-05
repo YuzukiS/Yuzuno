@@ -10,8 +10,8 @@ import { JSDOM, VirtualConsole } from "jsdom";
 
 // YN-212 W3a, YN-237 ②: a request's block, the real components over the blocks request-blocks.ts makes, in English and
 // Chinese. Folded, four lines (what goes on now and since when, what needs the user, its newest result, its newest
-// follow-up), each one step from the whole of it, and its one action; unfolded, its bar, what goes on now in full, its
-// Asks, its result's card and the follow-ups, and under one Details its tasks with their cards, its PRs, what it
+// follow-up), each one step from the whole of it, its bar and next step under them (R-68), and its one action; unfolded,
+// its Asks, its result's card and the follow-ups, and under one Details its tasks with their cards, its PRs, what it
 // delivered and the user's decisions; or its own conversation. The Project's head (YN-237 ①): the release, the groups'
 // counts, what changed per request, the lead's one line and "Other", the Project's cards of no request. Synthetic data
 // only; nothing is sent.
@@ -962,6 +962,122 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
     for (const n of [41, 42]) assert.doesNotMatch(folded.text(folded.block(n)), BANNER, `R-${n} folded`);
     assert.deepEqual([...page.errors, ...folded.errors], []);
   }
+});
+
+// R-68 (Point & Fix on R-14): a request's bar (its count, each outcome with its name) and its next step, the condition
+// its task waits on included, show under its first look while it is folded, before its ways in; unfolded at its
+// Details or its conversation, still once, and Details keeps the rest. R-14 as the user saw it: Core's bar from its
+// task's three PRs, installed, the task blocked. Synthetic data.
+const R14_BLOCKER = "Old CPU peak not reproduced; continue once a comparable sample exists.";
+const r14 = () => {
+  const pull = (number, title) => ({ number, title, url: `https://example.test/pull/${number}`, repository: "o/r", state: "merged",
+    mergedAt: ago(600), installed: true });
+  const card = section("yn-197", "status", "CPU check", 45, { status: { asOf: ago(45), validFor: 86_400, stale: false }, card: bind("YN-197", "blocked") });
+  const routedCard = { ...routed(card, "YN-197", "blocked"), task: { id: "YN-197", status: "blocked", archived: false, blocker: R14_BLOCKER },
+    prs: { items: [pull(1040, "Deliver once"), pull(1042, "Read state once"), pull(1047, "Continue after the list")] } };
+  return { requests: [request(14, 900, "doing", [routedCard])], sections: [card] };
+};
+
+test("R-68 folded, R-14 shows its bar, each outcome's name and its next step under the first look; unfolded, still once", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const page = mount({ lang });
+    page.window.renderPage(r14());
+    await tick();
+    const b = page.block(14);
+    assert.equal(b.querySelector(".request-block-body"), null, "folded");
+    assert.equal(page.text(b.querySelector(".request-state")), t("Waiting on a condition", "等条件"));
+    const now = b.querySelector(":scope > .request-block-now[data-track]");
+    assert.ok(now, "Core's bar, a row of the block itself");
+    const rows = [...b.children];
+    const at = (selector) => rows.findIndex((el) => el.matches(selector));
+    assert.ok(at(".request-look") < at(".request-block-now") && at(".request-block-now") < at(".request-block-foot"),
+      "under the first look, above its ways in");
+    assert.equal(page.text(now.querySelector(".request-bar-label")), t("Done 3/3 · usable 3", "完成 3/3 · 可用 3"));
+    assert.deepEqual([...now.querySelectorAll(".request-bar-name")].map((el) => page.text(el)),
+      ["#1040 Deliver once", "#1042 Read state once", "#1047 Continue after the list"]);
+    assert.deepEqual([...now.querySelectorAll(".request-bar-seg")].map((s) => s.dataset.state), ["available", "available", "available"]);
+    assert.equal(page.text(now.querySelector(".request-next")), `${t("Next", "下一步")}${R14_BLOCKER}`, "the condition it waits on");
+    const details = b.querySelector('.request-block-more[data-view="cards"]');
+    const count = page.text(details);
+    const once = (where) => {
+      assert.equal(b.querySelectorAll(".request-block-now").length, 1, where);
+      assert.equal(b.querySelectorAll(".request-bar").length, 1, where);
+      assert.equal(b.querySelectorAll(".request-next").length, 1, where);
+      assert.ok(b.querySelector(":scope > .request-block-now"), where);
+    };
+    once("folded");
+    // Details: the bar stays where it was, once; Details keeps its PRs and its count.
+    details.click();
+    await tick();
+    const body = b.querySelector(".request-block-body");
+    assert.equal(body.dataset.view, "cards");
+    once("at Details");
+    assert.equal(body.querySelector(".request-bar, .request-next"), null, "nothing of it again under Details");
+    assert.equal(page.text(body.querySelector('.request-block-details .request-evidence section[data-evidence="installed"] h4')),
+      t("Installed (commit verified) 3", "已装（提交已核实） 3"));
+    assert.ok(body.querySelector(".request-block-details .request-task-line"), "its task's line stays under Details");
+    assert.equal(page.text(details), count, "Details counts what it did before");
+    // Its conversation, then folded again: still the one bar.
+    b.querySelector('.request-block-more[data-view="thread"]').click();
+    await tick();
+    assert.equal(b.querySelector(".request-block-body").dataset.view, "thread");
+    once("at its conversation");
+    b.querySelector('.request-block-more[data-view="thread"]').click();
+    await tick();
+    assert.equal(b.querySelector(".request-block-body"), null);
+    once("folded again");
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+// R-68: an author's Plan shows folded the same, dimmed as before when written before what came after (YN-245); a
+// request with no bar shows none. A next step the first look already says has no line under the bar: a confirmation
+// is its state and its Confirm done, and a joined task's Ask its Needs you line.
+test("R-68 folded, a Plan's bar and next step show, dimmed as before; no line repeats the first look", async () => {
+  const page = mount();
+  page.window.renderPage(yn245());
+  await tick();
+  for (const n of [41, 42]) {
+    const now = page.block(n).querySelector(":scope > .request-block-now:not([data-track])");
+    assert.ok(now, `R-${n}: its Plan's bar, folded`);
+    assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: dimmed as before`);
+    assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}`);
+  }
+  // R-7 to R-11 have no bar: nothing is drawn for them.
+  page.window.renderPage(fixtures());
+  await tick();
+  for (const n of [7, 8, 9, 10, 11]) assert.equal(page.block(n).querySelector(".request-block-now"), null, `R-${n}`);
+
+  const plan = (steps) => ({ root: "body", elements: {
+    body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+    lead: { type: "Markdown", props: { text: "Steps." } }, plan: { type: "Plan", props: { steps } } } });
+  // R-43 delivered and ended, its Plan done: the user's to accept, said by its state and Confirm done, not again as Next.
+  const done = section("yn-243", "report", "Export delivered", 10, { card: bind("YN-243", "done"),
+    body: plan([{ id: "a", text: "Export CSV", state: "done" }, { id: "b", text: "Export JSON", state: "done" }]) });
+  const report = { kind: "report", title: "Export delivered", note: null, key: "yn-243", version: 2, sectionId: done.id, state: "live", currentVersion: 2 };
+  // R-51 joined R-50's task, whose Ask is open; its own task has a Plan in progress.
+  const ask = section("yn-250/pick", "ask", "Pick a format", 20, { card: bind("YN-250"),
+    ask: { question: "Which format?", state: "open", reply: { options: [{ id: "a", label: "CSV" }], freeText: true } } });
+  const own = section("yn-251", "status", "Import", 5, { status: { asOf: ago(5), validFor: 3600, stale: false }, card: bind("YN-251"),
+    body: plan([{ id: "a", text: "Import CSV", state: "doing" }, { id: "b", text: "Import JSON", state: "todo" }]) });
+  page.window.renderPage({ requests: [
+    request(43, 300, "ended", [routed(done, "YN-243", "done", designer, [report], 10)]),
+    request(51, 100, "doing", [routed(own, "YN-251"), routed(null, "YN-250")]),
+    request(50, 200, "doing", [routed(null, "YN-250")]),
+  ], sections: [done, ask, own] });
+  await tick();
+  const accept = page.block(43);
+  assert.equal(page.text(accept.querySelector(".request-state")), "For you to accept");
+  assert.ok(accept.querySelector('.request-block-action[data-action="confirm"]'));
+  assert.equal(page.text(accept.querySelector(":scope > .request-block-now .request-bar-label")), "Done 2/2");
+  assert.equal(accept.querySelector(".request-next"), null, "no Next saying Confirm done again");
+  const joined = page.block(51);
+  assert.equal(page.text(joined.querySelector(":scope > .request-block-now .request-bar-label")), "Done 0/2");
+  assert.match(page.text(lineOf(page, 51, "ask")), /Which format\?/);
+  assert.match(page.text(lineOf(page, 51, "ask")), /R-50/);
+  assert.equal(joined.querySelector(".request-next"), null, "no Next saying the Needs you line again");
+  assert.deepEqual(page.errors, []);
 });
 
 test("R-43 with no word of its task yet, the front desk's newest reply is its now line, in both languages", async () => {

@@ -896,9 +896,14 @@
   grid-template-areas:
     "head head"
     "look look"
+    "now now"
     "act act"
     "foot foot"
     "body body";
+}
+/* R-68: the bar and its next step under the first look, folded or not, before its action and its ways in. */
+.request-block > .request-block-now {
+  padding: 0 14px 10px;
 }
 .request-block .request-block-act {
   justify-self: end;
@@ -1054,15 +1059,14 @@
 .request-look-tag[data-state="undelivered"] {
   color: var(--home-ink-2);
 }
-/* Unfolded: its progress, its Asks, then its Details, one under another. The parts that were the folded block's own
-   grid areas (asks, now, delivered) are plain rows here: a name the grid does not have would make an implicit track
-   and lay one part over another. */
+/* Unfolded: its Asks, then its Details, one under another. The parts that were the folded block's own grid areas
+   (asks, delivered) are plain rows here: a name the grid does not have would make an implicit track and lay one part
+   over another. */
 .request-block-body > *,
 .request-block-details > * {
   grid-area: auto;
   min-width: 0;
 }
-.request-block-body > .request-block-now,
 .request-block-body > .request-block-asks {
   padding: 0;
 }
