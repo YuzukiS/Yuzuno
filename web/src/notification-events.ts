@@ -172,7 +172,10 @@ export function askNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[],
  * Notices for requests that came to wait for the user to accept them since the
  * read before (YN-241): one each time a request comes into Needs you to be
  * accepted, by its Project and number, however many tasks, results or reports
- * it has; read again while it waits, it tells of nothing. The first read tells
+ * it has, and once more for each new delivery Core names (`deliveredAt`,
+ * R-61): delivered again after a follow-up, or while it waited, what a
+ * confirmation would accept is new. Read again with the same delivery, it
+ * tells of nothing. The first read tells
  * of nothing (a reload, a reconnect or another Workspace starts afresh), and a
  * burst is one notification (`merged`). Without a preview it names only its
  * Project and number. Each opens its block on its project's page.
@@ -180,9 +183,12 @@ export function askNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[],
 export function requestNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[], preview: boolean, line: (item: NeedsYouItem) => string | null = () => null): Notice[] {
   if (!before) return [];
   const key = (item: NeedsYouItem) => `${item.projectId}:${item.n}`;
-  const seen = new Set(before.filter((item) => item.kind === "request").map(key));
+  // Each delivery once (R-61), also with no read between where it was gone; from an older Core, which names none, once
+  // each time it comes.
+  const round = (item: NeedsYouItem) => (item.deliveredAt === undefined ? key(item) : `${key(item)}:${item.deliveredAt ?? ""}`);
+  const seen = new Set(before.filter((item) => item.kind === "request").map(round));
   return after
-    .filter((item) => item.kind === "request" && item.projectId && item.n !== undefined && !seen.has(key(item)))
+    .filter((item) => item.kind === "request" && item.projectId && item.n !== undefined && !seen.has(round(item)))
     .map((item) => {
       const said = preview ? clip([item.untitled ? null : item.title, line(item)].filter(Boolean).join(" — ")) : "";
       return {

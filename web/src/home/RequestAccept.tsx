@@ -65,7 +65,7 @@ export function RequestAccept({
     setBusy(true);
     setError(null);
     try {
-      await confirmRequest(item.projectId, n, workspaceId);
+      await confirmRequest(item.projectId, n, workspaceId, item.deliveredAt);
       onChanged();
     } catch (e) {
       setError(errorText(e));

@@ -182,8 +182,9 @@ export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null;
 
 /**
  * A request's status label (R-38 §2.3), the first of these that holds: done (the user confirmed it); its words'
- * delivery refused (deliveryFailed) or not confirmed; an open Ask of its own tasks (decide); settled, and the user's
- * newest follow-up not answered yet, its turn not the user's (followUp, R-45 §3.3); settled and waiting for the
+ * delivery refused (deliveryFailed) or not confirmed; an open Ask of its own tasks (decide); settled, and followed up
+ * after its newest delivery, its turn not the user's until something new is delivered (followUp, R-61; from a Core
+ * that does not say so, while the newest follow-up is not answered yet, R-45 §3.3); settled and waiting for the
  * user's confirmation (accept); a task going on that waits for a condition (condition); one its team works on now
  * (team); else going on (going); no task yet (frontDesk).
  */
@@ -748,7 +749,9 @@ function stateOf(request: ProjectRequest, own: readonly TaskRow[], joined: reado
   if (!reached(request.delivery)) return "unconfirmed";
   if (openAsks(own).length) return "decide";
   if (request.state === "ended" || request.state === "answered") {
-    // Settled before the user followed it up, and that follow-up not answered yet: not theirs to accept now (R-45 §3.3).
+    // Followed up after its newest delivery (R-61): what came before is taken back until something new is delivered;
+    // the front desk's reply delivers nothing. Core says so; an older Core, only while that follow-up waits (R-45 §3.3).
+    if (request.reopenedBy !== undefined) return request.reopenedBy === null ? "accept" : "followUp";
     const latest = follow?.latest.state;
     return latest === "waiting" || latest === "unsent" ? "followUp" : "accept";
   }
@@ -987,7 +990,8 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
       request,
       group,
       fact,
-      action: group === "done" ? null : action,
+      // Followed up (R-61): nothing to confirm until something new is delivered, only more to say.
+      action: group === "done" ? null : progress.state === "followUp" && action === "confirm" ? "follow" : action,
       asks: tasks.flatMap((row) => row.asks).sort(asked),
       askedElsewhere: elsewhere.length
         ? { home: elsewhere[0].row.home, key: elsewhere[0].ask.key, title: elsewhere[0].ask.ask?.question || elsewhere[0].ask.title, count: elsewhere.length }

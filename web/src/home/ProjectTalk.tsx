@@ -533,7 +533,7 @@ export function ProjectTalk({
       return next;
     });
     try {
-      await confirmRequest(projectId, n, workspaceId);
+      await confirmRequest(projectId, n, workspaceId, requests.find((request) => request.n === n)?.deliveredAt);
     } catch (e) {
       setConfirmErrors((was) => new Map(was).set(n, errorText(e)));
     } finally {

@@ -273,7 +273,7 @@ test("a request's links in the conversation show its block; a card's See words s
 
 test("a block's actions run here: Confirm done asks Core and says why it refused, Follow up quotes, Send again goes as kept", async (t) => {
   const page = mount();
-  page.state.requests = page.state.requests.map((r) => (r.n === 1 ? { ...r, state: "ended" } : r));
+  page.state.requests = page.state.requests.map((r) => (r.n === 1 ? { ...r, state: "ended", deliveredAt: "2026-03-02T10:00:00Z", reopenedBy: null } : r));
   page.state.refuse = "request_not_ready: R-1 still has a card going on. Nothing was confirmed.";
   page.window.renderTalk({ mode: "requests" });
   await until(() => page.window.read?.length, "the requests are read");
@@ -284,7 +284,7 @@ test("a block's actions run here: Confirm done asks Core and says why it refused
   assert.deepEqual(plain(page.window.busy.errors), [[1, "request_not_ready: R-1 still has a card going on. Nothing was confirmed."]]);
   assert.equal(page.posts().length, 1);
   assert.match(page.posts()[0].url, /\/api\/projects\/p1\/requests\/1\/confirm$/);
-  assert.deepEqual(plain(page.posts()[0].body), { workspaceId: "ws" });
+  assert.deepEqual(plain(page.posts()[0].body), { workspaceId: "ws", deliveredAt: "2026-03-02T10:00:00Z" }, "the delivery the page showed (R-61)");
   // The same command again does nothing; a new one tries again.
   page.window.renderTalk({ mode: "requests", command: { kind: "confirm", n: 1, seq: 1 } });
   await tick();

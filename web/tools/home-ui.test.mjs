@@ -512,7 +512,9 @@ const acceptRequest = { id: "q3", n: 3, text: "Export as CSV please", textBlocks
 
 test("a request to accept is one card in Needs you: Confirm done asks Core there, and Core's next read takes it out", async () => {
   const home = homeFixture();
-  home.needsYou.push(acceptItem());
+  // The delivery it showed goes with the confirmation (R-61): one from a page that showed an older one is refused.
+  const deliveredAt = at(20);
+  home.needsYou.push(acceptItem({ deliveredAt }));
   const p = await mount({ home });
   try {
     const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
@@ -530,7 +532,7 @@ test("a request to accept is one card in Needs you: Confirm done asks Core there
     await waitFor(() => p.posts(/\/requests\/3\/confirm$/).length === 1, "Core was asked to confirm it");
     const [confirmed] = p.posts(/\/requests\/3\/confirm$/);
     assert.match(confirmed.url, /\/api\/projects\/p-app\/requests\/3\/confirm$/);
-    assert.deepEqual(confirmed.body, { workspaceId: "ws-home" });
+    assert.deepEqual(confirmed.body, { workspaceId: "ws-home", deliveredAt });
     await waitFor(() => !card(), "Core's next read no longer lists it");
     assert.equal(p.doc.querySelector(".home-needs-you .nav-count").textContent, "2");
     assert.deepEqual(p.errors, []);

@@ -339,6 +339,8 @@ export type NeedsYouItem = {
   projectName?: string;
   untitled?: boolean;
   result?: NeedsYouResult | null;
+  /** A request's newest delivery (R-61), which its confirmation names; `since` is when it came. */
+  deliveredAt?: string | null;
   title: string;
   since: string;
 };

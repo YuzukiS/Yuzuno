@@ -36,6 +36,8 @@ export const lookText = strings(
     talk: "Conversation",
     talkLabel: (m: number) => `Show follow-up #${m} in the conversation`,
     undelivered: "Work still going on, not delivered",
+    /** Replied, and nothing delivered since the follow-up (R-61): what came before it is taken back. */
+    redo: "Nothing new delivered yet",
     related: "Related",
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
     openedHere: (n: number) => `R-${n}, opened from a proposal here`,
@@ -61,6 +63,7 @@ export const lookText = strings(
     talk: "对话",
     talkLabel: (m) => `在对话中查看追问 #${m}`,
     undelivered: "工作仍在进行，未交付",
+    redo: "还没有新交付",
     related: "相关",
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
     openedHere: (n) => `R-${n} 从这里的提议拆出`,
@@ -255,7 +258,9 @@ function FollowLine({ follow, block, onThread, onResend, resending, readOnly }: 
     latest.state === "answered" ? [`note:${latest.note.n}`]
       : latest.state === "later" ? [`note:${latest.note.n}`, ...latest.together.filter((n) => n !== latest.n).map((n) => `reply:${n}`)]
         : [];
-  const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || block.state === "followUp";
+  // Followed up and replied, nothing delivered since (R-61): said as such, not as settled.
+  const redo = block.state === "followUp" && (latest.state === "answered" || latest.state === "later");
+  const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || (block.state === "followUp" && !redo);
   const said = latest.state === "answered" || latest.state === "later" ? latest.note.note : latest.text;
   const state = latest.state === "unsent" && latest.failed ? t.failed : t.state[latest.state];
   return (
@@ -266,7 +271,7 @@ function FollowLine({ follow, block, onThread, onResend, resending, readOnly }: 
         <>
           <span className="request-look-tag" data-state={latest.state}>{state}</span>
           {(latest.state === "answered" || latest.state === "later") && !settled && (
-            <span className="request-look-tag" data-state="undelivered">{t.undelivered}</span>
+            <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>
           )}
           {latest.state === "unsent" && onResend && !readOnly && (
             <button type="button" className="talk-link" disabled={resending} onClick={() => onResend(latest.n)}>

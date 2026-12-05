@@ -356,9 +356,16 @@ test("a request ready to accept notifies once each time it comes, by Project and
   assert.deepEqual(events.requestNotices([], [item("p1", 1)], true, line).map((n) => n.body), ["Request 1 — Shipped in 0.4."], "a preview: its title and what it delivered");
   assert.deepEqual(events.requestNotices([], [item("p1", 1, { untitled: true, title: "Words of the user", result: null })], true, line).map((n) => n.body),
     ["Its work is delivered: confirm it done, or follow it up."], "an untitled one with nothing to say: Core's words");
-  // Read again while it waits, also with a newer delivery or another order: nothing. Its Ask answered elsewhere: nothing.
+  // From an older Core (no deliveredAt): read again while it waits, also with a newer change or another order, nothing.
   const later = item("p1", 1, { since: "2026-12-01T00:00:00Z", result: { kind: "answer", task: "YN-7", text: "Revised." } });
   assert.deepEqual(events.requestNotices([item("p2", 1), item("p1", 1)], [later, item("p2", 1)], true, line), []);
+  // R-61: Core names its delivery. The same one read again: nothing; a new one (delivered after a follow-up, with no
+  // read between where it was gone): once, under the same tag; that one read again: nothing.
+  const first = item("p1", 1, { since: "2026-12-01T00:00:00Z", deliveredAt: "2026-12-01T00:00:00Z" });
+  const again = item("p1", 1, { since: "2026-12-02T00:00:00Z", deliveredAt: "2026-12-02T00:00:00Z" });
+  assert.deepEqual(events.requestNotices([first], [{ ...first, result: null }], false, line), []);
+  assert.deepEqual(events.requestNotices([first], [again], false, line).map((n) => n.tag), ["yuzuno:requestAccept:p1:1"]);
+  assert.deepEqual(events.requestNotices([again], [again], false, line), []);
   // Confirmed (gone), then delivered again: it notifies again.
   assert.deepEqual(events.requestNotices([], [later], false, line).length, 1);
   assert.deepEqual(events.requestNotices([item("p2", 1)], [], false, line), [], "gone: nothing");

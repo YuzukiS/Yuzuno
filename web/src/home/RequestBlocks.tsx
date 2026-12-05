@@ -275,7 +275,13 @@ export const threadItem = {
 export const requestTitle = (request: ProjectRequest, untitled: (hint: string) => string) =>
   request.title?.trim() || untitled(untitledHint(request.text));
 
+/** Followed up and that follow-up replied, with nothing delivered since (R-61): it waits for the new delivery, not for a
+ * reply, and is not the user's to accept. */
+const redone = (block: RequestBlock) =>
+  block.state === "followUp" && (block.follow?.latest.state === "answered" || block.follow?.latest.state === "later");
+
 /** A time as the page says it, the exact one in its tip. */
+
 export function When({ at }: { at: string | null | undefined }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -547,9 +553,9 @@ export function RequestBlockView({
   const label = action ? t.actions[action] : "";
   const asks = block.asks.filter(common.upFront);
   const { look } = block;
-  // Its follow-up not answered yet (R-45 §3.3): not the user's to confirm now, so nothing says it waits for them.
+  // Followed up (R-45 §3.3, R-61): not the user's to confirm now, its action Follow up, so nothing says it waits for them.
   // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
-  const settle: Settle | null = action === "confirm" ? (block.state === "followUp" ? null : "waiting") : request.state === "done" ? "confirmed" : null;
+  const settle: Settle | null = action === "confirm" ? "waiting" : request.state === "done" ? "confirmed" : null;
   const p = progressText(language);
   // The now line from Core's fact (no status or progress of its tasks says it), unless another line says the same: its
   // own Ask, or its result. Where Core's fact is only whom it went to or a card's title, the front desk's newest reply is
@@ -594,7 +600,7 @@ export function RequestBlockView({
           {title}
         </button>
         {block.unread && <span className="request-updated">{p.updated}</span>}
-        <StateMark state={block.state} />
+        <StateMark state={block.state} redo={redone(block)} />
         <span className="request-block-time"><When at={request.createdAt} /></span>
       </header>
       {!open && (
