@@ -310,6 +310,65 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* R-69: which Agents (current or closed) and a search, above the tiles; they
+   wrap onto two lines on a narrow screen. */
+.machine-agents-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+}
+.machine-agents-tools .choice-chips {
+  margin: 0;
+}
+/* The section's heading already says what the chips choose. */
+.machine-agents-tools .choice-chips > legend {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+.machine-agents-search {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 0;
+  max-width: 320px;
+}
+.machine-agents-search svg {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  color: var(--text-quiet);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.machine-agents-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px 0 30px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--input);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(10px + var(--font-adjust, 3px));
+}
+.machine-agents-search input:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.machine-agents-more {
+  margin-top: 8px;
+}
+@media (max-width: 520px) {
+  .machine-agents-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+}
 .machine-note {
   margin: 0;
   color: var(--text-quiet);

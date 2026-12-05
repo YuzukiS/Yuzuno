@@ -108,6 +108,13 @@ async function until(check, what, ms = 3000) {
   }
 }
 const button = (root, text) => [...root.querySelectorAll("button")].find((b) => b.textContent.includes(text));
+// R-69: a machine's Agent group chip (Current or Closed), by its label.
+const chip = (root, label) =>
+  [...root.querySelectorAll(".machine-agents .choice-chip")].find((c) => c.querySelector(".choice-chip-label").textContent === label);
+async function pick(page, root, label) {
+  chip(root, label).querySelector("input").click();
+  await until(() => chip(root, label).querySelector("input").checked, `${label} chosen`);
+}
 function render(page, props = {}) {
   const opened = [];
   page.window.renderMachines({ open: true, onOpenChange() {}, agents, projects, revision: 0,
@@ -121,13 +128,16 @@ test("machines list their stored checks honestly and their agents' live state se
     render(page);
     await loaded(page);
     // The list says each machine's kind and last check, and how many Agents are there.
-    assert.match(row(page, "local").textContent, /Core host.*Local · runs your Workspace Core.*Not checked yet.*2 Agents/);
+    assert.match(row(page, "local").textContent, /Core host.*Local · runs your Workspace Core.*Not checked yet.*1 Agent · 1 closed/);
     assert.match(row(page, "mini").textContent, /Mac mini.*SSH · mac-mini.*Couldn’t reach.*1 Agent/);
     const host = await show(page, "local");
     assert.match(host.textContent, /Local · runs your Workspace Core/);
     assert.match(host.querySelector(".last-check").textContent, /Not checked yet/);
-    // Agents are grouped by where they run, with their own current state.
+    // Agents are grouped by where they run, with their own current state;
+    // a closed one is shown when Closed is chosen (R-69).
     assert.match(host.querySelector(".machine-agents").textContent, /Mori.*App.*Working/);
+    assert.doesNotMatch(host.querySelector(".machine-agents").textContent, /Hana/);
+    await pick(page, host, "Closed");
     assert.match(host.querySelector(".machine-agents").textContent, /Hana.*Closed/);
     const remote = await show(page, "mini");
     const check = remote.querySelector(".last-check").textContent;
@@ -543,8 +553,9 @@ test("the Machines page reads in Chinese; names, destinations, paths and Core's 
     assert.match(host.textContent, /本机 · 运行你的 Workspace Core/);
     assert.match(host.querySelector(".last-check").textContent, /尚未检查/);
     assert.match(host.querySelector(".last-check").textContent, /测试连接，看看 Core 能访问到什么。/);
-    assert.match(host.querySelector(".machine-agents").textContent, /当前在此的 Agent/);
+    assert.match(host.querySelector(".machine-agents").textContent, /此机器上的 Agent/);
     assert.match(host.querySelector(".machine-agents").textContent, /Mori.*App.*工作中/);
+    await pick(page, host, "已关闭");
     assert.match(host.querySelector(".machine-agents").textContent, /Hana.*已关闭/);
     const remote = await show(page, "mini");
     const check = remote.querySelector(".last-check").textContent;
@@ -564,7 +575,7 @@ test("the Machines page reads in Chinese; names, destinations, paths and Core's 
     const kaze = [...remote.querySelectorAll(".machine-agent")].find((b) => b.textContent.includes("Kaze"));
     assert.deepEqual(await tipOf(kaze), ["Kaze", "/Users/me/projects/x"]);
     assert.match(body, /Agent 的状态来自它们自己的会话/);
-    assert.doesNotMatch(page.document.body.textContent, /Test connection|Not checked yet|Agents here now|Couldn’t reach/);
+    assert.doesNotMatch(page.document.body.textContent, /Test connection|Not checked yet|Agents on this machine|Couldn’t reach/);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
@@ -1073,5 +1084,171 @@ test("a Mac's Jobs settings offer no strict mode and say the budget only queues 
     } finally {
       page.close();
     }
+  }
+});
+
+// R-69: a machine with hundreds of closed Agents (as a long-lived Core host
+// has) and a few current ones. Synthetic names and projects only.
+const history = (() => {
+  const closed = Array.from({ length: 361 }, (_, i) =>
+    agent(`h${i + 1}`, `YN-${i + 1}`, {
+      status: "offline",
+      projectId: (i + 1) % 10 === 0 ? "p-tennis" : "p-app",
+      // Later numbers closed later; Core writes ISO times.
+      closedAt: new Date(Date.UTC(2026, 9, 1) + i * 3600e3).toISOString(),
+    }));
+  const current = [
+    agent("lead", "Dev Lead", { projectId: "p-app" }),
+    agent("lead2", "Dev Lead 2", { projectId: "p-app", status: "working" }),
+    agent("elastic", "elasticLM"),
+  ];
+  return [...closed.slice(0, 200), ...current, ...closed.slice(200), agents[2]];
+})();
+const historyProjects = [...projects, { id: "p-tennis", name: "Tennis track", defaultDirs: {}, createdAt: "", updatedAt: "" }];
+const tiles = (root) => [...root.querySelectorAll(".machine-agent")];
+const names = (root) => tiles(root).map((b) => b.querySelector("strong").textContent);
+const searchBox = (root) => root.querySelector(".machine-agents-search input");
+function search(page, root, value) {
+  const input = searchBox(root);
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, "value").set.call(input, value);
+  input.dispatchEvent(new page.window.Event("input", { bubbles: true }));
+}
+
+test("a machine with hundreds of closed agents shows its current ones, and finds, pages and opens closed ones on request (R-69)", async () => {
+  const page = mount();
+  try {
+    const before = JSON.stringify(history);
+    const opened = render(page, { agents: history, projects: historyProjects });
+    await loaded(page);
+    // The list counts current and closed apart.
+    assert.match(row(page, "local").textContent, /3 Agents · 361 closed/);
+    assert.match(row(page, "mini").textContent, /1 Agent$/, "no closed count where none is closed");
+    const host = await show(page, "local");
+    const section = host.querySelector(".machine-agents");
+    // By default: the current ones only, rendered (not hidden by CSS); no search for three.
+    assert.deepEqual(names(section), ["Dev Lead", "Dev Lead 2", "elasticLM"]);
+    assert.equal(section.querySelectorAll("li").length, 3, "closed Agents are not in the page at all");
+    assert.equal(chip(section, "Current").textContent, "Current3");
+    assert.equal(chip(section, "Closed").textContent, "Closed361");
+    assert.ok(chip(section, "Current").querySelector("input").checked);
+    assert.equal(searchBox(section), null);
+    assert.equal(button(section, "more"), undefined);
+    // Closed: the latest closed first, 8 at a time.
+    await pick(page, section, "Closed");
+    assert.deepEqual(names(section), ["YN-361", "YN-360", "YN-359", "YN-358", "YN-357", "YN-356", "YN-355", "YN-354"]);
+    assert.equal(button(section, "more").textContent, "Show 8 more (353 not shown)");
+    button(section, "more").click();
+    await until(() => tiles(section).length === 16, "the next 8");
+    assert.equal(names(section)[15], "YN-346");
+    assert.equal(button(section, "more").textContent, "Show 8 more (345 not shown)");
+    // A search covers every closed Agent, by name or by project, from the first batch again.
+    search(page, section, "yn-36");
+    await until(() => tiles(section).length === 3, "the name matches");
+    assert.deepEqual(names(section), ["YN-361", "YN-360", "YN-36"]);
+    assert.equal(button(section, "more"), undefined);
+    search(page, section, "tennis");
+    await until(() => tiles(section).length === 8, "the project matches");
+    assert.match(section.textContent, /YN-360.*Tennis track/);
+    assert.equal(button(section, "more").textContent, "Show 8 more (28 not shown)");
+    // No match says so, within the chosen group.
+    search(page, section, "zzz");
+    await until(() => !tiles(section).length, "no tiles");
+    assert.equal(section.querySelector(".machine-note").textContent, "No closed agents match “zzz”.");
+    assert.equal(button(section, "more"), undefined);
+    // Back to Current, the search stays and applies there.
+    search(page, section, "lead");
+    await until(() => /No closed agents match “lead”/.test(section.textContent), "no closed lead");
+    await pick(page, section, "Current");
+    assert.equal(searchBox(section).value, "lead", "the search is kept");
+    assert.deepEqual(names(section), ["Dev Lead", "Dev Lead 2"]);
+    search(page, section, "YN-12");
+    await until(() => !tiles(section).length, "no current match");
+    assert.equal(section.querySelector(".machine-note").textContent, "No current agents match “YN-12”.");
+    // Cleared, three current need no search.
+    search(page, section, "");
+    await until(() => tiles(section).length === 3, "the current three");
+    assert.equal(searchBox(section), null);
+    // A closed Agent opens as any other.
+    await pick(page, section, "Closed");
+    tiles(section)[0].click();
+    assert.deepEqual(opened, ["h361"]);
+    // Another machine starts at its own current Agents; coming back starts over.
+    const remote = await show(page, "mini");
+    assert.deepEqual(names(remote.querySelector(".machine-agents")), ["Kaze"]);
+    assert.equal(remote.querySelector(".machine-agents .choice-chips"), null, "nothing closed, nothing to switch");
+    const again = (await show(page, "local")).querySelector(".machine-agents");
+    assert.ok(chip(again, "Current").querySelector("input").checked);
+    assert.equal(tiles(again).length, 3);
+    // Only display changed: no write to Core, the Agents as given.
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), []);
+    assert.equal(JSON.stringify(history), before);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("more than 8 current agents come in batches with a search; none current, or none at all, says so (R-69)", async () => {
+  const many = Array.from({ length: 10 }, (_, i) => agent(`m${i}`, `Worker ${i + 1}`, { projectId: "p-app" }));
+  const page = mount();
+  try {
+    render(page, { agents: [...many, agent("old", "Old one", { closedAt: "2026-10-01T00:00:00Z" })], projects });
+    await loaded(page);
+    const host = await show(page, "local");
+    const section = host.querySelector(".machine-agents");
+    assert.equal(tiles(section).length, 8);
+    assert.ok(searchBox(section), "a search once there are more than 8");
+    assert.equal(button(section, "more").textContent, "Show 2 more (2 not shown)");
+    button(section, "more").click();
+    await until(() => tiles(section).length === 10, "the last two");
+    assert.equal(button(section, "more"), undefined);
+    assert.equal(page.document.activeElement, tiles(section)[8], "focus goes to the first one shown, not lost");
+    search(page, section, "app");
+    await until(() => tiles(section).length === 8, "project matches from the first batch");
+    assert.equal(button(section, "more").textContent, "Show 2 more (2 not shown)");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+  // Nothing current but something closed; and a machine with no Agents at all.
+  const none = mount();
+  try {
+    render(none, { agents: [agent("gone", "Gone", { closedAt: "2026-10-01T00:00:00Z" })], projects });
+    await loaded(none);
+    assert.match(row(none, "local").textContent, /0 Agents · 1 closed/);
+    const section = (await show(none, "local")).querySelector(".machine-agents");
+    assert.equal(section.querySelector(".machine-note").textContent, "No agents are open here now; closed ones are under Closed.");
+    await pick(none, section, "Closed");
+    assert.deepEqual(names(section), ["Gone"]);
+    const empty = (await show(none, "mini")).querySelector(".machine-agents");
+    assert.equal(empty.querySelector(".machine-note").textContent, "No agents on this machine yet.");
+    assert.match(empty.querySelector("h4").textContent, /Agents on this machine 0/);
+    assert.equal(empty.querySelector(".machine-agents-tools"), null);
+    assert.deepEqual(none.errors, []);
+  } finally {
+    none.close();
+  }
+});
+
+test("the agent list's counts, groups, batches and searches read in Chinese (R-69)", async () => {
+  const page = mount();
+  try {
+    chinese(page);
+    render(page, { agents: history, projects: historyProjects });
+    await loaded(page);
+    assert.match(row(page, "local").textContent, /3 个 Agent · 361 个已关闭/);
+    const section = (await show(page, "local")).querySelector(".machine-agents");
+    assert.equal(chip(section, "当前").textContent, "当前3");
+    assert.equal(chip(section, "已关闭").textContent, "已关闭361");
+    await pick(page, section, "已关闭");
+    assert.equal(button(section, "再显示").textContent, "再显示 8 个（还有 353 个未显示）");
+    assert.equal(searchBox(section).getAttribute("aria-label"), "按名称或项目搜索");
+    search(page, section, "无此项");
+    await until(() => !tiles(section).length, "no match");
+    assert.equal(section.querySelector(".machine-note").textContent, "没有与「无此项」匹配的已关闭 Agent。");
+    assert.doesNotMatch(section.textContent, /Current|Closed|Show \d|match/);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
   }
 });
