@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import {
   BRIEF_ADVICE_CODES, BRIEF_EXAMPLES, BRIEF_LIMITS, BRIEF_TOOL_DESCRIPTIONS, briefGuide, checkBriefSection,
 } from "../src/intelligent-ui/brief-contract.ts";
-import { adviceChars, adviseBriefSection } from "../src/intelligent-ui/brief-advice.ts";
+import { adviceChars, adviseBriefSection, stepWidth } from "../src/intelligent-ui/brief-advice.ts";
 
 const A = BRIEF_LIMITS.advice;
 
@@ -108,6 +108,84 @@ test("a summary's missing size is advised last, so the advice an answer carries 
   // Core passes on at most limits.advice.items of them: those are the content's.
   assert.equal(BRIEF_LIMITS.advice.items, 3);
   assert.deepEqual(codes(advice.slice(0, BRIEF_LIMITS.advice.items)), ["long_markdown", "long_markdown", "long_markdown"]);
+});
+
+/** A Task's card (YN-248 ②): a Plan of these steps, and the summary given, at key yn-90 bound to YN-90 unless extra says otherwise. */
+const card = (texts, summary, extra = {}, children = ["lead", "plan"]) => adviseBriefSection(checkBriefSection({
+  key: "yn-90", kind: "report", title: "Card", task: "YN-90", ...extra,
+  body: { root: "body", elements: {
+    body: { type: "BriefBody", props: summary === undefined ? {} : { summary }, children },
+    lead: markdown("Two of three steps are done."),
+    plan: { type: "Plan", props: { steps: texts.map((text, n) => ({ id: `s${n + 1}`, text, state: "todo" })) } },
+  } },
+}));
+
+test("a step's width counts a CJK character as 2 and any other as 1", () => {
+  assert.equal(stepWidth("定位过时提示的来源"), 18);
+  assert.equal(stepWidth("Measure the bar at 390 px"), 25);
+  assert.equal(stepWidth("测 390 px 的条"), 14);
+  assert.equal(stepWidth("（全角）"), 8);
+  assert.equal(stepWidth(""), 0);
+});
+
+test("a Task's card with a Plan no summary slot names is advised to name it in summary.progress (YN-248 ②)", () => {
+  const short = ["定位过时提示的来源"];
+  const [advice, ...rest] = card(short, { lead: "lead", size: "small" });
+  assert.deepEqual(rest, []);
+  assert.equal(advice.code, "plan_not_progress");
+  assert.equal(advice.path, "body.elements.body.props.summary");
+  assert.match(advice.reason, /Plan "plan" is in no summary slot, so this Task's request shows no progress bar from it\./);
+  assert.match(advice.reason, /summary \{lead, progress: "plan"\}/);
+  // No summary at all: the same.
+  assert.ok(codes(card(short)).includes("plan_not_progress"));
+  // Named as progress, or as relay with no progress: nothing to say.
+  assert.deepEqual(card(short, { lead: "lead", progress: "plan", size: "small" }), []);
+  assert.deepEqual(card(short, { lead: "lead", relay: "plan", size: "small" }), []);
+  // A Plan inside a Group cannot fill a summary slot, so it is not offered.
+  assert.deepEqual(adviseBriefSection(checkBriefSection({
+    key: "yn-90", kind: "report", title: "Card", task: "YN-90",
+    body: { root: "body", elements: {
+      body: { type: "BriefBody", props: { summary: { lead: "lead", size: "small" } }, children: ["lead", "more"] },
+      lead: markdown("Done."), more: { type: "Group", props: { title: "Steps" }, children: ["plan"] },
+      plan: { type: "Plan", props: { steps: [{ id: "a", text: "Step", state: "done" }] } },
+    } },
+  })), []);
+  // Not known as a Task's card: no task named, whatever its key (round-12 is shaped like yn-90, review
+  // 87a8b9f6), or a key unbound with task null.
+  for (const key of ["overview", "round-12", "yn-90"])
+    assert.deepEqual(card(short, { lead: "lead", size: "small" }, { key, task: undefined }), [], key);
+  assert.deepEqual(card(short, { lead: "lead", size: "small" }, { task: null }), []);
+});
+
+test("a step of summary.progress over limits.advice.stepWidth is advised at the widest, once (YN-248 ②)", () => {
+  const named = { lead: "lead", progress: "plan", size: "small" };
+  assert.equal(A.stepWidth, 40);
+  // Twenty Chinese characters are 40 wide: at the limit, no advice.
+  assert.deepEqual(card(["一".repeat(20), "x".repeat(A.stepWidth)], named), []);
+  const [one, ...rest] = card(["定位过时提示的来源", "一".repeat(21)], named);
+  assert.deepEqual(rest, []);
+  assert.equal(one.code, "long_step_name");
+  assert.equal(one.path, "body.elements.plan.props.steps.1.text");
+  assert.match(one.reason, /^Step "s2" of Plan "plan" is 42 wide \(a CJK character counts 2; advice starts above 40, about 20 Chinese characters\)\./);
+  assert.match(one.reason, /five to a row, cut on a narrow screen \(the whole name on focus or tap\)/);
+  const [most] = card(["x".repeat(41), "一".repeat(30), "y".repeat(50)], named);
+  assert.equal(most.path, "body.elements.plan.props.steps.1.text");
+  assert.match(most.reason, /^3 steps are over 40 wide; the widest, step "s2" of Plan "plan" is 60 wide/);
+  // Only the Plan summary.progress names: a relay's steps and a Plan no slot names are not measured.
+  assert.deepEqual(card(["一".repeat(30)], { lead: "lead", relay: "plan", size: "small" }), []);
+  // A section that is not a Task's card is measured the same once it names progress.
+  assert.deepEqual(codes(card(["一".repeat(30)], named, { key: "overview", task: undefined })), ["long_step_name"]);
+});
+
+test("the guide says how to name a card's Plan and its steps (YN-248 ②)", () => {
+  const content = briefGuide("content");
+  assert.match(content, /Name it in summary\.progress when the Task starts: it is the request's progress bar, one cell per step, five to a row/);
+  assert.match(content, /name each step by its action and its object or outcome, in about 10-20 Chinese characters/);
+  assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /A Task card names its Plan in summary\.progress from the start, each step its action and object in about 10-20 Chinese characters\./);
+  assert.match(briefGuide("sections"), /asOf is when you checked the facts, never later than now \(more than 5 minutes ahead is refused, invalid_field\)/);
+  assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /status \{asOf: when you checked, never later than now; validFor\}/);
+  for (const [name, text] of Object.entries(BRIEF_TOOL_DESCRIPTIONS))
+    assert.ok(text.length <= 2048, `${name}: ${text.length} UTF-16 units`);
 });
 
 test("a target twice is advised only within one block", () => {

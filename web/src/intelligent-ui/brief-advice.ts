@@ -23,6 +23,11 @@ const DATA_FILE = /\.(csv|tsv|json|jsonl)$/i;
 /** Characters as the guide counts them: Unicode code points. */
 export const adviceChars = (text: string) => [...text].length;
 
+/** A wide character: CJK, kana, Hangul and full-width forms, two columns of a step's name. */
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]/u;
+/** A step's name as a request's bar sets it (YN-248 ②): a wide character counts 2, any other 1. */
+export const stepWidth = (text: string) => [...text].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0);
+
 /** The blocks reached from the root, in body order. */
 function reached(section: BriefSection): [string, Block][] {
   const elements = section.body.elements as unknown as Record<string, Block>;
@@ -112,11 +117,33 @@ export function adviseBriefSection(section: BriefSection): BriefAdvice[] {
       `"${file.name}" is data no chart in this section reads. If it holds a comparison worth seeing, a LineChart, BarChart or ScatterChart with data {attachment: "${file.name}"} shows it at a glance, with its unit and conditions beside it; if it is only evidence, it can stay on its Task.`));
   });
 
+  // A Task's card and its steps (YN-248 ②): its request's bar is the Plan summary.progress names, a cell per
+  // step with the step's name in one line, five to a row, cut on a narrow screen (the whole name on focus or tap).
+  const root = section.body.elements[section.body.root] as unknown as Block | undefined;
+  const named = root?.props?.summary as { size?: unknown; progress?: unknown; relay?: unknown } | undefined;
+  // A Task's card by the task its put names. A key alone says nothing: round-12 is shaped like yn-90 (review
+  // 87a8b9f6). An edit never replaces the root this advice names, so Core keeps none of it for an edit.
+  const card = typeof section.task === "string";
+  // A summary slot names one of the root's own blocks, so only those are offered for progress.
+  const own = new Set(root?.children ?? []);
+  const plans = blocks.filter(([key, block]) => block.type === "Plan" && own.has(key));
+  const unnamed = plans.find(([key]) => named?.progress !== key && named?.relay !== key);
+  if (card && unnamed && named?.progress === undefined)
+    advice.push(hint("plan_not_progress", at(section.body.root, ".props.summary"),
+      `Plan "${unnamed[0]}" is in no summary slot, so this Task's request shows no progress bar from it. If it is the Task's steps, name it in summary {lead, progress: "${unnamed[0]}"}; a Plan of the hand-offs after them is summary.relay.`));
+  const progress = plans.find(([key]) => named?.progress === key);
+  const steps = ((progress?.[1].props.steps ?? []) as { id?: string; text?: string }[])
+    .map((step, index) => [index, step, stepWidth(String(step.text ?? ""))] as const);
+  const wide = steps.filter(([, , width]) => width > A.stepWidth);
+  if (progress && wide.length) {
+    const [index, step, width] = wide.reduce((most, one) => (one[2] > most[2] ? one : most));
+    advice.push(hint("long_step_name", at(progress[0], `.props.steps.${index}.text`),
+      `${wide.length === 1 ? "Step" : `${wide.length} steps are over ${A.stepWidth} wide; the widest, step`} "${step.id}" of Plan "${progress[0]}" is ${width} wide (a CJK character counts 2; advice starts above ${A.stepWidth}, about ${A.stepWidth / 2} Chinese characters). The request's bar shows each step's name in one line, five to a row, cut on a narrow screen (the whole name on focus or tap): name the action and its object, e.g. "定位过时提示的来源", and keep the detail in Markdown.`));
+  }
+
   // A summary whose author named no size: Home can only guess its card's (T-18, Lead 2473). Last, so that
   // under the three an answer carries (limits.advice.items) it never takes the place of advice on what the
   // section says (review 247a9c8b).
-  const root = section.body.elements[section.body.root] as unknown as Block | undefined;
-  const named = root?.props?.summary as { size?: unknown } | undefined;
   if (named && typeof named === "object" && named.size === undefined)
     advice.push(hint("summary_size_missing", at(section.body.root, ".props.summary"),
       `The summary names no size, so Home guesses its card's size from its figure. Name the room it takes: "small" (one column), "wide" (two columns, the figure beside the text) or "large" (two columns, two rows), for what the summary shows.`));

@@ -1541,7 +1541,7 @@ test("brief_guide refresh: the format, the user-Turn rule, the limits, visual fi
   const codes = ["not_project_lead", "refresh_report_only", "refresh_invalid", "refresh_needs_user_turn", "refresh_too_often", "refresh_limit"];
   for (const code of codes) assert.ok(briefGuide("errors").includes(code), code);
   assert.match(briefGuide("sections"), /- refresh \(a lead's put or edit of a report; edit may send refresh alone\)/);
-  assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /refresh \(put, edit of a report\) makes it refresh itself \(brief_guide refresh\)/);
+  assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /refresh: a report refreshing itself \(brief_guide refresh\)/);
   assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_update.length <= DESCRIPTION_CAP);
 });
 
