@@ -447,6 +447,31 @@ test("each glance puts first what its project's state does, in its own place: wh
   }
 });
 
+test("a glance follows its project's executor as each read of the Agents has it: queued, running, released (R-54)", async () => {
+  const home = homeFixture();
+  home.projects[2].brief.sections[0].updatedAt = at(3 * 24 * 60);
+  // Only its state changes from one read to the next: not its id, name or project.
+  const writer = { ...base, id: "d", name: "YN-9 · Writer", cwd: "/w/docs", projectId: "p-docs", kind: "executor",
+    executor: { state: "queued", agentId: "d", task: { id: "YN-9", title: "Write chapter 5", shortName: "Chapter 5" } } };
+  const p = await mount({ home, workspaceAgents: [...agents, writer] });
+  const docs = () => p.glance("p-docs");
+  try {
+    assert.equal(docs().dataset.glanceFocus, "working");
+    assert.equal(docs().querySelector(".project-glance-line").textContent, "YN-9 · Chapter 5");
+    assert.match(docs().querySelector(".project-glance-facts").textContent, /Executors: 1 queued/);
+    writer.executor.state = "running";
+    p.event({ type: "reset" });
+    await waitFor(() => /Executors: 1 running/.test(docs().querySelector(".project-glance-facts")?.textContent ?? ""), "the next read: it runs");
+    writer.executor.state = "archived";
+    p.event({ type: "reset" });
+    await waitFor(() => docs().dataset.glanceFocus === "settled", "the next read: released, Docs is settled again");
+    assert.match(docs().querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("Seen sends exactly the versions on screen; one arriving meanwhile stays unseen", async () => {
   const p = await mount();
   try {

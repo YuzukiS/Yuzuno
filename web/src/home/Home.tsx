@@ -64,6 +64,17 @@ function displayOrder(data: HomeData, local: string[] | null) {
  * entry it came in, which closing turns back into Home's.
  */
 type OpenReport = { link: ReportLink; back: MessageLink | null; from: HTMLElement | null; entry: number; mode: "push" | "replace" };
+/** Each project's open Agents; in the design specimen, whose Agents belong to no project, the ones it names. */
+function agentsByProject(agents: readonly Agent[], readOnly: boolean) {
+  const map = new Map<string, Agent[]>();
+  for (const agent of agents)
+    if (agent.projectId && !agent.closedAt) map.set(agent.projectId, [...(map.get(agent.projectId) || []), agent]);
+  if (readOnly)
+    for (const [projectId, ids] of Object.entries(previewProjectAgents))
+      map.set(projectId, agents.filter((agent) => ids.includes(agent.id)));
+  return map;
+}
+
 const REPORT_STATE = "yuzunoReport";
 const historyState = (): Record<string, unknown> =>
   history.state && typeof history.state === "object" ? { ...history.state } : {};
@@ -651,18 +662,14 @@ export function Home({
   const agentsKey = agents
     .map((a) => (a.closedAt || !a.projectId ? "" : `${a.projectId}\t${a.id}\t${a.name}`))
     .join("\n");
-  const byProject = useMemo(() => {
-    const map = new Map<string, Agent[]>();
-    for (const agent of agents)
-      if (agent.projectId && !agent.closedAt)
-        map.set(agent.projectId, [...(map.get(agent.projectId) || []), agent]);
-    // The design specimen's Agents belong to no project; it names its own.
-    if (readOnly)
-      for (const [projectId, ids] of Object.entries(previewProjectAgents))
-        map.set(projectId, agents.filter((agent) => ids.includes(agent.id)));
-    return map;
+  const byProject = useMemo(
+    () => agentsByProject(agents, readOnly),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentsKey, readOnly]);
+    [agentsKey, readOnly],
+  );
+  // A project's glance counts its executors by state and puts its work first while one runs (R-54), so it reads each
+  // Agent as this read has it: an executor that starts, ends or is released changes none of the arrays kept above.
+  const atWorkByProject = useMemo(() => agentsByProject(agents, readOnly), [agents, readOnly]);
   const noAgents = useMemo<Agent[]>(() => [], []);
   // Every Agent by id, closed and archived ones too (YN-86 S2b): who answers for a card, in the Agent list's
   // words, and the executor an archived card was done by. The same map while what a card shows of them is unchanged.
@@ -865,6 +872,7 @@ export function Home({
   };
   const toWidgets = () => jumpToEl(() => document.getElementById(widgetsDomId), "start", true);
   const projectAgents = (id: string) => byProject.get(id) || noAgents;
+  const projectAgentsNow = (id: string) => atWorkByProject.get(id) || noAgents;
   // A Project's page takes its jump once no report is open over it, so the card it names is shown and focused, never
   // under the report; Core's next read or the browser's Back clearing the jump leaves the one already taken.
   const pageFocus = useRef<{ project: string; focus: { key?: string; n: number } } | null>(null);
@@ -1003,7 +1011,7 @@ export function Home({
             <ProjectGlance
               panels={panels}
               needsYou={data.needsYou}
-              agentsOf={projectAgents}
+              agentsOf={projectAgentsNow}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
               onOpen={(projectId, sectionKey) => onOpenProject?.(projectId, sectionKey)}
               onNeeds={(item) => jump(item)}
