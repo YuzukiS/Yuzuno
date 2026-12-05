@@ -416,13 +416,13 @@ async function check(run) {
         await projectPage().waitFor({ timeout: 15_000 });
       });
     } else {
-      // The rail's heading is two controls: arrow, name, +; the name opens the page.
+      // The rail's heading is three controls: name, arrow, +; the name opens the page (R-58).
       const head = page.locator('.project-group[data-group="p-dev"] .project-group-head');
       const fold = page.locator('.project-group[data-group="p-dev"] .project-group-fold');
       const name = page.locator('.project-group[data-group="p-dev"] .project-group-toggle');
       assert.equal(await fold.getAttribute("aria-expanded"), "true");
       const order = await head.evaluate((el) => [...el.children].slice(0, 3).map((child) => child.className.split(" ")[0]));
-      assert.deepEqual(order, ["project-group-fold", "project-group-toggle", "project-group-add"], "keyboard order");
+      assert.deepEqual(order, ["project-group-toggle", "project-group-fold", "project-group-add"], "keyboard order");
       await fold.click();
       await page.waitForFunction(() => document.querySelector('.project-group[data-group="p-dev"]')?.classList.contains("is-folded"));
       assert.equal(await fold.getAttribute("aria-expanded"), "false");

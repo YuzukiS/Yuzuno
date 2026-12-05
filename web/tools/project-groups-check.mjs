@@ -321,10 +321,10 @@ try {
   assert.deepEqual([seen.groups.length, seen.flat], [0, ["hana", "sora"]]);
   await page.locator(".workspace-scope").click();
   await page.getByRole("menuitemradio", { name: /^All projects/ }).click();
-  await page.getByRole("group", { name: "Show agents" }).getByRole("button", { name: /^Closed/ }).click();
+  await page.locator(".closed-entry").click();
   seen = await layout(page);
   assert.deepEqual(seen.groups.map((g) => [g.key, g.rows]), [["p2", ["old"]], ["none", ["gone"]]]);
-  await page.getByRole("group", { name: "Show agents" }).getByRole("button", { name: /^Active/ }).click();
+  await page.locator(".rail-back").click();
   check("one project's list is not grouped; the Closed list groups the same way");
 
   // Dark, and a phone: the list at full width, with its group headings.

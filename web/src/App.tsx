@@ -148,7 +148,7 @@ import { useSteadyActions, type AgentActionHandlers } from "./agent-actions";
 import { useConversationSend } from "./useConversationSend";
 import { ClarificationHost } from "./intelligent-ui/ClarificationHost";
 import { AgentRailRow, summaryOrigin, workingFolder } from "./AgentRailRow";
-import { RailHeading } from "./RailHeading";
+import { ClosedEntry, RailHeading } from "./RailHeading";
 import { GroupedAgents, ProjectOverviewRow } from "./ProjectGroups";
 import { ExecutorRail } from "./ExecutorRail";
 import { inExecutors, isArchived } from "./executor-lifecycle";
@@ -1392,6 +1392,12 @@ export function App() {
     railOpen,
     inspector && !!agent && !homeOpen,
   );
+  // The rail's width as set (R-58): under 260 px its project rows take two
+  // lines and Next needs you leaves its shortcut to its tip; under 220 px the
+  // heading's title gives way to its buttons. A phone's list is the screen.
+  const railWidth = panelWidths.rail.width;
+  const railWidthClass =
+    phone || !panelWidths.rail.visible ? null : railWidth < 220 ? "tight" : railWidth < 260 ? "narrow" : null;
   useEffect(() => {
     if (agent) setAgentScope(agent.closedAt ? "closed" : "active");
   }, [agent?.id, agent?.closedAt]);
@@ -3846,7 +3852,17 @@ export function App() {
         </div>
         {frame?.kind === "controls" && <WindowControls frame={frame.window} />}
       </header>
-      <aside className="rail" id="agent-sidebar" ref={railBox} lang={langTag(language)} inert={phone && !phoneList ? true : undefined}>
+      <aside
+        className="rail"
+        id="agent-sidebar"
+        ref={railBox}
+        lang={langTag(language)}
+        inert={phone && !phoneList ? true : undefined}
+        // How the rail's own width lays out its heading, Next needs you and
+        // project rows (R-58): its width as set, not measured. A phone's list is
+        // the whole screen.
+        data-rail-width={railWidthClass ?? undefined}
+      >
         <PanelResizeHandle side="rail" size={panelWidths.rail} />
         {railWork && !phone ? (
           <WorkActivityColumn
@@ -3871,7 +3887,6 @@ export function App() {
         <div className="rail-top">
           <RailHeading
             scope={agentScope}
-            active={scopedActive.length}
             closed={scopedClosed.length}
             shortcut={shortcutModifier}
             onScope={setAgentScope}
@@ -3917,20 +3932,30 @@ export function App() {
               {searchLink.kind === "agent" ? shell.openLinkedAgent : searchLink.kind === "report" ? shell.openLinkedReport : shell.openLinkedMessage}
             </button>
           )}
+          {/* Next needs you (T-42): at the top of the list, on a phone too, while
+              something waits; its own row, so the heading fits any rail. In the
+              heading's box, which is the list's (R-58): its edges are the
+              project cards' edges. A narrow rail has no room for its shortcut:
+              its tip says it then. */}
+          {needsTargets.length > 0 && (() => {
+            const next = (
+              <button
+                type="button"
+                className="next-needs-you"
+                onClick={goNextNeedsYou}
+              >
+                <BellRing size={16} />
+                <span>{shell.nextNeedsYou}</span>
+                {!phone && !railWidthClass && <kbd>{shortcutModifier} {boundKeys.nextNeedsYou}</kbd>}
+              </button>
+            );
+            return railWidthClass ? (
+              <Tip side="right" describe={false} content={<TipText title={shell.nextNeedsYou} kbd={`${shortcutModifier} ${boundKeys.nextNeedsYou}`} />}>
+                {next}
+              </Tip>
+            ) : next;
+          })()}
         </div>
-        {/* Next needs you (T-42): at the top of the list, on a phone too, while
-            something waits; its own row, so the heading fits any rail. */}
-        {needsTargets.length > 0 && (
-          <button
-            type="button"
-            className="next-needs-you"
-            onClick={goNextNeedsYou}
-          >
-            <BellRing size={14} />
-            <span>{shell.nextNeedsYou}</span>
-            {!phone && <kbd>{shortcutModifier} {boundKeys.nextNeedsYou}</kbd>}
-          </button>
-        )}
         <nav className="agent-list" aria-label={shell.agents}>
           {(() => {
             // How long each has waited for you, from Home's Needs you (T-43 S2).
@@ -4029,6 +4054,10 @@ export function App() {
             <Plus size={15} />
             {shell.newAgent}<span>{shortcutModifier} {boundKeys.newAgent}</span>
           </button>
+          {/* The closed Agents, rarely wanted, after everything else (R-58). */}
+          {agentScope === "active" && scopedClosed.length > 0 && (
+            <ClosedEntry count={scopedClosed.length} onOpen={() => setAgentScope("closed")} />
+          )}
         </nav>
         {outsidePending > 0 && (
           <button

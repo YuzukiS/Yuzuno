@@ -107,7 +107,7 @@ const frame = () => page.evaluate(() => {
     core: { text: document.querySelector(".connection").textContent, status: attr(".connection", "data-core-status") },
     settings: attr("button.workspace-settings", "aria-label"),
     heading: document.querySelector(".rail-heading > span").textContent,
-    scope: texts(".agent-scope button"),
+    scope: texts(".closed-entry"),
     groups: texts(".project-group-name"),
     rows: Object.fromEntries([...document.querySelectorAll(".agent-row")].map((row) => [row.querySelector(".agent-name").textContent, [row.querySelector(".agent-island").dataset.status, (row.querySelector(".is-alert .island-word")?.textContent ?? row.querySelector(".agent-island").dataset.state), row.querySelector(".needs-you")?.textContent ?? null]])),
     selected: attr('.agent-select[aria-current="true"]', "aria-label"),
@@ -130,7 +130,7 @@ try {
   let en = await frame();
   assert.deepEqual(en.nav, ["Home", "Tasks & messages", "Jobs"]);
   assert.deepEqual(en.core, { text: "Core connected", status: "Core connected" });
-  assert.deepEqual([en.heading, en.scope, en.groups], ["YOUR AGENTS", ["Active 4", "Closed 1"], ["Yuzuno", "No project"]]);
+  assert.deepEqual([en.heading, en.scope, en.groups], ["YOUR AGENTS", ["Closed 1"], ["Yuzuno", "No project"]]);
   // Each row: its status words and its island's state (T-43 v4-2); needs you
   // is said once, by the island, so no bell under it.
   // The status in the row's words; then needs you's and failed's word on
@@ -153,7 +153,7 @@ try {
   assert.deepEqual(zh.nav, ["Home", "任务与消息", "Job"]);
   assert.deepEqual(zh.core, { text: "Core 已连接", status: "Core connected" }, "data-core-status keeps its English key");
   assert.equal(zh.settings, "设置与更新");
-  assert.deepEqual([zh.heading, zh.scope], ["你的 Agent", ["活跃 4", "已关闭 1"]]);
+  assert.deepEqual([zh.heading, zh.scope], ["你的 Agent", ["已关闭 1"]]);
   assert.equal(zh.search, "zz", "the search is kept");
   assert.equal(zh.searchPlaceholder, "查找 Agent 或粘贴链接…");
   assert.equal(zh.empty, "没有与搜索匹配的 Agent。");

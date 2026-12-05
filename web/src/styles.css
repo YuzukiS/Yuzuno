@@ -353,8 +353,14 @@ p {
   flex-direction: column;
   min-height: 0;
 }
+/* The heading and Next needs you share the list's box (R-58): the same side
+   padding, and the same room kept for the list's scrollbar, so their edges
+   are the project cards' edges at any width. The gutter is a scrollbar's
+   width where the platform's scrollbar takes room, nothing where it floats. */
 .rail-top {
-  padding: 19px 14px 0;
+  padding: 12px 12px 0;
+  overflow: hidden;
+  scrollbar-gutter: stable;
 }
 .toolbar-nav {
   display: flex;
@@ -409,53 +415,83 @@ p {
   background: #efe1c9;
   color: #a77b4f;
 }
-/* Title, Active / Closed pill and buttons on one line; RailHeading marks it
-   stacked when the rail is too narrow, and the pill goes under the title. */
+/* Title and buttons on one line (R-58). The title starts where the cards'
+   rows start (12 + 16 = 28 px), and the last button's icon ends where their
+   rings end. It may wrap at a space, never mid-word, within the line's
+   height; in the narrowest rail it gives way to the buttons. */
 .rail-heading {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas: "title scope actions";
+  display: flex;
   align-items: center;
-  column-gap: 8px;
-  row-gap: 8px;
-  margin: 4px 5px 11px 9px;
-}
-.rail-heading[data-stacked] {
-  grid-template-areas:
-    "title . actions"
-    "scope scope scope";
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 10px 0 16px;
 }
 .rail-heading > span {
-  grid-area: title;
-  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
   font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.15;
   letter-spacing: 1.5px;
   color: #919784;
   font-weight: 600;
+  overflow-wrap: normal;
+  word-break: keep-all;
 }
-/* Stacked, the title may wrap, as it did before the pill shared its line:
-   the narrowest rails have no room for it and both buttons. */
-.rail-heading[data-stacked] > span {
-  white-space: normal;
-}
-.rail-heading > .agent-scope {
-  grid-area: scope;
-  justify-self: end;
-}
-.rail-heading[data-stacked] > .agent-scope {
-  justify-self: start;
+.rail[data-rail-width="tight"] .rail-heading > span,
+.rail[data-rail-width="tight"] .rail-back-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .rail-heading > .rail-actions {
-  grid-area: actions;
   display: flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
 }
 .rail-heading .icon-button {
-  width: 23px;
-  height: 23px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+/* The closed list's title is its way back. */
+.rail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-left: -6px;
+  padding: 3px 8px 3px 4px;
+  overflow: hidden;
+  border-radius: 7px;
+  color: var(--ink);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 650;
+  white-space: nowrap;
+}
+.rail-back > svg {
+  flex: none;
+}
+.rail-back-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-back-count {
+  color: var(--text-quiet, #858d7e);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.rail-back:hover {
+  background: var(--surface-soft, #e9ece2);
 }
 .agent-list {
-  padding: 0 12px;
+  padding: 8px 12px 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   min-height: 0;
 }
 /* A row this window added, while its group opens: it comes in once the
@@ -620,6 +656,31 @@ p {
 }
 .add-agent:hover {
   color: #5e7a50;
+}
+/* The closed Agents, at the list's end (R-58): quieter than New agent. */
+.closed-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 6px);
+  margin: 0 3px 12px;
+  padding: 6px 15px 8px;
+  border-radius: 8px;
+  color: var(--text-quiet, #a0a38f);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  text-align: left;
+}
+.add-agent:has(+ .closed-entry) {
+  margin-bottom: 4px;
+}
+.closed-entry > span {
+  font-variant-numeric: tabular-nums;
+}
+.closed-entry > svg:last-child {
+  margin-left: auto;
+}
+.closed-entry:hover {
+  color: var(--ink);
 }
 /* Hover colours ease rather than snap (T-19): New agent, file rows and the
    options of a question. */
@@ -3103,13 +3164,10 @@ p {
     display: none;
   }
   .rail-top {
-    padding: 15px 9px 0;
-  }
-  .rail-heading {
-    margin-top: 2px;
+    padding: 12px 7px 0;
   }
   .agent-list {
-    padding: 0 7px;
+    padding: 8px 7px 0;
   }
   .agent-row {
     padding: 12px 10px;
@@ -3627,23 +3685,19 @@ p {
   min-height: 44px;
 }
 /* The rest of the list's controls, which a phone shows as one screen: the
-   Active/Closed switch, each project group's fold row and +, New agent and
-   the project switcher (T-170). */
-.app.phone .agent-scope button,
+   closed list's way back, each project group's fold and +, New agent, the
+   closed Agents and the project switcher (T-170, R-58). */
+.app.phone .rail-back,
+.app.phone .project-group-fold,
 .app.phone .project-group-add {
   align-items: center;
   justify-content: center;
   min-width: 44px;
   min-height: 44px;
 }
-/* The list is the whole width, so the switch lies on its line rather than
-   stacking as in a narrow sidebar. */
-.app.phone .agent-scope {
-  flex-direction: row;
-  border-radius: 999px;
-}
 .app.phone .project-group-toggle,
 .app.phone .add-agent,
+.app.phone .closed-entry,
 .app.phone .workspace-scope {
   min-height: 44px;
 }
@@ -3886,7 +3940,8 @@ p {
   .app:not(.phone) .toolbar .icon-button,
   .app:not(.phone) .toolbar-nav .catchup-nav,
   .app:not(.phone) .rail-actions .icon-button,
-  .app:not(.phone) .agent-scope button,
+  .app:not(.phone) .rail-back,
+  .app:not(.phone) .project-group-fold,
   .app:not(.phone) .project-group-add,
   .app:not(.phone) .composer-tool,
   .app:not(.phone) .interrupt-button,

@@ -3285,7 +3285,8 @@ test("the tab title and the app badge count what Home's tab counts; next needs y
   const p = await mount({
     workspaceAgents: attentionAgents(),
     home: attentionHome(),
-    storage: startOnSora,
+    // A rail wide enough for the button's shortcut (R-58: a narrower one leaves it to its tip).
+    storage: { ...startOnSora, "yuzuno.panel-widths": JSON.stringify({ rail: 302 }) },
     before: (w) => {
       w.document.title = "Yuzuno · test";
       w.navigator.setAppBadge = async (count) => badges.push(count);
@@ -3299,6 +3300,7 @@ test("the tab title and the app badge count what Home's tab counts; next needs y
     assert.equal(badges.at(-1), 3);
     const button = p.doc.querySelector(".next-needs-you");
     // Its name and shortcut are on it; no tip repeats them (YN-44).
+    assert.equal(p.doc.querySelector(".rail").hasAttribute("data-rail-width"), false, "a wide rail");
     assert.equal(button.hasAttribute("title"), false);
     assert.match(button.textContent, /^Next needs youCtrl J$/);
     // Home is open: the first is Mori's Ask, there.
@@ -4024,10 +4026,10 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
     const name = group.querySelector(".project-group-toggle");
     assert.equal(fold.getAttribute("aria-expanded"), "true");
     assert.match(name.getAttribute("aria-label"), /^Open App's project page · 2 agents$/);
-    // Tab order in the heading: the arrow, the name, then +.
+    // Tab order in the heading (R-58): the name, the arrow, then +.
     assert.deepEqual(
       [...group.querySelector(".project-group-head").children].slice(0, 3).map((el) => el.className),
-      ["project-group-fold", "project-group-toggle", "project-group-add"],
+      ["project-group-toggle", "project-group-fold", "project-group-add"],
     );
     // The arrow folds, and only folds.
     fold.click();
@@ -4085,6 +4087,53 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
+  }
+});
+
+// R-58: the rail's heading is one line, its title and buttons; Closed is an
+// entry at the list's end, its count on it, and the closed list's heading is
+// the way back. Next needs you sits in the rail's top, over the list's box.
+test("the rail's Closed entry at the list's end opens the closed Agents; its heading goes back (R-58)", async () => {
+  const closed = { ...base, id: "z", name: "Pine", cwd: "/w/app", projectId: "p-app", unreadCount: 0, closedAt: "2026-11-01T00:00:00Z" };
+  const p = await mount({ workspaceAgents: [...agents, closed] });
+  try {
+    const rail = p.doc.querySelector(".rail");
+    assert.equal(rail.querySelector(".agent-scope"), null, "no Active / Closed pill");
+    assert.equal(rail.querySelector(".rail-heading > span").textContent, "YOUR AGENTS");
+    await waitFor(() => rail.querySelector(".rail-top .next-needs-you"), "Next needs you, in the rail's top");
+    // A 1024 px window's rail is 220 px: narrow, so the shortcut is left to the button's tip.
+    const next = rail.querySelector(".rail-top .next-needs-you");
+    assert.equal(rail.dataset.railWidth, "narrow");
+    assert.equal(next.textContent, "Next needs you");
+    assert.equal(next.hasAttribute("title"), false);
+    const entry = rail.querySelector(".closed-entry");
+    assert.ok(entry, "a Closed entry");
+    assert.equal(entry.getAttribute("aria-label"), "Show closed agents (1)");
+    assert.equal(entry.textContent, "Closed 1");
+    assert.equal(entry.previousElementSibling.className, "add-agent", "after New agent, last in the list");
+    assert.equal(rail.querySelector('.agent-row[data-agent-id="z"]'), null, "the closed Agent is not with the open ones");
+    entry.click();
+    await waitFor(() => rail.querySelector('.agent-row[data-agent-id="z"]'), "the closed list");
+    assert.equal(rail.querySelector('.agent-row[data-agent-id="a"]'), null, "only the closed Agents");
+    assert.equal(rail.querySelector(".closed-entry"), null, "no entry in the closed list");
+    const back = rail.querySelector(".rail-heading .rail-back");
+    assert.equal(back.getAttribute("aria-label"), "Back to active agents");
+    assert.equal(back.textContent, "Closed 1");
+    back.click();
+    await waitFor(() => rail.querySelector('.agent-row[data-agent-id="a"]'), "the open Agents again");
+    assert.equal(rail.querySelector(".rail-back"), null);
+    assert.ok(rail.querySelector(".closed-entry"), "and the entry at their end");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+  // Nothing closed: no entry.
+  const none = await mount();
+  try {
+    assert.equal(none.doc.querySelector(".closed-entry"), null);
+    assert.deepEqual(none.errors, []);
+  } finally {
+    none.close();
   }
 });
 
