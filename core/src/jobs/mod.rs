@@ -222,6 +222,9 @@ struct RequestedWire {
     cpu_millis_max: Option<u64>,
     cpu_policy: Option<CpuPolicy>,
     memory_mi_b: u64,
+    /// 0 when left out, as the guide has always said; a Job that names it
+    /// serializes the same, so its identity and retries are unchanged.
+    #[serde(default)]
     swap_mi_b: u64,
 }
 impl TryFrom<RequestedWire> for Requested {
@@ -2165,7 +2168,8 @@ fn not_started_reason(error: &anyhow::Error) -> String {
 
 /// A Job's resources in short (T-64): the CPU range, its grant and what the
 /// command reads of it.
-const RESOURCES: &str = "CPU in millicores, 100–256000. cpuMillis alone runs at exactly that, as before. For a range give \
+const RESOURCES: &str = "CPU in millicores, 100–256000: cpuMillis, or cpuMillisMin for a range; one of them is required. \
+    cpuMillis alone runs at exactly that, as before. For a range give \
     cpuMillisMin (what admission reserves; cpuMillis by another name) and cpuMillisMax: when the Job starts Core grants \
     clamp(free budget − its 100 mCPU collector, min, max), where free is the budget less every running Job's current grant; \
     only min while another queued Job waits for CPU (only CPU, or nothing, keeps it from starting; Jobs waiting for RAM, a \
@@ -2174,7 +2178,7 @@ const RESOURCES: &str = "CPU in millicores, 100–256000. cpuMillis alone runs a
     in YUZUNO_JOB_CPU_MILLIS (at its start) and, as it is now, in the file YUZUNO_JOB_CPU_FILE names. Rust, Cargo, libtest and \
     Ninja size themselves from the CPU quota when a process starts: a raise helps the next process, not one already running. \
     job_get shows cpuRequested, cpuGrantedAtStart with the rule's inputs (cpuGrant), cpuCurrent and cpuChanges. A range is for \
-    this host only. memoryMiB and swapMiB are hard limits.";
+    this host only. memoryMiB (required) and swapMiB (0 when left out) are hard limits.";
 /// What a Job's inputs are, wherever it runs. Remote specifics are in
 /// REMOTE_INPUTS and, at length, in the guide's jobs topic.
 const INPUTS: &str = "Small files the command reads (at most 2 MiB each, 16 MiB together), relative to cwd: their SHA-256 is \
@@ -2269,7 +2273,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         "resources":{"type":"object","description":RESOURCES,"properties":{"cpuMillis":{"type":"integer","minimum":100,"maximum":256000},
             "cpuMillisMin":{"type":"integer","minimum":100,"maximum":256000},"cpuMillisMax":{"type":"integer","minimum":100,"maximum":256000},
             "cpuPolicy":{"type":"string","enum":["elastic","fixed"],"default":"elastic"},
-            "memoryMiB":{"type":"integer","minimum":64},"swapMiB":{"type":"integer","minimum":0}},"required":["memoryMiB","swapMiB"],"additionalProperties":false},
+            "memoryMiB":{"type":"integer","minimum":64},"swapMiB":{"type":"integer","minimum":0,"default":0}},"required":["memoryMiB"],"additionalProperties":false},
         "exclusive":{"type":"boolean","default":false,"description":"Run alone among this Core's managed local jobs. FIFO waits for existing jobs and their process-group cleanup; later jobs remain queued until this reservation releases. Does not stop other applications or reserve the whole host. Request actual CPU/RAM/swap limits as usual."},
         "timeoutSeconds":{"type":"integer","minimum":1,"maximum":604800,"default":86400},
         "guardGit":{"type":"boolean","default":true,"description":GUARD_GIT},"guardPaths":{"type":"array","items":string,"maxItems":128,"description":GUARD_PATHS},"inputs":{"type":"array","items":string,"maxItems":128,"description":INPUTS},"outputs":{"type":"array","items":string,"maxItems":20,"description":"Declared output file paths relative to cwd, available for download from the job panel; with machineId streamed from that machine when downloaded. Not on windows: declare artifacts there."}});

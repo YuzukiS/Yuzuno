@@ -78,3 +78,18 @@ fn task_create_and_task_update_take_a_short_name() {
     assert_eq!(create["type"], json!(["string", "null"]));
     assert!(create["description"].as_str().unwrap().contains("plain words"));
 }
+
+/// YN-248 ⑦: progress and blocker say what each shows the user, where, how
+/// to clear it and their limit, which counts bytes.
+#[test]
+fn task_update_says_what_progress_and_blocker_show_and_how_to_clear_them() {
+    let tools = tool_definitions();
+    let patch = &tools.iter().find(|t| t["name"] == "task_update").unwrap()["inputSchema"]["properties"]["patch"]["properties"];
+    let progress = patch["progress"]["description"].as_str().unwrap();
+    let blocker = patch["blocker"]["description"].as_str().unwrap();
+    assert!(progress.contains("first sentence") && progress.contains("summary.progress") && progress.contains("8192 UTF-8 bytes"), "{progress}");
+    assert!(blocker.contains("Waiting on a condition") && blocker.contains("no longer holds") && blocker.contains("8192 UTF-8 bytes"), "{blocker}");
+    for field in ["progress", "blocker"] {
+        assert_eq!(patch[field]["type"], json!(["string", "null"]), "{field}");
+    }
+}

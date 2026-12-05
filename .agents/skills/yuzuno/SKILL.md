@@ -3,7 +3,7 @@ name: yuzuno
 description: How to work as an Agent in a Yuzuno Workspace when its yuzuno MCP tools are connected. Use before running builds, test suites, browsers or other long or resource-heavy commands, which may belong in a Job; when taking, delivering or reporting a shared task; when starting a review, CI watch or PR operation; when writing or updating a Project Brief section; and after a timeout, lost reply or mailbox notification.
 metadata:
   short-description: Work in a Yuzuno Workspace
-  checked-against: Yuzuno 2026.10.19-core.12
+  checked-against: main (the connected Core's yuzuno_guide is written for its own release)
 ---
 
 # Working in a Yuzuno Workspace
@@ -11,6 +11,8 @@ metadata:
 The Core you are connected to is the authority. Tool names, parameters and guarantees come from the tool schemas and results in your session; this guide says when to use which and how the steps connect. If a tool or parameter named here is missing from your session, that capability is not available to you now: do not simulate it or report it as available.
 
 The connected Core also serves this guide, written for its own release, as the `yuzuno_guide` tool: an Agent in any project reads it there by topic, without a checkout of this repository.
+
+What you can do comes from the installed Core, not from this file: its tool list, each tool's description and schema, and its `yuzuno_guide` are those of the release it runs, which Home names and which may be older or newer than this repository's `main`. This file follows `main`; a step it describes that your session's tools do not offer is not available to you yet.
 
 Core enforces identity, permissions, idempotency, resource admission and state checks. This guide grants nothing and does not widen your task. Project conventions — review rounds, who merges or deploys, test commands, paths, machine budgets — come from your dispatch materials and the project's own instructions, not from here.
 
@@ -20,6 +22,7 @@ Core enforces identity, permissions, idempotency, resource admission and state c
 - A task's ID is `T-<n>`, or, for a task in a Project, the Project's key and the task's number there, such as `YN-3`. Every key a task or its Project had still names it, and `task_get` lists them in `keys`. Use the IDs Core gives; the user sets a Project's key in the Projects window.
 - A task is an outcome, not a turn. Read it with `task_get`: it answers with the task as it is now and its current delivery; page its history with `view: "activity"` and ask for `view: "full"` only when you need the whole record. When you were dispatched, read the fixed materials with `task_get` and the message's `dispatchId`, and keep that `dispatchId` for the result; never substitute a newer one.
 - A Project's handover document is what an executor that starts cold is given: read it with `handover_get`. A lead that learns something lasting writes the whole document with `handover_update`, against the version it read, with an optional note of what changed; it is saved at once, and the Project's settings show the user who changed it last. Executors and other members only read it.
+- What you were dispatched with stays as it was: `task_get` with your `dispatchId` returns that dispatch's materials, the handover as it stood then included. A later `handover_update` reaches executors dispatched after it; read `handover_get` for the document as it is now. What changes the task after its dispatch reaches you as its comments, mail, or a new dispatch with a `dispatchId` of its own. A preference the user sets (how Home presents results, `brief_get` `you.homePreference`; your mail with `mail_preferences`) is as of each read: read it again instead of keeping an old copy.
 - Executor templates are the Workspace's. A lead reads them whole with `executor_templates_list` and `full: true`, and changes them with `executor_templates_change`, against the list's version it read and with a reason: it is saved at once, every dispatch from them uses it from then on, and the history keeps who changed each template and why. Executors and other members can't.
 - Reading files, running commands, tests, retries and native sub-agents are execution of that task, not new tasks. Create a task only for a separate outcome someone else could own.
 - You own the whole delivery, including its evidence. Keep the identifiers you produce (commit, PR, Job, review, CI run) and cite them in progress and in the result.

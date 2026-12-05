@@ -38,6 +38,7 @@ Use the parameters your session advertises: a session that loaded its tool schem
 
 ## A CPU range
 
+- `resources` needs CPU (`cpuMillis`, or `cpuMillisMin` for a range) and `memoryMiB`. `swapMiB` is 0 when left out. Memory and swap are hard limits.
 - `resources.cpuMillis` alone runs the Job at exactly that, as before.
 - For work that scales with cores (a build, a test suite), give a range instead: `cpuMillisMin`, which admission reserves as it reserved `cpuMillis`, and `cpuMillisMax`. Core decides the grant when the Job starts: `clamp(free − 100, min, max)`, where free is the budget less every running Job's current grant and collector, and 100 mCPU is the Job's own collector. While another queued Job waits for CPU (only CPU, or nothing, keeps it from starting) the grant is the minimum; Jobs queued for RAM, a GPU, disk, a slot or an exclusive Job do not hold it there.
 - While no queued Job waits for CPU and the budget frees, Core raises a running Job's grant, the oldest Job first, up to its maximum. A grant is never lowered: a Job that starts later starts at its own minimum or more, and when Jobs contend, each one's share follows its minimum (cgroup `cpu.weight`, 100 for 2000 mCPU).

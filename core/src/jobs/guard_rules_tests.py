@@ -154,6 +154,17 @@ class Rules(unittest.TestCase):
                 REMOTE.guard_scope(['a\nb'], root, root)
             self.assertEqual(str(caught.exception), "guardPaths cannot contain a line break: 'a\\nb'")
 
+    def test_a_missing_cwd_is_refused_in_the_words_a_machine_uses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gone = str(Path(folder) / 'gone')
+            with self.assertRaises(HOST.InputGuard) as caught:
+                HOST.snapshot({'cwd': gone, 'inputs': []})
+            self.assertEqual(str(caught.exception), 'The working directory %r does not exist on this machine' % gone)
+            self.assertEqual(caught.exception.detail['limit'], 'cwd')
+            with self.assertRaises(REMOTE.Refused) as remote:
+                REMOTE.inspect({'cwd': gone, 'inputs': ['a']}, None)
+            self.assertEqual(str(remote.exception), str(caught.exception))
+
     def test_the_refusal_is_a_runtime_error_at_both_ends(self):
         self.assertTrue(issubclass(HOST.InputGuard, RuntimeError))
         self.assertTrue(issubclass(REMOTE.InputGuard, RuntimeError))

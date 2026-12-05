@@ -1388,9 +1388,11 @@ async fn inputs_past_the_guard_are_refused_naming_the_file_its_size_and_the_limi
         guarded because guardGit is true: commit it, or submit with guardGit=false and list the inputs the command reads.");
     clean(&tracked);
 
-    // Anything else the helper fails at is reported as it always was.
-    let gone = refused(&helper, json!({"cwd":dir.path().join("gone").to_string_lossy(),"guardGit":false})).await;
-    assert!(gone.starts_with("Host helper failed: Traceback"), "{gone}");
+    // A working directory this machine lacks is said in one sentence, as an
+    // SSH machine or Windows says it, never as the helper's traceback (YN-248 ⑥).
+    let missing = dir.path().join("gone");
+    let gone = refused(&helper, json!({"cwd":missing.to_string_lossy(),"guardGit":false})).await;
+    assert_eq!(gone, format!("The working directory '{}' does not exist on this machine", missing.display()));
 }
 
 /// T-29, through the callers: job_submit and a run's stage refuse an input

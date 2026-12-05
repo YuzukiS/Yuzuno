@@ -2196,6 +2196,8 @@ mod ask_note_tests;
 mod reply_order_tests;
 #[path = "ask_hint_tests.rs"]
 mod ask_hint_tests;
+#[path = "as_of_tests.rs"]
+mod as_of_tests;
 #[path = "proposal_tests.rs"]
 mod proposal_tests;
 #[path = "revision_tests.rs"]
