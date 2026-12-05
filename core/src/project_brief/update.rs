@@ -83,6 +83,24 @@ pub(super) fn problem(code: &str, path: impl Into<String>, reason: impl Into<Str
     json!({"code":code,"path":path.into(),"reason":reason.into(),"guide":format!("brief_guide {guide}")})
 }
 
+/// How far past now a status's asOf may be (YN-248 ⑦): clocks differ by a
+/// little, but an asOf later than that is a mistake (a local time written
+/// as UTC, a date typed ahead) that would keep the card fresh past what it
+/// knows, until that time comes.
+pub(super) const AS_OF_AHEAD_SECONDS: i64 = 300;
+
+/// The problem of a status whose asOf is more than AS_OF_AHEAD_SECONDS
+/// past `now`, at `at`.status.asOf. An asOf that does not parse is the
+/// validator's to name.
+fn as_of_ahead(status: &Value, at: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Value> {
+    let as_of = status.get("asOf")?.as_str()?;
+    let ahead = chrono::DateTime::parse_from_rfc3339(as_of).ok()?.with_timezone(&chrono::Utc) - now;
+    (ahead.num_seconds() > AS_OF_AHEAD_SECONDS).then(|| problem("invalid_field", format!("{at}.status.asOf"), format!(
+        "status.asOf {as_of} is {} min after now ({}). asOf is when you checked the facts, never later than now (up to {} min ahead \
+         is taken as clock difference): send the time you checked them, in UTC with Z or with its offset.",
+        ahead.num_minutes(), now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), AS_OF_AHEAD_SECONDS / 60), "sections"))
+}
+
 /// A rejection the Agent can fix, in the result contract's form. Nothing was
 /// changed and no receipt was given. Past MAX_PROBLEMS, `moreProblems` says
 /// how many were left out (T-176).
@@ -709,11 +727,18 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
     let rows: BTreeMap<&str, &Row> = live.iter().map(|row| (row.key.as_str(), row)).collect();
     let mut owners = Owners::default();
     let mut problems = vec![];
+    let now = chrono::Utc::now();
     for (index, change) in request.changes.iter().enumerate() {
         let at = format!("changes[{index}]");
         let key = change.key.as_str();
         let existing = planned.get(key).cloned();
         let row_now = rows.get(key).copied();
+        // A status says when its facts were checked: never later than now.
+        let status = if change.op == Op::Put { &change.section["status"] } else { &change.edit["status"] };
+        if let Some(found) = as_of_ahead(status, &at, now) {
+            problems.push(found);
+            continue;
+        }
         // The task a section is the card of (YN-86 S2a): a lead binds it to
         // a task of this Project that is not archived, or unbinds it; the
         // one who answers for a task (its current executor, else its
