@@ -107,6 +107,24 @@ const allowances = () => {
   };
 };
 const allowanceReads = [];
+// A Codex account report as Core gives it, for the open Codex Agent's own
+// details panel (CodexPlanUsage), which still reads it; the bar does not.
+const codexUsage = () => {
+  const at = iso(Date.now());
+  const window = (mins, resetsIn, usedPercent) => ({ windowDurationMins: mins, resetsAt: Math.round(Date.now() / 1000) + resetsIn, observedAt: at, usedPercent });
+  return {
+    revision: 1,
+    status: "ready",
+    account: { type: "chatgpt", label: "Work", planType: "pro" },
+    accountId: "acct-1",
+    source: { generation: "1", label: "Core host", machineId: null, runtimeId: null },
+    checkedAt: at,
+    observedAt: at,
+    ordinaryUsageAllowed: true,
+    error: null,
+    buckets: [{ limitId: "codex", limitName: null, planType: "pro", observedAt: at, credits: null, primary: window(300, 7200, 23), secondary: window(10080, 3 * 86400, 41) }],
+  };
+};
 // What Core reports, changed step by step below.
 const f = {
   // Core's backlog per Agent: none until the backlog step.
@@ -191,6 +209,7 @@ try {
       return route.fulfill({
         json: { run, details: { jobs: [], page: 1, nextPage: null, hasMore: false, pageLimitReached: false, observedAt: run.observedAt }, error: null },
       });
+    if (/^\/api\/agents\/[^/]+\/codex\/usage$/.test(url.pathname)) return route.fulfill({ json: codexUsage() });
     if (url.pathname === "/api/routing/allowances") {
       allowanceReads.push(url.search);
       return route.fulfill({ json: allowances() });
