@@ -39,6 +39,7 @@ fn sub(s: &Store, agent: &str, task: &str, kind: &str, number: u64) -> Value {
             expected_sha: "a".repeat(40),
             branch: None,
             event: None,
+            notify: None,
             sent_sha: None,
         },
         crate::github::client::Repository {
@@ -166,6 +167,7 @@ fn the_merge_queues_main_ci_follow_counts_for_the_agent_that_released_it() {
                 expected_sha: sha.clone(),
                 branch: Some("main".into()),
                 event: Some("push".into()),
+                notify: None,
                 sent_sha: None,
             },
             crate::github::client::Repository { id: 123, full_name: "o/r".into() },

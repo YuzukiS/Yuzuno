@@ -53,7 +53,8 @@ pub(crate) fn message_notice(message: &Value) -> Value {
                 "passed" | "failed" | "cancelled" | "skipped" | "pending" | "unknown"
             ) =>
             {
-                identity(&metadata["runId"])
+                // A mail per head (YN-248 ⑤) names no one run: by its message.
+                identity(&metadata["runId"]).or_else(|| (metadata["notify"] == "head_settled").then(|| identity(&message["id"])).flatten())
             }
             // The PR flow: a code review run ending, and a PR create/update
             // operation ending (pr_review and pr_operations stores).

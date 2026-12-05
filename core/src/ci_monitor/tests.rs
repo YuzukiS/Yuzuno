@@ -10,6 +10,8 @@ mod commit_watch;
 mod limits;
 #[path = "archive_tests.rs"]
 mod rolling;
+#[path = "head_tests.rs"]
+mod head;
 fn setup() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
     let s = Store::open(&dir.path().join("workspace.sqlite")).unwrap();
@@ -35,6 +37,7 @@ fn input(id: &str) -> Subscribe {
         expected_sha: "a".repeat(40),
         branch: None,
         event: None,
+        notify: None,
         sent_sha: None,
     }
 }
