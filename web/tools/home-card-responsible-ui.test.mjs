@@ -30,7 +30,7 @@ import {createRoot} from 'react-dom/client';
 import {Home} from ${JSON.stringify(path.join(root, "src/home/Home.tsx"))};
 const root=createRoot(document.getElementById('root'));
 window.navigated=[];
-window.renderHome=({agents, projects})=>root.render(<Home workspaceId="ws-1" revision={0} jobsRevision={0} agents={agents} projects={projects} readOnly={false} onNavigate={(target)=>window.navigated.push(target)} onChanged={()=>{}} visit={0} project="p1" onOpenProject={()=>{}} onCloseProject={()=>{}}/>);`,
+window.renderHome=({agents, projects, revision = 0, visit = 0})=>root.render(<Home workspaceId="ws-1" revision={revision} jobsRevision={0} agents={agents} projects={projects} readOnly={false} onNavigate={(target)=>window.navigated.push(target)} onChanged={()=>{}} visit={visit} project="p1" onOpenProject={()=>{}} onCloseProject={()=>{}}/>);`,
   );
   const result = await build({
     root,
@@ -157,14 +157,15 @@ function mount({ language, loose = false } = {}) {
   window.HTMLElement.prototype.scrollIntoView = function () {};
   window.HTMLElement.prototype.scrollTo = function () {};
   window.addEventListener("yuzuno:open-task-review", (event) => opened.push(event.detail));
-  const state = { answered: false, loose };
+  // `requests`: the Project's requests Core reads now, instead of pageRequests().
+  const state = { answered: false, loose, requests: null };
   window.fetch = async (url, init = {}) => {
     const method = init.method || "GET";
     const request = { url: String(url), method, body: init.body ? JSON.parse(init.body) : null };
     requests.push(request);
     let answer = { repositories: [], links: [] };
     if (request.url === "/api/home") answer = homeData(state.answered, state.loose);
-    else if (method === "GET" && /\/requests(\?|$)/.test(request.url)) answer = { requests: pageRequests(), hasMore: false };
+    else if (method === "GET" && /\/requests(\?|$)/.test(request.url)) answer = { requests: state.requests ?? pageRequests(), hasMore: false };
     else if (request.url.endsWith("/brief/reply"))
       answer = { input: { ...request.body, expectedTurnId: null, question: null }, status: "accepted", turnId: "t2", error: null };
     return { ok: true, status: 200, json: async () => structuredClone(answer), text: async () => JSON.stringify(answer) };
@@ -313,6 +314,57 @@ test("a block whose Ask the user just answered stays in Needs you for the visit,
   assert.ok(needs()?.querySelector('[data-request-block="1"]'), "R-1 stays in Needs you, not dropped from the page");
   assert.equal(needs().querySelector(".request-group-title span").textContent, "1", "counted once");
   assert.equal(p.document.querySelectorAll('.project-home [data-request-block="1"]').length, 1, "once on the page");
+  assert.deepEqual(p.errors, []);
+});
+
+// YN-241, the lead's comments 12964 and 12965: a request that waits only for the user to accept it, its task taken on
+// again in the same visit with no Ask open, goes from Needs you to In progress at once, the groups' headings and the
+// chips with it; once it waits for the user again, it is back in Needs you. Two of Core's reads in one visit, as
+// App's change events bring them (`revision`); a block held by an Ask answered here is the test above.
+test("a request waiting only for acceptance, taken on again in the same visit, goes to In progress at once and comes back", async (t) => {
+  const p = mount();
+  t.after(p.close);
+  const done = { ...buildTask, status: "done" };
+  const r1 = (settled) => {
+    const [r2, r1] = pageRequests();
+    const task = settled ? done : buildTask;
+    return [r2, { ...r1, state: settled ? "ended" : "doing", progress: { cards: 1, ended: settled ? 1 : 0 },
+      cards: [routedTo(ids.spec, "spec", "Page spec", task, builder)] }];
+  };
+  // The Ask on YN-7's card was answered before this visit: nothing of it holds R-1 anywhere.
+  p.state.answered = true;
+  p.state.requests = r1(true);
+  let revision = 0;
+  const read = async (settled) => {
+    p.state.requests = r1(settled);
+    const before = p.requests.length;
+    p.window.renderHome({ agents, projects, revision: ++revision });
+    await until(() => p.requests.slice(before).some((r) => r.method === "GET" && /\/requests(\?|$)/.test(r.url)), "the requests read again");
+    await tick(60);
+  };
+  p.window.renderHome({ agents, projects, revision });
+  await until(() => p.document.querySelector('.project-home [data-request-block="1"]'), "R-1's block");
+  await tick(40);
+  const group = (name) => p.document.querySelector(`.project-home .request-group[data-group="${name}"]`);
+  const count = (name) => group(name)?.querySelector(".request-group-title span")?.textContent ?? null;
+  const where = () => p.document.querySelector('.project-home [data-request-block="1"]').closest(".request-group")?.dataset.group;
+  const chip = () => p.document.querySelector(".project-home-head .home-chip.is-attention")?.textContent ?? null;
+  const tab = () => p.document.querySelector('.project-view-tabs [data-tab="requests"]').textContent;
+  assert.equal(where(), "needs", "it waits for the user to accept it");
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 need you", "Requests 1"]);
+  assert.match(p.words(group("needs")), /Confirm done/);
+
+  // The same visit: its task goes on again, no Ask open. In progress at once, counted there.
+  await read(false);
+  assert.equal(where(), "doing", "out of Needs you, not held there");
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], [null, "1", null, "Requests 1"]);
+  assert.ok(p.document.querySelector('.project-home .request-group-none[data-group="needs"]'), "Needs you says nothing waits");
+  assert.equal(p.document.querySelectorAll('.project-home [data-request-block="1"]').length, 1, "once on the page");
+
+  // Delivered again: it waits for the user once more, back in Needs you.
+  await read(true);
+  assert.equal(where(), "needs");
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 need you", "Requests 1"]);
   assert.deepEqual(p.errors, []);
 });
 

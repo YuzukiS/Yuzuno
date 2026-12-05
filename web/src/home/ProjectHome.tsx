@@ -49,9 +49,14 @@ const TEAM_BESIDE = 1250;
 
 /**
  * Where each request's block stands in this visit (YN-212 §3.1), as the cards' places were held (card-sizes.ts): its
- * group and its place in it as first shown, so a block the user just answered does not move from under their
- * finger. A request the user confirms goes to Done; one done already when first shown, in Needs you for a lead's
- * proposal (YN-237 ④), stays there once answered, until the next visit. One shown later comes in at the top of its group when it is newer
+ * place in its group as first shown, and its group as it is now but where the user just answered it, so a block the
+ * user just answered does not move from under their finger. One that needs the user now is in Needs you, and one
+ * the user confirms goes to Done; one done already when first shown, in Needs you for a lead's proposal (YN-237 ④),
+ * stays there once answered, until the next visit. One in Needs you when first shown that is in progress now stays
+ * there only while an Ask the user answered in this visit holds it (`answeredHere`, its answer in its place, as
+ * useAsksUpFront keeps it); one that waited only for the user to accept it, taken on again with no Ask open, goes to
+ * In progress at once and comes back once it waits for them again (YN-241, the lead's comment 12964), as Home's Needs
+ * you lists it. One shown later comes in at the top of its group when it is newer
  * than every request shown so far, in the page's own order; older ones read from the pages before (Read older
  * requests) come after those shown, newest first (PR 1093 R1). The Project's own block is in no group (R-27): its
  * Asks keep their places in Needs you by themselves (useAsksUpFront).
@@ -60,7 +65,7 @@ const TEAM_BESIDE = 1250;
  * Project's own block holds every card, a request's open Ask among them, so the groups shown then are not the
  * page's. A new visit holds them afresh, as it does the groups.
  */
-function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready: boolean) {
+function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready: boolean, answeredHere: (block: RequestBlock) => boolean) {
   const sizes = useContext(DeckSizes);
   const visit = sizes?.visit ?? 0;
   const order = useRef({ visit, place: new Map<string, number>(), newest: 0, doneFirst: new Set<string>() });
@@ -74,7 +79,8 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
   const groupOf = (block: RequestBlock): BlockGroup => {
     const first = held.get(block.key) ?? block.group;
     if (block.group === "done") return first === "needs" && order.current.doneFirst.has(block.key) ? first : "done";
-    return first === "done" ? block.group : first;
+    if (block.group === "needs") return "needs";
+    return first === "needs" && answeredHere(block) ? "needs" : block.group;
   };
   const { place, doneFirst } = order.current;
   const fresh = place.size === 0;
@@ -204,8 +210,9 @@ export function ProjectHome({
   // Every section the requests' tasks may have: the leads', the team's, and History's (a card archived with its task).
   const all = useMemo(() => [...sections, ...(team ?? []), ...(history ?? [])], [sections, team, history]);
   const { blocks, project: projectBlock } = useMemo(() => pageBlocks(requests, all), [requests, all]);
-  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null);
   const upFront = useAsksUpFront([...blocks.flatMap((block) => block.asks), ...(projectBlock?.asks ?? [])]);
+  // A block held in Needs you by an Ask the user answered in this visit, shown in its place with the answer.
+  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null, (block) => block.asks.some((ask) => upFront(ask) && !openAsk(ask)));
   // Requests only (R-27 §3.7): the Project's own Asks are counted on their own, its cards not at all.
   const counts = blockCounts(blocks);
   const projectAsks = projectBlock?.asks ?? [];
