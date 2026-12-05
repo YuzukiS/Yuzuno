@@ -73,10 +73,12 @@ export function ProjectGlance({
           const line = glanceLine(section);
           return (
             <li key={section.key} className={line.stale ? "is-stale" : undefined}>
-              <button type="button" title={section.title} onClick={() => onOpen(projectId, section.key)}>
-                {unreadChange(section) && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
-                <span className="project-glance-card">{line.stale ? dated(line) : line.text}</span>
-              </button>
+              <Tip content={<TipText title={section.title} body={line.text === section.title ? undefined : line.text} />}>
+                <button type="button" onClick={() => onOpen(projectId, section.key)}>
+                  {unreadChange(section) && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
+                  <span className="project-glance-card">{line.stale ? dated(line) : line.text}</span>
+                </button>
+              </Tip>
               {!line.stale && when(section.updatedAt)}
             </li>
           );
@@ -201,9 +203,11 @@ export function ProjectGlance({
                 {line && <span>{t.glanceNoChange}</span>}
                 <span>{t.glanceIdle}</span>
                 {line && (
-                  <button type="button" className="project-glance-link" title={line.section.title} onClick={() => onOpen(projectId, line.section.key)}>
-                    {t.glanceOpenLine}
-                  </button>
+                  <Tip content={<TipText title={line.section.title} />}>
+                    <button type="button" className="project-glance-link" onClick={() => onOpen(projectId, line.section.key)}>
+                      {t.glanceOpenLine}
+                    </button>
+                  </Tip>
                 )}
               </>,
             )}
