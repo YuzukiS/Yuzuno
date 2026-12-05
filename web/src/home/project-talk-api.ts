@@ -114,7 +114,15 @@ export type RequestReply = {
   messageId: string;
   /** Who it went to and how each message stands; each one's name now (R-45), none from an older Core. */
   deliveredTo: { agentId: string; delivery: Delivery; name?: string }[];
+  /** The request it was opened as (YN-248 ③), when the user asked for it as one of its own; null or none otherwise. */
+  splitTo?: SplitLink | null;
 };
+
+/**
+ * One end of a follow-up's link (YN-248 ③, split.rs): the other request by number, the follow-up by its number in the
+ * first, and when the second was opened.
+ */
+export type SplitLink = { n: number; followUp: number; at: string };
 
 /**
  * One of the front desk's notes (progress.rs `notes`): its number and the user's follow-ups it answers (`replyTo`,
@@ -163,6 +171,8 @@ export type ProjectRequest = {
   from?: ProposalLink | null;
   /** The requests opened from proposals made under it (YN-237 ④), oldest first; none from an older Core. */
   proposals?: ProposalLink[];
+  /** The follow-up it was opened from (YN-248 ③): the request and its follow-up's number; null or none otherwise. */
+  splitFrom?: SplitLink | null;
 };
 
 /**

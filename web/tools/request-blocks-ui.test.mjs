@@ -1222,6 +1222,35 @@ test("a proposal is asked under its request with what new opens; once opened, bo
   assert.deepEqual([...page.errors, ...zh.errors], []);
 });
 
+// YN-248 ③: a follow-up the user asked for as a request of its own, opened as R-52 in their words: the first request's
+// Related line and its follow-up's line in the conversation name R-52; R-52's Related line names the follow-up it came
+// from; each one step from the other, in English and Chinese.
+test("a follow-up opened as its own request: both requests link to each other, and its line says what it became", async () => {
+  const data = r44("answered");
+  const r44shown = data.requests[0];
+  const split = { n: 52, followUp: 2, at: ago(11) };
+  const first = { ...r44shown, replies: r44shown.replies.map((reply) => (reply.n === 2 ? { ...reply, splitTo: split } : reply)) };
+  const r52 = request(52, 11, "waiting", [], { text: "Will this request not answer me?", splitFrom: { n: 44, followUp: 2, at: ago(11) } });
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    page.window.renderPage({ ...data, requests: [r52, first] });
+    await tick();
+    assert.equal(page.text(lineOf(page, 52, "related")), t("RelatedOpened from follow-up #2 of R-44", "相关从 R-44 的追问 #2 另开"));
+    lineOf(page, 52, "related").querySelector('button[data-split="from"]').click();
+    assert.deepEqual(page.calls().at(-1), { show: 44 });
+    assert.equal(page.text(lineOf(page, 44, "related")), t("RelatedFollow-up #2, opened as R-52", "相关追问 #2 另开为 R-52"));
+    lineOf(page, 44, "related").querySelector('button[data-split="to"]').click();
+    assert.deepEqual(page.calls().at(-1), { show: 52 });
+    page.block(44).querySelector('.request-block-foot > .request-block-more[data-view="thread"]').click();
+    await tick();
+    const tags = (key) => [...page.block(44).querySelectorAll(`.request-thread > li[data-thread-item="${key}"] .request-thread-tag`)].map(page.text);
+    assert.deepEqual(tags("reply:2"), [t("Delivered", "已送达"), t("Replied ↓", "已回复 ↓"), t("Opened as R-52", "已另开为 R-52")]);
+    assert.deepEqual(tags("reply:1").includes(t("Opened as R-52", "已另开为 R-52")), false, "only the follow-up opened");
+    assert.deepEqual(page.errors, []);
+  }
+});
+
 // Review 4d93b1ad: a lead's proposal bound to no task, answered before this visit, is an Answered line under its
 // request's Details, once, the request it opened named beside it; open under a request the user confirmed done, it
 // lists that request in Needs you, which still says it is done.

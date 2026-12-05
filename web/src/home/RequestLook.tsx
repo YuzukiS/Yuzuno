@@ -51,6 +51,8 @@ export const lookText = strings(
     related: "Related",
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
     openedHere: (n: number) => `R-${n}, opened from a proposal here`,
+    splitFrom: (n: number, m: number) => `Opened from follow-up #${m} of R-${n}`,
+    splitHere: (m: number, n: number) => `Follow-up #${m}, opened as R-${n}`,
     showRequest: (n: number) => `Show R-${n}`,
   },
   {
@@ -84,6 +86,8 @@ export const lookText = strings(
     related: "相关",
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
     openedHere: (n) => `R-${n} 从这里的提议拆出`,
+    splitFrom: (n, m) => `从 R-${n} 的追问 #${m} 另开`,
+    splitHere: (m, n) => `追问 #${m} 另开为 R-${n}`,
     showRequest: (n) => `查看 R-${n}`,
   },
 );
@@ -299,14 +303,17 @@ export function LookLines({
 }
 
 /**
- * The requests a proposal links this one to (YN-237 ④, the design's "相关"): the one it was opened from, and those
- * opened from proposals made here, each one step to its block. Nothing for a request with neither.
+ * The requests a proposal or a follow-up links this one to (YN-237 ④, the design's "相关"; YN-248 ③): the one it was
+ * opened from, and those opened from proposals or follow-ups here, each one step to its block. Nothing for a request
+ * with none.
  */
 export function RelatedLine({ block, onShowBlock }: { block: RequestBlock; onShowBlock: (n: number) => void }) {
   const t = lookText(useLanguage());
   const from = block.request.from ?? null;
   const opened = block.request.proposals ?? [];
-  if (!from && !opened.length) return null;
+  const splitFrom = block.request.splitFrom ?? null;
+  const split = block.request.replies.flatMap((reply) => (reply.splitTo ? [reply.splitTo] : []));
+  if (!from && !opened.length && !splitFrom && !split.length) return null;
   return (
     <div className="request-look-line" data-look="related">
       <span className="request-look-label">{t.related}</span>
@@ -321,6 +328,18 @@ export function RelatedLine({ block, onShowBlock }: { block: RequestBlock; onSho
           <button key={link.n} type="button" className="talk-link request-look-related" data-related={link.n} aria-label={t.showRequest(link.n)}
             onClick={() => onShowBlock(link.n)}>
             {t.openedHere(link.n)}
+          </button>
+        ))}
+        {splitFrom && (
+          <button type="button" className="talk-link request-look-related" data-related={splitFrom.n} data-split="from"
+            aria-label={t.showRequest(splitFrom.n)} onClick={() => onShowBlock(splitFrom.n)}>
+            {t.splitFrom(splitFrom.n, splitFrom.followUp)}
+          </button>
+        )}
+        {split.map((link) => (
+          <button key={`split-${link.n}`} type="button" className="talk-link request-look-related" data-related={link.n} data-split="to"
+            aria-label={t.showRequest(link.n)} onClick={() => onShowBlock(link.n)}>
+            {t.splitHere(link.followUp, link.n)}
           </button>
         ))}
       </span>

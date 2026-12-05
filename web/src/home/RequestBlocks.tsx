@@ -117,6 +117,7 @@ export const blockText = strings(
       answers: (ns: number[]) => `Replies to ${ns.map((n) => `#${n}`).join(", ")}`,
       unlinked: "Later note",
       core: "Core's record · not a reply",
+      splitTo: (n: number) => `Opened as R-${n}`,
     },
     line: { ask: (title: string) => `Asked: ${title}`, done: (title: string) => `Done: ${title}` },
     delivered: (title: string) => `What “${title}” delivered`,
@@ -200,6 +201,7 @@ export const blockText = strings(
       answers: (ns) => `回复追问 ${ns.map((n) => `#${n}`).join("、")}`,
       unlinked: "后续留言",
       core: "Core 记录 · 不是回复",
+      splitTo: (n) => `已另开为 R-${n}`,
     },
     line: { ask: (title) => `提问：${title}`, done: (title) => `完成：${title}` },
     delivered: (title) => `「${title}」交付的结果`,
@@ -1021,7 +1023,7 @@ function RequestThread({ request, follow, focus, landed }: {
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
-                <Tags tags={followTags(item.reply.n)} />
+                <Tags tags={[...(followTags(item.reply.n) ?? []), item.reply.splitTo ? tag(t.tag.splitTo(item.reply.splitTo.n), "link") : null]} />
               </li>
             );
           case "note":
