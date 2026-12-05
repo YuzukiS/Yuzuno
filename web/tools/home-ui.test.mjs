@@ -395,8 +395,15 @@ test("each glance puts first what its project's state does, in its own place: wh
   const home = homeFixture();
   // Docs has not changed for three days: its last word, with the day it is from.
   home.projects[2].brief.sections[0].updatedAt = at(3 * 24 * 60);
+  // Research also waits for the user to accept its R-3 (YN-241).
+  home.needsYou.push({ kind: "request", projectId: "p-res", projectName: "Research", agentId: "c", agentName: "Sora", n: 3,
+    title: "Survey sources", untitled: false, result: { kind: "note", text: "Twelve sources found." }, since: at(5) });
   const p = await mount({ home });
   try {
+    // A request to accept, by its number as its block names it, with its own mark.
+    const research = [...p.glance("p-res").querySelectorAll(".project-glance-recent li")];
+    assert.deepEqual(research.map((li) => li.querySelector(".project-glance-card").textContent), ["Run the test suite", "R-3 · Survey sources"]);
+    assert.ok(research[1].querySelector("svg.lucide-clipboard-check"), "its own mark");
     // What waits: each item opens where Needs you answers it.
     const asks = [...p.glance("p-app").querySelectorAll(".project-glance-recent li")];
     assert.deepEqual(asks.map((li) => li.querySelector(".project-glance-card").textContent), ["Ship today?"]);

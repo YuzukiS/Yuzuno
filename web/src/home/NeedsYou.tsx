@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { BadgeCheck, Bell, CircleAlert, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
+import { BadgeCheck, Bell, CircleAlert, ClipboardCheck, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
 import { PendingCard } from "../components";
 import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
@@ -254,10 +254,20 @@ export function NeedsIcon({ item, size = 14 }: { item: NeedsYouItem; size?: numb
     <MessagesSquare size={size} />
   ) : item.kind === "executor" ? (
     item.state === "delivering" ? <BadgeCheck size={size} /> : item.state === "failed" ? <CircleAlert size={size} /> : <OctagonPause size={size} />
+  ) : item.kind === "request" ? (
+    <ClipboardCheck size={size} />
   ) : (
     <MessageCircleQuestionMark size={size} />
   );
 }
 
-/** What an item of Needs you is about: an executor you dispatched (T-36 S3) by its task, else its title. */
-export const needsTitle = (item: NeedsYouItem) => (item.kind === "executor" && item.taskId ? `${item.taskId} · ${item.title}` : item.title);
+/**
+ * What an item of Needs you is about: an executor you dispatched (T-36 S3) by its task, a request waiting for acceptance
+ * (YN-241) by its number, as its block names it, else its title.
+ */
+export const needsTitle = (item: NeedsYouItem) =>
+  item.kind === "executor" && item.taskId
+    ? `${item.taskId} · ${item.title}`
+    : item.kind === "request" && item.n !== undefined
+      ? `R-${item.n} · ${item.title}`
+      : item.title;
