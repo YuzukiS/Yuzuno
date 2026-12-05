@@ -15,15 +15,24 @@
 //!   login there is that machine's own, so routing never judges it by this
 //!   host's readings.
 //!
+//! - **Allowances** (YN-244): while a page shows them (the status bar asked
+//!   within `STALE_AFTER_SECONDS`), each pass also reads claude-swap's
+//!   accounts, the Codex logins and each local DeepSeek key's balance
+//!   (`routing_keys::balance`), whether or not the policy needs them. A page
+//!   that finds one missing or stale wakes the loop for it; a 1Password key's
+//!   balance is read only for a page that opened the list of every account.
+//!   There is one reader for every page and window: the loop, one pass at a time.
+//!
 //! Each reading is kept with its time, and the readings route answers from
 //! what is kept. Nothing here runs a model. Readings come back to Core without
 //! emails: an account is its number and fingerprint.
-use crate::{remote::RemoteMachine, routing_accounts, store::Store, workspace::Workspace};
+use crate::{remote::RemoteMachine, routing_accounts, routing_keys::{balance, Provider, Store as KeyStore}, store::Store, workspace::Workspace};
 use anyhow::Result;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, sync::{Arc, OnceLock}, time::Duration};
+use std::{collections::BTreeSet, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use tokio::sync::Notify;
 
 /// How often the background refresh reads, while the policy needs readings.
 pub const EVERY: Duration = Duration::from_secs(300);
@@ -34,6 +43,111 @@ const CODEX_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Default)]
 pub(crate) struct State {
     started: OnceLock<()>,
+    /// What pages asked of the allowances (YN-244).
+    pages: Mutex<Pages>,
+    /// Wakes the loop before its next pass, for what a page found missing.
+    wake: Arc<Notify>,
+    /// Where a test reads DeepSeek balances instead of DeepSeek.
+    #[cfg(test)]
+    pub(crate) balance_reader: Mutex<Option<balance::Reader>>,
+}
+
+#[derive(Default)]
+struct Pages {
+    /// When a page last asked for the allowances.
+    viewed: Option<Instant>,
+    /// What pages found missing or stale, for the next pass.
+    wanted: Wanted,
+    /// What the pass under way reads, while one is.
+    reading: Option<Wanted>,
+    /// When the next timed pass begins.
+    next_at: Option<DateTime<Utc>>,
+}
+
+/// The allowances a pass reads beside what the policy needs (YN-244): never
+/// another machine's logins, which only the policy asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wanted {
+    pub cswap: bool,
+    pub codex: bool,
+    /// Local DeepSeek keys' balances.
+    pub balances: bool,
+    /// 1Password DeepSeek keys' balances: each read is a request to 1Password.
+    pub op_balances: bool,
+}
+
+impl Wanted {
+    pub fn any(&self) -> bool {
+        self.cswap || self.codex || self.balances || self.op_balances
+    }
+
+    fn with(self, other: Wanted) -> Wanted {
+        Wanted { cswap: self.cswap || other.cswap, codex: self.codex || other.codex,
+            balances: self.balances || other.balances, op_balances: self.op_balances || other.op_balances }
+    }
+
+    fn without(self, other: Wanted) -> Wanted {
+        Wanted { cswap: self.cswap && !other.cswap, codex: self.codex && !other.codex,
+            balances: self.balances && !other.balances, op_balances: self.op_balances && !other.op_balances }
+    }
+
+    /// Whether the two name a read in common.
+    fn meets(self, other: Wanted) -> bool {
+        self.without(self.without(other)).any()
+    }
+
+    /// What of a policy's needs these are: the same reads.
+    fn of(needs: &Needs) -> Wanted {
+        Wanted { cswap: needs.cswap, codex: needs.codex, ..Wanted::default() }
+    }
+}
+
+/// How long a page's ask keeps the allowances read: as long as a reading stays fresh.
+const VIEWED_FOR: Duration = Duration::from_secs(STALE_AFTER_SECONDS as u64);
+
+impl State {
+    fn pages(&self) -> std::sync::MutexGuard<'_, Pages> {
+        self.pages.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// A page asked for the allowances now, and found `due` missing or stale.
+    /// The loop is woken for what no pass under way reads. Answers whether a
+    /// read of what was due is under way or waiting, and when the next timed
+    /// pass begins.
+    pub(crate) fn asked(&self, due: Wanted) -> (bool, Option<DateTime<Utc>>) {
+        let mut pages = self.pages();
+        pages.viewed = Some(Instant::now());
+        let under_way = pages.reading.unwrap_or_default();
+        let missing = due.without(under_way).without(pages.wanted);
+        if missing.any() {
+            pages.wanted = pages.wanted.with(missing);
+            self.wake.notify_one();
+        }
+        (due.meets(under_way) || due.meets(pages.wanted), pages.next_at)
+    }
+
+    /// What this pass reads of the allowances: what pages found missing, and on
+    /// a timed pass, while a page shows them, all but the 1Password balances.
+    fn take(&self, timed: bool) -> Wanted {
+        let mut pages = self.pages();
+        let mut wanted = std::mem::take(&mut pages.wanted);
+        if timed && pages.viewed.is_some_and(|at| at.elapsed() < VIEWED_FOR) {
+            wanted = wanted.with(Wanted { cswap: true, codex: true, balances: true, op_balances: false });
+        }
+        wanted
+    }
+
+    fn reading(&self, reading: Option<Wanted>) {
+        self.pages().reading = reading;
+    }
+
+    fn balance_reader(&self) -> balance::Reader {
+        #[cfg(test)]
+        if let Some(reader) = self.balance_reader.lock().unwrap().clone() {
+            return reader;
+        }
+        balance::Reader::default()
+    }
 }
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
@@ -412,32 +526,81 @@ pub fn machines_view(kept: &[(String, Value, String)], now: DateTime<Utc>) -> Va
 }
 
 impl Workspace {
+    /// Reads claude-swap's accounts now, and keeps them with the time.
+    async fn read_cswap_quota(self: &Arc<Self>) -> Result<()> {
+        let command = self.stored(|store| store.cswap_settings()).await?.command;
+        let at = Utc::now();
+        let reading = match routing_accounts::cswap_accounts(&command).await {
+            Ok(accounts) => cswap_reading(&accounts),
+            Err(why) => json!({"accounts": [], "unavailable": why}),
+        };
+        self.stored(move |store| store.put_quota("cswap", &reading, at)).await
+    }
+
+    /// Reads the host's own Codex login and each listed home now.
+    async fn read_codex_quotas(self: &Arc<Self>) -> Result<()> {
+        let homes = self.stored(|store| store.codex_homes()).await?;
+        let mut targets: Vec<(String, Vec<(String, crate::routing_keys::Secret)>)> = vec![("login".into(), Vec::new())];
+        // `login` is the host's own login, never a listed home's id (check_homes refuses it).
+        for home in homes.into_iter().filter(|h| h.id != "login") {
+            targets.push((home.id, vec![("CODEX_HOME".into(), crate::routing_keys::Secret::new(home.home))]));
+        }
+        let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
+        self.stored(move |store| store.keep_quotas("codex:", &ids)).await?;
+        for (id, env) in targets {
+            let at = Utc::now();
+            let reading = codex_quota(&self.program, &env).await;
+            self.stored(move |store| store.put_quota(&format!("codex:{id}"), &reading, at)).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the balance of each DeepSeek key `wanted` names (YN-244): the
+    /// local ones, the 1Password ones, or both. A key no longer listed leaves
+    /// the readings. The key goes to DeepSeek's balance read and nowhere else.
+    async fn read_balances(self: &Arc<Self>, wanted: Wanted) -> Result<()> {
+        let dir = self.data_dir.clone();
+        let keys = tokio::task::spawn_blocking(move || KeyStore::of(&dir).keys()).await??;
+        let deepseek: Vec<_> = keys.into_iter().filter(|k| k.provider == Provider::Deepseek && k.set).collect();
+        let ids: Vec<String> = deepseek.iter().map(|k| k.id.clone()).collect();
+        self.stored(move |store| store.keep_quotas("balance:", &ids)).await?;
+        let reader = self.routing_quotas.balance_reader();
+        for key in deepseek {
+            if !(if key.source == "1password" { wanted.op_balances } else { wanted.balances }) {
+                continue;
+            }
+            let at = Utc::now();
+            let reading = match self.routing_key(&key.id).await {
+                Ok((_, secret)) => reader.read(&secret).await,
+                Err(_) => balance::key_unreadable(key.source),
+            };
+            self.stored(move |store| store.put_quota(&format!("balance:{}", key.id), &reading, at)).await?;
+        }
+        Ok(())
+    }
+
+    /// Reads the allowances `wanted` names now (YN-244), never another
+    /// machine's logins: their readings are the policy's to keep or drop.
+    pub(crate) async fn refresh_allowances(self: &Arc<Self>, wanted: Wanted) -> Result<()> {
+        if wanted.cswap {
+            self.read_cswap_quota().await?;
+        }
+        if wanted.codex {
+            self.read_codex_quotas().await?;
+        }
+        if wanted.balances || wanted.op_balances {
+            self.read_balances(wanted).await?;
+        }
+        Ok(())
+    }
+
     /// Reads the quotas `needs` names now, and keeps each with its time.
     pub(crate) async fn refresh_quotas(self: &Arc<Self>, needs: &Needs) -> Result<()> {
         if needs.cswap {
-            let command = self.stored(|store| store.cswap_settings()).await?.command;
-            let at = Utc::now();
-            let reading = match routing_accounts::cswap_accounts(&command).await {
-                Ok(accounts) => cswap_reading(&accounts),
-                Err(why) => json!({"accounts": [], "unavailable": why}),
-            };
-            let kept = reading.clone();
-            self.stored(move |store| store.put_quota("cswap", &kept, at)).await?;
+            self.read_cswap_quota().await?;
         }
         if needs.codex {
-            let homes = self.stored(|store| store.codex_homes()).await?;
-            let mut targets: Vec<(String, Vec<(String, crate::routing_keys::Secret)>)> = vec![("login".into(), Vec::new())];
-            // `login` is the host's own login, never a listed home's id (check_homes refuses it).
-            for home in homes.into_iter().filter(|h| h.id != "login") {
-                targets.push((home.id, vec![("CODEX_HOME".into(), crate::routing_keys::Secret::new(home.home))]));
-            }
-            let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
-            self.stored(move |store| store.keep_quotas("codex:", &ids)).await?;
-            for (id, env) in targets {
-                let at = Utc::now();
-                let reading = codex_quota(&self.program, &env).await;
-                self.stored(move |store| store.put_quota(&format!("codex:{id}"), &reading, at)).await?;
-            }
+            self.read_codex_quotas().await?;
         }
         // YN-175: each machine's own logins, one machine after another, one request
         // each. Codex runs on no contained machine (routing_policy::dispatch
@@ -459,23 +622,47 @@ impl Workspace {
         Ok(())
     }
 
-    /// Reads what the policy needs every five minutes, while it needs any.
+    /// Reads what the policy needs every five minutes, while it needs any, and
+    /// the allowances while a page shows them (YN-244). A page that finds one
+    /// missing wakes the loop for it alone; the timed passes keep their times.
     pub fn start_routing_quotas(self: &Arc<Self>) {
         if self.routing_quotas.started.set(()).is_err() {
             return;
         }
         let weak = Arc::downgrade(self);
         crate::runtime_diag::spawn("svc routing-quotas", async move {
+            let mut timed = true;
+            let mut next = tokio::time::Instant::now();
             loop {
                 let Some(ws) = weak.upgrade() else { break };
-                let needs = ws.stored(|store| store.routing_policy()).await.map(|p| needs(&p.policy)).unwrap_or_default();
-                if needs != Needs::default() {
-                    if let Err(error) = ws.refresh_quotas(&needs).await {
-                        eprintln!("Workspace could not read routing quotas: {error:#}");
+                let needs = if timed {
+                    next = tokio::time::Instant::now() + EVERY;
+                    ws.routing_quotas.pages().next_at = Some(Utc::now() + EVERY);
+                    ws.stored(|store| store.routing_policy()).await.map(|p| needs(&p.policy)).unwrap_or_default()
+                } else {
+                    Needs::default()
+                };
+                let wanted = ws.routing_quotas.take(timed).without(Wanted::of(&needs));
+                if needs != Needs::default() || wanted.any() {
+                    ws.routing_quotas.reading(Some(Wanted::of(&needs).with(wanted)));
+                    if needs != Needs::default() {
+                        if let Err(error) = ws.refresh_quotas(&needs).await {
+                            eprintln!("Workspace could not read routing quotas: {error:#}");
+                        }
                     }
+                    if wanted.any() {
+                        if let Err(error) = ws.refresh_allowances(wanted).await {
+                            eprintln!("Workspace could not read the account allowances: {error:#}");
+                        }
+                    }
+                    ws.routing_quotas.reading(None);
                 }
+                let wake = ws.routing_quotas.wake.clone();
                 drop(ws);
-                tokio::time::sleep(EVERY).await;
+                timed = tokio::select! {
+                    _ = tokio::time::sleep_until(next) => true,
+                    _ = wake.notified() => false,
+                };
             }
         });
     }

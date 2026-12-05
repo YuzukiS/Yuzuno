@@ -192,21 +192,149 @@
   letter-spacing: 0.4px;
 }
 
-/* Cards: each project a light card. */
+/* Cards: each project a light card, opening with its Project Home's entry
+   (R-58). The entry is the whole row: a house, the name at an Agent's size and
+   "Project Home" under it; the fold button and + sit over its right end, in
+   the columns of the heading's search and +. Its words start where the rows'
+   start, and + ends where their rings end. */
 .project-group-cards {
-  margin-bottom: 10px;
-  padding: 2px 4px 1px;
+  margin-bottom: 8px;
+  padding: 4px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--surface-soft);
 }
 .project-group-cards > .project-group-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto;
+  align-items: center;
+  column-gap: 4px;
+  min-height: 52px;
+  margin-bottom: 2px;
   color: var(--ink);
-  font-size: calc(9px + var(--font-adjust, 3px));
+  font-size: calc(12px + var(--font-adjust, 3px));
   font-weight: 650;
 }
-.project-group-cards > .project-group-head .project-group-toggle > svg:not(.project-group-chevron) {
+.project-group-cards .project-group-toggle {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  align-items: center;
+  align-self: stretch;
+  padding: 6px 4px 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+}
+.project-group-cards .project-group-toggle:hover {
+  background: color-mix(in srgb, var(--ink) 5%, var(--surface-soft));
+}
+.project-group-tile {
+  display: inline-flex;
+  grid-column: 1;
+  grid-row: 1 / -1;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  margin-right: 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--yellow, #efd180) 18%, var(--surface-raised, #fdfdf9));
+  color: var(--accent-ink, #786637);
+}
+.project-group-cards .project-group-name {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: end;
+}
+.project-group-sub {
+  display: flex;
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-secondary);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-weight: 500;
+  white-space: nowrap;
+}
+.project-group-home {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* A folded card's marks, on the "Project Home" line: plain, no pills. */
+.project-group-sub .project-group-mark {
+  padding: 0;
+  background: none;
+}
+.project-group-sub .project-group-mark.is-attention {
+  background: none;
+  color: var(--attention-ink, #a77b4f);
+}
+.project-group-cards .project-group-fold,
+.project-group-cards .project-group-add {
+  position: relative;
+  z-index: 1;
+  grid-row: 1 / -1;
+}
+.project-group-cards .project-group-fold {
+  grid-column: 3;
+  gap: 3px;
+  width: auto;
+  height: 26px;
+  padding: 0 5px 0 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 7%, var(--surface-soft));
+  color: var(--text-secondary);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.project-group-cards .project-group-fold:hover {
+  background: color-mix(in srgb, var(--ink) 12%, var(--surface-soft));
+  color: var(--ink);
+}
+.project-group-cards .project-group-fold .project-group-count {
+  margin: 0;
+  opacity: 1;
+}
+.project-group-cards .project-group-add {
+  grid-column: 4;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 5px;
+  padding: 0;
+  border-radius: 7px;
+}
+/* The open Project Home, and the open Agent, inside a card: one step off the
+   card's own colour, with a gold edge. The theme's selected colour is the
+   card's colour in some palettes (Yuzu dark: both #342c23). */
+.project-group-cards .project-group-toggle[aria-current="page"],
+.project-group-cards .project-group-toggle[aria-current="page"]:hover {
+  background: color-mix(in srgb, var(--ink) 8%, var(--surface-soft));
+  border-color: color-mix(in srgb, var(--yellow, #efd180) 45%, var(--line));
+}
+/* Its fold button stays a step off the selected row's colour. */
+.project-group-cards .project-group-toggle[aria-current="page"] ~ .project-group-fold {
+  background: color-mix(in srgb, var(--ink) 14%, var(--surface-soft));
+}
+.project-group-cards .project-group-toggle[aria-current="page"] ~ .project-group-fold:hover {
+  background: color-mix(in srgb, var(--ink) 19%, var(--surface-soft));
+}
+.project-group-cards .project-group-toggle[aria-current="page"] .project-group-tile {
+  background: var(--accent-ink, #786637);
+  color: var(--button-ink, #fdfdf9);
+}
+:root:is([data-theme="dark"], [data-palette]:not([data-palette="garden"])) .agent-list .project-group-cards .agent-row.selected {
+  background: color-mix(in srgb, var(--ink) 8%, var(--surface-soft));
+  border-color: color-mix(in srgb, var(--yellow) 45%, var(--line));
 }
 .project-group-cards .agent-row {
   margin-bottom: 4px;
@@ -218,6 +346,62 @@
 .project-group-cards.is-unassigned {
   border-style: dashed;
   background: transparent;
+}
+.project-group-cards.is-unassigned .project-group-tile {
+  background: none;
+  color: var(--text-secondary);
+}
+/* A narrow rail (R-58): the name has the first line to itself; the fold
+   button, without its count, and + go to the second line's end, and the
+   count to the start of that line, where a folded card's marks take its
+   place. */
+.project-group-agents {
+  display: none;
+}
+.rail[data-rail-width] .project-group-cards .project-group-name {
+  grid-column: 2 / -1;
+}
+.rail[data-rail-width] .project-group-cards :is(.project-group-fold, .project-group-add) {
+  grid-row: 2;
+  margin-bottom: 4px;
+}
+.rail[data-rail-width] .project-group-cards .project-group-fold {
+  width: 26px;
+  padding: 0;
+  justify-content: center;
+}
+.rail[data-rail-width] .project-group-cards .project-group-fold .project-group-count,
+.rail[data-rail-width] .project-group-home {
+  display: none;
+}
+.rail[data-rail-width] .project-group-agents {
+  display: inline;
+}
+.rail[data-rail-width] .project-group-sub:has(.project-group-summary) .project-group-agents {
+  display: none;
+}
+.rail[data-rail-width="tight"] .project-group-agents-word {
+  display: none;
+}
+.rail[data-rail-width] .project-group-tile {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+/* Without subgrid (an older WebView), the entry keeps one line at any width. */
+@supports not (grid-template-columns: subgrid) {
+  .project-group-cards .project-group-toggle {
+    grid-column: 1 / 3;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+  }
+  .rail[data-rail-width] .project-group-cards .project-group-name {
+    grid-column: 2;
+  }
+  .rail[data-rail-width] .project-group-cards :is(.project-group-fold, .project-group-add) {
+    grid-row: 1 / -1;
+    margin-bottom: 0;
+  }
 }
 
 /* Colour bands: a thin line in the project's colour beside its group. */
@@ -270,9 +454,9 @@
     opacity var(--motion-micro) var(--ease-standard);
 }
 
-/* A group's heading is two controls (YN-86 §2.3 A): the arrow folds the
-   group and keeps its aria-expanded; the name, with its marks and count,
-   opens the Project's page. Tab goes arrow, name, +. */
+/* A group's heading is the name, then the arrow, then + (YN-86 §2.3 A,
+   R-58): the name, with its marks and count, opens the Project's page; the
+   arrow folds the group and keeps its aria-expanded. Tab goes name, arrow, +. */
 .project-group-fold {
   display: inline-flex;
   flex: none;
@@ -297,7 +481,7 @@
   outline-offset: 1px;
 }
 .project-group-toggle {
-  padding-left: 2px;
+  padding-left: 4px;
 }
 /* The Project whose page is open is marked as a selected Agent row is. */
 .project-group-toggle[aria-current="page"] {

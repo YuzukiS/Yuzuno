@@ -824,7 +824,7 @@ test("R-45 a follow-up waiting for a reply: not the user's to accept, in progres
   assert.equal(b.follow.latest.n, 2);
   assert.deepEqual([b.follow.answered, b.follow.waiting], [0, 2]);
   assert.deepEqual(b.follow.latest.to, [deskTo]);
-  assert.deepEqual([b.state, b.group, b.next, b.action], ["followUp", "doing", null, "confirm"], "Confirm done stays, not the user's turn");
+  assert.deepEqual([b.state, b.group, b.next, b.action], ["followUp", "doing", null, "follow"], "nothing to confirm, not the user's turn (R-61)");
   // A report delivered after a follow-up (at 13 min), its task done, the card's newer version and its progress answer none.
   const done = r44({ replies: [followUp(1, 15, F1, [execTo])] });
   assert.equal(done.b.follow.latest.state, "waiting");
@@ -833,6 +833,29 @@ test("R-45 a follow-up waiting for a reply: not the user's to accept, in progres
   const none = r44({ replies: [] });
   assert.deepEqual([none.b.follow, none.b.state, none.b.group, none.b.next?.kind], [null, "accept", "needs", "accept"]);
   assert.equal(followUpsOf(req).items.length, 2);
+});
+
+// R-61: R-54 as the screenshot showed it, its follow-ups replied ("I'll redo it") with nothing delivered since. Core says
+// whether a follow-up came after its newest delivery (`reopenedBy`); the page takes that over its own reading.
+test("R-61 a follow-up after the newest delivery takes acceptance back; a reply restores nothing, only a new delivery", () => {
+  const redo = { note: "收到，我会重做。", by: desk, at: at(3), replyTo: [1, 2] };
+  // Replied, nothing delivered since: still followUp, in progress, no Confirm done, only Follow up.
+  const replied = r44({ notes: [redo] });
+  const reopened = block(pageBlocks([{ ...replied.req, deliveredAt: at(13), reopenedBy: 2 }], [replied.card]).blocks, 44);
+  assert.deepEqual(reopened.follow.items.map((i) => i.state), ["answered", "answered"]);
+  assert.deepEqual([reopened.state, reopened.group, reopened.next, reopened.action], ["followUp", "doing", null, "follow"]);
+  // Delivered after it (Core: reopenedBy null): the user's to accept again, Confirm done back.
+  const again = block(pageBlocks([{ ...replied.req, deliveredAt: at(1), reopenedBy: null }], [replied.card]).blocks, 44);
+  assert.deepEqual([again.state, again.group, again.next?.kind, again.action], ["accept", "needs", "accept", "confirm"]);
+  // Core's word holds even while the follow-up waits by the page's own reading.
+  const waiting = r44();
+  const delivered = block(pageBlocks([{ ...waiting.req, deliveredAt: at(1), reopenedBy: null }], [waiting.card]).blocks, 44);
+  assert.equal(delivered.state, "accept");
+  // An older Core (no reopenedBy): the R-45 rule as before, a replied follow-up hands it back.
+  assert.equal(replied.b.state, "accept");
+  // Done stays done whatever Core says of rounds.
+  const done = block(pageBlocks([{ ...replied.req, state: "done", reopenedBy: 2 }], [replied.card]).blocks, 44);
+  assert.deepEqual([done.state, done.group, done.action], ["done", "done", null]);
 });
 
 test("R-45 a note answers only the follow-ups its replyTo names, the newest such note; the user's turn again once the newest is answered", () => {

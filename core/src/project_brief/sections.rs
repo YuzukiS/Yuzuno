@@ -216,10 +216,12 @@ pub(super) fn live_identities(db: &Connection, project: &str) -> Result<std::col
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The live open asks, in the live Brief's order, with only their title and
-/// gate of their data (`{title, ask: {gate}}`): what Needs you shows of them.
+/// The live open asks, in the live Brief's order, with only their title,
+/// gate and proposal of their data (`{title, ask: {gate, proposal}}`): what
+/// Needs you shows of them, and what ties one to a request (YN-241).
 pub(super) fn open_asks(db: &Connection, project: &str) -> Result<Vec<Row>> {
-    let columns = COLUMNS.replacen(",data,", ",json_object('title',data->'$.title','ask',json_object('gate',data->'$.ask.gate')),", 1);
+    let columns = COLUMNS.replacen(",data,",
+        ",json_object('title',data->'$.title','ask',json_object('gate',data->'$.ask.gate','proposal',data->'$.ask.proposal')),", 1);
     read_columns(db, &columns, "project_id=?1 AND live=1 AND kind='ask' AND ask_state='open' ORDER BY seq", [project])
 }
 

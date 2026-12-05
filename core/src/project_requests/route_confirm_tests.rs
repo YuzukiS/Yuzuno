@@ -154,7 +154,7 @@ async fn requests_joined_to_one_card_are_each_confirmed() {
 
 // An answer waits for the user too (answered). Confirmed, it is done; a
 // follow-up reopens it for the front desk, and the front desk's new answer
-// waits for the user again.
+// to it (a reply naming it, R-61) waits for the user again.
 #[tokio::test]
 async fn an_answered_request_waits_for_the_users_confirmation_too() {
     let lab = lab();
@@ -164,7 +164,7 @@ async fn an_answered_request_waits_for_the_users_confirmation_too() {
     assert_eq!(lab.confirm(n).await["state"], "done");
     follow_up(&lab.ws, &lab.project, n, lab.words("英文版呢？", "f1")).await.unwrap();
     assert_eq!(lab.request(n)["state"], "waiting");
-    lab.route("desk", n, "README 进度", "英文版也做完了。", vec![answer("只问进度")]).await.unwrap();
+    lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{n}"),"note":"英文版也做完了。","replyTo":[1]})).await.unwrap();
     assert_eq!(lab.request(n)["state"], "answered", "a new answer, after the confirmation");
     assert_eq!(lab.confirm(n).await["state"], "done");
 }

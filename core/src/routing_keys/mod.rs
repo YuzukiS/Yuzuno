@@ -1,7 +1,9 @@
 //! Routing keys (YN-34 S1a; docs/executor-routing.md): the API keys executor
 //! routing may start an executor with, and the token of the 1Password service
-//! account some of them are read through. This module and its `op.rs` and
-//! `routes.rs` are all of Core's code that holds a key's value.
+//! account some of them are read through. This module and its `op.rs`,
+//! `routes.rs` and `balance.rs` (a DeepSeek key's balance, YN-244) are all of
+//! Core's code that holds a key's value, with the launch that hands a key to
+//! its one executor (routing_launch.rs).
 //!
 //! Each key chooses its source, as the user decided:
 //! - **local**: the value is kept here, in one file of the Workspace folder,
@@ -34,6 +36,7 @@ use std::{
     sync::Mutex,
 };
 
+pub mod balance;
 pub mod op;
 pub mod routes;
 

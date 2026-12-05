@@ -259,30 +259,29 @@ try {
   report.marks = [seen];
   check("only the lead's unread updates show: a dot by its ring, no count, the count in its description; no avatar", seen.dot);
 
-  // The title line at the default rail width, a wide one and the narrowest.
+  // The title line at the default rail width, a wide one and the narrowest (R-58):
+  // one line at every width, the title hidden in the narrowest rather than
+  // broken; Closed is an entry at the list's end.
   const heading = () =>
     page.evaluate(() => {
       const el = document.querySelector(".rail-heading");
       const box = (part) => {
         const r = part.getBoundingClientRect();
-        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, height: r.height, mid: r.top + r.height / 2 };
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height, mid: r.top + r.height / 2 };
       };
       const rail = document.querySelector(".rail").getBoundingClientRect();
       return {
         rail: Math.round(rail.width),
-        stacked: el.hasAttribute("data-stacked"),
+        height: el.getBoundingClientRect().height,
         title: box(el.querySelector(":scope > span")),
-        pill: box(el.querySelector(".agent-scope")),
         actions: box(el.querySelector(".rail-actions")),
         overflow: el.scrollWidth > el.clientWidth + 1,
-        inRail: el.querySelector(".agent-scope").getBoundingClientRect().right <= rail.right && el.querySelector(".agent-scope").getBoundingClientRect().left >= rail.left,
+        pill: !!document.querySelector(".agent-scope"),
       };
     });
   const oneLine = (h) =>
-    !h.stacked && Math.abs(h.title.mid - h.pill.mid) < 3 && Math.abs(h.pill.mid - h.actions.mid) < 3 &&
-    h.title.right <= h.pill.left && h.pill.right <= h.actions.left;
-  const underTitle = (h) =>
-    h.stacked && Math.abs(h.title.mid - h.actions.mid) < 3 && h.pill.top >= h.title.bottom && Math.abs(h.pill.left - h.title.left) < 2;
+    !h.pill && !h.overflow && h.height <= 30 && Math.abs(h.title.mid - h.actions.mid) < 3 &&
+    (h.title.width < 2 || h.title.right <= h.actions.left);
   const railAt = async (width) => {
     await page.evaluate((rail) => {
       if (rail) localStorage.setItem("yuzuno.panel-widths", JSON.stringify({ rail }));
@@ -297,24 +296,17 @@ try {
   for (const [label, width] of [["default", null], ["wide", 340], ["narrowest", 180]]) {
     const h = label === "default" ? await heading() : await railAt(width);
     titles[label] = h;
-    assert.ok(h.pill.height <= 26 && !h.overflow && h.inRail, `${label}: a small pill inside the rail: ${JSON.stringify(h)}`);
-    assert.ok(oneLine(h) || underTitle(h), `${label}: one line, or the pill under the title: ${JSON.stringify(h)}`);
+    assert.ok(oneLine(h), `${label}: the title and the buttons on one line: ${JSON.stringify(h)}`);
     await page.locator(".rail-top").screenshot({ path: resolve(output, `title-line-${label}-${h.rail}.png`), animations: "disabled" });
     report.screenshots.push(`title-line-${label}-${h.rail}.png`);
   }
-  assert.ok(oneLine(titles.wide), `a wide rail holds all three on one line: ${JSON.stringify(titles.wide)}`);
-  assert.ok(underTitle(titles.narrowest), `the narrowest rail puts the pill under the title: ${JSON.stringify(titles.narrowest)}`);
-  // The pill still chooses which agents the rail lists.
-  const scopes = page.getByRole("group", { name: "Show agents" });
-  await scopes.getByRole("button", { name: "Closed 0", exact: true }).click();
-  assert.equal(await scopes.getByRole("button", { name: "Closed 0", exact: true }).getAttribute("aria-pressed"), "true");
-  assert.equal(await page.locator(".agent-list .agent-row").count(), 0);
-  await scopes.getByRole("button", { name: "Active 4", exact: true }).click();
-  await page.locator('.agent-row[data-agent-id="d"]').waitFor();
+  assert.ok(titles.narrowest.title.width < 2, `the narrowest rail hides the title instead of breaking it: ${JSON.stringify(titles.narrowest)}`);
+  // No closed Agent: no Closed entry at the list's end.
+  assert.equal(await page.locator(".closed-entry").count(), 0);
   await railAt(null);
   report.titles = titles;
-  check("YOUR AGENTS, the Active / Closed pill and the buttons share a line, or the pill goes under the title in a narrow rail", {
-    default: { rail: titles.default.rail, stacked: titles.default.stacked },
+  check("YOUR AGENTS and the buttons share one line at every width, with no Active / Closed pill", {
+    default: titles.default.rail,
     wide: titles.wide.rail,
     narrowest: titles.narrowest.rail,
   });

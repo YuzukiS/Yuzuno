@@ -11,6 +11,7 @@ import "./project-groups.css";
 // A group's own controls and marks; its name is the project's (T-189).
 const text = strings({
   count: (count: number) => `${count} ${count === 1 ? "agent" : "agents"}`,
+  agentsWord: (count: number): string => (count === 1 ? "agent" : "agents"),
   overview: "Project overview",
   overviewLabel: (name: string) => `Project overview: ${name}`,
   newIn: (name: string) => `New agent in ${name}`,
@@ -18,17 +19,20 @@ const text = strings({
   collapse: (name: string) => `Collapse ${name}`,
   expand: (name: string) => `Expand ${name}`,
   open: (name: string) => `Open ${name}'s project page`,
+  home: "Project Home",
   needs: (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`,
   working: (count: number) => `${count} working`,
   unread: (count: number) => `${count} unread`,
   listJoin: ", ",
 }, {
   count: (count) => `${count} 个 Agent`,
+  agentsWord: () => "个 Agent",
   newIn: (name) => `在 ${name} 中新建 Agent`,
   newWithout: "新建不属于任何项目的 Agent",
   collapse: (name) => `折叠 ${name}`,
   expand: (name) => `展开 ${name}`,
   open: (name) => `打开 ${name} 的项目页`,
+  home: "项目主页",
   overview: "项目概览",
   overviewLabel: (name) => `项目概览：${name}`,
   needs: (count) => `${count} 项需要你`,
@@ -223,13 +227,57 @@ function GroupSection({
   const count = group.agents.filter((agent) => !isArchived(agent)).length;
   const summary = groupSummary(group.agents);
   const marked = folded && (summary.needs > 0 || summary.working > 0 || summary.unread > 0);
-  const [toggle, stacked] = useStacked(marked ? `${summary.needs}/${summary.working}/${summary.unread}` : null);
+  // A card is its Project Home's entry (R-58): a house, the name at an Agent's
+  // size, "Project Home" under it, and a folded group's marks on that line,
+  // so the marks never shorten the name. Headings and colour bands keep their
+  // one compact line, the marks beside the name or under it.
+  const card = style === "cards";
+  const [toggle, stacked] = useStacked(marked && !card ? `${summary.needs}/${summary.working}/${summary.unread}` : null);
   // What the marks say, for the name button's accessible name: the visible marks are not in its content when it has one.
   const marksSaid = [
     summary.needs && t.needs(summary.needs),
     summary.working && t.working(summary.working),
     summary.unread && t.unread(summary.unread),
   ].filter(Boolean).join(t.listJoin);
+  const mark = style === "bands" ? (
+    <span className="project-group-dot" aria-hidden="true" />
+  ) : card ? (
+    <span className="project-group-tile" aria-hidden="true">
+      {group.projectId ? <House size={16} /> : <Minus size={14} />}
+    </span>
+  ) : group.projectId ? (
+    <Folder size={12} aria-hidden="true" />
+  ) : (
+    <Minus size={12} aria-hidden="true" />
+  );
+  // A card's count is on its fold button, the rest's after the name.
+  const countMark = (
+    <span className="project-group-count" aria-label={card ? undefined : t.count(count)} aria-hidden={card || undefined}>
+      {count}
+    </span>
+  );
+  const content = card ? (
+    <>
+      {mark}
+      <span className="project-group-name">{group.name}</span>
+      <span className="project-group-sub">
+        {group.projectId && <span className="project-group-home">{t.home}</span>}
+        {/* A narrow rail's count, which leaves the fold button there; the narrowest keeps only its number. */}
+        <span className="project-group-agents">
+          {count}
+          <span className="project-group-agents-word"> {t.agentsWord(count)}</span>
+        </span>
+        {marked && <Summary {...summary} />}
+      </span>
+    </>
+  ) : (
+    <>
+      {mark}
+      <span className="project-group-name">{group.name}</span>
+      {marked && <Summary {...summary} />}
+      {countMark}
+    </>
+  );
   return (
     <section
       className={`project-group project-group-${style}${group.projectId ? "" : " is-unassigned"}${folded ? " is-folded" : ""}${instant ? " is-instant" : ""}`}
@@ -238,17 +286,9 @@ function GroupSection({
       data-group={group.key}
     >
       <div className="project-group-head" data-stacked={(marked && stacked) || undefined}>
-        {/* The arrow folds the group and nothing else; the name opens its Project's page (YN-86 §2.3 A). */}
-        <button
-          type="button"
-          className="project-group-fold"
-          aria-expanded={!folded}
-          aria-controls={body}
-          aria-label={folded ? t.expand(group.name) : t.collapse(group.name)}
-          onClick={onToggle}
-        >
-          <ChevronDown size={12} className="project-group-chevron" aria-hidden="true" />
-        </button>
+        {/* The name, and the row around it, opens its Project's page; the
+            arrow after it folds the group and nothing else; + is last, in the
+            same column as the heading's + (YN-86 §2.3 A, R-58). */}
         {group.projectId ? (
           <button
             ref={toggle}
@@ -258,31 +298,30 @@ function GroupSection({
             aria-label={[t.open(group.name), t.count(count), marked ? marksSaid : ""].filter(Boolean).join(" · ")}
             onClick={onOpenProject}
           >
-            {style === "bands" ? (
-              <span className="project-group-dot" aria-hidden="true" />
-            ) : (
-              <Folder size={12} aria-hidden="true" />
-            )}
-            <span className="project-group-name">{group.name}</span>
-            {marked && <Summary {...summary} />}
-            <span className="project-group-count" aria-label={t.count(count)}>
-              {count}
-            </span>
+            {content}
           </button>
         ) : (
-          <button ref={toggle} type="button" className="project-group-toggle project-group-title" disabled>
-            {style === "bands" ? (
-              <span className="project-group-dot" aria-hidden="true" />
-            ) : (
-              <Minus size={12} aria-hidden="true" />
-            )}
-            <span className="project-group-name">{group.name}</span>
-            {marked && <Summary {...summary} />}
-            <span className="project-group-count" aria-label={t.count(count)}>
-              {count}
-            </span>
+          <button
+            ref={toggle}
+            type="button"
+            className="project-group-toggle project-group-title"
+            aria-label={card ? [group.name, t.count(count), marked ? marksSaid : ""].filter(Boolean).join(" · ") : undefined}
+            disabled
+          >
+            {content}
           </button>
         )}
+        <button
+          type="button"
+          className="project-group-fold"
+          aria-expanded={!folded}
+          aria-controls={body}
+          aria-label={folded ? t.expand(group.name) : t.collapse(group.name)}
+          onClick={onToggle}
+        >
+          {card && countMark}
+          <ChevronDown size={card ? 14 : 12} className="project-group-chevron" aria-hidden="true" />
+        </button>
         {group.creatable && (
           <Tip side="bottom" describe={false} content={<TipText title={group.projectId ? t.newIn(group.name) : t.newWithout} />}>
             <button
@@ -291,7 +330,7 @@ function GroupSection({
               aria-label={group.projectId ? t.newIn(group.name) : t.newWithout}
               onClick={onCreate}
             >
-              <Plus size={13} aria-hidden="true" />
+              <Plus size={card ? 16 : 13} aria-hidden="true" />
             </button>
           </Tip>
         )}

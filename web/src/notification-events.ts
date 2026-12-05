@@ -18,17 +18,19 @@ export type Notice = {
   tag: string;
   title: string;
   body: string;
-  /** Opened on a click: the Agent's conversation, Home for an Ask, or
-   * Settings → Backup & restore of this Workspace for a backup. */
+  /** Opened on a click: the Agent's conversation, Home for an Ask, a
+   * request's block on its project's page (YN-241), or Settings → Backup &
+   * restore of this Workspace for a backup. */
   agentId?: string;
   home?: boolean;
+  request?: { projectId: string; n: number };
   backup?: { workspaceId: string };
 };
 
 export type AgentState = Pick<Agent, "id" | "name" | "status" | "pendingCount" | "closedAt" | "workSummary" | "error">;
 
 /** A failure or a request before a finished Turn (T-188: failures and approvals first). */
-const priority: Record<NotificationCategory, number> = { needsYou: 0, failed: 1, backupFailed: 1, finished: 2 };
+const priority: Record<NotificationCategory, number> = { needsYou: 0, requestAccept: 0, failed: 1, backupFailed: 1, finished: 2 };
 const PREVIEW_CHARS = 140;
 /** More at once than this become one notification. */
 export const BURST = 3;
@@ -164,6 +166,39 @@ export function askNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[],
       };
     });
   return [...asks, ...executors];
+}
+
+/**
+ * Notices for requests that came to wait for the user to accept them since the
+ * read before (YN-241): one each time a request comes into Needs you to be
+ * accepted, by its Project and number, however many tasks, results or reports
+ * it has, and once more for each new delivery Core names (`deliveredAt`,
+ * R-61): delivered again after a follow-up, or while it waited, what a
+ * confirmation would accept is new. Read again with the same delivery, it
+ * tells of nothing. The first read tells
+ * of nothing (a reload, a reconnect or another Workspace starts afresh), and a
+ * burst is one notification (`merged`). Without a preview it names only its
+ * Project and number. Each opens its block on its project's page.
+ */
+export function requestNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[], preview: boolean, line: (item: NeedsYouItem) => string | null = () => null): Notice[] {
+  if (!before) return [];
+  const key = (item: NeedsYouItem) => `${item.projectId}:${item.n}`;
+  // Each delivery once (R-61), also with no read between where it was gone; from an older Core, which names none, once
+  // each time it comes.
+  const round = (item: NeedsYouItem) => (item.deliveredAt === undefined ? key(item) : `${key(item)}:${item.deliveredAt ?? ""}`);
+  const seen = new Set(before.filter((item) => item.kind === "request").map(round));
+  return after
+    .filter((item) => item.kind === "request" && item.projectId && item.n !== undefined && !seen.has(round(item)))
+    .map((item) => {
+      const said = preview ? clip([item.untitled ? null : item.title, line(item)].filter(Boolean).join(" — ")) : "";
+      return {
+        kind: "requestAccept" as const,
+        tag: tag("requestAccept", key(item)),
+        title: `${item.projectName || "A project"} · R-${item.n} is ready for you to accept`,
+        body: said || "Its work is delivered: confirm it done, or follow it up.",
+        request: { projectId: item.projectId!, n: item.n! },
+      };
+    });
 }
 
 /** The daily backup's last run, as Core's Backup status reads it

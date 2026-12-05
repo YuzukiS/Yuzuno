@@ -58,6 +58,13 @@ test("a push shows Core's words, bounded; one it can't read still shows somethin
     assert.deepEqual(JSON.parse(JSON.stringify(again.shown[0].options.data)), {});
   }
   const { notificationFor } = functions();
+  // A request to accept (YN-241): its Project and number go with it, for where a click goes.
+  const request = { v: 1, kind: "requestAccept", workspaceId: "w-1", open: "request", projectId: "p-1", n: 4,
+    title: "Atlas · R-4 is ready for you to accept", body: "Its work is delivered: confirm it done, or follow it up.", tag: "yuzuno:requestAccept:p-1:4" };
+  assert.deepEqual(JSON.parse(JSON.stringify(notificationFor(request))), { title: request.title, options: { body: request.body, tag: request.tag,
+    data: { workspaceId: "w-1", open: "request", projectId: "p-1", n: 4 } } });
+  for (const bad of [{ projectId: undefined }, { projectId: "p 1" }, { n: 0 }, { n: 1.5 }, { n: "4" }])
+    assert.equal(notificationFor({ ...request, ...bad }).title, "Yuzuno", JSON.stringify(bad));
   const long = notificationFor({ ...payload, title: "x".repeat(500), body: "y".repeat(900) });
   assert.equal(long.title.length, 200);
   assert.equal(long.options.body.length, 400);
@@ -71,6 +78,10 @@ test("a click goes only where this worker's own scope leads: the Agent, the Home
   assert.equal(linkFor(scope, { workspaceId: "w-1", open: "https://elsewhere.example/" }), scope);
   assert.equal(linkFor(scope, { url: "https://elsewhere.example/", open: "agent" }), scope, "an address in a push is never opened");
   assert.equal(linkFor(scope, undefined), scope);
+  // A request's block on its Project's page (YN-241); one that can't be named opens the app.
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", projectId: "p/1", n: 4 }), `${scope}#/home?w=w-1&p=p%2F1&r=4`);
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", projectId: "p-1", n: -4 }), scope);
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", n: 4 }), scope);
 });
 
 test("a click brings an open Yuzuno window forward and tells it where to go, or opens one", async () => {

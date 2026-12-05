@@ -150,6 +150,13 @@ export type ProjectRequest = {
   state: "waiting" | "doing" | "ended" | "answered" | "done";
   /** The user's newest confirmation (YN-184), or null; none from an older Core. */
   confirmedAt?: string | null;
+  /**
+   * Its newest delivery (progress.rs `round`, YN-241 R-61), or null, which a confirmation names; and the user's
+   * follow-up after it, by number, or null. While one stands after its newest delivery, the request is not the user's
+   * to accept, whatever the front desk replied. None from an older Core.
+   */
+  deliveredAt?: string | null;
+  reopenedBy?: number | null;
   progress: { cards: number; ended: number };
   lines: RequestLine[];
   /** The proposal it was opened from (YN-237 ④): the request it was made under, and the Ask; null for the user's own. */
@@ -224,8 +231,10 @@ function answered(value: unknown, clientMessageId: string): ProjectRequest | nul
 }
 
 /** The user's confirmation that request R-n is done (YN-184): only the user's page sends it. */
-export const confirmRequest = (projectId: string, n: number, workspaceId: string) =>
-  post<{ request: ProjectRequest }>(`${base(projectId)}/requests/${n}/confirm`, { workspaceId });
+/** `deliveredAt`: the request's newest delivery as the page showed it (R-61): Core confirms nothing when another one is
+ * newest, so a window left on an earlier round never confirms a later one. Left out where the page has none from Core. */
+export const confirmRequest = (projectId: string, n: number, workspaceId: string, deliveredAt?: string | null) =>
+  post<{ request: ProjectRequest }>(`${base(projectId)}/requests/${n}/confirm`, deliveredAt === undefined ? { workspaceId } : { workspaceId, deliveredAt });
 
 /** Whether a message's receipt says it reached its Agent. */
 export const delivered = (delivery: Delivery) => delivery === "accepted" || delivery === "queued";

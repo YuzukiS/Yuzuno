@@ -460,6 +460,20 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
     Ok(asks)
 }
 
+/// The open Asks of `project`'s live Brief as a request weighs them (YN-241):
+/// each by the task it is the card of (`Cards::binding`, as Home binds it),
+/// if any, and the request a lead's proposal names (`ask.proposal.request`),
+/// if it is one. A request whose own task asks, or under which a proposal is
+/// asked, is the user's to decide (that Ask stands in Needs you) before it is
+/// theirs to accept.
+pub(crate) fn open_ask_ties(db: &Connection, project: &str) -> Result<Vec<(Option<String>, Option<i64>)>> {
+    let cards = Cards::new(db);
+    sections::open_asks(db, project)?
+        .iter()
+        .map(|row| Ok((cards.binding(row)?, row.data["ask"]["proposal"]["request"].as_i64())))
+        .collect()
+}
+
 /// The card of task `task` (internal ID) at `key` in `project`, as a request
 /// finds it when its route recorded no section (YN-212 C3): the section under
 /// `key` bound to that task by its own `task`, the live one, else its newest

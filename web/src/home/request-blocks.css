@@ -709,15 +709,6 @@
   color: var(--home-ink-2);
   font-size: calc(9px + var(--font-adjust, 3px));
 }
-.request-stale {
-  justify-self: start;
-  margin: 0;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--home-error) 14%, var(--home-soft));
-  color: var(--home-error-ink, var(--ink));
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-}
 .request-block-foot {
   grid-area: foot;
   display: flex;

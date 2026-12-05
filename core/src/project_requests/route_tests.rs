@@ -1011,6 +1011,8 @@ mod route_file_tests;
 mod route_owed_tests;
 #[path = "route_confirm_tests.rs"]
 mod route_confirm_tests;
+#[path = "route_accept_tests.rs"]
+mod route_accept_tests;
 #[path = "route_deliverable_tests.rs"]
 mod route_deliverable_tests;
 #[path = "route_pending_tests.rs"]

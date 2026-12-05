@@ -6,7 +6,7 @@
 //  - R-14: an investigation with no Plan: the first sentence of its task's progress;
 //  - R-36: every outcome done and its task ended: for the user to accept, Confirm done and Follow up;
 //  - R-40: an open Ask of its own, answered in its first look;
-//  - R-41: a progress written before a PR merged and a follow-up: said so, above it;
+//  - R-41: a progress written before a PR merged and a follow-up: no line above its bar says so (YN-245);
 //  - R-42 (R-43): a task with no card and no progress yet: the front desk's reply in its first look, not folded;
 //  - a segment opens its outcome under the bar by click and by keyboard (Tab to it, its focus shown, Enter, Enter
 //    again hides it), one at a time; Evidence opens the PRs by whether the release has them;
@@ -154,7 +154,7 @@ const words = {
     s1: "S1 契约 — merged · install not verified: summary.progress 与步骤 prs; #1121 merged · install not verified",
     next38: "NextYN-227 · 按批准的设计实现: S3 网页模型", next31: "Next等含分步计量的版本发布并安装depends on a project-wide item ↗",
     installed: ["Installed 0.39.0", "3 merged PRs linked to this project are not in this version"],
-    r14: "Progress查明了两个原因：轮询和重复读取。", stale: /^Summary written .+; since then #1130 merged, you followed up once: what follows may be out of date$/,
+    r14: "Progress查明了两个原因：轮询和重复读取。",
     evidence: "Evidence: PRs 4 · delivered 1",
     replied: "Dev Lead replied",
   },
@@ -165,7 +165,7 @@ const words = {
     s1: "S1 契约 — 已合入 · 安装待核实：summary.progress 与步骤 prs；#1121 已合入 · 安装待核实",
     next38: "下一步YN-227 · 按批准的设计实现：S3 网页模型", next31: "下一步等含分步计量的版本发布并安装依赖共同事项 ↗",
     installed: ["已装 0.39.0", "当前版本未包含本项目关联的 3 个已合并 PR"],
-    r14: "进度查明了两个原因：轮询和重复读取。", stale: /^摘要写于 .+；之后#1130 合入、你追问了 1 次，下面可能已不准$/,
+    r14: "进度查明了两个原因：轮询和重复读取。",
     evidence: "依据：PR 4 · 交付 1",
     replied: "Dev Lead 回复",
   },
@@ -278,14 +278,16 @@ async function check(run) {
     assert.equal(await block(14).locator(".request-bar").count(), 0);
     assert.equal(await block(36).locator('.request-block-action[data-action="confirm"]').count(), 1);
     assert.equal(await block(40).locator(".request-block-asks [data-section-key]").count(), 1, "its own Ask, answered in its first look");
-    assert.match(await text(block(41).locator(".request-stale")), w.stale);
+    // YN-245 (R-60 #3): no line above R-41's bar says the summary may be out of date; what stays is checked in
+    // tools/request-summary-line-check.mjs.
+    assert.equal(await block(41).locator(".request-stale").count(), 0);
     // R-43: no card and no progress yet: the front desk's newest reply is in R-42's first look, its fold still closed.
     const reply42 = block(42).locator(".request-block-now .request-reply");
     assert.ok(await reply42.isVisible(), "R-42's reply is in its first look");
     assert.equal(await text(reply42.locator(".request-bar-label")), w.replied);
     assert.equal(await text(reply42.locator(".request-reply-text")), said42);
     assert.equal(await block(42).locator(".request-block-more").first().getAttribute("aria-expanded"), "false");
-    pass("R-38 in progress by outcome; R-31's Ask names the Plan; an investigation, a settled one, an Ask, a stale summary and a reply with no progress yet each read as they are");
+    pass("R-38 in progress by outcome; R-31's Ask names the Plan; an investigation, a settled one, an Ask, a progress older than later facts with no line above its bar, and a reply with no progress yet each read as they are");
     // Each part of a first look below the one before, never over it (a phone's grid once put them in one cell).
     for (const n of [42, 38, 31, 36, 41]) {
       const rows = await block(n).evaluate((el) => [".request-block-head", ".request-block-fact", ".request-block-now", ".request-block-foot"]

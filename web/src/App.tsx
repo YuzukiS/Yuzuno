@@ -148,7 +148,7 @@ import { useSteadyActions, type AgentActionHandlers } from "./agent-actions";
 import { useConversationSend } from "./useConversationSend";
 import { ClarificationHost } from "./intelligent-ui/ClarificationHost";
 import { AgentRailRow, summaryOrigin, workingFolder } from "./AgentRailRow";
-import { RailHeading } from "./RailHeading";
+import { ClosedEntry, RailHeading } from "./RailHeading";
 import { GroupedAgents, ProjectOverviewRow } from "./ProjectGroups";
 import { ExecutorRail } from "./ExecutorRail";
 import { inExecutors, isArchived } from "./executor-lifecycle";
@@ -659,7 +659,7 @@ export function App() {
    * or the whole of Home it is a history entry of its own, which Back leaves;
    * an address or a notification opens it in the entry it came in.
    */
-  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push") {
+  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push", request?: { n: number; follow?: boolean }) {
     setHomeReport(null);
     setHomeProject(projectId);
     setHomeOpen(true);
@@ -673,7 +673,7 @@ export function App() {
       if (mode === "replace") history.replaceState(state, "", href);
       else history.pushState(state, "", href);
     }
-    setHomeJump((last) => ({ projectId, sectionKey, n: (last?.n ?? 0) + 1 }));
+    setHomeJump((last) => ({ projectId, sectionKey, request: request?.n, follow: request?.follow, n: (last?.n ?? 0) + 1 }));
   }
   /** The Project's page from the rail or from Home, one more press on the same page being a fresh jump. */
   function openProject(projectId: string, sectionKey?: string) {
@@ -682,6 +682,15 @@ export function App() {
       return;
     }
     enterProject(projectId, sectionKey, "push");
+  }
+  /** A request's block on its Project's page (YN-241), from Needs you, a notification or "next needs you"; `follow`:
+   * with the composer following it up. */
+  function openRequest(projectId: string, n: number, follow = false) {
+    if (homeOpen && homeProject === projectId) {
+      setHomeJump((last) => ({ projectId, request: n, follow, n: (last?.n ?? 0) + 1 }));
+      return;
+    }
+    enterProject(projectId, undefined, "push", { n, follow });
   }
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   const [taskFocus, setTaskFocus] = useState<{ taskId: string; reviewId?: string; section?: "workspaces"; at: number } | null>(null);
@@ -1114,7 +1123,11 @@ export function App() {
             boardRefresh.now();
             // A task's row changed: Home's live task references read it
             // again, one read for a burst of changes (T-9).
-            if (event.tasks) homeRefresh.atMostEvery(2_000);
+            if (event.tasks) {
+              homeRefresh.atMostEvery(2_000);
+              // A task that ends may settle a request to accept (YN-241): Needs you away from Home reads again.
+              asksRefresh.atMostEvery(2_000);
+            }
           }
           // A burst of Job changes, one read (YN-221).
           else if (event.scope === "jobs") jobsRefresh.soon(250);
@@ -1126,7 +1139,11 @@ export function App() {
             setRefreshRevision((n) => n + 1);
           }
           // A Project's requests (YN-86 §4.2): read again with Home, whose page shows them.
-          else if (event.scope === "requests") homeRefresh.soon(250);
+          // Needs you, read away from Home, lists the requests to accept (YN-241).
+          else if (event.scope === "requests") {
+            homeRefresh.soon(250);
+            asksRefresh.soon(250);
+          }
           else if (event.scope === "projects" || event.scope === "runtime")
             workspaceRefresh.soon(250);
           // An executor's lifecycle (T-36 S3): its row, Home, its task's card.
@@ -1392,6 +1409,12 @@ export function App() {
     railOpen,
     inspector && !!agent && !homeOpen,
   );
+  // The rail's width as set (R-58): under 260 px its project rows take two
+  // lines and Next needs you leaves its shortcut to its tip; under 220 px the
+  // heading's title gives way to its buttons. A phone's list is the screen.
+  const railWidth = panelWidths.rail.width;
+  const railWidthClass =
+    phone || !panelWidths.rail.visible ? null : railWidth < 220 ? "tight" : railWidth < 260 ? "narrow" : null;
   useEffect(() => {
     if (agent) setAgentScope(agent.closedAt ? "closed" : "active");
   }, [agent?.id, agent?.closedAt]);
@@ -2027,7 +2050,8 @@ export function App() {
       if (notice.backup.workspaceId !== workspaceId) return;
       setSettingsAt({ editor: "backup", nonce: Date.now() });
       setUpdatesOpen(true);
-    } else if (notice.home) goHome();
+    } else if (notice.request) openRequest(notice.request.projectId, notice.request.n);
+    else if (notice.home) goHome();
     else if (notice.agentId) selectAgent(notice.agentId);
   }, backupRun, refreshRuns);
   // Settings closed, however (its own close, or a card that opens another
@@ -2085,7 +2109,7 @@ export function App() {
     [needsYouItems, activeAgents],
   );
   const lastNeedsJump = useRef<NeedsJump | null>(null);
-  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; n: number } | null>(null);
+  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; n: number } | null>(null);
   const goNextNeedsYou = () => {
     const shown: NeedsTarget | null = homeOpen
       ? lastNeedsJump.current && lastNeedsJump.current.target.kind !== "agent" ? lastNeedsJump.current.target : null
@@ -2096,6 +2120,8 @@ export function App() {
     const { target } = jump;
     if (target.kind === "agent") {
       selectAgent(target.agentId);
+    } else if (target.kind === "request") {
+      openRequest(target.projectId, target.n);
     } else {
       goHome();
       setHomeJump((last) => ({ projectId: target.projectId, n: (last?.n ?? 0) + 1, sectionKey: target.sectionKey }));
@@ -2834,7 +2860,7 @@ export function App() {
       setNotice(shell.linkOtherHome);
       return;
     }
-    if (link.projectId) enterProject(link.projectId, undefined, "replace");
+    if (link.projectId) enterProject(link.projectId, undefined, "replace", link.request ? { n: link.request } : undefined);
     else goHome();
   }
   /** Opens the report a link names (T-18) over Home; from a message, Back
@@ -3846,7 +3872,17 @@ export function App() {
         </div>
         {frame?.kind === "controls" && <WindowControls frame={frame.window} />}
       </header>
-      <aside className="rail" id="agent-sidebar" ref={railBox} lang={langTag(language)} inert={phone && !phoneList ? true : undefined}>
+      <aside
+        className="rail"
+        id="agent-sidebar"
+        ref={railBox}
+        lang={langTag(language)}
+        inert={phone && !phoneList ? true : undefined}
+        // How the rail's own width lays out its heading, Next needs you and
+        // project rows (R-58): its width as set, not measured. A phone's list is
+        // the whole screen.
+        data-rail-width={railWidthClass ?? undefined}
+      >
         <PanelResizeHandle side="rail" size={panelWidths.rail} />
         {railWork && !phone ? (
           <WorkActivityColumn
@@ -3871,7 +3907,6 @@ export function App() {
         <div className="rail-top">
           <RailHeading
             scope={agentScope}
-            active={scopedActive.length}
             closed={scopedClosed.length}
             shortcut={shortcutModifier}
             onScope={setAgentScope}
@@ -3917,20 +3952,30 @@ export function App() {
               {searchLink.kind === "agent" ? shell.openLinkedAgent : searchLink.kind === "report" ? shell.openLinkedReport : shell.openLinkedMessage}
             </button>
           )}
+          {/* Next needs you (T-42): at the top of the list, on a phone too, while
+              something waits; its own row, so the heading fits any rail. In the
+              heading's box, which is the list's (R-58): its edges are the
+              project cards' edges. A narrow rail has no room for its shortcut:
+              its tip says it then. */}
+          {needsTargets.length > 0 && (() => {
+            const next = (
+              <button
+                type="button"
+                className="next-needs-you"
+                onClick={goNextNeedsYou}
+              >
+                <BellRing size={16} />
+                <span>{shell.nextNeedsYou}</span>
+                {!phone && !railWidthClass && <kbd>{shortcutModifier} {boundKeys.nextNeedsYou}</kbd>}
+              </button>
+            );
+            return railWidthClass ? (
+              <Tip side="right" describe={false} content={<TipText title={shell.nextNeedsYou} kbd={`${shortcutModifier} ${boundKeys.nextNeedsYou}`} />}>
+                {next}
+              </Tip>
+            ) : next;
+          })()}
         </div>
-        {/* Next needs you (T-42): at the top of the list, on a phone too, while
-            something waits; its own row, so the heading fits any rail. */}
-        {needsTargets.length > 0 && (
-          <button
-            type="button"
-            className="next-needs-you"
-            onClick={goNextNeedsYou}
-          >
-            <BellRing size={14} />
-            <span>{shell.nextNeedsYou}</span>
-            {!phone && <kbd>{shortcutModifier} {boundKeys.nextNeedsYou}</kbd>}
-          </button>
-        )}
         <nav className="agent-list" aria-label={shell.agents}>
           {(() => {
             // How long each has waited for you, from Home's Needs you (T-43 S2).
@@ -4029,6 +4074,10 @@ export function App() {
             <Plus size={15} />
             {shell.newAgent}<span>{shortcutModifier} {boundKeys.newAgent}</span>
           </button>
+          {/* The closed Agents, rarely wanted, after everything else (R-58). */}
+          {agentScope === "active" && scopedClosed.length > 0 && (
+            <ClosedEntry count={scopedClosed.length} onOpen={() => setAgentScope("closed")} />
+          )}
         </nav>
         {outsidePending > 0 && (
           <button
@@ -4137,6 +4186,7 @@ export function App() {
             visit={homeVisit}
             project={homeOpen ? homeProject : null}
             onOpenProject={openProject}
+            onOpenRequest={openRequest}
             onCloseProject={goHome}
           />
         ) : agent ? (
@@ -5354,11 +5404,10 @@ export function App() {
         agents={workspace?.agents || []}
         revision={String(jobsRevision)}
         machinesRevision={String(machinesRevision)}
-        claudeRuntime={isClaude ? currentDetail?.claudeRuntime : undefined}
-        codexAgent={agent?.harness === "codex" ? agent : null}
         coreLabel={core.label}
         coreHealthy={core.healthy}
         onMachines={() => openSettingsPage("machines")}
+        onAccounts={() => openSettingsPage("accounts")}
       />
       <WorkspaceUpdatesHost
         enabled={!previewMode}

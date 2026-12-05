@@ -1,7 +1,8 @@
 /**
  * Push notifications on this device (T-200): the iPhone or iPad Home Screen
  * app subscribes through its service worker (public/sw.js), and Core sends
- * to that subscription when an Agent needs you or a Turn ends, while Yuzuno
+ * to that subscription when an Agent needs you, a request waits for you to
+ * accept it or a Turn ends, while Yuzuno
  * is closed. One switch per device; what to be told about follows the
  * notification choices (notification-prefs.ts). Core accepts Apple's push
  * service only, so other browsers and the desktop apps are never subscribed.
@@ -9,9 +10,10 @@
 import { api, HttpError } from "./api";
 import type { NotificationCategory, NotificationPrefs } from "./notification-prefs";
 
-/** What Core pushes: a Turn ended (finished or failed), or an Agent needs you. */
-export type PushKind = "needsYou" | "finished" | "failed";
-export const pushKinds: PushKind[] = ["needsYou", "failed", "finished"];
+/** What Core pushes: a Turn ended (finished or failed), an Agent needs you,
+ * or a request waits for you to accept it (YN-241). */
+export type PushKind = "needsYou" | "requestAccept" | "finished" | "failed";
+export const pushKinds: PushKind[] = ["needsYou", "requestAccept", "failed", "finished"];
 
 /** Whether this device can have them:
  * - `available`: the Home Screen app on an iPhone or iPad, from a secure page.

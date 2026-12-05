@@ -92,7 +92,8 @@ export function orderByAttention(
 export function waitingSince(items: readonly NeedsYouItem[] | null): Map<string, number> {
   const since = new Map<string, number>();
   for (const item of items || []) {
-    if (item.kind === "ask" && !item.gate) continue;
+    // An Ask only as a gate; a request to accept (YN-241) waits for the user, not on its front desk.
+    if ((item.kind === "ask" && !item.gate) || item.kind === "request") continue;
     const at = Date.parse(item.since);
     if (!Number.isFinite(at)) continue;
     since.set(item.agentId, Math.min(at, since.get(item.agentId) ?? at));
@@ -109,12 +110,16 @@ export function askingAgents(items: readonly NeedsYouItem[] | null): Set<string>
 /** Where "next needs you" goes. */
 export type NeedsTarget =
   | { kind: "agent"; agentId: string }
-  | { kind: "ask"; projectId: string | null; sectionKey: string };
+  | { kind: "ask"; projectId: string | null; sectionKey: string }
+  /** A request to accept (YN-241): its block on its project's page. */
+  | { kind: "request"; projectId: string; n: number };
 
 const same = (a: NeedsTarget, b: NeedsTarget) =>
   a.kind === "agent" && b.kind === "agent"
     ? a.agentId === b.agentId
-    : a.kind === "ask" && b.kind === "ask" && a.projectId === b.projectId && a.sectionKey === b.sectionKey;
+    : a.kind === "ask" && b.kind === "ask"
+      ? a.projectId === b.projectId && a.sectionKey === b.sectionKey
+      : a.kind === "request" && b.kind === "request" && a.projectId === b.projectId && a.n === b.n;
 
 /**
  * Every place "next needs you" goes, in order (T-42): Home's Needs you as
@@ -134,6 +139,8 @@ export function needsYouTargets(items: readonly NeedsYouItem[] | null, agents: r
   for (const item of items || []) {
     if (item.kind === "ask") {
       if (item.sectionKey) add({ kind: "ask", projectId: item.projectId, sectionKey: item.sectionKey });
+    } else if (item.kind === "request") {
+      if (item.projectId && item.n !== undefined) add({ kind: "request", projectId: item.projectId, n: item.n });
     } else if (item.kind === "executor") {
       // Its result and Release are in its conversation, a failed one's too (T-36 S3).
       if (agents.some((agent) => agent.id === item.agentId)) add({ kind: "agent", agentId: item.agentId });

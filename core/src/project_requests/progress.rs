@@ -114,21 +114,24 @@ fn progress_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>>
 }
 
 fn ended_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
-    if matches!(task.status.as_str(), "done" | "cancelled") {
-        let at: Option<String> = db
-            .query_row(
-                "SELECT json_extract(data,'$.at') FROM collaboration_task_activity
-                 WHERE task_id=?1 AND json_extract(data,'$.changes.status') IN ('done','cancelled') ORDER BY seq DESC LIMIT 1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        if at.is_some() {
-            return Ok(at);
-        }
+    Ok(set_ended(db, id, task)?.or_else(|| task.archived_at.clone()))
+}
+
+/// When a task done or cancelled now was last set so, or None (it ended by
+/// archiving alone, or its record does not say).
+fn set_ended(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
+    if !matches!(task.status.as_str(), "done" | "cancelled") {
+        return Ok(None);
     }
-    Ok(task.archived_at.clone())
+    Ok(db
+        .query_row(
+            "SELECT json_extract(data,'$.at') FROM collaboration_task_activity
+             WHERE task_id=?1 AND json_extract(data,'$.changes.status') IN ('done','cancelled') ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// The lowest request number routed to the task's card: the request whose
@@ -172,6 +175,11 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 ///   ended or answered, and confirmed (`confirmed_since`) no earlier than its
 ///   newest change: a note, a follow-up, a route, a card's task that ended;
 /// - `confirmedAt`: the user's newest confirmation, or null;
+/// - `deliveredAt`: its newest delivery (`round`), or null; `reopenedBy`:
+///   the user's newest follow-up, by number, when one written while the
+///   request was settled came after it, or null. While such a follow-up
+///   stands, the request is not the user's to accept (YN-241, R-61), whatever
+///   its state says;
 /// - `lines`: Core's lines in the conversation, one per fact: each Ask on
 ///   one of its cards (`ask`, with its state), and each card's task that
 ///   ended (`done`). A card several requests went to has its lines on the
@@ -255,20 +263,228 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
     }
     lines.sort_by(|a, b| a["at"].as_str().unwrap_or_default().cmp(b["at"].as_str().unwrap_or_default()));
     let count = cards.len();
+    shown["state"] = json!(settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?);
+    shown["confirmedAt"] = json!(confirmed);
+    let round = round(db, request, &rows, count)?;
+    shown["deliveredAt"] = json!(round.delivered);
+    shown["reopenedBy"] = json!(round.reopened_by);
+    shown["progress"] = json!({"cards":count,"ended":ended});
+    shown["cards"] = json!(cards);
+    shown["lines"] = json!(lines);
+    Ok(())
+}
+
+/// A request's state from its cards (`count`, `ended` of them) and its newest
+/// change, as `show` says it: waiting, doing, ended, answered, or done.
+fn settle(db: &Connection, request: &str, rows: &[RouteRow], count: usize, ended: usize, changed: Option<&str>,
+    confirmed: Option<&str>) -> Result<&'static str> {
     let state = match (count, ended) {
-        (0, _) if answered(db, request, &rows)? => "answered",
+        (0, _) if answered(db, request, rows)? => "answered",
         (0, _) => "waiting",
         (count, ended) if ended == count => "ended",
         _ => "doing",
     };
     let confirmed_since = confirmed_since(db, confirmed)?;
-    let done = matches!(state, "ended" | "answered") && confirmed_since.is_some() && confirmed_since >= changed;
-    shown["state"] = json!(if done { "done" } else { state });
-    shown["confirmedAt"] = json!(confirmed);
-    shown["progress"] = json!({"cards":count,"ended":ended});
-    shown["cards"] = json!(cards);
-    shown["lines"] = json!(lines);
-    Ok(())
+    let done = matches!(state, "ended" | "answered") && confirmed_since.is_some() && confirmed_since.as_deref() >= changed;
+    Ok(if done { "done" } else { state })
+}
+
+/// A request's state as `show` says it, and its newest change, read from the
+/// same facts without its cards (YN-241): Home's Needs you weighs a request
+/// by it, so Needs you and the request's own page never disagree.
+pub(super) struct Standing {
+    pub state: &'static str,
+    /// Its newest change: a note, a follow-up, a route, a card's task that ended.
+    pub changed: Option<String>,
+    /// The tasks of its cards, each once, in the order of its routes.
+    pub tasks: Vec<String>,
+    /// Its newest delivery and the follow-up after it, as `show` says them.
+    pub round: Round,
+}
+
+pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) -> Result<Standing> {
+    let mut changed: Option<String> = None;
+    let mut change = |at: Option<String>| {
+        if at.as_deref() > changed.as_deref() {
+            changed = at;
+        }
+    };
+    change(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
+    change(db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1", [request], |r| r.get(0))?);
+    let rows = routes::of_request(db, request)?;
+    for row in rows.iter().filter(|row| row.state == routes::DONE) {
+        change(Some(row.at.clone()));
+    }
+    let tasks = tasks(&rows);
+    let (mut count, mut ended) = (0, 0);
+    for id in &tasks {
+        let Some(task) = task(db, id)? else { continue };
+        count += 1;
+        if task.ended() {
+            ended += 1;
+            change(ended_at(db, id, &task)?);
+        }
+    }
+    let state = settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?;
+    let round = round(db, request, &rows, count)?;
+    Ok(Standing { state, changed, tasks, round })
+}
+
+/// A request's newest delivery, and the user's follow-up after it (YN-241,
+/// R-61). A follow-up the user wrote while the request was settled (`settled`:
+/// every card's task ended, or answered with no card, confirmed or not)
+/// takes back what was delivered before it, whatever the front desk then
+/// replies or a card says, until something new is delivered for it; no Agent
+/// has to change a task, deliver or reply for that. One written while its
+/// work went on takes nothing back: the request is the user's to accept once
+/// it settles, however its tasks end (archived alone, or with no status
+/// change on record), and a later follow-up while it waits takes it back
+/// again (the Lead on YN-241, 13205). With no card (the direct answer,
+/// `answered`, YN-136): its answer routes, and a note of the front desk's
+/// that answers the user's newest follow-up (`replyTo` names it, R-45) as
+/// the answer to that round; a note naming none, or only earlier follow-ups,
+/// is no answer to it (the Lead, 13127). Work to do goes to a card, and the
+/// request is then one with cards. With cards, delivered is only what Core
+/// records as done: an answer route, and, of each card whose task ended, the
+/// newest setting of it done or cancelled and a result submitted as done. A
+/// note or a reply to a follow-up (an "I'll redo it" as much as any), a
+/// report, a result in the meantime, a route joining a task that ended
+/// before, archiving a task, a message delivered again, or the user's page
+/// read again delivers nothing (the Lead on YN-241, 13108).
+pub(super) struct Round {
+    pub delivered: Option<String>,
+    /// The newest follow-up, by number, when one written while the request
+    /// was settled came after `delivered`.
+    pub reopened_by: Option<i64>,
+}
+
+fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Result<Round> {
+    let mut delivered: Option<String> = None;
+    let mut deliver = |at: Option<String>| {
+        if at.as_deref() > delivered.as_deref() {
+            delivered = at;
+        }
+    };
+    // The user's follow-ups, newest first, each with whether the request was settled when it came, as Core kept it
+    // (NULL for one kept before it did).
+    let replies: Vec<(i64, String, Option<bool>)> = db
+        .prepare_cached("SELECT n,at,settled FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC")?
+        .query_map([request], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let latest = replies.first().map(|(m, _, _)| *m);
+    let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER).peekable();
+    if count == 0 && answers.peek().is_some() {
+        if let Some(m) = latest {
+            deliver(db.query_row(
+                "SELECT MAX(at) FROM project_request_notes WHERE request_id=?1 AND reply_to IS NOT NULL
+                   AND EXISTS(SELECT 1 FROM json_each(reply_to) WHERE value=?2)",
+                params![request, m],
+                |r| r.get(0),
+            )?);
+        }
+    }
+    for row in answers {
+        deliver(Some(row.at.clone()));
+    }
+    if count > 0 {
+        for id in tasks(rows) {
+            let Some(task) = task(db, &id)? else { continue };
+            if !task.ended() {
+                continue;
+            }
+            deliver(set_ended(db, &id, &task)?);
+            if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
+                deliver(result["reportedAt"].as_str().map(str::to_owned));
+            }
+        }
+    }
+    // Taken back by the newest follow-up after that delivery that came while the request was settled.
+    let mut reopened_by = None;
+    for (m, at, settled) in &replies {
+        if delivered.as_deref() >= Some(at.as_str()) {
+            continue;
+        }
+        let took = match settled {
+            Some(settled) => *settled,
+            None => settled_then(db, request, rows, *m, at)?,
+        };
+        if took {
+            reopened_by = latest;
+            break;
+        }
+    }
+    Ok(Round { delivered, reopened_by })
+}
+
+/// Whether the request is settled now, as `show` says it: ended, answered or
+/// done. Core keeps it with each follow-up the user writes (`settled`).
+pub(super) fn settled(db: &Connection, request: &str, confirmed: Option<&str>) -> Result<bool> {
+    Ok(matches!(standing(db, request, confirmed)?.state, "ended" | "answered" | "done"))
+}
+
+/// Whether the request was settled when the user wrote follow-up #`m` at
+/// `at`, for a follow-up kept before Core recorded it (`settled` NULL), from
+/// what the records tell of that time. With a card routed by then, each such
+/// card's task had ended: archived by then, or done or cancelled now with no
+/// change of its status recorded since (so one set done before its activity
+/// recorded it counts as well). With none, it was answered (YN-136): an
+/// answer route by then, and the front desk's newest note by then after the
+/// follow-up before. What the records cannot tell counts as not settled:
+/// such a follow-up takes nothing back, as none did before R-61.
+fn settled_then(db: &Connection, request: &str, rows: &[RouteRow], m: i64, at: &str) -> Result<bool> {
+    let then: Vec<RouteRow> = rows.iter().filter(|row| row.at.as_str() <= at).cloned().collect();
+    let mut cards = 0;
+    for id in tasks(&then) {
+        let Some(task) = task(db, &id)? else { continue };
+        cards += 1;
+        let ended = task.archived_at.as_deref().is_some_and(|archived| archived <= at)
+            || (matches!(task.status.as_str(), "done" | "cancelled") && !status_set_after(db, &id, at)?);
+        if !ended {
+            return Ok(false);
+        }
+    }
+    if cards > 0 {
+        return Ok(true);
+    }
+    if !then.iter().any(|row| row.state == routes::DONE && row.kind == routes::ANSWER) {
+        return Ok(false);
+    }
+    let note: Option<String> =
+        db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1 AND at<=?2", params![request, at], |r| r.get(0))?;
+    let before: Option<String> =
+        db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1 AND n<?2", params![request, m], |r| r.get(0))?;
+    Ok(match (note, before) {
+        (Some(note), Some(before)) => note > before,
+        (Some(_), None) => true,
+        (None, _) => false,
+    })
+}
+
+/// Whether the task's activity records a change of its status after `at`.
+fn status_set_after(db: &Connection, id: &str, at: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM collaboration_task_activity WHERE task_id=?1
+           AND json_type(data,'$.changes.status') IS NOT NULL AND json_extract(data,'$.at')>?2)",
+        params![id, at],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the task's card shows under request `n`: the lowest request
+/// routed to it (`first_request`), as the page shows each card once.
+pub(super) fn shown_under(db: &Connection, task: &str, n: i64) -> Result<bool> {
+    Ok(first_request(db, task)? == Some(n))
+}
+
+/// Whether any request routed to the task's card: its Asks are then that
+/// request's (`first_request`), whatever a proposal names.
+pub(super) fn routed(db: &Connection, task: &str) -> Result<bool> {
+    Ok(first_request(db, task)?.is_some())
+}
+
+/// The task's key as it is shown now (its Project's key and number).
+pub(super) fn task_key(db: &Connection, task: &str) -> String {
+    crate::collaboration_store::task_shown(db, task)
 }
 
 /// Since when a settled request counts as confirmed (YN-184): the user's

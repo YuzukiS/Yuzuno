@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 const access = await import("../src/notification-access.ts");
 const prefs = await import("../src/notification-prefs.ts");
 const events = await import("../src/notification-events.ts");
+const accept = await import("../src/home/request-accept.ts");
 
 /** A Notification API as a browser has it, recording what is asked of it. */
 function fakeNotifications({ permission = "default", answer = "granted", style = "promise", shows = "show" } = {}) {
@@ -109,7 +110,7 @@ test("this device's choices: off until turned on; a saved value keeps what it ho
     assert.deepEqual(prefs.parseNotificationPrefs(saved), prefs.defaultNotificationPrefs, JSON.stringify(saved));
   assert.deepEqual(prefs.parseNotificationPrefs({ enabled: true, categories: { finished: false, other: true }, muted: true, extra: 1 }), {
     enabled: true,
-    categories: { needsYou: true, failed: true, finished: false, backupFailed: false },
+    categories: { needsYou: true, requestAccept: false, failed: true, finished: false, backupFailed: false },
     preview: false,
     muted: true,
   });
@@ -337,6 +338,66 @@ test("a new Ask in Needs you notifies once; approvals there come from the Agent 
   ]);
   assert.equal(events.askNotices([], [ask], false)[0].body, "An Ask is waiting for your answer on Home.");
   assert.deepEqual(events.askNotices([ask], [ask, approval], true), []);
+});
+
+// YN-241: a request that comes to wait for the user to accept it, once each time it comes, by its Project and number.
+test("a request ready to accept notifies once each time it comes, by Project and number, and opens its block (YN-241)", () => {
+  const item = (projectId, n, extra = {}) => ({ kind: "request", projectId, projectName: projectId === "p1" ? "Atlas" : "Beacon", agentId: "d",
+    agentName: "Dev Lead", n, title: `Request ${n}`, untitled: false, result: { kind: "note", text: "Shipped in 0.4." }, since: "", ...extra });
+  const ask = { kind: "ask", projectId: "p1", agentId: "a", agentName: "Mori", sectionKey: "release/ship", title: "Ship 0.4 today?", since: "" };
+  const line = (it) => accept.resultLine(it.result, null, it.projectId);
+  assert.deepEqual(events.requestNotices(null, [item("p1", 1)], true, line), [], "the first read tells of nothing: a reload or reconnect brings no backlog");
+  assert.deepEqual(events.requestNotices([ask], [ask, item("p1", 1), item("p2", 1)], false, line), [
+    { kind: "requestAccept", tag: "yuzuno:requestAccept:p1:1", title: "Atlas · R-1 is ready for you to accept",
+      body: "Its work is delivered: confirm it done, or follow it up.", request: { projectId: "p1", n: 1 } },
+    { kind: "requestAccept", tag: "yuzuno:requestAccept:p2:1", title: "Beacon · R-1 is ready for you to accept",
+      body: "Its work is delivered: confirm it done, or follow it up.", request: { projectId: "p2", n: 1 } },
+  ], "two Projects' R-1 are two requests; without a preview, no words of it");
+  assert.deepEqual(events.requestNotices([], [item("p1", 1)], true, line).map((n) => n.body), ["Request 1 — Shipped in 0.4."], "a preview: its title and what it delivered");
+  assert.deepEqual(events.requestNotices([], [item("p1", 1, { untitled: true, title: "Words of the user", result: null })], true, line).map((n) => n.body),
+    ["Its work is delivered: confirm it done, or follow it up."], "an untitled one with nothing to say: Core's words");
+  // From an older Core (no deliveredAt): read again while it waits, also with a newer change or another order, nothing.
+  const later = item("p1", 1, { since: "2026-12-01T00:00:00Z", result: { kind: "answer", task: "YN-7", text: "Revised." } });
+  assert.deepEqual(events.requestNotices([item("p2", 1), item("p1", 1)], [later, item("p2", 1)], true, line), []);
+  // R-61: Core names its delivery. The same one read again: nothing; a new one (delivered after a follow-up, with no
+  // read between where it was gone): once, under the same tag; that one read again: nothing.
+  const first = item("p1", 1, { since: "2026-12-01T00:00:00Z", deliveredAt: "2026-12-01T00:00:00Z" });
+  const again = item("p1", 1, { since: "2026-12-02T00:00:00Z", deliveredAt: "2026-12-02T00:00:00Z" });
+  assert.deepEqual(events.requestNotices([first], [{ ...first, result: null }], false, line), []);
+  assert.deepEqual(events.requestNotices([first], [again], false, line).map((n) => n.tag), ["yuzuno:requestAccept:p1:1"]);
+  assert.deepEqual(events.requestNotices([again], [again], false, line), []);
+  // Confirmed (gone), then delivered again: it notifies again.
+  assert.deepEqual(events.requestNotices([], [later], false, line).length, 1);
+  assert.deepEqual(events.requestNotices([item("p2", 1)], [], false, line), [], "gone: nothing");
+  // The kind is its own, off until chosen, and leads a burst with the other needs.
+  assert.equal(prefs.defaultNotificationPrefs.categories.requestAccept, false);
+  const chosen = prefs.parseNotificationPrefs({ enabled: true, categories: { requestAccept: true } });
+  assert.equal(prefs.notifies(prefs.parseNotificationPrefs({ enabled: true }), { state: "allowed" }, "requestAccept"), false);
+  assert.equal(prefs.notifies(chosen, { state: "allowed" }, "requestAccept"), true);
+  assert.equal(prefs.notifies({ ...chosen, muted: true }, { state: "allowed" }, "requestAccept"), false);
+  for (const state of [{ state: "not-requested" }, { state: "denied" }, { state: "unsupported", reason: "page-only" }])
+    assert.equal(prefs.notifies(chosen, state, "requestAccept"), false, JSON.stringify(state));
+  assert.equal(prefs.notifies(chosen, { state: "through-app" }, "requestAccept"), true);
+  const finished = { kind: "finished", tag: "yuzuno:finished:a", title: "Mori finished", body: "", agentId: "a" };
+  assert.deepEqual(events.merged([finished, ...events.requestNotices([], [item("p1", 1)], false)]).map((n) => n.kind), ["requestAccept", "finished"]);
+});
+
+test("what a request delivered, in a line: a report as its page says it, else its title; an answer, a note, a PR as named (YN-241)", () => {
+  const report = { kind: "report", task: "YN-7", title: "Export formats", key: "yn-7", sectionId: 41, version: 3, currentVersion: 3 };
+  const body = (text) => ({ root: "body", elements: { body: { type: "BriefBody", props: {}, children: ["a"] }, a: { type: "Markdown", props: { text } } } });
+  const section = { id: 41, key: "yn-7", kind: "report", title: "Export formats", version: 3, body: body("CSV and JSON both ship. The rest waits."),
+    owner: { agentId: "d", name: "Dev Lead" }, updatedAt: "", attachments: [], refs: {}, seen: null, history: false };
+  const data = (sections, history = []) => ({ projects: [{ project: { id: "p1", name: "Atlas" }, brief: { sections, history } }] });
+  assert.equal(accept.resultLine(report, data([section]), "p1"), "CSV and JSON both ship.");
+  assert.equal(accept.resultLine(report, data([], [{ ...section, history: true }]), "p1"), "CSV and JSON both ship.", "from History too");
+  assert.equal(accept.resultLine(report, data([{ ...section, version: 2 }]), "p1"), "Export formats", "another version: its title");
+  assert.equal(accept.resultLine(report, data([{ ...section, bodyOmitted: true }]), "p1"), "Export formats", "no body read: its title");
+  assert.equal(accept.resultLine(report, null, "p1"), "Export formats");
+  assert.equal(accept.resultLine({ kind: "answer", task: "YN-7", text: "Done, see the PR." }, null, "p1"), "Done, see the PR.");
+  assert.equal(accept.resultLine({ kind: "note", text: "Answered in the note." }, null, "p1"), "Answered in the note.");
+  assert.equal(accept.resultLine({ kind: "pr", task: "YN-7", title: "Export as CSV", url: "https://example.test/pull/7" }, null, "p1"), "Export as CSV");
+  assert.equal(accept.resultLine({ kind: "release", task: "YN-7", url: "https://example.test/r/1" }, null, "p1"), "https://example.test/r/1");
+  assert.equal(accept.resultLine(null, null, "p1"), null);
 });
 
 test("an executor you dispatched, new in Needs you, notifies once and opens Home (T-43 S4a)", () => {

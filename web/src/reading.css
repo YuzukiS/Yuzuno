@@ -167,6 +167,35 @@
   text-align: left;
   overflow-wrap: anywhere;
 }
+/* An executor's task key, small, right of its name on its first line's
+   baseline (R-57, the user: 「次级信息标识写在name右边，小字」; YN-242).
+   It goes under the name when the name would keep fewer than about 6
+   characters a line beside it, by the key's own width, however long.
+   Never cut: alone and still too wide, it breaks after its hyphen. */
+.agent-task-line {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+.agent-task-line > .agent-task-name {
+  flex: 1 1 6em;
+  min-width: 0;
+  max-width: max-content;
+}
+.agent-task-key {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary, var(--muted));
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-weight: 500;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
 .agent-row .is-alert > .island-word {
   color: var(--tone);
   font-weight: 700;
@@ -388,16 +417,19 @@
   text-decoration: underline;
 }
 
-/* The list's way to the next thing that needs you while something does (T-42). */
+/* The list's way to the next thing that needs you while something does (T-42).
+   In the heading's box, which is the list's (R-58): its edges are the project
+   cards' edges, its corners theirs, its icon and words on their rows' line. */
 .next-needs-you {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: calc(100% - 30px);
-  margin: 6px 15px 2px;
-  padding: 6px 10px;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  margin: 8px 0 0;
+  padding: 0 15px;
   border: 1px solid #e8d9a8;
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--accent-wash);
   color: var(--accent-ink);
   font-size: calc(10px + var(--font-adjust, 3px));

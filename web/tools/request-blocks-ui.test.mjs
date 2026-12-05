@@ -833,6 +833,63 @@ test("with no Plan, Core's bar from its tasks and PRs, unfolded; with one PR and
   assert.deepEqual(page.errors, []);
 });
 
+// YN-245 (R-60 #3): a bar written before a PR merged and a follow-up (R-41), or from a status past its validity with
+// nothing after it (R-42), has no line above it saying the summary may be out of date, in either language. What stays:
+// the bar, dimmed as before, its segments and next step; folded, the now line's time, what came after it and the
+// status's validity; the follow-up, folded and unfolded.
+const yn245 = () => {
+  const plan = (steps) => ({ root: "body", elements: {
+    body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+    lead: { type: "Markdown", props: { text: "Exporting." } }, plan: { type: "Plan", props: { steps } } } });
+  const card41 = section("yn-231", "status", "Export", 60, { status: { asOf: ago(60), validFor: 86_400, stale: false }, card: bind("YN-231"),
+    author: { agentId: "x", name: "YN-91 · Design" }, body: plan([{ id: "a", text: "Export CSV", state: "doing" }, { id: "b", text: "Export JSON", state: "todo" }]) });
+  const card42 = section("yn-232", "status", "Import", 300, { status: { asOf: ago(300), validFor: 3600, stale: true }, card: bind("YN-232"),
+    author: { agentId: "x", name: "YN-91 · Design" }, body: plan([{ id: "a", text: "Import CSV", state: "doing" }, { id: "b", text: "Import JSON", state: "todo" }]) });
+  const merged = { number: 1130, title: "PR 1130", url: "https://example.test/pull/1130", repository: "o/r", state: "merged", mergedAt: ago(10), installed: null };
+  const r41 = request(41, 200, "doing", [{ ...routed(card41, "YN-231"), prs: { items: [merged] } }], {
+    replies: [{ n: 1, text: "JSON too, please", textBlocks: null, images: [], files: [], at: ago(5), messageId: "m41-1",
+      deliveredTo: [{ agentId: "d", delivery: "accepted" }] }],
+    notes: [{ note: "On it.", by: desk, at: ago(199) }, { note: "Yes: JSON comes after CSV.", by: desk, at: ago(3), replyTo: [1] }] });
+  const r42 = request(42, 400, "doing", [routed(card42, "YN-232")]);
+  return { requests: [r41, r42], sections: [card41, card42] };
+};
+const BANNER = /Summary written|may be out of date|Summary past its validity|摘要写于|可能已不准|摘要已过有效期/;
+
+test("YN-245 no line above the bar says the summary may be out of date; the bar, what came after and the follow-up stay", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    // Unfolded, the bar first in its block, nothing above it.
+    const page = mount({ lang, opened: ["r41", "r42"] });
+    page.window.renderPage(yn245());
+    await tick();
+    for (const n of [41, 42]) {
+      const b = page.block(n);
+      assert.equal(b.querySelector(".request-stale"), null, `R-${n}`);
+      assert.doesNotMatch(page.text(b), BANNER, `R-${n}`);
+      const now = b.querySelector(".request-block-now");
+      assert.ok(now.firstElementChild.classList.contains("request-bar"), `R-${n}: the bar first, no line or space above it`);
+      assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: written before what came after, dimmed as before`);
+      assert.equal(b.querySelectorAll(".request-bar-seg").length, 2, `R-${n}`);
+      assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}: its next step`);
+    }
+    assert.equal(page.text(page.block(41).querySelector(".request-bar-label")), t("Done 0/2", "完成 0/2"));
+    // The follow-up and the project's reply, readable unfolded, whichever way the block draws them.
+    for (const said of ["JSON too, please", "Yes: JSON comes after CSV."]) assert.ok(page.text(page.block(41)).includes(said), said);
+    // Folded: the now line's time, what came after it, the status's validity and the follow-up.
+    const folded = mount({ lang });
+    folded.window.renderPage(yn245());
+    await tick();
+    const now41 = lineOf(folded, 41, "now");
+    assert.match(folded.text(now41.querySelector(".request-look-meta")), t(/since then #1130 merged/, /之后#1130 合入/));
+    assert.ok(now41.hasAttribute("data-dim"));
+    assert.match(folded.text(lineOf(folded, 42, "now").querySelector(".request-look-meta")), t(/past its validity/, /已过有效期/));
+    assert.equal(folded.text(lineOf(folded, 41, "follow").querySelector(".request-look-label")), t("Follow-up #1", "追问 #1"));
+    assert.ok(folded.text(lineOf(folded, 41, "follow")).includes("Yes: JSON comes after CSV."), "the project's reply, folded");
+    for (const n of [41, 42]) assert.doesNotMatch(folded.text(folded.block(n)), BANNER, `R-${n} folded`);
+    assert.deepEqual([...page.errors, ...folded.errors], []);
+  }
+});
+
 test("R-43 with no word of its task yet, the front desk's newest reply is its now line, in both languages", async () => {
   const said = "I'll write the rule into what Agents see when they submit a Job, and check whether main allows a fast-forward.";
   const leadHere = { agentId: "d", name: "Dev Lead", kind: "lead", state: "active" };
@@ -968,8 +1025,8 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     assert.doesNotMatch(page.text(follow), /Dev Lead|YN-91/, "only the project replies (YN-233)");
     assert.equal(page.text(b.querySelector(".request-state")), t("Waiting for a reply", "等回复"));
     assert.equal(b.dataset.group, "doing");
-    const confirm = b.querySelector('.request-block-action[data-action="confirm"]');
-    assert.ok(confirm && !confirm.classList.contains("is-primary"), "Confirm done stays, not as the main action");
+    assert.equal(b.querySelector('[data-action="confirm"]'), null, "nothing to confirm while it waits (R-61)");
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
     assert.equal(b.querySelector(".request-block-settle"), null, "nothing says it waits for the user to confirm");
     assert.equal(page.text(b.querySelector('.request-block-foot [data-view="thread"]')), t("Conversation 5", "对话 5"));
     // Unfolded, its line stays where it was; nothing says it a second time.
@@ -1015,6 +1072,34 @@ test("R-45 answered and an unmarked note: what came of it said in the line; the 
   assert.deepEqual([...lineOf(zh, 44, "follow").querySelectorAll(".request-look-tag")].map(zh.text), ["后续留言"]);
   assert.match(zh.text(lineOf(zh, 44, "follow").querySelector(".request-look-answer")), /^项目后续留言/);
   assert.deepEqual([...page.errors, ...zh.errors], []);
+});
+
+// R-61: R-54 as the screenshot showed it: followed up after its delivery and replied ("I'll redo it"), nothing delivered
+// since. Core says so (`reopenedBy`); the block waits for a new delivery, with no Confirm done, until Core says one came.
+test("R-61 replied with nothing delivered since: waiting for a new delivery, no Confirm done; delivered again, the user's to accept", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const data = r44("answered");
+    data.requests[0] = { ...data.requests[0], deliveredAt: ago(12.5), reopenedBy: 2 };
+    const page = mount({ lang });
+    page.window.renderPage(data);
+    await tick();
+    const b = page.block(44);
+    assert.equal(page.text(b.querySelector(".request-state")), t("Waiting for a new delivery", "等新交付"));
+    assert.equal(b.dataset.group, "doing");
+    assert.equal(b.querySelector('[data-action="confirm"]'), null);
+    assert.equal(b.querySelector(".request-block-settle"), null);
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
+    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text),
+      [t("Replied", "已回复"), t("Nothing new delivered yet", "还没有新交付")]);
+    // Something new delivered: Core says no follow-up came after it.
+    page.window.renderPage({ ...data, requests: [{ ...data.requests[0], deliveredAt: ago(1), reopenedBy: null }] });
+    await tick();
+    assert.equal(page.text(page.block(44).querySelector(".request-state")), t("For you to accept", "等你验收"));
+    assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
+    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), [t("Replied", "已回复")]);
+    assert.deepEqual(page.errors, []);
+  }
 });
 
 test("R-45 Conversation opens it at the follow-up, it and what came of it marked; each line says what it is", async () => {
