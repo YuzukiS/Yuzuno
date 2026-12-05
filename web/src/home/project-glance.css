@@ -182,6 +182,10 @@
 .project-glance-recent button:hover {
   background: var(--home-soft);
 }
+/* What was said then, its date first: quieter than what is current. */
+.project-glance-recent li.is-stale button {
+  color: var(--home-ink-2);
+}
 .project-glance-recent button > svg {
   flex: none;
   align-self: center;

@@ -9,7 +9,7 @@ import { projectDomId, unreadChange } from "./brief-layout";
 import { absolute, relative, shortDate } from "./format";
 import { homeText } from "./home-text";
 import { NeedsIcon, needsTitle, needsYouKey } from "./NeedsYou";
-import { GLANCE_DAY_MS, GLANCE_LIST, glanceText, projectGlance, type Glance, type GlanceLine } from "./project-glance";
+import { GLANCE_DAY_MS, GLANCE_LIST, glanceLine, glanceText, projectGlance, type Glance, type GlanceLine } from "./project-glance";
 import { authorOf } from "./request-blocks";
 import type { NeedsYouItem, ProjectPanel, Section } from "./types";
 import "./project-glance.css";
@@ -55,21 +55,6 @@ export function ProjectGlance({
       <time dateTime={at}>{relative(at, language)}</time>
     </Tip>
   );
-  /** Cards a glance names, each opening its project's page at it: its line, else its title. */
-  const cards = (projectId: string, sections: readonly Section[], label: string) =>
-    sections.length > 0 && (
-      <ul className="project-glance-recent" aria-label={label}>
-        {sections.map((section) => (
-          <li key={section.key}>
-            <button type="button" title={section.title} onClick={() => onOpen(projectId, section.key)}>
-              {unreadChange(section) && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
-              <span className="project-glance-card">{glanceText(section)}</span>
-            </button>
-            {when(section.updatedAt)}
-          </li>
-        ))}
-      </ul>
-    );
   /** A line older than the last day says the day its facts are from; one out of date sooner, how long ago. */
   const dated = (line: GlanceLine) =>
     Date.now() - Date.parse(line.at) > GLANCE_DAY_MS
@@ -77,6 +62,36 @@ export function ProjectGlance({
       : line.stale
         ? t.glanceDated(relative(line.at, language), line.text)
         : line.text;
+  /**
+   * Cards a glance names, each opening its project's page at it: its line, else its title, and when it changed. A
+   * status out of date says first when its facts are from, so it reads as what was said then, not as now.
+   */
+  const cards = (projectId: string, sections: readonly Section[], label: string) =>
+    sections.length > 0 && (
+      <ul className="project-glance-recent" aria-label={label}>
+        {sections.map((section) => {
+          const line = glanceLine(section);
+          return (
+            <li key={section.key} className={line.stale ? "is-stale" : undefined}>
+              <button type="button" title={section.title} onClick={() => onOpen(projectId, section.key)}>
+                {unreadChange(section) && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
+                <span className="project-glance-card">{line.stale ? dated(line) : line.text}</span>
+              </button>
+              {!line.stale && when(section.updatedAt)}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  /** What a glance puts first, and the card it comes from, which opens its project's page at that card. */
+  const sourced = (projectId: string, text: string, source: Section) => (
+    <div className="project-glance-line">
+      <p><strong>{text}</strong></p>
+      <button type="button" className="project-glance-source" onClick={() => onOpen(projectId, source.key)}>
+        {t.glanceSource(authorOf(source), source.title)}
+      </button>
+    </div>
+  );
   const lead = (text: string) => (
     <div className="project-glance-line">
       <p><strong>{text}</strong></p>
@@ -127,12 +142,17 @@ export function ProjectGlance({
           </>
         );
       case "working":
+        // The card that says what the work is heads it once, as its source; not again among the cards under it.
         return (
           <>
-            {lead(focus.headline ?? t.glanceAtWork)}
+            {focus.source && focus.headline ? sourced(projectId, focus.headline, focus.source) : lead(focus.headline ?? t.glanceAtWork)}
             {factsOf(glance)}
             {focus.eta && <p className="project-glance-more">{t.glanceEta(absolute(focus.eta, time))}</p>}
-            {cards(projectId, [focus.basis, focus.result].filter((s): s is Section => !!s), t.glanceBasis)}
+            {cards(
+              projectId,
+              [focus.basis === focus.source ? null : focus.basis, focus.result].filter((s): s is Section => !!s),
+              t.glanceBasis,
+            )}
             <details className="home-replied-details project-glance-work">
               <summary>{t.glanceWork}</summary>
               <ul>
@@ -164,16 +184,7 @@ export function ProjectGlance({
         const changed = focus.changed.filter((section) => section.key !== line?.section.key);
         return (
           <>
-            {line ? (
-              <div className="project-glance-line">
-                <p><strong>{dated(line)}</strong></p>
-                <button type="button" className="project-glance-source" onClick={() => onOpen(projectId, line.section.key)}>
-                  {t.glanceSource(authorOf(line.section), line.section.title)}
-                </button>
-              </div>
-            ) : (
-              lead(t.glanceChanged)
-            )}
+            {line ? sourced(projectId, dated(line), line.section) : lead(t.glanceChanged)}
             {factsOf(glance)}
             {cards(projectId, changed.slice(0, GLANCE_LIST), t.glanceChanged)}
           </>

@@ -32,13 +32,21 @@ export type GlanceFocus =
   | { kind: "needs"; items: NeedsYouItem[] }
   /**
    * Executors or Jobs at work, running before queued, executors before Jobs (`work`). `basis` is what it rests on: the
-   * card of the task the work is for, else the project's own status, dated on the glance like any card. Only a task's
-   * card still current says what the work is (`headline`, its first sentence) and when it ends (`eta`, while ahead);
-   * otherwise the work itself does: the task an executor runs, else a Job and its task. A project's status may be old
-   * or out of date ("waiting for you" long after it was answered), so it never says either. `result` is the newest
-   * unread report of the last day.
+   * card of the task the work is for, else the project's own status. Only a task's card still current says what the
+   * work is (`headline`, its first sentence, with that card as its `source`) and when it ends (`eta`, while ahead);
+   * otherwise the work itself does: the task an executor runs, else a Job and its task, and `source` is null. A
+   * project's status may be old or out of date ("waiting for you" long after it was answered), so it never says either;
+   * out of date, it is a basis with the date of its facts. `result` is the newest unread report of the last day.
    */
-  | { kind: "working"; headline: string | null; basis: Section | null; eta: string | null; result: Section | null; work: GlanceWork[] }
+  | {
+      kind: "working";
+      headline: string | null;
+      source: Section | null;
+      basis: Section | null;
+      eta: string | null;
+      result: Section | null;
+      work: GlanceWork[];
+    }
   /** Reports changed in the last day the user has not read, newest first. */
   | { kind: "reports"; reports: Section[] }
   /** Cards changed in the last day, newest first, after what the project says now. */
@@ -87,7 +95,7 @@ const newestFirst = (a: Section, b: Section) => time(b.updatedAt) - time(a.updat
 export const glanceText = (section: Section) => splitLead(sectionSummary(section))?.head || section.title;
 
 /** A line from a card, dated by when its facts are from: a status's asOf, else when it was written. */
-const lineOf = (section: Section): GlanceLine => ({
+export const glanceLine = (section: Section): GlanceLine => ({
   section,
   text: glanceText(section),
   at: section.status?.asOf || section.updatedAt,
@@ -125,7 +133,7 @@ export function projectGlance(
   const editors = panel.contentEditors?.editorAgentIds ?? null;
   const said = projectLine(sections, editors);
   const report = sections.filter((section) => section.kind === "report").sort(newestFirst)[0];
-  const conclusion = said ? lineOf(said) : report ? lineOf(report) : null;
+  const conclusion = said ? glanceLine(said) : report ? glanceLine(report) : null;
   const lastDay = (section: Section) => {
     const age = now - time(section.updatedAt);
     return age >= 0 && age <= GLANCE_DAY_MS;
@@ -156,6 +164,7 @@ export function projectGlance(
     focus = {
       kind: "working",
       headline: current ? glanceText(current) : named || null,
+      source: current,
       basis,
       eta: current?.time?.eta && time(current.time.eta) > now ? current.time.eta : null,
       result: newReports.find((section) => section.key !== basis?.key) ?? null,
@@ -168,7 +177,7 @@ export function projectGlance(
   } else {
     // No status or report to say it: the newest card, dated, is what the project has; none without a card.
     const last = [...sections].sort(newestFirst)[0];
-    focus = { kind: "settled", line: conclusion ?? (last ? lineOf(last) : null) };
+    focus = { kind: "settled", line: conclusion ?? (last ? glanceLine(last) : null) };
   }
   return {
     needs: needing.length,

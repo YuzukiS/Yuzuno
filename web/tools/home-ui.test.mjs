@@ -432,15 +432,20 @@ test("each glance puts first what its project's state does, in its own place: wh
     await waitFor(() => p.glance("p-app")?.dataset.glanceFocus === "working", "App's glance shows its work");
     assert.deepEqual([...p.doc.querySelectorAll("[data-glance-project]")].map((e) => e.dataset.glanceProject), ["p-res", "p-app", "p-docs"], "every project in its place");
     const working = p.glance("p-app");
-    assert.equal(working.querySelector(".project-glance-line").textContent, "Two runs go on tonight.");
+    // Said once, by the card it comes from, which opens its page at it; not listed again under it.
+    assert.equal(working.querySelector(".project-glance-line strong").textContent, "Two runs go on tonight.");
+    assert.equal(working.querySelector(".project-glance-source").textContent, "Hana · Plan");
     assert.match(working.querySelector(".project-glance-facts").textContent, /1 Job running/);
     const basis = [...working.querySelectorAll(".project-glance-recent li")];
-    assert.deepEqual(basis.map((li) => li.querySelector(".project-glance-card").textContent), ["Two runs go on tonight.", "Review notes body"]);
+    assert.deepEqual(basis.map((li) => li.querySelector(".project-glance-card").textContent), ["Review notes body"]);
     assert.match(working.querySelector(".project-glance-work").textContent, /What is running.*cargo test · Mori.*running/);
     // A card a glance names: its project's page, at that card.
-    basis[1].querySelector("button").click();
+    basis[0].querySelector("button").click();
     await waitFor(() => card(p, "p-app", "notes/review")?.hasAttribute("data-home-highlight"), "at that card");
     assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-app");
+    await wholeHome(p);
+    p.glance("p-app").querySelector(".project-glance-source").click();
+    await waitFor(() => card(p, "p-app", "plan")?.hasAttribute("data-home-highlight"), "at the card its line comes from");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

@@ -125,6 +125,8 @@ test("work going on: the card of the task it is for says what it is, with its ex
   // Running work before queued work: YN-90's card, at its own key.
   assert.equal(focus.basis.key, "yn-90");
   assert.equal(focus.headline, "Cross-sport re-check started");
+  // Said by that card, which is its source: the glance shows it once.
+  assert.equal(focus.source, focus.basis);
   assert.equal(focus.eta, sections[1].time.eta);
   // The newest unread report of the last day that is not the basis; a read one is not new.
   assert.equal(focus.result.key, "yn-90/notes");
@@ -144,6 +146,7 @@ test("work going on: the card of the task it is for says what it is, with its ex
   assert.equal(projectGlance(p, [], []).focus.basis.key, "yn-91");
   const lone = panel("app", [status("dev", 30, { body: markdown("Round 38 runs two experiments. Each takes a night.") })], { jobs: [job("j1", "running")] });
   assert.deepEqual([projectGlance(lone, [], []).focus.basis.key, projectGlance(lone, [], []).focus.headline], ["dev", "job j1"]);
+  assert.equal(projectGlance(lone, [], []).focus.source, null, "the Job, not a card, says what runs");
   // No card at all: the task an executor runs, else a Job with the task it is for.
   const bare = panel("app", []);
   assert.equal(projectGlance(bare, [], [executor("starting", "YN-7")]).focus.headline, "YN-7 · Title of YN-7");
@@ -165,13 +168,14 @@ test("the original screenshot's conflict: nothing in Needs you, a Job running, t
   // What runs says what goes on; the old status is only its basis, with its own date, and gives no expected time.
   assert.equal(focus.headline, "YN-7 · Title of YN-7");
   assert.equal(focus.eta, null);
+  assert.equal(focus.source, null);
   assert.equal(focus.basis.key, "dev");
   assert.equal(focus.result.key, "tt-7");
   assert.deepEqual([glance.facts.running, glance.facts.jobs, glance.facts.jobsWaiting], [1, 1, 1]);
   // The task's own card out of date too: still its basis, still not what the work is.
   const old = card("YN-7", "status", 300, { status: { asOf: at(300), validFor: 3600, stale: true }, body: markdown("Waiting for your answer."), time: { eta: new Date(Date.now() + 3_600_000).toISOString() } });
   const withCard = projectGlance({ ...p, brief: { ...p.brief, sections: [...p.brief.sections, old] } }, [], [executor("running", "YN-7")]).focus;
-  assert.deepEqual([withCard.basis.key, withCard.headline, withCard.eta], ["yn-7", "YN-7 · Title of YN-7", null]);
+  assert.deepEqual([withCard.basis.key, withCard.headline, withCard.source, withCard.eta], ["yn-7", "YN-7 · Title of YN-7", null, null]);
   // Once nothing runs and its report is read, the old status is the project's word, out of date and said so (stale:
   // dated on the glance).
   const read = p.brief.sections.map((s) => (s.kind === "report" ? { ...s, seen: { version: 2, at: at(1) } } : s));
