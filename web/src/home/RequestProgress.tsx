@@ -49,6 +49,8 @@ export const progressText = strings(
     segment: {
       available: "usable", done: "done", merged: "merged · install not verified", doing: "in progress", blocked: "waiting on a condition", todo: "not started",
     } as Record<Segment["state"], string>,
+    /** A step of its author's Plan not begun (R-55 §4 rule 7): a plan, not counted as done. */
+    planned: "planned",
     label: {
       done: (n: number, m: number) => `Done ${n}/${m}`,
       usable: (k: number) => `usable ${k}`,
@@ -129,6 +131,7 @@ export const progressText = strings(
       list: (names) => names.join("、"),
     },
     segment: { available: "可用", done: "完成", merged: "已合入 · 安装待核实", doing: "在做", blocked: "等条件", todo: "未开始" },
+    planned: "计划",
     label: {
       done: (n, m) => `完成 ${n}/${m}`,
       usable: (k) => `可用 ${k}`,
@@ -201,6 +204,10 @@ function barLabel(now: BlockNow & { kind: "bar" }, t: ReturnType<typeof progress
     .join(" · ");
 }
 
+/** A segment's state in words: a step of its author's Plan not begun is planned (R-55 §4 rule 7). */
+const stateWord = (state: Segment["state"], plan: boolean | undefined, t: ReturnType<typeof progressText>) =>
+  state === "todo" && plan ? t.planned : t.segment[state];
+
 /** What is known of one PR a step names. */
 function pullFact(fact: PullFact, t: ReturnType<typeof progressText>) {
   if (fact.kind !== "linked") return t.pull[fact.kind](fact.number);
@@ -226,7 +233,7 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
   const detailId = useId();
   const cells = barCells(now.segments);
   const label = barLabel(now, t);
-  const stateOf = (cell: BarCell) => `${t.segment[cell.state]}${cell.segments.some((s) => s.asking) ? ` · ${t.asking}` : ""}`;
+  const stateOf = (cell: BarCell) => `${stateWord(cell.state, cell.segments[0].plan, t)}${cell.segments.some((s) => s.asking) ? ` · ${t.asking}` : ""}`;
   const open = cells.find((cell) => cell.key === shown);
   return (
     <div className="request-bar" data-dim={dim ? "" : undefined}>
@@ -377,7 +384,8 @@ export function DetailLists({ block }: { block: RequestBlock }) {
     items.length > 0 && (
       <section>
         <h4>{title} {items.length}</h4>
-        <ul>{items.map((item) => <li key={`${item.task}:${item.name}`} data-state={item.state}>{t.detail(item.name, t.segment[item.state], detailOf(item, t))}</li>)}</ul>
+        <ul>{items.map((item) => <li key={`${item.task}:${item.name}`} data-state={item.state} data-plan={item.plan ? "" : undefined}>
+          {t.detail(item.name, stateWord(item.state, item.plan, t), detailOf(item, t))}</li>)}</ul>
       </section>
     );
   const relay = block.details.relay;

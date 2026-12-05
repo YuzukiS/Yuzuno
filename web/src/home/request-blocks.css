@@ -1076,17 +1076,59 @@
   gap: 0 8px;
   min-width: 0;
 }
-.request-look-said {
+.request-look-said,
+.request-look-reply {
   min-width: 0;
   color: var(--ink);
   font-size: calc(10px + var(--font-adjust, 3px));
   line-height: 1.45;
-  /* One line folded: the whole is a step away. */
+  /* R-55, design A §4 rule 1: a lead written into the request as it is, up to three lines; the whole a step away. */
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+/* The user's own follow-up: two lines; what the project said to it, under it, three. */
+.request-look-line[data-look="follow"] > .request-look-text > .request-look-said {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* A quiet row under a line: its task once (key, who answers for it, its state), or its PRs. */
+.request-look-sub {
+  display: inline-flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.request-look-task {
+  font-variant-numeric: tabular-nums;
+}
+/* What came of a follow-up (design A "有答复"): the project's reply in its words, then replied and not delivered yet. */
+.request-look-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.request-look-answer > .request-follow-project {
+  color: var(--home-ink-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.request-look-before {
+  color: var(--home-attention-ink);
+}
+/* An Ask answered in the first look (design A "等待选择"): the Ask card itself, beside its label. */
+.request-look-card {
+  grid-column: 2 / -1;
+  min-width: 0;
 }
 .request-look-text .request-block-fact-text {
   min-width: 0;
@@ -1234,6 +1276,10 @@
   }
   .request-look-line > .request-look-step {
     grid-area: step;
+  }
+  .request-look-card {
+    grid-area: text;
+    grid-column: auto;
   }
   .request-block .request-block-act {
     justify-self: stretch;

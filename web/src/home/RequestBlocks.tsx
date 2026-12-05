@@ -84,7 +84,7 @@ export const blockText = strings(
       replied: (reply: string) => `You replied “${reply}”`,
       repliedNext: (who: string) => `${who} acts on it next`,
       taken: (who: string) => `${who} has taken your reply`,
-      working: (who: string) => `With ${who}`,
+      working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
       stale: "Card past its validity",
       by: (name: string) => `by ${name}`,
@@ -168,7 +168,7 @@ export const blockText = strings(
       replied: (reply) => `你已答复「${reply}」`,
       repliedNext: (who) => `等 ${who} 接着做`,
       taken: (who) => `${who} 已接手你的答复`,
-      working: (who) => `交给 ${who}`,
+      working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
       stale: "卡片已过有效期",
       by: (name) => `${name} 写`,
@@ -435,6 +435,13 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
 }
 
 /**
+ * Whether an Ask is answered in its request's first look (R-55, design A "等待选择": the options are the Ask card itself):
+ * read whole, no form, three options at most (a choice of two too). Otherwise its question and Decide stand there.
+ */
+const answerableHere = (section: Section) =>
+  !section.bodyOmitted && !section.ask?.reply?.form && (section.ask?.reply?.options?.length ?? 0) <= 3;
+
+/**
  * An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to); `inRequest` in
  * a request's own block, whose task's line says who answers for it (R-55).
  */
@@ -561,7 +568,13 @@ export function RequestBlockView({
     onShowThread(request.n, { reply: latest.n, with: followMarks(latest) });
   };
   const label = action ? t.actions[action] : "";
-  const asks = block.asks.filter(common.upFront);
+  // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
+  // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
+  // are under its way in, Decide landing there.
+  const upFront = block.asks.filter(common.upFront);
+  const inline = upFront[0] && answerableHere(upFront[0]) ? upFront[0] : null;
+  const asks = upFront.filter((ask) => ask !== inline);
+  const more = asks.filter(openAsk);
   const { look } = block;
   // Its follow-up not answered yet (R-45 §3.3): not the user's to confirm now, so nothing says it waits for them.
   // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
@@ -570,9 +583,12 @@ export function RequestBlockView({
   // The now line from Core's fact (no status or progress of its tasks says it), unless another line says the same: its
   // own Ask, or its result. Where Core's fact is only whom it went to or a card's title, the front desk's newest reply is
   // what the project said (R-43).
+  // Waiting for the user's confirmation is said by its state and its Confirm done; with a result line the fact line
+  // would only say it again (R-55, design A "R-54 今天"). Confirmed by them, when, is said.
+  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.result);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.result && (fact.kind === "result" || fact.kind === "card"));
-  const replyNow = block.reply && (fact.kind === "card" || fact.kind === "working");
-  const factLine = replyNow ? <ReplyNow reply={block.reply!} /> : factSaid || settle ? <FactLines fact={fact} settle={settle} confirmedAt={request.confirmedAt} /> : null;
+  const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
+  const factLine = factSaid || settleSaid ? <FactLines fact={fact} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
   const openResult = (result: LookResult) => {
@@ -618,6 +634,13 @@ export function RequestBlockView({
         block={block}
         projectId={common.projectId}
         fact={factLine}
+        reply={replyNow}
+        askCard={inline && (inline.ask?.proposal ? (
+          <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
+        ) : (
+          <AskCard section={inline} common={common} inRequest />
+        ))}
+        askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
         onDecide={decide}
         onElsewhere={(home, key) => onAction("answer", home, key)}
         onResult={openResult}
@@ -788,19 +811,6 @@ export function RequestBlockView({
         </p>
       )}
     </article>
-  );
-}
-
-/** The front desk's newest reply as the now line (R-43): with no word of a task yet, the last the project said. */
-function ReplyNow({ reply }: { reply: NonNullable<RequestBlock["reply"]> }) {
-  const p = progressText(useLanguage());
-  return (
-    <p className="request-block-fact-text request-reply">
-      <span className="request-block-fact-line request-reply-text">{reply.text}</span>
-      <span className="request-block-fact-meta">
-        <ProjectWord tip={p.follow.deskTip(reply.by.name)}>{p.follow.projectFirst}</ProjectWord> · <When at={reply.at} />
-      </span>
-    </p>
   );
 }
 
