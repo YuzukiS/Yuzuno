@@ -17,7 +17,7 @@ pub(crate) mod pending;
 mod progress;
 mod reassign;
 pub(crate) mod routes;
-pub(crate) use acceptance::awaiting;
+pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
 pub(crate) use progress::handoffs;
@@ -206,7 +206,8 @@ pub(crate) fn proposal_head(workspace: &str, project: &str, project_id: &str, n:
 /// choice on YN-233: only the front desk replies): the follow-up by its
 /// number m; that it replies for the project where the user reads it, by
 /// that number; and the request's tasks with who answers for each now,
-/// whom it asks for material itself. Each name at most a line (MAX_LINE).
+/// whom it asks for material itself; and that the follow-up takes back what
+/// the request delivered (R-61). Each name at most a line (MAX_LINE).
 /// `desk` is None for an Agent that is not the front desk now (a follow-up
 /// sent again under its client ID to whom it first went, before R-45): only
 /// its number.
@@ -232,7 +233,9 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
     format!(
         "Follow-up #{m} to request R-{n} from the user, in the project {project} (Workspace {workspace}, Project {project_id}). You reply \
          for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
-         or routes needed); a card, result or report is no reply.{tasks} The user's words travel as they are:"
+         or routes needed); a card, result or report is no reply. The follow-up takes back what R-{n} delivered: Core makes it the \
+         user's to accept again only once something new is delivered for it (a task of it ends, or an answer route), never by your \
+         reply, but for a request answered with no card.{tasks} The user's words travel as they are:"
     )
 }
 
@@ -1091,12 +1094,21 @@ fn opened_under(db: &Connection, request: &str) -> Result<Vec<Opening>> {
 pub(crate) struct Confirm {
     /// The Workspace whose page the user confirmed on.
     pub workspace_id: String,
+    /// The request's newest delivery as that page showed it (`deliveredAt`,
+    /// a time or null; YN-241, R-61): a page that showed another one, from
+    /// before a follow-up or another delivery, confirms nothing. Left out by
+    /// a page from before, which only the follow-up rule then holds.
+    #[serde(default)]
+    pub delivered_at: Option<Value>,
 }
 
 /// `POST /api/projects/{id}/requests/{n}/confirm` (YN-184): the user
 /// confirms that request R-n is done. Only while it waits for them (its
-/// cards' tasks all ended, or answered with no card): Core keeps the time,
-/// and the request is done until something changes after it (progress.rs).
+/// cards' tasks all ended, or answered with no card) and no follow-up of the
+/// user's stands after its newest delivery (R-61): Core keeps the time, and
+/// the request is done until something changes after it (progress.rs). A
+/// page that showed another delivery than the newest confirms nothing, so a
+/// window or device left on an earlier round never confirms a later one.
 /// Again once done, nothing changes. Only the user's page sends it
 /// (`router`); no Agent tool reads or writes a confirmation.
 pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: Confirm) -> Result<Value> {
@@ -1119,6 +1131,14 @@ pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: C
             "ended" | "answered" => {}
             "doing" => anyhow::bail!("request_not_ready: R-{n} still has a card going on. Nothing was confirmed."),
             _ => anyhow::bail!("request_not_ready: R-{n} has no card or answer yet. Nothing was confirmed."),
+        }
+        if let Some(m) = shown["reopenedBy"].as_i64() {
+            anyhow::bail!("request_followed_up: you followed R-{n} up (#{m}) after its last delivery; it waits for what comes of that. \
+                Nothing was confirmed.");
+        }
+        if input.delivered_at.as_ref().is_some_and(|seen| *seen != shown["deliveredAt"]) {
+            anyhow::bail!("request_changed: R-{n} was delivered again since this page showed it; look at what came, then confirm. \
+                Nothing was confirmed.");
         }
         let at = crate::model::now();
         tx.execute("UPDATE project_requests SET confirmed_at=?2 WHERE id=?1", params![request.id, at])?;
@@ -1168,7 +1188,14 @@ pub(crate) fn page_for(db: &Connection, project: &str, before: Option<i64>, limi
     rows.truncate(limit);
     let kept = match (before, rows.last()) {
         (None, Some(lowest)) if more => {
-            let accepting: Vec<i64> = awaiting(db, project)?.iter().map(|request| request.n).filter(|n| *n < lowest.n).collect();
+            // Those that cannot be weighed are kept only as the rest are: the page still reads, as Home's Needs you does.
+            let accepting: Vec<i64> = match awaiting_numbers(db, project) {
+                Ok(numbers) => numbers.into_iter().filter(|n| *n < lowest.n).collect(),
+                Err(error) => {
+                    eprintln!("The first page of Project {project} kept no older request waiting for acceptance: {error:#}");
+                    vec![]
+                }
+            };
             kept_below(db, project, lowest.n, &accepting)?
         }
         _ => vec![],

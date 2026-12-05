@@ -306,10 +306,11 @@ pub fn notices(before: &Read, after: &Read) -> Vec<Notice> {
         });
     }
     // A request that came to wait for the user's acceptance (YN-241): once
-    // each time it comes, by its Project and number; Core's own words, never
-    // what it delivered.
-    let accepting: HashSet<(&str, i64)> = before.requests.iter().map(|r| (r.project.as_str(), r.n)).collect();
-    for request in after.requests.iter().filter(|r| !accepting.contains(&(r.project.as_str(), r.n))) {
+    // each time it comes, by its Project and number, and once for each new
+    // delivery (`since`, R-61) even with no read between in which it was
+    // gone; Core's own words, never what it delivered.
+    let accepting: HashSet<(&str, i64, &str)> = before.requests.iter().map(|r| (r.project.as_str(), r.n, r.since.as_str())).collect();
+    for request in after.requests.iter().filter(|r| !accepting.contains(&(r.project.as_str(), r.n, r.since.as_str()))) {
         let project = if request.project_name.trim().is_empty() { "A project" } else { request.project_name.as_str() };
         found.push(Notice {
             kind: Kind::RequestAccept,
@@ -503,6 +504,10 @@ mod tests {
             "projectId":"p1","n":2,"title":"Atlas · R-2 is ready for you to accept",
             "body":"Its work is delivered: confirm it done, or follow it up.","tag":"yuzuno:requestAccept:p1:2"}));
         assert!(notices(&after, &after).is_empty(), "still waiting: nothing");
+        // Followed up and delivered again between two reads: once more, by its new delivery.
+        let redelivered = Read { requests: vec![request("p1", "Atlas", 1, "t8")], ..Read::default() };
+        let found = notices(&before, &redelivered);
+        assert_eq!((found.len(), found[0].tag.as_str()), (1, "yuzuno:requestAccept:p1:1"), "{found:?}");
         // Confirmed, then delivered again: it comes back, a new event.
         let mut recent = Recent::default();
         assert_eq!(recent.fresh(notices(&Read::default(), &before)).len(), 1);

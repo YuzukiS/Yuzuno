@@ -172,6 +172,10 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 ///   ended or answered, and confirmed (`confirmed_since`) no earlier than its
 ///   newest change: a note, a follow-up, a route, a card's task that ended;
 /// - `confirmedAt`: the user's newest confirmation, or null;
+/// - `deliveredAt`: its newest delivery (`round`), or null; `reopenedBy`:
+///   the user's follow-up after it, by number, or null. While a follow-up
+///   stands after its newest delivery, the request is not the user's to
+///   accept (YN-241, R-61), whatever its state says;
 /// - `lines`: Core's lines in the conversation, one per fact: each Ask on
 ///   one of its cards (`ask`, with its state), and each card's task that
 ///   ended (`done`). A card several requests went to has its lines on the
@@ -257,6 +261,9 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
     let count = cards.len();
     shown["state"] = json!(settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?);
     shown["confirmedAt"] = json!(confirmed);
+    let round = round(db, request, &rows, count)?;
+    shown["deliveredAt"] = json!(round.delivered);
+    shown["reopenedBy"] = json!(round.reopened_by);
     shown["progress"] = json!({"cards":count,"ended":ended});
     shown["cards"] = json!(cards);
     shown["lines"] = json!(lines);
@@ -287,6 +294,8 @@ pub(super) struct Standing {
     pub changed: Option<String>,
     /// The tasks of its cards, each once, in the order of its routes.
     pub tasks: Vec<String>,
+    /// Its newest delivery and the follow-up after it, as `show` says them.
+    pub round: Round,
 }
 
 pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) -> Result<Standing> {
@@ -313,7 +322,63 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
         }
     }
     let state = settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?;
-    Ok(Standing { state, changed, tasks })
+    let round = round(db, request, &rows, count)?;
+    Ok(Standing { state, changed, tasks, round })
+}
+
+/// A request's newest delivery, and the user's follow-up after it (YN-241,
+/// R-61). A follow-up Core kept takes back what was delivered before it,
+/// whatever the front desk then replies or a card says, until something new
+/// is delivered for it; no Agent has to change a task, deliver or reply for
+/// that. With no card the front desk's note is the request's answer (the
+/// direct answer, `answered`): its newest note. With cards, the newest of an
+/// answer route and, of each card whose task ended, its end, a route to it,
+/// and a result submitted as done. A note, a reply to a follow-up, a report,
+/// a result in the meantime, a message delivered again, or the user's page
+/// read again delivers nothing.
+pub(super) struct Round {
+    pub delivered: Option<String>,
+    /// The newest follow-up, by number, when it came after `delivered`.
+    pub reopened_by: Option<i64>,
+}
+
+fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Result<Round> {
+    let mut delivered: Option<String> = None;
+    let mut deliver = |at: Option<String>| {
+        if at.as_deref() > delivered.as_deref() {
+            delivered = at;
+        }
+    };
+    let done = || rows.iter().filter(|row| row.state == routes::DONE);
+    if count == 0 {
+        if done().any(|row| row.kind == routes::ANSWER) {
+            deliver(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
+        }
+    } else {
+        for row in done().filter(|row| row.kind == routes::ANSWER) {
+            deliver(Some(row.at.clone()));
+        }
+        for id in tasks(rows) {
+            let Some(task) = task(db, &id)? else { continue };
+            if !task.ended() {
+                continue;
+            }
+            deliver(ended_at(db, &id, &task)?);
+            for row in done().filter(|row| row.task_id.as_deref() == Some(id.as_str())) {
+                deliver(Some(row.at.clone()));
+            }
+            if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
+                deliver(result["reportedAt"].as_str().map(str::to_owned));
+            }
+        }
+    }
+    let latest: Option<(i64, String)> = db
+        .query_row("SELECT n,at FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [request], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let reopened_by = latest.filter(|(_, at)| delivered.as_deref() < Some(at.as_str())).map(|(n, _)| n);
+    Ok(Round { delivered, reopened_by })
 }
 
 /// Whether the task's card shows under request `n`: the lowest request

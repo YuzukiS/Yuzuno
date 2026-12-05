@@ -4,12 +4,13 @@
 //! settled (every card's task ended, or answered with no card) and not
 //! confirmed since its newest change (progress.rs), its words delivered to the
 //! front desk, no open Ask of its own tasks or proposal asked under it (that
-//! Ask stands in Needs you itself), and no follow-up of the user's still
-//! waiting for the front desk's answer. Read each time, never stored: a stage
-//! report, an executor's interim result or reading a report changes none of
-//! it; confirming it, or following it up, takes it out; anything new after a
-//! confirmation (a card's task that ends again, a new route, a note) brings it
-//! back.
+//! Ask stands in Needs you itself), and no follow-up of the user's after its
+//! newest delivery (R-61, progress.rs `round`): a follow-up takes back what
+//! came before it, and only a new delivery, never a reply, brings it back.
+//! Read each time, never stored: a stage report, an executor's interim result
+//! or reading a report changes none of it; confirming it, or following it up,
+//! takes it out; anything delivered after a confirmation (a card's task that
+//! ends again, a new route, a new answer) brings it back.
 use super::{delivery, progress, request_row, Request, REQUEST};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -24,8 +25,11 @@ pub(crate) struct Awaiting {
     pub hint: String,
     /// Its front desk when it was sent, who answers its follow-ups.
     pub front_agent_id: String,
-    /// Since when it waits: its newest change.
+    /// Since when it waits: its newest delivery, else its newest change.
     pub since: String,
+    /// Its newest delivery (progress.rs `round`), which a confirmation names:
+    /// one from a page that showed an older one is refused.
+    pub delivered_at: Option<String>,
     /// What it delivered, in a line (`result`), or null.
     pub result: Value,
 }
@@ -46,6 +50,35 @@ fn clip(text: &str, most: usize) -> String {
 /// The requests of `project` that wait for the user to accept them, by number.
 pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> {
     let mut found = vec![];
+    for (request, standing, own) in waiting(db, project)? {
+        let result = match standing.state {
+            "answered" => answer_line(db, &request.id)?,
+            _ => delivered_line(db, project, if own.is_empty() { &standing.tasks } else { &own })?,
+        };
+        let delivered_at = standing.round.delivered.clone();
+        found.push(Awaiting {
+            n: request.n,
+            title: request.title.clone().filter(|title| !title.trim().is_empty()),
+            hint: clip(&request.text, HINT_CHARS),
+            front_agent_id: request.front_agent_id.clone(),
+            since: delivered_at.clone().or(standing.changed).unwrap_or_else(|| request.created_at.clone()),
+            delivered_at,
+            result,
+        });
+    }
+    Ok(found)
+}
+
+/// Their numbers alone, for the Project's first page (`page_for`): no line
+/// of what they delivered is read.
+pub(crate) fn awaiting_numbers(db: &Connection, project: &str) -> Result<Vec<i64>> {
+    Ok(waiting(db, project)?.into_iter().map(|(request, _, _)| request.n).collect())
+}
+
+/// Each request that waits, with how it stands and its own tasks (those its
+/// block shows, the lowest request routed to each).
+fn waiting(db: &Connection, project: &str) -> Result<Vec<(Request, progress::Standing, Vec<String>)>> {
+    let mut found = vec![];
     let mut ties: Option<Vec<(Option<String>, Option<i64>)>> = None;
     for request in candidates(db, project)? {
         let standing = progress::standing(db, &request.id, request.confirmed_at.as_deref())?;
@@ -55,10 +88,10 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
         if !reached(delivery(db, &request.id, &request.front_agent_id, &request.message_id, None)?.as_deref()) {
             continue;
         }
-        if follow_up_waits(db, &request.id)? {
+        // The user followed it up after its newest delivery: theirs again only once something new is delivered.
+        if standing.round.reopened_by.is_some() {
             continue;
         }
-        // Its own tasks: those its block shows, the lowest request routed to each.
         let mut own = vec![];
         for task in &standing.tasks {
             if progress::shown_under(db, task, request.n)? {
@@ -72,18 +105,7 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
         if asked(db, ties, &own, request.n)? {
             continue;
         }
-        let result = match standing.state {
-            "answered" => answer_line(db, &request.id)?,
-            _ => delivered_line(db, project, if own.is_empty() { &standing.tasks } else { &own })?,
-        };
-        found.push(Awaiting {
-            n: request.n,
-            title: request.title.clone().filter(|title| !title.trim().is_empty()),
-            hint: clip(&request.text, HINT_CHARS),
-            front_agent_id: request.front_agent_id.clone(),
-            since: standing.changed.unwrap_or_else(|| request.created_at.clone()),
-            result,
-        });
+        found.push((request, standing, own));
     }
     Ok(found)
 }
@@ -123,46 +145,6 @@ fn candidates(db: &Connection, project: &str) -> Result<Vec<Request>> {
 /// As the page's `reached`: a message accepted or queued.
 fn reached(delivery: Option<&str>) -> bool {
     matches!(delivery, Some("accepted" | "queued"))
-}
-
-/// Whether the user's newest follow-up still waits for the front desk (the
-/// page's `followUpsOf`, R-45): no note names it in `replyTo`, and it reached
-/// no one, or no note without `replyTo` came after it.
-fn follow_up_waits(db: &Connection, request: &str) -> Result<bool> {
-    let latest: Option<(i64, String, String, String)> = db
-        .query_row(
-            "SELECT n,at,message_id,delivered_to FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC LIMIT 1",
-            [request],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()?;
-    let Some((m, at, message, to)) = latest else { return Ok(false) };
-    let answered: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_request_notes n, json_each(n.reply_to) j WHERE n.request_id=?1 AND n.reply_to IS NOT NULL
-           AND j.value=?2)",
-        params![request, m],
-        |r| r.get(0),
-    )?;
-    if answered {
-        return Ok(false);
-    }
-    let to: Vec<String> = serde_json::from_str(&to).unwrap_or_default();
-    let mut sent = false;
-    for agent in &to {
-        if reached(delivery(db, request, agent, &message, Some(m))?.as_deref()) {
-            sent = true;
-            break;
-        }
-    }
-    if !sent {
-        return Ok(true);
-    }
-    let later: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM project_request_notes WHERE request_id=?1 AND reply_to IS NULL AND at>?2)",
-        params![request, at],
-        |r| r.get(0),
-    )?;
-    Ok(!later)
 }
 
 /// Whether an open Ask is the user's to answer in request `n` first: one of

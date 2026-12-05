@@ -3,8 +3,9 @@
 //! results and reports it has: settled and not confirmed since its newest
 //! change, by the rule its Project's page applies. A stage report or a task
 //! still going on brings none; reading a report clears none; confirming it,
-//! or a follow-up still waiting for the front desk, takes it out; anything
-//! new after a confirmation brings it back. An open Ask of its own, or a
+//! or following it up, takes it out, and after a follow-up only a new
+//! delivery brings it back, never a reply (R-61); anything delivered after a
+//! confirmation brings it back. An open Ask of its own, or a
 //! lead's proposal under it, stands in Needs you instead. Every name and
 //! text here is synthetic.
 use super::*;
@@ -66,10 +67,19 @@ impl Lab {
     }
 
     async fn confirm_done(&self, n: i64) {
+        let (status, answer) = self.confirm_with(n, json!({"workspaceId":self.workspace})).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    /// The user's page confirms R-n with `body`: Core's status and answer.
+    async fn confirm_with(&self, n: i64, body: Value) -> (StatusCode, Value) {
         let app = crate::project_requests::router().with_state(self.ws.clone());
         let request = HttpRequest::builder().method("POST").uri(format!("/api/projects/{}/requests/{n}/confirm", self.project))
-            .header("content-type", "application/json").body(Body::from(json!({"workspaceId":self.workspace}).to_string())).unwrap();
-        assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+            .header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+        let answer = app.oneshot(request).await.unwrap();
+        let status = answer.status();
+        let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
     /// Every message so far reached its Agent, as a running one's receipt
@@ -121,7 +131,10 @@ async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it()
     assert_eq!((item["projectId"].clone(), item["projectName"].clone(), item["n"].clone(), item["title"].clone(), item["untitled"].clone()),
         (json!(lab.project), json!("Code"), json!(n), json!("导出两种格式"), json!(false)));
     assert_eq!(item["agentId"], json!("desk"), "its front desk");
-    assert_eq!(item["since"], lab.request(n)["lines"].as_array().unwrap().last().unwrap()["at"], "since its last task ended");
+    // Since its newest delivery: its revised result, submitted as done after its last task ended.
+    let shown = lab.request(n);
+    assert_eq!((item["since"].clone(), item["deliveredAt"].clone()), (shown["deliveredAt"].clone(), shown["deliveredAt"].clone()));
+    assert!(shown["deliveredAt"].as_str() >= shown["lines"].as_array().unwrap().last().unwrap()["at"].as_str(), "{shown}");
     let result = &item["result"];
     assert_eq!((result["kind"].clone(), result["title"].clone(), result["task"].clone(), result["key"].clone()),
         (json!("report"), json!("CSV 导出可用（修订）"), json!(csv), json!("csv-report")), "its newest report: {result}");
@@ -137,12 +150,16 @@ async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it()
     assert_eq!(lab.accepting().await, vec![n], "delivered again: the user's again");
 }
 
-// While the user's follow-up waits for the front desk the request is not
-// theirs to accept; the front desk's answer naming it (or a note after it
-// naming none) brings it back, the same item. A request the front desk
-// answered with no card waits with that answer as its line.
+// R-61: a follow-up Core kept takes back what was delivered before it. The
+// front desk's reply to it ("I'll redo it"), a note naming none, or the
+// follow-up's message delivered after all brings nothing back, and the
+// user's page confirms nothing meanwhile; no Agent changes anything for
+// that. A new delivery does: a card's task that ends again, or the front
+// desk's direct answer (an answer route). A page that still shows the
+// delivery before confirms nothing. With no card, the front desk's note is
+// the request's answer, as before.
 #[tokio::test]
-async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_brings_it_back() {
+async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
     lab.words_reached();
@@ -150,23 +167,61 @@ async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_bring
     let code = lab.route("desk", n, "导出", "好。", routes.clone()).await.unwrap()["routes"][0]["task"].as_str().unwrap().to_owned();
     lab.end(&code, "done");
     assert_eq!(lab.accepting().await, vec![n]);
-    follow_up(&lab.ws, &lab.project, n, lab.words("表头要中文吗？", "f1")).await.unwrap();
-    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its follow-up waits for the front desk");
-    lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{n}"),"note":"表头已是中文。","replyTo":[1]})).await.unwrap();
-    assert_eq!(lab.accepting().await, vec![n], "answered");
-    follow_up(&lab.ws, &lab.project, n, lab.words("好的", "f2")).await.unwrap();
-    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "not sent yet");
-    lab.words_reached();
-    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "delivered, it waits for the front desk all the same");
-    lab.route("desk", n, "导出", "收到。", routes).await.unwrap();
-    assert_eq!(lab.accepting().await, vec![n], "a note after it naming none answers it, as the page reads it");
+    let first = lab.request(n)["deliveredAt"].clone();
+    assert!(first.is_string() && lab.request(n)["reopenedBy"].is_null(), "{first}");
+    let seen = |delivered: &Value| json!({"workspaceId":lab.workspace,"deliveredAt":delivered});
 
+    follow_up(&lab.ws, &lab.project, n, lab.words("要按项目分十种，不要让我挑 CSS", "f1")).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its follow-up, not sent yet");
+    assert_eq!((lab.request(n)["reopenedBy"].clone(), lab.request(n)["state"].clone()), (json!(1), json!("ended")));
+    lab.words_reached();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "delivered to the front desk: the same");
+    lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{n}"),"note":"我会重做十版。","replyTo":[1]})).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a reply delivers nothing");
+    lab.route("desk", n, "导出", "收到。", routes.clone()).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "nor does a note naming no follow-up, or a route sent again");
+    for body in [json!({"workspaceId":lab.workspace}), seen(&first)] {
+        let (status, answer) = lab.confirm_with(n, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(answer["error"].as_str().unwrap().starts_with("request_followed_up: you followed R-1 up (#1)"), "{answer}");
+    }
+    assert_eq!(lab.request(n)["confirmedAt"], Value::Null, "nothing confirmed");
+
+    // Its card's task taken on again and ended: a new delivery, the user's again.
+    lab.reopen(&code, "doing");
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+    lab.reopen(&code, "done");
+    assert_eq!(lab.accepting().await, vec![n], "delivered after the follow-up");
+    let second = lab.request(n)["deliveredAt"].clone();
+    assert!(second.as_str() > first.as_str() && lab.request(n)["reopenedBy"].is_null(), "{first} {second}");
+    let (status, answer) = lab.confirm_with(n, seen(&first)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a page left on the delivery before");
+    assert!(answer["error"].as_str().unwrap().starts_with("request_changed: R-1 was delivered again"), "{answer}");
+    assert_eq!(lab.request(n)["confirmedAt"], Value::Null);
+
+    // Followed up again, then answered directly: an answer route is a delivery too.
+    follow_up(&lab.ws, &lab.project, n, lab.words("表头要中文吗？", "f2")).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+    let mut answered = routes.clone();
+    answered.push(answer("一句话能答"));
+    lab.route("desk", n, "导出", "表头已是中文。", answered).await.unwrap();
+    assert_eq!(lab.accepting().await, vec![n], "answered directly");
+    let third = lab.request(n)["deliveredAt"].clone();
+    let (status, answer) = lab.confirm_with(n, seen(&third)).await;
+    assert_eq!((status, answer["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{answer}");
+
+    // With no card the front desk's note is the answer: a follow-up takes it out, the next note brings it back.
     let asked = lab.say("CSV 支持 Excel 吗？", "m2").await;
     lab.words_reached();
     lab.route("desk", asked, "Excel 兼容", "支持，带 BOM。", vec![answer("只问一句")]).await.unwrap();
     let needs = lab.needs().await;
     let item = needs.iter().find(|item| item["kind"] == "request" && item["n"] == asked).unwrap();
     assert_eq!(item["result"], json!({"kind":"note","text":"支持，带 BOM。"}), "answered with no card: the front desk's answer");
+    assert_eq!((item["deliveredAt"].clone(), item["since"].clone()), (lab.request(asked)["deliveredAt"].clone(), lab.request(asked)["deliveredAt"].clone()));
+    follow_up(&lab.ws, &lab.project, asked, lab.words("WPS 呢？", "f3")).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+    lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"note":"WPS 也行。","replyTo":[1]})).await.unwrap();
+    assert_eq!(lab.accepting().await, vec![asked], "its answer");
 }
 
 // An open Ask of the request's own task, outliving it, is the user's to

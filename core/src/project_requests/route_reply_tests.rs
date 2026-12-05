@@ -163,6 +163,7 @@ async fn a_follow_ups_head_numbers_it_and_tells_the_front_desk_how_to_reply() {
     let text = lab.receipt("desk", "f1").unwrap().input.text;
     assert!(text.starts_with("Follow-up #1 to request R-1 from the user"), "{text}");
     assert!(text.contains("project_route with request R-1, your note as the reply and replyTo [1] (no title or routes needed)"), "{text}");
+    assert!(text.contains("The follow-up takes back what R-1 delivered"), "R-61: {text}");
     assert!(text.contains(&format!("Its tasks and who answers for each now: {} (Lead);", made["routes"][0]["task"].as_str().unwrap())), "{text}");
     assert!(lab.receipt("lead", "f1").is_none(), "not to who answers for the card");
     let plain = lab.say("README 做完了吗", "m2").await;
