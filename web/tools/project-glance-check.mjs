@@ -11,8 +11,8 @@
 // At 1440 px with the mouse and the keyboard, and on a 390 px phone by touch, in Chinese and in English: what each glance
 // says, that each item opens where it is answered and each card named opens its project's page at it, Reorder, nothing
 // wider than the page, and screenshots of the three states. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
-// YUZUNO_GLANCE_REQUEST=1, for a build with #1148 (YN-241): atlas-app also waits for the user to accept its R-7, which
-// its glance lists with the rest and opens on its project's page.
+// atlas-app also waits for the user to accept its R-7 (YN-241): its glance lists it by its number with the rest, and it
+// opens its block on its project's page.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/project-glance-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -26,8 +26,7 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
-const REQUEST = process.env.YUZUNO_GLANCE_REQUEST === "1";
-const report = { task: "YN-239", fixture: "synthetic: six projects, one moving through three states", request: REQUEST, runs: [], posts: [], unexpected: [], errors: [] };
+const report = { task: "YN-239", fixture: "synthetic: six projects, one moving through three states", runs: [], posts: [], unexpected: [], errors: [] };
 const HOST = "localhost:47398";
 let now = Date.now();
 const DAY = 24 * 60;
@@ -132,9 +131,9 @@ function home(phase) {
     ? [
       { kind: "ask", projectId: "p-atlas", agentId: "e12", agentName: "YN-12 · Build", sectionKey: "yn-12/layout", title: "Which export layout?", since: at(45) },
       { kind: "approval", projectId: "p-atlas", agentId: "e12", agentName: "YN-12 · Build", requestId: "r-9", title: "Run the export build", since: at(20) },
-      // A request waiting for the user to accept it, as #1148's Core puts it in Needs you: its front desk is its agent.
-      ...(REQUEST ? [{ kind: "request", projectId: "p-atlas", projectName: names["p-atlas"], agentId: "la", agentName: "Atlas lead", n: 7,
-        title: "Import page", untitled: false, result: { kind: "note", text: "The import page shipped with core.41." }, since: at(10) }] : []),
+      // A request waiting for the user to accept it, as Core puts it in Needs you (YN-241): its front desk is its agent.
+      { kind: "request", projectId: "p-atlas", projectName: names["p-atlas"], agentId: "la", agentName: "Atlas lead", n: 7,
+        title: "Import page", untitled: false, result: { kind: "note", text: "The import page shipped with core.41." }, since: at(10) },
     ]
     : [];
   return {
@@ -244,7 +243,7 @@ async function check(run) {
     if (detail) return route.fulfill({ json: { agent: agentsIn(state.phase).find((agent) => agent.id === detail[1]), pending: [], messageReceipts: [], artifacts: [], turns: [] } });
     if (/^\/api\/projects\/[^/]+\/front-desk$/.test(path)) return route.fulfill({ json: { version: 1, agentId: null, effectiveAgentId: null } });
     if (/^\/api\/projects\/[^/]+\/requests$/.test(path)) {
-      const requests = REQUEST && path === "/api/projects/p-atlas/requests" && !url.searchParams.get("before") ? [atlasRequest()] : [];
+      const requests = path === "/api/projects/p-atlas/requests" && !url.searchParams.get("before") ? [atlasRequest()] : [];
       return route.fulfill({ json: { requests, hasMore: false, kept: [] } });
     }
     const json = {
@@ -348,9 +347,10 @@ async function check(run) {
 
     // Waiting: the items of Needs you, counted as its chip counts them, each opening where it is answered.
     const atlas = glance("p-atlas");
-    const waitingCount = REQUEST ? 3 : 2;
+    const waitingCount = 3;
     assert.equal(await text(atlas.locator(".project-glance-line")), w(`${waitingCount} things wait for you`, `${waitingCount} 项等你处理`));
-    assert.deepEqual(await listed("p-atlas"), ["Which export layout?", "Run the export build", ...(REQUEST ? ["Import page"] : [])]);
+    assert.deepEqual(await listed("p-atlas"), ["Which export layout?", "Run the export build", "R-7 · Import page"]);
+    assert.equal(await atlas.locator(".project-glance-recent li").nth(2).locator("svg.lucide-clipboard-check").count(), 1, "a request to accept has its own mark");
     assert.equal(await text(atlas.locator(".home-chip.is-attention")), w(`${waitingCount} need you`, `${waitingCount} 项需要你`));
     await shot("1-waiting");
     const layout = await fits();
@@ -369,15 +369,13 @@ async function check(run) {
     }
     await marked('[data-needs-you="approval:r-9"]');
     pass(run, `each item opens at its card in Needs you, ${run.phone ? "by touch" : "by mouse and by the keyboard"}`);
-    if (REQUEST) {
-      // #1148: a request to accept opens its block on its project's page, as Needs you opens it.
-      await tap(atlas.locator(".project-glance-recent button").nth(2));
-      await page.locator('[data-project-home="p-atlas"] [data-request-block="7"]').waitFor({ timeout: 15_000 });
-      await page.screenshot({ path: join(output, `${run.name}-1b-request-opened.png`) });
-      result.shots.push(`${run.name}-1b-request-opened.png`);
-      pass(run, "a request waiting for acceptance opens its block on its project's page");
-      await home_();
-    }
+    // A request to accept opens its block on its project's page, as Needs you opens it (YN-241).
+    await tap(atlas.locator(".project-glance-recent button").nth(2));
+    await page.locator('[data-project-home="p-atlas"] [data-request-block="7"]').waitFor({ timeout: 15_000 });
+    await page.screenshot({ path: join(output, `${run.name}-1b-request-opened.png`) });
+    result.shots.push(`${run.name}-1b-request-opened.png`);
+    pass(run, "a request waiting for acceptance opens its block on its project's page");
+    await home_();
 
     // Running: the same project in its place, its work, the card that says what it is, and the newest report.
     state.phase = "run";
