@@ -15,7 +15,7 @@ import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
 import { scrollWithinHome } from "./HomeJumps";
 import { conversation, untitledHint } from "./project-talk";
-import type { ProjectRequest } from "./project-talk-api";
+import type { Deliverable, ProjectRequest } from "./project-talk-api";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
@@ -591,23 +591,31 @@ export function RequestBlockView({
   const factLine = factSaid || settleSaid ? <FactLines fact={fact} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
-  const openResult = (result: LookResult) => {
+  const openResult = (result: LookResult, from: HTMLElement) => {
     const item = result.item;
     if (!item) return;
-    if (item.kind === "report") common.onReport({ key: item.key, version: item.currentVersion ?? item.version, sectionId: item.sectionId });
-    else if ((item.kind === "pr" || item.kind === "release") && item.url) window.open(item.url, "_blank", "noopener");
+    if (item.kind === "report") {
+      // Focus first, as a delivered report's own button does (DeliverableLine): Back from the report returns here.
+      from.focus({ preventScroll: true });
+      common.onReport({ key: item.key, version: item.currentVersion ?? item.version, sectionId: item.sectionId });
+    } else if ((item.kind === "pr" || item.kind === "release") && item.url) window.open(item.url, "_blank", "noopener");
   };
   // Answered Asks under Details, once each: its tasks', then a lead's proposals bound to no task (YN-237 ④, review
   // 4d93b1ad), which no task row holds.
   const ofTasks = block.tasks.flatMap((row) => row.asks);
   const rowAsks = new Set(ofTasks);
   const answered = [...ofTasks, ...block.asks.filter((a) => !rowAsks.has(a))].filter((a) => a.ask?.state !== "open" && !common.upFront(a));
-  // What its Details lists, as its way in counts it: its tasks, its PRs, what was delivered besides the result the
-  // first look says (its Full text opens that one), and the decisions the user made.
-  const resultItem = look.result?.item ?? null;
-  const resultKey = look.result?.section?.key ?? null;
+  // What its Details lists, as its way in counts it: its tasks, its PRs, what was delivered besides what the first
+  // look's result opens itself (the same report at the same version, or its PR or release), and the decisions the user
+  // made. A report version the result doesn't open (one in History, one no longer kept) and an answer, which the result
+  // cuts to three lines, stay, where the list says them whole.
+  const first = look.result;
+  const opened = (item: Deliverable) =>
+    first?.section
+      ? item.kind === "report" && item.key === first.section.key && item.version === first.section.version
+      : item === first?.item && (item.kind === "report" ? item.state === "live" : item.kind !== "answer");
   const delivered = block.delivered
-    .map((group) => ({ ...group, items: group.items.filter((item) => item !== resultItem && !(item.kind === "report" && item.key === resultKey)) }))
+    .map((group) => ({ ...group, items: group.items.filter((item) => !opened(item)) }))
     .filter((group) => group.items.length > 0);
   const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
   const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
