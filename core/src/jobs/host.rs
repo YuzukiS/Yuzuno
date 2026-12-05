@@ -126,11 +126,14 @@ async fn write_once(path: &Path, bytes: &[u8]) -> Result<()> {
 /// The input guard's refusal (T-29): host.py ends a refused snapshot with one
 /// line, `yuzuno-input-guard {json}`. Its problem names the input and the
 /// limit; the rest of stderr, the helper's own path included, is left out.
-fn input_guard(stderr: &[u8]) -> Option<String> {
+/// With it, the limit's name: `cwd` for a working directory missing or
+/// unreadable on this machine, which is no input.
+fn input_guard(stderr: &[u8]) -> Option<(String, Option<String>)> {
     let text = String::from_utf8_lossy(stderr);
     let line = text.lines().rev().find(|line| !line.trim().is_empty())?;
     let detail: Value = serde_json::from_str(line.strip_prefix("yuzuno-input-guard ")?).ok()?;
-    detail["problem"].as_str().filter(|problem| !problem.is_empty()).map(str::to_owned)
+    let problem = detail["problem"].as_str().filter(|problem| !problem.is_empty())?.to_owned();
+    Some((problem, detail["limit"].as_str().map(str::to_owned)))
 }
 /// A program that could not be created at all (spawn failed): it ran nothing
 /// and was asked nothing. Shown as the OS error itself, which is therefore
@@ -179,7 +182,13 @@ async fn run(mut cmd: Command, input: Option<Value>, seconds: u64) -> Result<Val
             "Host helper output exceeded its bound"
         );
         if !status.success() {
-            if let Some(problem) = input_guard(&err) {
+            if let Some((problem, limit)) = input_guard(&err) {
+                // A working directory missing or unreadable here is no input
+                // (YN-248 ⑥): its sentence alone, as an SSH machine or
+                // Windows refuses it.
+                if limit.as_deref() == Some("cwd") {
+                    bail!("{problem}");
+                }
                 bail!("Input guard refused these inputs: {problem}");
             }
         }
