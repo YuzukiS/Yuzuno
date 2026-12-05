@@ -8,7 +8,7 @@ import { useTimeDisplay } from "../time-preferences";
 import type { Agent } from "../types";
 import { changedSinceSeen, requestDomId } from "./brief-layout";
 import { openTask } from "./CardResponsible";
-import { CardAgents } from "./card-responsible";
+import { CardAgents, shownResponsible } from "./card-responsible";
 import { DeckSizes } from "./card-sizes";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
@@ -826,7 +826,11 @@ function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
   const tt = talkText(language);
   const agents = useContext(CardAgents);
   // Its key is said first on its line: who answers for it without the key an executor is named by (R-55 §4 rule 2).
-  const who = row.responsible ? withoutTask(agents.get(row.responsible.agentId)?.name || row.responsible.name, row.task.id) : null;
+  // Its task over, Core names no one: who did it, as its card's foot would (shownResponsible), which no longer says it.
+  const named = row.responsible
+    ? agents.get(row.responsible.agentId)?.name || row.responsible.name
+    : row.card?.card ? shownResponsible(row.card.card, agents, language)?.name ?? null : null;
+  const who = named ? withoutTask(named, row.task.id) : null;
   const over = row.task.archived || row.task.status === "done" || row.task.status === "cancelled";
   const open = row.asks.filter((a) => a.ask?.state === "open" && !common.upFront(a));
   const card = row.card;
