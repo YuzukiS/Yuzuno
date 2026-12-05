@@ -390,6 +390,12 @@ const taskOf = (section: Section) => section.card?.task.id ?? null;
 /** A route's placeholder card, as Core marks it (YN-212 C3); an older Core marks none and shows it as a card. */
 export const isPlaceholder = (section: Section) => section.card?.placeholder === true;
 
+/**
+ * An Agent's name where its task's key is said already (R-55, design A §4 rule 2): an executor is named `{task} · {its
+ * label}` (Core's executor_templates.rs), so the label alone; any other name as it is.
+ */
+export const withoutTask = (name: string, task: string) => (name.startsWith(`${task} · `) && name.length > task.length + 3 ? name.slice(task.length + 3) : name);
+
 /** Who wrote a card's version (YN-212 C1), else its owner, as an older Core says. */
 export const authorOf = (section: Section) => section.author?.name || section.owner.name;
 

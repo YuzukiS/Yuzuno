@@ -70,6 +70,7 @@ export const SummaryCard = memo(function SummaryCard({
   readOnly,
   onSeen,
   notice,
+  inRequest = false,
 }: {
   section: Section;
   projectId: string;
@@ -91,6 +92,8 @@ export const SummaryCard = memo(function SummaryCard({
   readOnly: boolean;
   onSeen: (marks: SeenMark[]) => Promise<void>;
   notice?: React.ReactNode;
+  /** In a request's own block (R-55): its foot says only what the task's line there does not (CardResponsible compact). */
+  inRequest?: boolean;
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -354,6 +357,7 @@ export const SummaryCard = memo(function SummaryCard({
           readOnly={readOnly}
           reply={replyable ? { open: replying, onToggle: toggleReply, button: replyButton } : null}
           place={{ projectId, workspaceId, agents }}
+          compact={inRequest}
         />
       )}
       {refresh && refreshOpen && (

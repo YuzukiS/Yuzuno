@@ -28,6 +28,12 @@ export const openTask = (taskId: string) =>
  * §4.3), or opens its task; once the task is over there is nothing to
  * reassign. Reply's tip names whom the reply goes to by default, as the
  * reply itself chooses (replyRecipient).
+ *
+ * `compact`, in a request's own block (R-55, design A §4 rule 2): its task's
+ * line above already says the task, who answers for it and in what state, and
+ * the block is the request, so the foot keeps only its actions, and who wrote
+ * this version where that is someone else; no source line, which would name
+ * the request it is in.
  */
 export function CardResponsible({
   section,
@@ -35,6 +41,7 @@ export function CardResponsible({
   readOnly,
   reply,
   place,
+  compact = false,
 }: {
   section: Section;
   card: CardBinding;
@@ -43,6 +50,8 @@ export function CardResponsible({
   place?: { projectId: string; workspaceId: string; agents: Agent[] };
   /** The card's Reply, where it takes one (a report or status, live): open or not, and its toggle. */
   reply?: { open: boolean; onToggle: () => void; button: RefObject<HTMLButtonElement | null> } | null;
+  /** In a request's own block: its actions, and its writer only when not who answers for it. */
+  compact?: boolean;
 }) {
   const language = useLanguage();
   const t = homeText(language);
@@ -70,30 +79,37 @@ export function CardResponsible({
     </span>
   );
   // The card a request was routed to: its topic's own section, not each sub-section bound to the same task.
-  const source = card.handoffs && place && !section.key.includes("/") ? card.handoffs : null;
+  const source = card.handoffs && place && !compact && !section.key.includes("/") ? card.handoffs : null;
+  // Who wrote it, unless, in a request's block, that is who answers for it (said once, by its task's line).
+  const byline = !compact || writer.agentId !== who?.agentId;
   return (
     <>
     {source && place && <CardSource section={section} handoffs={source} projectId={place.projectId} />}
-    <div className="home-card-responsible" role="group" aria-label={t.responsibleLabel(section.title)} data-responsible={who?.agentId ?? ""}>
+    <div className={`home-card-responsible${compact ? " is-compact" : ""}`} role="group" aria-label={t.responsibleLabel(section.title)}
+      data-responsible={who?.agentId ?? ""}>
       <span className="home-card-responsible-who">
-        <span className="home-card-responsible-label">{t.responsible}</span>
-        {who ? (
+        {!compact && (
           <>
-            {name}
-            {/* Its whole state, when the line cuts it. */}
-            <Tip content={<TipText title={who.state} />} cut>
-              <span className="home-card-responsible-state" data-dot={who.dot || undefined}>{who.state}</span>
+            <span className="home-card-responsible-label">{t.responsible}</span>
+            {who ? (
+              <>
+                {name}
+                {/* Its whole state, when the line cuts it. */}
+                <Tip content={<TipText title={who.state} />} cut>
+                  <span className="home-card-responsible-state" data-dot={who.dot || undefined}>{who.state}</span>
+                </Tip>
+              </>
+            ) : (
+              <span className="home-card-responsible-none">{t.noResponsible}</span>
+            )}
+            <Tip content={<TipText title={card.task.title || t.openTask(task)} />} describe={false}>
+              <button type="button" className="home-card-task" aria-label={t.openTask(task)} onClick={() => openTask(task)}>
+                {task}
+              </button>
             </Tip>
           </>
-        ) : (
-          <span className="home-card-responsible-none">{t.noResponsible}</span>
         )}
-        <Tip content={<TipText title={card.task.title || t.openTask(task)} />} describe={false}>
-          <button type="button" className="home-card-task" aria-label={t.openTask(task)} onClick={() => openTask(task)}>
-            {task}
-          </button>
-        </Tip>
-        {kept ? <Tip content={<TipText title={kept} />}>{wrote}</Tip> : wrote}
+        {byline && (kept ? <Tip content={<TipText title={kept} />}>{wrote}</Tip> : wrote)}
       </span>
       <span className="home-card-responsible-actions">
         {reply && (

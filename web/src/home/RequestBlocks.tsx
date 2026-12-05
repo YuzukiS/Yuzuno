@@ -20,7 +20,7 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  authorOf, followMarks, openAsk, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup, type LookResult, type ProjectBlock, type RequestBlock, type TaskRow,
+  authorOf, followMarks, openAsk, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup, type LookResult, type ProjectBlock, type RequestBlock, type TaskRow,
   type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
@@ -400,6 +400,7 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
               onSeen={common.onSeen}
               onChanged={common.onChanged}
               notice={common.notice?.(section)}
+              inRequest
             />
           )}
         </div>
@@ -408,8 +409,11 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
   );
 }
 
-/** An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to). */
-function AskCard({ section, common }: { section: Section; common: BlockCommon }) {
+/**
+ * An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to); `inRequest` in
+ * a request's own block, whose task's line says who answers for it (R-55).
+ */
+function AskCard({ section, common, inRequest = false }: { section: Section; common: BlockCommon; inRequest?: boolean }) {
   if (section.bodyOmitted) return <HistoryBodyState projectId={common.projectId} section={section} title />;
   return (
     <SectionCard
@@ -421,6 +425,7 @@ function AskCard({ section, common }: { section: Section; common: BlockCommon })
       onSeen={common.onSeen}
       onChanged={common.onChanged}
       notice={common.notice?.(section)}
+      inRequest={inRequest}
     />
   );
 }
@@ -444,7 +449,7 @@ function ProposalAsk({ section, request, common, onShowBlock }: {
         <b>{proposal.title}</b>
         <span className="request-proposal-text">{proposal.text}</span>
       </p>
-      <AskCard section={section} common={common} />
+      <AskCard section={section} common={common} inRequest />
       {opened && (
         <p className="request-proposal-opened">
           <button type="button" className="talk-link" data-related={opened.n} onClick={() => onShowBlock(opened.n)}>{l.openedHere(opened.n)}</button>
@@ -695,7 +700,7 @@ export function RequestBlockView({
                   {asks.map((ask) => ask.ask?.proposal ? (
                     <ProposalAsk key={ask.key} section={ask} request={request} common={common} onShowBlock={onShowBlock} />
                   ) : (
-                    <AskCard key={ask.key} section={ask} common={common} />
+                    <AskCard key={ask.key} section={ask} common={common} inRequest />
                   ))}
                 </div>
               )}
@@ -784,7 +789,8 @@ function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
   const t = blockText(language);
   const tt = talkText(language);
   const agents = useContext(CardAgents);
-  const who = row.responsible ? agents.get(row.responsible.agentId)?.name || row.responsible.name : null;
+  // Its key is said first on its line: who answers for it without the key an executor is named by (R-55 §4 rule 2).
+  const who = row.responsible ? withoutTask(agents.get(row.responsible.agentId)?.name || row.responsible.name, row.task.id) : null;
   const over = row.task.archived || row.task.status === "done" || row.task.status === "cancelled";
   const open = row.asks.filter((a) => a.ask?.state === "open" && !common.upFront(a));
   const card = row.card;
@@ -802,6 +808,7 @@ function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
         readOnly={common.readOnly || section.history}
         onSeen={common.onSeen}
         notice={common.notice?.(section)}
+        inRequest
       />
     );
   return (
@@ -817,7 +824,7 @@ function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
           {tt.openTask}
         </button>
       </p>
-      {open.map((ask) => <AskCard key={ask.key} section={ask} common={common} />)}
+      {open.map((ask) => <AskCard key={ask.key} section={ask} common={common} inRequest />)}
       {card && (
         <div className="request-task-card">
           {/* Older than the user's newest reply on the task while it goes on: what it says may be past (§3.3). */}
