@@ -625,16 +625,17 @@
   font-size: calc(9px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
+/* R-64: at most five cells a row (--bar-columns, barColumns); the rest go on below, each as wide as a cell above. */
 .request-bar-cells {
-  display: flex;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: repeat(var(--bar-columns, 5), minmax(10px, 1fr));
+  gap: 6px 3px;
   min-width: 0;
 }
 .request-bar-cell {
-  flex: 1 1 0;
   display: grid;
   gap: 3px;
-  min-width: 10px;
+  min-width: 0;
 }
 .request-bar-seg {
   position: relative;

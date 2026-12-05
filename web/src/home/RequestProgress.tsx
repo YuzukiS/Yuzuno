@@ -1,4 +1,4 @@
-import { useContext, useId, useState, type ReactNode } from "react";
+import { useContext, useId, useState, type CSSProperties, type ReactNode } from "react";
 import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
@@ -7,7 +7,7 @@ import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
 import type { BlockCommon } from "./RequestBlocks";
 import {
-  barCells, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
+  barCells, barColumns, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
   type Segment, type Who,
 } from "./request-blocks";
 
@@ -187,7 +187,8 @@ function detailOf(segment: Pick<Segment, "detail" | "facts">, t: ReturnType<type
 /**
  * The bar of a block's outcomes (§3): one cell each, equal widths, its short name under it; each a button that shows
  * "name — state: detail" under the bar, one at a time, and hides it again. Read aloud as its label, then each
- * outcome and its state.
+ * outcome and its state. Past five cells the bar goes on in a second row (R-64), so each name keeps a fifth of the
+ * width; the order, read aloud and by Tab, is the outcomes' own.
  */
 export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim: boolean }) {
   const t = progressText(useLanguage());
@@ -200,7 +201,7 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
   return (
     <div className="request-bar" data-dim={dim ? "" : undefined}>
       <span className="request-bar-label">{label}</span>
-      <div className="request-bar-cells" role="group" aria-label={t.bar(label, cells.map((cell) => t.part(cell.segments[0].name, stateOf(cell), cell.segments.length)))}>
+      <div className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} role="group" aria-label={t.bar(label, cells.map((cell) => t.part(cell.segments[0].name, stateOf(cell), cell.segments.length)))}>
         {cells.map((cell) => (
           <div key={cell.key} className="request-bar-cell">
             <button

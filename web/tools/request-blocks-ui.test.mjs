@@ -805,12 +805,47 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   const segs = [...b.querySelectorAll(".request-bar-seg")];
   assert.deepEqual(segs.map((s) => [s.dataset.state, s.getAttribute("aria-label")]), [
     ["merged", "Contract: merged · install not verified"], ["doing", "Core: in progress"], ["todo", "View: planned"]]);
+  assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "3", "three outcomes, one row of three");
   segs[0].click();
   await tick();
   assert.equal(page.text(b.querySelector(".request-bar-detail")), "Contract — merged · install not verified: summary.progress; #1121 merged · install not verified");
   assert.equal(page.text(b.querySelector(".request-next")), "NextYN-91 · Design: Core");
   assert.deepEqual([...b.querySelectorAll(".request-block-details .request-evidence section")].map((s) => [s.dataset.evidence, page.text(s.querySelector("h4"))]),
     [["pending", "Merged · install not verified 1"], ["open", "Not merged yet 1"]]);
+  assert.deepEqual(page.errors, []);
+});
+
+// R-64: past five outcomes the bar goes on in a second row, at five columns; its cells keep the outcomes' order.
+test("R-64 seven outcomes: five columns, the sixth and seventh in a second row, in order; eleven: 5 + 5 + 1", async () => {
+  const page = mount({ opened: ["r63"] });
+  const names = ["第一步：合成报告改版时保留表格", "第二步：写明任务卡计划的步骤名", "第三步：按原话另开关联的新请求", "第四步：让执行者查到所属的请求",
+    "第五步：按提交汇总检查并通知换头", "第六步：对齐资源说明与目录报错", "第七步：拒绝超前时间并标明来源"];
+  const render = async (count) => {
+    const steps = Array.from({ length: count }, (_, i) => ({ id: `s${i + 1}`, text: names[i] ?? `第 ${i + 1} 步`, state: i === 0 ? "done" : i === 1 ? "doing" : "todo" }));
+    const card = section("yn-63", "status", "R-63 in progress", 4, { status: { asOf: ago(4), validFor: 3600, stale: false }, card: bind("YN-63"),
+      body: { root: "body", elements: {
+        body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+        lead: { type: "Markdown", props: { text: "Implementing." } }, plan: { type: "Plan", props: { title: "Steps", steps } } } } });
+    page.window.renderPage({ requests: [request(63, 300, "doing", [routed(card, "YN-63")])], sections: [card] });
+    await tick();
+    return page.block(63);
+  };
+  let b = await render(7);
+  assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5");
+  assert.deepEqual([...b.querySelectorAll(".request-bar-cell")].map((cell) => page.text(cell.querySelector(".request-bar-name"))), names,
+    "every outcome with its own name, in its order");
+  assert.equal(b.querySelectorAll(".request-bar-seg").length, 7, "each its own button, Tab in the same order");
+  assert.equal(page.text(b.querySelector(".request-bar-label")), "Done 1/7", "the count as before");
+  assert.match(page.text(b.querySelector(".request-next")), /第二步：写明任务卡计划的步骤名$/, "the step in progress as before");
+  // Its whole name, wherever its cell cuts it: pressed, under the bar.
+  [...b.querySelectorAll(".request-bar-seg")][6].click();
+  await tick();
+  assert.equal(page.text(b.querySelector(".request-bar-detail")), "第七步：拒绝超前时间并标明来源 — planned");
+  b = await render(11);
+  assert.equal(b.querySelectorAll(".request-bar-seg").length, 11, "eleven of one plan: one cell each, 5 + 5 + 1");
+  assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5");
+  b = await render(5);
+  assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5", "five: one row");
   assert.deepEqual(page.errors, []);
 });
 

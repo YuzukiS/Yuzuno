@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  askUpFront, authorOf, barCells, blockCounts, blockOfSection, commonTasks, followUpsOf, forYouTodo, headChanges, isPlaceholder, pageBlocks,
+  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followUpsOf, forYouTodo, headChanges, isPlaceholder, pageBlocks,
   projectLine, relatedRequests, reportOpens, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
@@ -715,12 +715,26 @@ test("R-38 a progress written before later facts says which, at most three kinds
   assert.deepEqual([bar.done, bar.total, bar.available, bar.merged], [1, 2, 0, 0], "no step names a PR: done, never usable");
 });
 
-test("R-38 a bar of more than ten outcomes draws adjacent ones of one state as one cell, never one asking", () => {
+test("R-38 a bar of more than thirty outcomes draws adjacent ones of one state as one cell, never one asking", () => {
   const seg = (i, state, asking = false) => ({ id: `t:${i}`, task: "t", name: `第 ${i} 项`, detail: null, state, facts: [], asking });
-  const few = Array.from({ length: 10 }, (_, i) => seg(i, "done"));
-  assert.equal(barCells(few).length, 10, "ten: one cell each");
-  const many = [...Array.from({ length: 6 }, (_, i) => seg(i, "done")), seg(6, "doing", true), seg(7, "doing"), ...Array.from({ length: 4 }, (_, i) => seg(8 + i, "todo"))];
-  assert.deepEqual(barCells(many).map((cell) => [cell.state, cell.segments.length]), [["done", 6], ["doing", 1], ["doing", 1], ["todo", 4]]);
+  const plan = Array.from({ length: 30 }, (_, i) => seg(i, "done"));
+  assert.equal(barCells(plan).length, 30, "a Plan's most steps: one cell each");
+  // R-64: eleven of one state are eleven cells, five a row: 5 + 5 + 1.
+  const eleven = barCells(Array.from({ length: 11 }, (_, i) => seg(i, "todo")));
+  assert.equal(eleven.length, 11);
+  assert.equal(barColumns(eleven.length), 5);
+  const many = [...Array.from({ length: 24 }, (_, i) => seg(i, "done")), seg(24, "doing", true), seg(25, "doing"), ...Array.from({ length: 6 }, (_, i) => seg(26 + i, "todo"))];
+  assert.deepEqual(barCells(many).map((cell) => [cell.state, cell.segments.length]), [["done", 24], ["doing", 1], ["doing", 1], ["todo", 6]]);
+});
+
+test("R-64 a bar draws at most five cells a row: five, one row; six, 5 + 1; seven, 5 + 2; eleven, 5 + 5 + 1", () => {
+  assert.equal(BAR_ROW, 5);
+  const rows = (cells) => {
+    const columns = barColumns(cells);
+    return Array.from({ length: Math.ceil(cells / columns) }, (_, r) => Math.min(columns, cells - r * columns));
+  };
+  assert.deepEqual([2, 5, 6, 7, 11].map(rows), [[2], [5], [5, 1], [5, 2], [5, 5, 1]]);
+  assert.equal(barColumns(0), 1);
 });
 
 test("R-38 §2.4 a project card relates to requests only by the tasks its LiveRefs name, each request once", () => {

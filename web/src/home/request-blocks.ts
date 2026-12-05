@@ -751,8 +751,19 @@ function trackOf(rows: readonly TaskRow[]): (BlockNow & { kind: "bar" }) | null 
 /** One cell of a drawn bar: a segment, or (more than `BAR_CELLS` of them) a run of adjacent ones of one state. */
 export type BarCell = { key: string; state: Segment["state"]; segments: Segment[] };
 
-/** Most cells a bar draws one per outcome (R-38 §3); past it, adjacent outcomes of one state share a cell. */
-export const BAR_CELLS = 10;
+/**
+ * Most cells a bar draws one per outcome (R-38 §3): a Plan's own most steps, which at five a row (R-64) is six rows.
+ * Past it (several tasks' Plans together), adjacent outcomes of one state share a cell.
+ */
+export const BAR_CELLS = 30;
+
+/** Most cells in one row of a bar (R-64): past it the cells go on in the next row, each as wide as above. */
+export const BAR_ROW = 5;
+
+/** How many columns a bar of `cells` cells draws: one per cell up to BAR_ROW, else BAR_ROW, in as many rows as it takes. */
+export function barColumns(cells: number): number {
+  return Math.max(1, Math.min(cells, BAR_ROW));
+}
 
 /** The cells a bar draws: one per segment, or past BAR_CELLS, adjacent segments of one state (and not asking) merged. */
 export function barCells(segments: readonly Segment[], most = BAR_CELLS): BarCell[] {
