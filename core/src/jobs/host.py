@@ -372,7 +372,15 @@ def guard_reason(spec, current):
                        resume_changed=frozen.get('resumeFrom') != current.get('resumeFrom'), hint=hint)
 
 def snapshot(spec):
-    cwd = Path(spec['cwd']).resolve(strict=True)
+    try:
+        cwd = Path(spec['cwd']).resolve(strict=True)
+    except FileNotFoundError:
+        # In the words a machine's own helper refuses it with (remote_job.py),
+        # not as the helper's traceback.
+        raise InputGuard('The working directory %r does not exist on this machine' % spec['cwd'], limit='cwd') from None
+    except OSError as error:
+        raise InputGuard('The working directory %r cannot be read on this machine: %s'
+                         % (spec['cwd'], error.strerror or error), limit='cwd') from None
     if not cwd.is_dir():
         raise InputGuard('cwd must be a directory')
     files = set(spec.get('inputs', []))
