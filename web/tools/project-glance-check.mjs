@@ -170,7 +170,7 @@ const atlasRequest = () => ({
   notes: [{ n: 1, note: "The import page shipped with core.41.", by: { agentId: "la", name: "Atlas lead" }, at: at(10), replyTo: null }],
 });
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
-const state = { phase: "ask", order: [...ORDER] };
+const state = { phase: "ask", order: [...ORDER], reads: [] };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
 const runs = [
@@ -219,8 +219,10 @@ async function check(run) {
       report.unexpected.push(request.url());
       return route.abort();
     }
-    if (path === "/api/workspace")
+    if (path === "/api/workspace") {
+      state.reads.push({ phase: state.phase, at: Date.now() });
       return route.fulfill({ json: { workspace: { id: "ws-239" }, agents: agentsIn(state.phase), projects, runtime: { connected: true }, defaultCwd: "/w" } });
+    }
     if (path === "/api/home") return route.fulfill({ json: home(state.phase) });
     if (method !== "GET") {
       if (/^\/api\/agents\/\w+\/review$/.test(path)) return route.fulfill({ json: { ok: true } });
@@ -294,8 +296,16 @@ async function check(run) {
   };
   const marked = (selector) => page.waitForFunction((s) => document.querySelector(s)?.hasAttribute("data-home-highlight"), selector, { timeout: 10_000 });
   const refresh = async (focus) => {
+    const since = Date.now();
     await page.locator(".home-refresh").click();
-    await page.waitForFunction((f) => document.querySelector('[data-glance-project="p-atlas"]')?.dataset.glanceFocus === f, focus, { timeout: 20_000 });
+    try {
+      await page.waitForFunction((f) => document.querySelector('[data-glance-project="p-atlas"]')?.dataset.glanceFocus === f, focus, { timeout: 20_000 });
+    } catch (error) {
+      const atlas = glance("p-atlas");
+      const seen = { focus: await atlas.getAttribute("data-glance-focus"), text: await text(atlas),
+        workspaceReads: state.reads.filter((r) => r.at >= since).map((r) => r.phase), visibility: await page.evaluate(() => document.visibilityState) };
+      throw new Error(`atlas-app did not become ${focus}: ${JSON.stringify(seen)}`, { cause: error });
+    }
   };
   try {
     // Home as the user enters it: its own button, or on a phone its address, as a link from elsewhere opens it.
