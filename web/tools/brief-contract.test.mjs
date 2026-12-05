@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import {
-  BRIEF_DESCRIBED_COMPONENTS, briefComponentHints,
+  BRIEF_DESCRIBED_COMPONENTS, BRIEF_LISTED_COMPONENTS, briefComponentHints,
   BRIEF_COMPONENT_DESCRIPTIONS, BRIEF_EXAMPLES, BRIEF_GUIDE_PARTS, BRIEF_HARD_RULES, BRIEF_KEY_PATTERN, BRIEF_LIMITS, BRIEF_OUTCOME_HINT,
   BRIEF_PROBLEM_CODES, BRIEF_REFRESH_EXAMPLE, BRIEF_SCHEMA_VERSION, BRIEF_TOOL_DESCRIPTIONS, BriefError, DESCRIPTION_CAP, briefComponentProps,
   briefGuide, checkBriefSection, describeBrief, fencedBlockLines, researchReads,
@@ -863,17 +863,21 @@ test("a put with markdown instead of body gets the body Core builds for it (YN-1
   assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /body\|markdown/);
 });
 
-test("brief_update's description names the common components with their props, generated from the catalog (YN-14 A4)", () => {
+test("brief_update's description lists the common components, a Plan with its props, generated from the catalog (YN-14 A4, YN-248)", () => {
   const hints = briefComponentHints();
-  assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_update.includes(`elements are {type, props, children?}: ${hints}; the rest in brief_guide content.`));
-  for (const type of BRIEF_DESCRIBED_COMPONENTS) {
+  assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_update.includes(`elements are {type, props, children?}: ${hints}; props in brief_guide content.`));
+  for (const type of BRIEF_LISTED_COMPONENTS) {
     assert.ok(Object.hasOwn(briefComponentProps, type), type);
+    assert.match(hints, new RegExp(`(?:^|, )${type}(?:\\{|,|$)`), `${type} is listed`);
+  }
+  for (const type of BRIEF_DESCRIBED_COMPONENTS) {
     const shape = briefComponentProps[type].shape;
-    const shown = hints.match(new RegExp(`(?:^| )${type}\\{(.*?)\\}(?= [A-Z]|$)`))?.[1] ?? "";
-    for (const prop of Object.keys(shape).filter((prop) => !["sourceIds", "selectable"].includes(prop)))
+    const shown = hints.match(new RegExp(`(?:^|, )${type}\\{(.*?)\\}(?=, [A-Z]|$)`))?.[1] ?? "";
+    for (const prop of Object.keys(shape).filter((prop) => !["sourceIds", "selectable", "prs"].includes(prop)))
       assert.match(shown, new RegExp(`\\b${prop}\\b`), `${type} shows ${prop}`);
   }
-  assert.match(hints, /Findings\{title\?, items\[\{id, source, severity: info\|low\|medium\|high\|critical, text\}\]\}/);
+  // As YN-246 v8 proposed it: names, a Plan's props, and where the rest are.
+  assert.match(hints, /^Markdown, Group, Columns, Plan\{title\?, steps\[\{id, text, state: todo\|doing\|done\|blocked\}\]\}, Checklist, Findings, Metrics, LiveRefs, Table, Attachments$/);
   assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /reply: options\[\{id, label\}\]/);
   // Truthful about HTML in Markdown (YN-14 S4): sanitized, not refused.
   assert.match(BRIEF_COMPONENT_DESCRIPTIONS.Markdown, /HTML written in it is sanitized/);
@@ -1539,4 +1543,26 @@ test("brief_guide refresh: the format, the user-Turn rule, the limits, visual fi
   assert.match(briefGuide("sections"), /- refresh \(a lead's put or edit of a report; edit may send refresh alone\)/);
   assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /refresh \(put, edit of a report\) makes it refresh itself \(brief_guide refresh\)/);
   assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_update.length <= DESCRIPTION_CAP);
+});
+
+test("YN-248 ① a report is reworded with edit or patch; a put that drops what its last version showed names it in drops", () => {
+  const update = BRIEF_TOOL_DESCRIPTIONS.brief_update;
+  assert.match(update, /put \{op:"put", key, kind, title, body\|markdown, ask\?, status\?, time\?, attachments\?, task\?, drops\?\}/);
+  assert.match(update, /Reword a report by edit or patch: its figure, details, sources and files stay; a put leaving out its last version's summary\.visual or a structured block is refused \(visual_dropped\) unless drops names them\./);
+  // New reports are led to a figure by what they hold, never by length.
+  assert.match(update, /Lead data or a comparison with a Table, chart or Metrics as summary\.visual\./);
+  assert.ok(update.length <= DESCRIPTION_CAP, `${update.length} UTF-16 units`);
+  const sections = briefGuide("sections");
+  assert.match(sections, /^- drops \(a put of a report\): what it leaves out of the report's last version on purpose\. A put replaces a section whole, so to change a report's words, edit or patch its blocks: the card's figure, the details, sources and files stay\./m);
+  assert.match(sections, /the live one, or one the user marked seen or whose Task ended, while history keeps it/);
+  assert.match(sections, /brief_get keys:\[key\] returns a report no longer live under left, whole/);
+  assert.match(sections, /A report that was text stays free to be text, and a new report is never judged by its length\./);
+  assert.match(briefGuide("errors"), /^- visual_dropped: a put of a report leaves out the card's figure or a structured block its last version showed, and drops does not name them/m);
+  assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_get, /\[key, \.\.\.\] for those sections in full \(a key no longer live: its last version, kept 30 days, whole under left \{reason, at\}/);
+  assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_get.length <= 1200);
+  // The compare example a data report starts from leads with its figure.
+  assert.ok(BRIEF_EXAMPLES.compare, "the compare example");
+  const compare = BRIEF_EXAMPLES.compare.body;
+  const visual = compare.elements[compare.root].props.summary?.visual;
+  assert.ok(visual && /Chart$|^Table$|^Metrics$/.test(compare.elements[visual].type), "compare names a figure");
 });

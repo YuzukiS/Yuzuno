@@ -50,6 +50,8 @@ pub(crate) mod refresh;
 mod refresh_writes;
 mod refs;
 mod research;
+/// What a report's put keeps of its last version (YN-248 ①).
+mod revision;
 mod sections;
 mod update;
 /// How each card brief_update writes shows on Home, in its answer (YN-209).
@@ -291,7 +293,8 @@ fn update_properties(project: Value) -> Value {
             "time":{"type":"object","description":"{due?, eta?, nextUpdate?} as ISO times."},
             "attachments":{"type":"array","maxItems":MAX_ATTACHMENTS,"items":attachment},
             "task":{"type":["string","null"],"description":"put or edit, by a lead, or by whoever answers for a Task (its current executor, else its assignee) for that Task's card at its key (yn-90 for YN-90): the Task this section is the card of, e.g. YN-90 or T-12; null unbinds it. A put without task keeps it. See brief_guide sections."},
-            "refresh":{"type":["object","null"],"description":"put or edit of a report, by a lead: {every: day|hours|week, at?, hours?, days?, zone?, instruction, paused?} makes it refresh itself; null removes it; a put without it keeps it. Creating, speeding up or a new instruction only in a Turn the user started. See brief_guide refresh."}}}}
+            "refresh":{"type":["object","null"],"description":"put or edit of a report, by a lead: {every: day|hours|week, at?, hours?, days?, zone?, instruction, paused?} makes it refresh itself; null removes it; a put without it keeps it. Creating, speeding up or a new instruction only in a Turn the user started. See brief_guide refresh."},
+            "drops":{"type":"array","maxItems":revision::MAX_DROPS,"items":{"type":"string"},"description":"put of a report: what it leaves out of the report's last version on purpose, by block id, and \"summary.visual\" for the card's figure. Without it, a put that leaves out that figure or a structured block (table, chart, Metrics, Findings, Plan...) is refused with visual_dropped, which lists them. To change only words, edit or patch instead. See brief_guide sections."}}}}
     })
 }
 
@@ -888,8 +891,23 @@ fn get(store: &Store, actor: Option<&str>, input: &Value) -> Result<Value> {
             index.push(sections::index_json(row, &owners.get(store, &db, row)?, seen.get(&row.key), at));
         }
         let missing: Vec<&String> = keys.iter().filter(|key| !rows.iter().any(|row| &row.key == *key)).collect();
+        // A key no longer live, read whole as it left (YN-248 ①): a put
+        // under its key continues a report the user marked seen, and builds
+        // on what that version showed.
+        let mut left = vec![];
+        for key in &missing {
+            if let Some(row) = sections::find(&db, &project, key, None)?.filter(|row| !row.live) {
+                let owner = owners.get(store, &db, &row)?;
+                let mut section = sections::section_json(&row, &owner, seen.get(&row.key), refs.of(&row.data["body"]), at);
+                section["left"] = json!({"reason":row.history_reason,"at":row.history_at});
+                left.push(section);
+            }
+        }
         brief["index"] = index.into();
         brief["missingKeys"] = json!(missing);
+        if !left.is_empty() {
+            brief["left"] = json!(left);
+        }
     }
     Ok(brief)
 }

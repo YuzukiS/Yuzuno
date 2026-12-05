@@ -245,6 +245,9 @@ pub(super) struct Change {
     /// to longer (YN-237 ③): advised once accepted (`ask_grew`), never
     /// refused. Set by start; false for anything else.
     pub ask_grew: bool,
+    /// put of a report (YN-248 ①, revision.rs): what it leaves out of the
+    /// report's last version on purpose. Never in `section`.
+    pub drops: Vec<String>,
 }
 
 pub(super) struct Request {
@@ -414,7 +417,7 @@ fn parse_change(index: usize, change: &Value, problems: &mut Vec<Value>) -> Opti
             return None;
         }
         let edit = json!({"elements":elements,"status":object.get("status").cloned().unwrap_or(Value::Null)});
-        return Some(Change { op, key: key.into(), kind: String::new(), section: Value::Null, edit, previous_body: None, repairs: vec![], task, refresh , card: None, ask_grew: false });
+        return Some(Change { op, key: key.into(), kind: String::new(), section: Value::Null, edit, previous_body: None, repairs: vec![], task, refresh , card: None, ask_grew: false, drops: vec![] });
     }
     if op == Op::Patch {
         return parse_patch(&at, key, object, problems);
@@ -424,7 +427,7 @@ fn parse_change(index: usize, change: &Value, problems: &mut Vec<Value>) -> Opti
             problems.push(problem("invalid_change", format!("{at}.{extra}"), "resolve, remove and claim take only op and key.", "sections"));
             return None;
         }
-        return Some(Change { op, key: key.into(), kind: String::new(), section: Value::Null, edit: Value::Null, previous_body: None, repairs: vec![], task: None, refresh: None , card: None, ask_grew: false });
+        return Some(Change { op, key: key.into(), kind: String::new(), section: Value::Null, edit: Value::Null, previous_body: None, repairs: vec![], task: None, refresh: None , card: None, ask_grew: false, drops: vec![] });
     }
     let kind = object.get("kind").and_then(Value::as_str).filter(|kind| matches!(*kind, "ask" | "report" | "status"));
     let Some(kind) = kind else {
@@ -448,11 +451,14 @@ fn parse_change(index: usize, change: &Value, problems: &mut Vec<Value>) -> Opti
     }
     let Ok(task) = parse_task(&at, object, problems) else { return None };
     let Ok(refresh) = super::refresh_writes::parse(&at, object, problems) else { return None };
+    let Ok(drops) = super::revision::parse_drops(&at, object, problems) else { return None };
     let mut section = Value::Object(object.clone());
     section.as_object_mut().unwrap().remove("op");
-    // The card's refresh is Core's (refresh_writes.rs), not the section's.
+    // The card's refresh is Core's (refresh_writes.rs), not the section's;
+    // so are drops, which only the put is judged by (revision.rs).
     section.as_object_mut().unwrap().remove("refresh");
-    Some(Change { op, key: key.into(), kind: kind.into(), section, edit: Value::Null, previous_body: None, repairs: vec![], task, refresh , card: None, ask_grew: false })
+    section.as_object_mut().unwrap().remove("drops");
+    Some(Change { op, key: key.into(), kind: kind.into(), section, edit: Value::Null, previous_body: None, repairs: vec![], task, refresh , card: None, ask_grew: false, drops })
 }
 
 /// A put's or edit's `task` (YN-86 S2a), as Change keeps it: None when left
@@ -520,7 +526,7 @@ fn parse_patch(at: &str, key: &str, object: &serde_json::Map<String, Value>, pro
         }
     }
     let edit = json!({"patch":ops,"status":object.get("status").cloned().unwrap_or(Value::Null)});
-    Some(Change { op: Op::Patch, key: key.into(), kind: String::new(), section: Value::Null, edit, previous_body: None, repairs: vec![], task: None, refresh: None , card: None, ask_grew: false })
+    Some(Change { op: Op::Patch, key: key.into(), kind: String::new(), section: Value::Null, edit, previous_body: None, repairs: vec![], task: None, refresh: None , card: None, ask_grew: false, drops: vec![] })
 }
 
 pub(super) struct Caller {
@@ -946,6 +952,13 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                             format!("This Project has no request R-{n}. Name the request you found the matter in, by its number."), "ask"));
                         continue;
                     }
+                }
+                // A report put again whole keeps what its last version showed,
+                // but what drops names (YN-248 ①): judged here, so a
+                // validateOnly check and the write itself both say it.
+                if let Some(found) = super::revision::check(db, &ctx.project, index, key, &change.section, &change.drops, row_now)? {
+                    problems.push(found);
+                    continue;
                 }
                 planned.insert(key.into(), entry);
             }
