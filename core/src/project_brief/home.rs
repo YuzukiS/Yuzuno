@@ -225,7 +225,8 @@ impl<'a> Waiting<'a> {
     }
 
     /// Needs you: requests and questions, the user's executors that wait on
-    /// the user, and each Project's open asks not deferred, by Project
+    /// the user, each Project's open asks not deferred, and its requests that
+    /// wait for the user to accept them (YN-241), each once, by Project
     /// Priority, then the longest wait first.
     fn needs_you(&self, db: &Connection, projects: &[crate::projects::Project], order: &[String], at: DateTime<Utc>) -> Result<Vec<Value>> {
         let rank: HashMap<&str, usize> = order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
@@ -273,6 +274,23 @@ impl<'a> Waiting<'a> {
                     item["gate"] = row.data["ask"]["gate"].clone();
                 }
                 needs.push((priority, time(&since), item));
+            }
+            // A request delivered and settled, the user's to confirm done or
+            // follow up (project_requests/acceptance.rs): one item however
+            // many tasks, results and reports it has. A Project whose requests
+            // cannot be read keeps its other items.
+            let name = projects.iter().find(|p| &p.id == id).map_or("", |p| p.name.as_str());
+            match crate::project_requests::awaiting(db, id) {
+                Ok(requests) => {
+                    for request in requests {
+                        let desk = self.by_id.get(&request.front_agent_id).map_or("", |a| a.name.as_str());
+                        let item = json!({"kind":"request","projectId":id,"projectName":name,"agentId":request.front_agent_id,
+                            "agentName":desk,"n":request.n,"title":request.title.as_deref().unwrap_or(&request.hint),
+                            "untitled":request.title.is_none(),"state":request.state,"result":request.result,"since":request.since});
+                        needs.push((priority, time(&request.since), item));
+                    }
+                }
+                Err(error) => eprintln!("Needs you skipped the requests of Project {id}: {error:#}"),
             }
         }
         // By Project Priority, then the longest wait first.

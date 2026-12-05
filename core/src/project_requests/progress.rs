@@ -255,20 +255,82 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
     }
     lines.sort_by(|a, b| a["at"].as_str().unwrap_or_default().cmp(b["at"].as_str().unwrap_or_default()));
     let count = cards.len();
-    let state = match (count, ended) {
-        (0, _) if answered(db, request, &rows)? => "answered",
-        (0, _) => "waiting",
-        (count, ended) if ended == count => "ended",
-        _ => "doing",
-    };
-    let confirmed_since = confirmed_since(db, confirmed)?;
-    let done = matches!(state, "ended" | "answered") && confirmed_since.is_some() && confirmed_since >= changed;
-    shown["state"] = json!(if done { "done" } else { state });
+    shown["state"] = json!(settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?);
     shown["confirmedAt"] = json!(confirmed);
     shown["progress"] = json!({"cards":count,"ended":ended});
     shown["cards"] = json!(cards);
     shown["lines"] = json!(lines);
     Ok(())
+}
+
+/// A request's state from its cards (`count`, `ended` of them) and its newest
+/// change, as `show` says it: waiting, doing, ended, answered, or done.
+fn settle(db: &Connection, request: &str, rows: &[RouteRow], count: usize, ended: usize, changed: Option<&str>,
+    confirmed: Option<&str>) -> Result<&'static str> {
+    let state = match (count, ended) {
+        (0, _) if answered(db, request, rows)? => "answered",
+        (0, _) => "waiting",
+        (count, ended) if ended == count => "ended",
+        _ => "doing",
+    };
+    let confirmed_since = confirmed_since(db, confirmed)?;
+    let done = matches!(state, "ended" | "answered") && confirmed_since.is_some() && confirmed_since.as_deref() >= changed;
+    Ok(if done { "done" } else { state })
+}
+
+/// A request's state as `show` says it, and its newest change, read from the
+/// same facts without its cards (YN-241): Home's Needs you weighs a request
+/// by it, so Needs you and the request's own page never disagree.
+pub(super) struct Standing {
+    pub state: &'static str,
+    /// Its newest change: a note, a follow-up, a route, a card's task that ended.
+    pub changed: Option<String>,
+    /// The tasks of its cards, each once, in the order of its routes.
+    pub tasks: Vec<String>,
+}
+
+pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) -> Result<Standing> {
+    let mut changed: Option<String> = None;
+    let mut change = |at: Option<String>| {
+        if at.as_deref() > changed.as_deref() {
+            changed = at;
+        }
+    };
+    change(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
+    change(db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1", [request], |r| r.get(0))?);
+    let rows = routes::of_request(db, request)?;
+    for row in rows.iter().filter(|row| row.state == routes::DONE) {
+        change(Some(row.at.clone()));
+    }
+    let tasks = tasks(&rows);
+    let (mut count, mut ended) = (0, 0);
+    for id in &tasks {
+        let Some(task) = task(db, id)? else { continue };
+        count += 1;
+        if task.ended() {
+            ended += 1;
+            change(ended_at(db, id, &task)?);
+        }
+    }
+    let state = settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?;
+    Ok(Standing { state, changed, tasks })
+}
+
+/// Whether the task's card shows under request `n`: the lowest request
+/// routed to it (`first_request`), as the page shows each card once.
+pub(super) fn shown_under(db: &Connection, task: &str, n: i64) -> Result<bool> {
+    Ok(first_request(db, task)? == Some(n))
+}
+
+/// Whether any request routed to the task's card: its Asks are then that
+/// request's (`first_request`), whatever a proposal names.
+pub(super) fn routed(db: &Connection, task: &str) -> Result<bool> {
+    Ok(first_request(db, task)?.is_some())
+}
+
+/// The task's key as it is shown now (its Project's key and number).
+pub(super) fn task_key(db: &Connection, task: &str) -> String {
+    crate::collaboration_store::task_shown(db, task)
 }
 
 /// Since when a settled request counts as confirmed (YN-184): the user's

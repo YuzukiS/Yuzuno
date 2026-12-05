@@ -10,12 +10,14 @@
 //! from its cards' tasks (progress.rs), the user reassigns a card
 //! (reassign.rs), and the user alone confirms a request done (`confirm`,
 //! YN-184).
+mod acceptance;
 mod front_desk;
 mod owed;
 pub(crate) mod pending;
 mod progress;
 mod reassign;
 pub(crate) mod routes;
+pub(crate) use acceptance::awaiting;
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
 pub(crate) use progress::handoffs;
