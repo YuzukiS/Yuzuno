@@ -4,6 +4,10 @@ Yuzuno is a public, source-only alpha in active development. This guide covers w
 
 Yuzuno is licensed under the [Apache License 2.0](LICENSE), with the exceptions listed under [License](README.md#license). As section 5 of that license says, a contribution you submit for inclusion is under the same license unless you state otherwise.
 
+## Language
+
+Write what you add or change on GitHub in English: issue and pull request titles, descriptions and comments, review feedback, commit messages, release notes, repository documentation, and comments and docstrings in source code. Keep text in its original language where the exact wording is the point: verbatim logs and error messages, UI translations, localization fixtures, and quoted input. The rule applies from now on; earlier contributions are not rewritten to follow it.
+
 ## Development repository
 
 New branches and pull requests start from `main` in [YuzukiS/Yuzuno](https://github.com/YuzukiS/Yuzuno). It is the active source of truth. The former private repository keeps its historical records and packages; it is not a second development branch to keep in sync.
