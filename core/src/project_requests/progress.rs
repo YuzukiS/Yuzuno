@@ -194,10 +194,10 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
             changed = at;
         }
     };
-    for note in &notes {
-        change(note["at"].as_str().map(str::to_owned));
-    }
-    change(db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1", [request], |r| r.get(0))?);
+    // A follow-up opened as a request of its own, and a note answering only such, change nothing here (YN-248 ③).
+    let (note, reply) = super::split::newest_change(db, request)?;
+    change(note);
+    change(reply);
     shown["notes"] = json!(notes);
     let rows = routes::of_request(db, request)?;
     let tasks = tasks(&rows);
@@ -309,8 +309,10 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
             changed = at;
         }
     };
-    change(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
-    change(db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1", [request], |r| r.get(0))?);
+    // As `show`: a follow-up opened as a request of its own, and a note answering only such, change nothing (YN-248 ③).
+    let (note, reply) = super::split::newest_change(db, request)?;
+    change(note);
+    change(reply);
     let rows = routes::of_request(db, request)?;
     for row in rows.iter().filter(|row| row.state == routes::DONE) {
         change(Some(row.at.clone()));
@@ -366,9 +368,11 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
         }
     };
     // The user's follow-ups, newest first, each with whether the request was settled when it came, as Core kept it
-    // (NULL for one kept before it did).
+    // (NULL for one kept before it did). One opened as a request of its own (YN-248 ③) is that request's: it takes
+    // back nothing here.
     let replies: Vec<(i64, String, Option<bool>)> = db
-        .prepare_cached("SELECT n,at,settled FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC")?
+        .prepare_cached(&format!("SELECT n,at,settled FROM project_request_replies r WHERE r.request_id=?1 AND NOT {} ORDER BY n DESC",
+            super::split::opened("r")))?
         .query_map([request], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let latest = replies.first().map(|(m, _, _)| *m);
@@ -505,8 +509,9 @@ fn answered(db: &Connection, request: &str, rows: &[RouteRow]) -> Result<bool> {
     if !rows.iter().any(|row| row.kind == routes::ANSWER && row.state == routes::DONE) {
         return Ok(false);
     }
-    let note: Option<String> = db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?;
-    let reply: Option<String> = db.query_row("SELECT MAX(at) FROM project_request_replies WHERE request_id=?1", [request], |r| r.get(0))?;
+    // A follow-up opened as a request of its own (YN-248 ③) is no word more here, and the note answering only such
+    // answers nothing else.
+    let (note, reply) = super::split::newest_change(db, request)?;
     Ok(match (note, reply) {
         (Some(note), Some(reply)) => note > reply,
         (Some(_), None) => true,

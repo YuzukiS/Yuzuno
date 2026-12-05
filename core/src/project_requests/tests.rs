@@ -214,7 +214,8 @@ fn the_longest_head_fits_beside_the_longest_words() {
     // R-45: the front desk's follow-up head names the request's tasks, at most one per route (six), each name a line at most.
     let tasks: Vec<(String, String)> = (0..6).map(|i| (format!("{}-{i}", "K".repeat(48)), "😀".repeat(300))).collect();
     for head in [request_head(&workspace, &name, &project_id, i64::MAX), follow_up_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, Some(&tasks)),
-        follow_up_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, None)] {
+        follow_up_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, None),
+        split_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, i64::MAX)] {
         let sent = message("m", &head, &words, None, &[], None);
         assert!(sent.text.len() - words.len() <= MAX_MESSAGE_TEXT - MAX_REPLY, "a head of {} bytes", sent.text.len() - words.len());
         assert!(sent.text.len() <= MAX_MESSAGE_TEXT);
