@@ -122,7 +122,7 @@ export type RequestBlock = {
   joined: TaskRow[];
   /** A card or Ask of its tasks changed since the user marked it seen. */
   unread: boolean;
-  /** Its newest activity (ms), for the order within a group. */
+  /** Its newest activity (ms): the order within a group, and when its head says it last changed (R-55). */
   last: number;
   /** Its status label (R-38 §2.3). */
   state: BlockState;
@@ -1020,6 +1020,9 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
         ...request.lines.map((l) => time(l.at)),
         ...request.notes.map((n) => time(n.at)),
         ...request.replies.map((r) => time(r.at)),
+        // What its tasks said or delivered since (R-55: the head's time is its last change).
+        ...tasks.map((row) => time(row.task.progressAt)),
+        ...request.cards.map((c) => time(c.deliverables?.reportedAt)),
       ),
     });
   }

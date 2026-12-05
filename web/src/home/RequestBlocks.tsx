@@ -53,6 +53,10 @@ export const blockText = strings(
     nowCards: (n: number) => `Project cards ${n}`,
     untitled: (hint: string) => `Waiting for a title · ${hint}`,
     newMark: "New",
+    /** The head's time (R-55, design A §4 rule 5): when it last changed; when it was made, in its tip. */
+    updatedAgo: (ago: string) => `updated ${ago}`,
+    updatedAt: (time: string) => `Updated ${time}`,
+    createdAt: (time: string) => `Created ${time}`,
     actions: { answer: "Answer", resend: "Send again", confirm: "Confirm done", follow: "Follow up" } as Record<BlockAction, string>,
     /** Beside Confirm done (R-30): not done enough, add to the same request. */
     followOn: "Follow up",
@@ -136,6 +140,9 @@ export const blockText = strings(
     nowCards: (n) => `项目卡 ${n}`,
     untitled: (hint) => `等待标题 · ${hint}`,
     newMark: "新",
+    updatedAgo: (ago) => `${ago}更新`,
+    updatedAt: (time) => `更新于 ${time}`,
+    createdAt: (time) => `创建于 ${time}`,
     actions: { answer: "回答", resend: "再发一次", confirm: "确认完成", follow: "追问" },
     followOn: "继续跟进",
     actionLabel: (action, n) => `${action}：R-${n}`,
@@ -255,6 +262,24 @@ export const threadItem = {
 /** A request's title, else the first of its words while the front desk has given none (§4.1). */
 export const requestTitle = (request: ProjectRequest, untitled: (hint: string) => string) =>
   request.title?.trim() || untitled(untitledHint(request.text));
+
+/**
+ * The states a block's head says (R-55, design A §4 rule 6): what the user needs to know. Its group says the rest (In
+ * progress, Done), so its team being on it, going on or with the front desk is no mark of its own.
+ */
+const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "followUp", "accept", "condition"]);
+
+/** When a request last changed, as its head says it; when that was exactly, and when it was made, in its tip. */
+function Updated({ at, created }: { at: string; created: string }) {
+  const language = useLanguage();
+  const time = useTimeDisplay();
+  const t = blockText(language);
+  return (
+    <Tip content={<TipText title={t.updatedAt(absolute(at, time))} meta={t.createdAt(absolute(created, time))} />} describe={false}>
+      <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>
+    </Tip>
+  );
+}
 
 /** A time as the page says it, the exact one in its tip. */
 export function When({ at }: { at: string | null | undefined }) {
@@ -586,8 +611,8 @@ export function RequestBlockView({
           {title}
         </button>
         {block.unread && <span className="request-updated">{p.updated}</span>}
-        <StateMark state={block.state} />
-        <span className="request-block-time"><When at={request.createdAt} /></span>
+        {SAID_STATES.has(block.state) && <StateMark state={block.state} />}
+        <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
       </header>
       <LookLines
         block={block}
