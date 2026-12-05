@@ -6,7 +6,9 @@
 
 // As deep-link.ts checks an ID in a link.
 const ID = /^[^\s\u0000-\u001f\u007f]{1,256}$/;
-const KINDS = new Set(["needsYou", "finished", "failed", "summary"]);
+const KINDS = new Set(["needsYou", "requestAccept", "finished", "failed", "summary"]);
+/** A request's number (YN-241). */
+const number = (value) => Number.isSafeInteger(value) && value > 0;
 const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
 
 /** What a push shows: Core's own words for it (never conversation text), or
@@ -16,27 +18,32 @@ function notificationFor(data) {
   const fine = data && typeof data === "object" && data.v === 1 && KINDS.has(data.kind)
     && typeof data.workspaceId === "string" && ID.test(data.workspaceId)
     && (data.agentId === undefined || (typeof data.agentId === "string" && ID.test(data.agentId)))
-    && (data.open === "agent" || data.open === "home") && text(data.title, 200);
+    && (data.open === "agent" || data.open === "home"
+      || (data.open === "request" && typeof data.projectId === "string" && ID.test(data.projectId) && number(data.n)))
+    && text(data.title, 200);
   if (!fine) return { title: "Yuzuno", options: { body: "", data: {} } };
+  const request = data.open === "request" ? { projectId: data.projectId, n: data.n } : {};
   return {
     title: text(data.title, 200),
     options: {
       body: text(data.body, 400),
       tag: text(data.tag, 200) || undefined,
-      data: { workspaceId: data.workspaceId, agentId: data.agentId, open: data.open },
+      data: { workspaceId: data.workspaceId, agentId: data.agentId, open: data.open, ...request },
     },
   };
 }
 
 /** Where a click goes, built only from this worker's own scope: the Agent's
- * link (T-184), the Workspace's Home, or the app itself. No address in a
- * push is ever opened. */
+ * link (T-184), a request's block on its project's page (YN-241), the
+ * Workspace's Home, or the app itself. No address in a push is ever opened. */
 function linkFor(scope, data) {
   const base = String(scope).split("#")[0].split("?")[0];
   const workspace = data && typeof data.workspaceId === "string" && ID.test(data.workspaceId) ? data.workspaceId : null;
   if (!workspace) return base;
   if (data.open === "agent" && typeof data.agentId === "string" && ID.test(data.agentId))
     return `${base}#/agent?${new URLSearchParams({ w: workspace, a: data.agentId })}`;
+  if (data.open === "request" && typeof data.projectId === "string" && ID.test(data.projectId) && number(data.n))
+    return `${base}#/home?${new URLSearchParams({ w: workspace, p: data.projectId, r: String(data.n) })}`;
   if (data.open === "home") return `${base}#/home?${new URLSearchParams({ w: workspace })}`;
   return base;
 }

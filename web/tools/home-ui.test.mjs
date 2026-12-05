@@ -121,7 +121,7 @@ const machineLoad = () => ({
 });
 
 // open: a Project's page to show once Home has read, where that project's cards are (YN-86).
-async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null } = {}) {
+async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [] } = {}) {
   // holdWorkspace: /api/workspace answers only on releaseWorkspace(), so Home opens first.
   let releaseWorkspace = () => {};
   const workspaceRead = holdWorkspace ? new Promise((resolve) => (releaseWorkspace = resolve)) : null;
@@ -197,7 +197,7 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
       if (request.method !== "POST") await requestsRead?.(url);
       return respond(request.method === "POST"
         ? { request: { n: 1 }, receipt: { input: request.body, status: "accepted", turnId: "t11", error: null } }
-        : { requests: [], hasMore: false });
+        : { requests: structuredClone(requests), hasMore: false });
     }
     if (url.endsWith("/api/collaboration/github_repositories"))
       return respond({ repositories: request.body?.projectId === "p-app" ? linked : [], links: [] });
@@ -491,6 +491,107 @@ test("the Home tab counts what Needs you lists, requests and open Asks, and keep
     await waitFor(() => count() === "3", "two new Asks while Home is closed");
     assert.ok(homeReads() > before, "read for the count");
     assert.deepEqual(await readTip(p.w, p.button("Home")), ["Home", "3 waiting for your response"]);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// YN-241: a request that waits for the user to accept it is one card in Home's Needs you, by its project and number,
+// with what it delivered and the same two ways as its block: Confirm done asks Core here; Follow up opens its block on
+// its project's page with the composer quoting it. Counted with the rest of Needs you, also while Home is closed,
+// where a task's change reads it again.
+const acceptItem = (extra = {}) => ({ kind: "request", projectId: "p-app", projectName: "App", agentId: "b", agentName: "Hana", n: 3,
+  title: "Export as CSV", untitled: false, result: { kind: "note", text: "CSV export shipped in 0.4." }, since: at(20), ...extra });
+const acceptRequest = { id: "q3", n: 3, text: "Export as CSV please", textBlocks: null, images: [], files: [], title: "Export as CSV",
+  createdAt: at(120), frontAgentId: "b", messageId: "m3", delivery: "accepted", replies: [],
+  notes: [{ note: "CSV export shipped in 0.4.", by: { agentId: "b", name: "Hana" }, at: at(20) }], routes: [], cards: [], state: "answered",
+  progress: { cards: 0, ended: 0 }, lines: [] };
+
+test("a request to accept is one card in Needs you: Confirm done asks Core there, and Core's next read takes it out", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem());
+  const p = await mount({ home });
+  try {
+    const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
+    await waitFor(() => card(), "R-3's card in Needs you");
+    assert.equal(p.doc.querySelectorAll(".home-needs-you [data-request-accept]").length, 1, "one card for the request");
+    const words = card().textContent.replace(/\s+/g, " ");
+    assert.match(words, /^App · Request/);
+    assert.match(words, /R-3Export as CSV/);
+    assert.match(words, /AnswerCSV export shipped in 0\.4\./);
+    assert.equal(p.doc.querySelector(".home-needs-you .nav-count").textContent, "3", "an Ask, an approval and the request");
+    assert.equal(p.doc.querySelector(".catchup-nav .nav-count")?.textContent, "3", "the Home tab counts it too");
+    assert.equal(p.button("Confirm done", card()).getAttribute("aria-label"), "Confirm done: R-3");
+    p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.kind !== "request");
+    p.button("Confirm done", card()).click();
+    await waitFor(() => p.posts(/\/requests\/3\/confirm$/).length === 1, "Core was asked to confirm it");
+    const [confirmed] = p.posts(/\/requests\/3\/confirm$/);
+    assert.match(confirmed.url, /\/api\/projects\/p-app\/requests\/3\/confirm$/);
+    assert.deepEqual(confirmed.body, { workspaceId: "ws-home" });
+    await waitFor(() => !card(), "Core's next read no longer lists it");
+    assert.equal(p.doc.querySelector(".home-needs-you .nav-count").textContent, "2");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("Follow up on a request to accept opens its block on its project's page, in Needs you there, the composer quoting it", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem());
+  const p = await mount({ home, requests: [acceptRequest] });
+  try {
+    const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
+    await waitFor(() => card(), "R-3's card in Needs you");
+    p.button("Follow up", card()).click();
+    await waitFor(() => p.doc.querySelector(".project-talk-quoting"), "the composer quotes R-3");
+    assert.equal(p.doc.querySelector(".project-talk-quoting span").textContent, "Follow-up to “Export as CSV”");
+    const block = p.panel("p-app")?.querySelector('[data-request-block="3"]');
+    assert.ok(block, "its block on App's page");
+    assert.equal(block.closest(".request-group")?.dataset.group, "needs", "in Needs you there too");
+    assert.equal(p.posts(/\/confirm$/).length, 0, "following up confirms nothing");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("in Chinese: the request card's own words, and its title opens its block", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem({ untitled: true, title: "把导出做成 CSV", result: null }));
+  const p = await mount({ home, requests: [{ ...acceptRequest, title: null }] });
+  try {
+    const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
+    await waitFor(() => card(), "R-3's card in Needs you");
+    p.w.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
+    p.w.dispatchEvent(new p.w.StorageEvent("storage", { key: "yuzuno.language" }));
+    await waitFor(() => p.button("确认完成", card()), "in Chinese");
+    const words = card().textContent.replace(/\s+/g, " ");
+    assert.match(words, /^App · 请求/);
+    assert.match(words, /等待标题 · 把导出做成 CSV/);
+    assert.match(words, /它的任务都已结束：打开看交付了什么。/);
+    assert.ok(p.button("确认完成", card()) && p.button("继续跟进", card()));
+    card().querySelector(".home-request-accept-title").click();
+    await waitFor(() => p.panel("p-app")?.querySelector('[data-request-block="3"]'), "its block on App's page");
+    assert.equal(p.doc.querySelector(".project-talk-quoting"), null, "opened, not followed up");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("with Home closed, a task's change reads Needs you again: a request settled meanwhile is counted", async () => {
+  const p = await mount();
+  const count = () => p.doc.querySelector(".catchup-nav .nav-count")?.textContent ?? null;
+  try {
+    await waitFor(() => count() === "2", "a request and an Ask");
+    p.button("Sora", (await openProject(p, "p-res")).querySelector(".home-error")).click();
+    await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
+    await pause(300);
+    p.state.home.needsYou.push(acceptItem());
+    p.event({ collaboration: true, tasks: true, type: "workspace.changed", scope: "collaboration" });
+    await waitFor(() => count() === "3", "the request settled by a task's result");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

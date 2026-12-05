@@ -304,8 +304,20 @@ export type ProjectPanel = {
   }[];
 };
 
+/**
+ * What a request waiting for acceptance delivered, in a line (YN-241, Core's project_requests/acceptance.rs): its
+ * tasks' newest delivered report, answer, PR or release (`task` is the task that delivered it), or, answered with no
+ * card, the front desk's answer (`note`).
+ */
+export type NeedsYouResult =
+  | { kind: "report"; task: string; title: string; key: string; sectionId: number; version: number; currentVersion?: number | null }
+  | { kind: "answer"; task: string; title?: string | null; text: string }
+  | { kind: "pr"; task: string; title?: string | null; url?: string | null }
+  | { kind: "release"; task: string; title?: string | null; url?: string | null }
+  | { kind: "note"; text: string };
+
 export type NeedsYouItem = {
-  kind: "approval" | "ask" | "question" | "executor";
+  kind: "approval" | "ask" | "question" | "executor" | "request";
   projectId: string | null;
   agentId: string;
   agentName: string;
@@ -321,6 +333,12 @@ export type NeedsYouItem = {
   reason?: string | null;
   /** An ask that is an executor's gate (T-43 S4): its executor waits for your answer. */
   gate?: AskGate;
+  /** A request that waits for the user to accept it (YN-241): its number in its Project, the Project's name, its title
+   * (the first of the user's words while it has none: `untitled`) and what it delivered. Its agent is its front desk. */
+  n?: number;
+  projectName?: string;
+  untitled?: boolean;
+  result?: NeedsYouResult | null;
   title: string;
   since: string;
 };

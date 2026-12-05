@@ -872,8 +872,8 @@ function requestProgress(request: ProjectRequest, own: readonly TaskRow[], joine
 /** Markdown as one line of plain text: its first sentence (splitLead), else all of it. */
 const lineOf = (markdown: string | null | undefined) => splitLead(markdown)?.head ?? null;
 
-/** A report's line: its conclusion's first sentence, else its title. */
-const reportLine = (section: Section) => lineOf(sectionSummary(section)) || section.title;
+/** A report's line: its conclusion's first sentence, else its title. Home's Needs you says a request's result by it too. */
+export const reportLine = (section: Section) => lineOf(sectionSummary(section)) || section.title;
 
 /** The section a delivered report is, as Home has it: by its identity and version, else by its key and version. */
 function deliveredSection(item: Deliverable & { kind: "report" }, sections: readonly Section[]): Section | null {

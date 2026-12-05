@@ -27,7 +27,7 @@ import {useSystemNotifications, useBackupRun} from ${JSON.stringify(path.join(ro
 const root = createRoot(document.getElementById('root'));
 window.opened = [];
 function Probe({ workspaceId, agents, asks }) {
-  useSystemNotifications(workspaceId, agents, asks, (notice) => window.opened.push(notice.home ? 'home' : notice.agentId || 'workspace'));
+  useSystemNotifications(workspaceId, agents, asks, (notice) => window.opened.push(notice.request ? 'request:' + notice.request.projectId + ':' + notice.request.n : notice.home ? 'home' : notice.agentId || 'workspace'));
   return null;
 }
 window.read = (workspaceId, agents, asks = null) => root.render(<Probe workspaceId={workspaceId} agents={agents} asks={asks} />);
@@ -188,6 +188,50 @@ test("a new Ask notifies once and opens Home; many changes at once are one notif
   await page.read(["a", "b", "c", "d"].map(result), [ask]);
   assert.deepEqual(page.titles(), ["Mori asks you", "4 updates in your Workspace"]);
   page.close();
+});
+
+// YN-241: a request ready to accept notifies only where this device turned that kind on (off by default), once each
+// time it comes into Needs you, and a click opens its block; read again, or after a reload's first read, nothing.
+test("a request ready to accept notifies once where chosen, opens its block, and is off until chosen", async () => {
+  const item = (projectId, n) => ({ kind: "request", projectId, projectName: projectId === "p1" ? "Atlas" : "Beacon", agentId: "d", agentName: "Dev Lead",
+    n, title: `Request ${n}`, untitled: false, result: { kind: "note", text: `Secret delivery of R-${n}` }, since: "" });
+  const off = mount();
+  await off.read([], []);
+  await off.read([], [item("p1", 1)]);
+  assert.deepEqual(off.shown, [], "off by default, the other kinds on");
+  off.close();
+
+  const page = mount({ saved: { enabled: true, categories: { requestAccept: true } } });
+  await page.read([], [item("p1", 1)]);
+  assert.deepEqual(page.shown, [], "the first read is no change: no backlog after a reload or reconnect");
+  await page.read([], [item("p1", 1), item("p2", 1)]);
+  await page.read([], [item("p2", 1), item("p1", 1)]);
+  assert.deepEqual(page.shown.map(({ title, body, tag }) => ({ title, body, tag })), [
+    { title: "Beacon · R-1 is ready for you to accept", body: "Its work is delivered: confirm it done, or follow it up.", tag: "yuzuno:requestAccept:p2:1" },
+  ], "once, by its Project and number; no words of it without a preview");
+  page.shown[0].notification.onclick();
+  assert.deepEqual(Array.from(page.dom.window.opened), ["request:p2:1"]);
+  // Confirmed (gone), then delivered again: once more.
+  await page.read([], [item("p1", 1)]);
+  await page.read([], [item("p1", 1), item("p2", 1)]);
+  assert.equal(page.shown.length, 2);
+  page.close();
+
+  const muted = mount({ saved: { enabled: true, muted: true, categories: { requestAccept: true } } });
+  await muted.read([], []);
+  await muted.read([], [item("p1", 1)]);
+  assert.deepEqual(muted.shown, [], "muted");
+  muted.close();
+  const denied = mount({ permission: "denied", saved: { enabled: true, categories: { requestAccept: true } } });
+  await denied.read([], []);
+  await denied.read([], [item("p1", 1)]);
+  assert.deepEqual(denied.shown, [], "not allowed");
+  denied.close();
+  const preview = mount({ saved: { enabled: true, preview: true, categories: { requestAccept: true } } });
+  await preview.read([], []);
+  await preview.read([], [item("p1", 2)]);
+  assert.deepEqual(preview.shown.map((n) => n.body), ["Request 2 — Secret delivery of R-2"], "with a preview, its title and what it delivered");
+  preview.close();
 });
 
 test("another Workspace starts afresh: its first read is no change", async () => {

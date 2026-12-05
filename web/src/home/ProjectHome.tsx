@@ -143,7 +143,9 @@ export function ProjectHome({
   onChanged: () => void;
   onSeen: (projectId: string, marks: SeenMark[]) => Promise<void>;
   /** A card to show, or the top of the page: another jump is another `n`. */
-  focus?: { key?: string; n: number } | null;
+  /** A jump to the page (`n`, each its own): to a card (`key`), or to request `request`'s block (YN-241), `follow`
+   * with the composer following it up. */
+  focus?: { key?: string; n: number; request?: number; follow?: boolean } | null;
   /** Where a reply's "Open on Home" landed on this page (T-9): the note in the card it answered, or above the
    * requests when that card is gone. */
   arrival?: { key: string; inCard: boolean; note: ReactNode } | null;
@@ -457,9 +459,15 @@ export function ProjectHome({
   }, [focus, id]);
   useEffect(() => {
     if (!focus || jumped.current === focus.n) return;
-    // A card is in its request's block: wait until the requests are read to know which.
-    if (focus.key && talkRequests === null) return;
+    // A card is in its request's block: wait until the requests are read to know which. A request's block, too.
+    if ((focus.key || focus.request !== undefined) && talkRequests === null) return;
     jumped.current = focus.n;
+    // A request from Home's Needs you (YN-241): its block, opened at its cards; Follow up as its own button does.
+    if (focus.request !== undefined) {
+      showBlock(focus.request);
+      if (focus.follow) blockAction("follow", focus.request);
+      return;
+    }
     if (!focus.key) return toTop();
     const keepFolded = foldedWhileLanding.current?.n === focus.n && foldedWhileLanding.current.key === focus.key;
     if (showSection(focus.key, keepFolded)) return;

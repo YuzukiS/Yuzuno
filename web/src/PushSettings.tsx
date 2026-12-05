@@ -22,7 +22,7 @@ const text = strings({
   on: "On",
   off: "Off",
   help: {
-    available: "While Yuzuno is closed: an Agent needs you, or a Turn ends, as chosen below. Only who and why, never what was written. Turning this on asks iOS first. Other devices keep their own.",
+    available: "While Yuzuno is closed: an Agent needs you, a request is ready for you to accept, or a Turn ends, as chosen below. Only who and why, never what was written. Turning this on asks iOS first. Other devices keep their own.",
     active: "On for this device, for what you choose below. Other devices keep their own.",
     "home-screen": "Push notifications come to the Yuzuno app on your Home Screen. In Safari, tap Share, then Add to Home Screen; open Yuzuno from there and turn this on.",
     "iphone-only": "Only in the Yuzuno app on an iPhone or iPad Home Screen.",
@@ -39,7 +39,7 @@ const text = strings({
   on: "开",
   off: "关",
   help: {
-    available: "Yuzuno 关闭时：有 Agent 需要你，或 Turn 结束，按下方的选择。只写是谁、为什么，从不写内容。开启时会先询问 iOS。其他设备各自设置。",
+    available: "Yuzuno 关闭时：有 Agent 需要你、请求待验收，或 Turn 结束，按下方的选择。只写是谁、为什么，从不写内容。开启时会先询问 iOS。其他设备各自设置。",
     active: "此设备已开启，按下方的选择通知。其他设备各自设置。",
     "home-screen": "推送通知发到主屏幕上的 Yuzuno App。在 Safari 中点“共享”，再点“添加到主屏幕”；从那里打开 Yuzuno 后在这里开启。",
     "iphone-only": "仅限 iPhone 或 iPad 主屏幕上的 Yuzuno App。",

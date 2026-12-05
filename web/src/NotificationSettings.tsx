@@ -33,6 +33,10 @@ type Access = { label: string; help: string };
 const text = strings({
   kinds: {
     needsYou: { title: "An Agent needs you", help: "A request to approve or answer, or a new Ask on Home." },
+    requestAccept: {
+      title: "A request is ready for you to accept",
+      help: "One of your requests to a project has its work delivered and waits for you to confirm it done or follow it up, as Home’s Needs you lists it: once each time it comes there, not again while it waits. A click opens that request on its project’s page. Off until you turn it on.",
+    },
     failed: { title: "A Turn failed", help: "An Agent stopped with an error." },
     finished: { title: "A Turn finished", help: "An Agent finished what it was doing." },
     backupFailed: {
@@ -133,6 +137,10 @@ const text = strings({
 }, {
   kinds: {
     needsYou: { title: "有 Agent 需要你", help: "需要你批准或回答的请求，或 Home 上新的 Ask。" },
+    requestAccept: {
+      title: "请求待验收",
+      help: "你向项目提的某个请求已交付，等你确认完成或继续跟进，即 Home 的“需要你处理”里列出的那一项：每次进入时通知一次，等待期间不重复。点开即到项目页上的这个请求。默认关闭，需你开启。",
+    },
     failed: { title: "Turn 失败", help: "某个 Agent 因错误而停止。" },
     finished: { title: "Turn 完成", help: "某个 Agent 完成了它正在做的事。" },
     backupFailed: {
