@@ -191,8 +191,10 @@ fn follow_ups(db: &Connection, request: &str, n: i64, title: &Option<String>) ->
         }
     }
     type Row = (i64, String, String, String, String);
+    // One opened as a request of its own (YN-248 ③) waits there, as that request.
     let replies = db
-        .prepare_cached("SELECT n,text,at,message_id,delivered_to FROM project_request_replies WHERE request_id=?1 ORDER BY n")?
+        .prepare_cached(&format!("SELECT n,text,at,message_id,delivered_to FROM project_request_replies r WHERE r.request_id=?1 AND NOT {} ORDER BY n",
+            super::split::opened("r")))?
         .query_map([request], |r| Ok::<Row, _>((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut items = Vec::new();

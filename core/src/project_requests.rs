@@ -17,6 +17,7 @@ pub(crate) mod pending;
 mod progress;
 mod reassign;
 pub(crate) mod routes;
+mod split;
 pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
@@ -126,6 +127,19 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
             db.execute_batch(&format!("ALTER TABLE project_requests ADD COLUMN {column} {kind}"))?;
         }
     }
+    // split_from_*: the follow-up a request was opened from (YN-248 ③), when
+    // the user asked for it as a request of its own and the front desk said
+    // so (project_route splitFollowUp, split.rs): the request it was written
+    // to and its number there. NULL for every other request; written once.
+    // Older Cores ignore them.
+    for (column, kind) in [("split_from_request", "TEXT"), ("split_from_reply", "INTEGER")] {
+        let has: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_requests') WHERE name=?1)", [column], |r| r.get(0))?;
+        if !has {
+            db.execute_batch(&format!("ALTER TABLE project_requests ADD COLUMN {column} {kind}"))?;
+        }
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS project_requests_split ON project_requests(split_from_request) WHERE split_from_request IS NOT NULL;")?;
     // When this Workspace's Core first asked the user to confirm requests
     // (YN-184), kept once: a request settled before it is done as the rule
     // before made it, with no confirmation written in the user's name.
@@ -213,6 +227,18 @@ pub(crate) fn proposal_head(workspace: &str, project: &str, project_id: &str, n:
     )
 }
 
+/// What the front desk reads before the words of a request opened from a
+/// follow-up (YN-248 ③): that the user asked for follow-up #m of R-`from` as
+/// a request of its own and the front desk opened it; then the follow-up's
+/// words, as the user wrote them.
+pub(crate) fn split_head(workspace: &str, project: &str, project_id: &str, n: i64, from: i64, m: i64) -> String {
+    format!(
+        "Request R-{n} to the project {project} (Workspace {workspace}, Project {project_id}), opened with project_route splitFollowUp \
+         from follow-up #{m} of R-{from}, which the user asked to be a request of its own; the two are linked both ways. Route or answer \
+         it with project_route request R-{n}; the user's words, as they wrote them in that follow-up:"
+    )
+}
+
 /// What the front desk reads before a follow-up's words (R-45, the user's
 /// choice on YN-233: only the front desk replies): the follow-up by its
 /// number m; that it replies for the project where the user reads it, by
@@ -246,7 +272,9 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
          for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
          or routes needed); a card, result or report is no reply. A follow-up after R-{n}'s work ended takes back what it delivered: Core makes it the \
          user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), \
-         never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer.{tasks} The user's words travel as they are:"
+         never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer. \
+         Only if the user asks for it as a request of its own: project_route with request R-{n}, your note and splitFollowUp {m} opens \
+         it, in their words, as the next request.{tasks} The user's words travel as they are:"
     )
 }
 
@@ -647,9 +675,14 @@ pub(crate) async fn submit(ws: &Arc<Workspace>, project: &str, words: Words) -> 
         let id = request.id.clone();
         move |store| from_of(&*store.db.read()?, &id)
     }).await?;
-    let head = match &opened_from {
-        Some(from) => proposal_head(&place.workspace, &place.name, project, request.n, from.n, &from.key),
-        None => request_head(&place.workspace, &place.name, project, request.n),
+    let split_from = ws.stored({
+        let id = request.id.clone();
+        move |store| split::from_of(&*store.db.read()?, &id)
+    }).await?;
+    let head = match (&opened_from, &split_from) {
+        (Some(from), _) => proposal_head(&place.workspace, &place.name, project, request.n, from.n, &from.key),
+        (None, Some(from)) => split_head(&place.workspace, &place.name, project, request.n, from.n, from.follow_up),
+        (None, None) => request_head(&place.workspace, &place.name, project, request.n),
     };
     let sent = send(ws, project, &request.front_agent_id, &request.message_id, &request.files, false, origin, |turn| {
         message(&request.message_id, &head, &request.text, request.text_blocks.as_deref(), &request.images, turn)
@@ -680,6 +713,7 @@ fn forget_request(db: &Connection, id: &str, agent: &str, client: &str) -> Resul
     db.execute(
         &format!("DELETE FROM project_requests WHERE id=?1
            AND NOT EXISTS(SELECT 1 FROM project_request_replies WHERE request_id=?1) AND from_request_id IS NULL
+           AND split_from_request IS NULL
            AND NOT EXISTS(SELECT 1 FROM agent_receipts WHERE agent_id=?2 AND client_id=?3 AND {MINE})"),
         params![id, agent, client, Option::<i64>::None],
     )?;
@@ -1031,8 +1065,10 @@ fn reply_view(db: &Connection, request: &str, reply: Reply) -> Result<Value> {
             Ok(json!({"agentId":agent,"name":name,"delivery":delivery(db, request, agent, &reply.message_id, Some(reply.n))?}))
         })
         .collect::<Result<Vec<_>>>()?;
+    // YN-248 ③: the request it was opened as, when the user asked for it as one of its own.
+    let split_to = split::to_of(db, request, reply.n)?.map_or(Value::Null, |to| to.json());
     Ok(json!({"n":reply.n,"text":reply.text,"textBlocks":reply.text_blocks,"images":reply.images,"files":reply.files,"at":reply.at,
-        "messageId":reply.message_id,"deliveredTo":delivered_to}))
+        "messageId":reply.message_id,"deliveredTo":delivered_to,"splitTo":split_to}))
 }
 
 /// A request as the Project's page reads it: the user's words and blocks as
@@ -1057,6 +1093,8 @@ fn view(db: &Connection, project: &str, request: Request, installed: Option<&Ins
     // YN-237 ④: the proposal it was opened from, if one was, and the requests opened from proposals made under it.
     shown["from"] = from_of(db, &request.id)?.map_or(Value::Null, |from| from.json());
     shown["proposals"] = json!(opened_under(db, &request.id)?.iter().map(Opening::json).collect::<Vec<_>>());
+    // YN-248 ③: the follow-up it was opened from, if it was.
+    shown["splitFrom"] = split::from_of(db, &request.id)?.map_or(Value::Null, |from| from.json());
     Ok(shown)
 }
 

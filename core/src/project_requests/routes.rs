@@ -107,7 +107,7 @@ pub(crate) fn tool_definition() -> Value {
     let line = |what: &str| json!({"type":"string","minLength":1,"maxLength":MAX_LINE,"description":what});
     json!({
         "name":TOOL,
-        "description":"For your Project's front desk only: route the user's request R-n to cards, or answer it, as one recorded step. Core copies the user's words byte for byte into each new task's description and each hand-off message; you add only title, note and why. Each route is done once per (request, its index): send the same routes again and none is done twice (one that failed is tried again where it stopped), so a repeat only changes the title. To answer follow-ups only: request, note, replyTo. Routes, in order, one failing undoing none:\n- card + executor {templateId, tier?, machineId?}, materials?, body?: a new task, dispatched to a new executor as your own task_create and task_dispatch would (the user's templates and routing apply; materials and body go to that dispatch only, checked before the route is recorded), then its card key: the task's key in lowercase, where its executor writes the card. For code, give materials.worktree (made inside the Project's folder), a full baseSha and repositoryId, else it starts in the Project's folder (yuzuno_guide topic delivery);\n- card + agentId: a new task and card for an open member of the Project (yourself: no message);\n- existing + cardKey: the request joins that task's card, live or not written yet; its words go to the Agent answering for it;\n- answer: no task, no card: your note is the whole answer, and the request shows as answered. Only for a question you answer now in one or two sentences from what you already know (a state, a result, where something is). Never for work (code, a fix, research, design, a review, a release) or a choice the user must make: route those to cards. When unsure, make a card.\nWhere: development coordination (code, merges, releases, across cards) to the standing lead's card (existing, or card + agentId); research, design, comparison or audit to card + executor (templates investigation, design, decision-memo); the same matter as an existing card: existing, saying why. Do not research or design yourself; routing to yourself is recorded too.",
+        "description":"For your Project's front desk only: route the user's request R-n to cards, or answer it, as one recorded step. Core copies the user's words byte for byte into each new task and hand-off message; you add only title, note and why. Each route is done once per (request, index): sent again, none is done twice (a failed one resumes), so a repeat only changes the title. To answer follow-ups only: request, note, replyTo. A follow-up the user wants as its own request: request, note, splitFollowUp. Routes, in order, one failing undoing none:\n- card + executor {templateId, tier?, machineId?}, materials?, body?: a new task, dispatched to a new executor as your own task_create and task_dispatch would (the user's templates and routing apply; materials and body go to that dispatch only, checked before the route is recorded), then its card key: the task's key in lowercase, where its executor writes the card. For code, give materials.worktree (made inside the Project's folder), a full baseSha and repositoryId, else it starts in the Project's folder (yuzuno_guide topic delivery);\n- card + agentId: a new task and card for an open member of the Project (yourself: no message);\n- existing + cardKey: the request joins that task's card, live or not written yet; its words go to the Agent answering for it;\n- answer: no task, no card: your note is the whole answer, and the request shows as answered. Only for a question you answer now in one or two sentences from what you already know (a state, a result, where something is). Never for work (code, a fix, research, design, a review, a release) or a choice the user must make: route those to cards. When unsure, make a card.\nWhere: development coordination (code, merges, releases, across cards) to the standing lead's card (existing, or card + agentId); research, design, comparison or audit to card + executor (templates investigation, design, decision-memo); the same matter as an existing card: existing, saying why. Do not research or design yourself; routing to yourself is recorded too.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["request","note"],"properties":{
             "request":{"type":"string","description":"R-12, as Core's message names the request."},
             "title":line("With routes: a short phrase, like a task title, saying what the request is; not the user's words, not where it goes. \
@@ -121,8 +121,13 @@ pub(crate) fn tool_definition() -> Value {
                     only something new delivered (a task of it set done or cancelled, or an answer route) makes it the user's to \
                     accept again, never your reply or a route joining a task that ended before; with no card, a reply naming the newest \
                     follow-up is its answer."},
+            "splitFollowUp":{"type":"integer","minimum":1,"description":"Only when the user asks, in follow-up #m of this request, for it \
+                to be a request of its own: its number m. Core opens the Project's next request with that follow-up's words, images and \
+                files as the user wrote them, links the two both ways (on the user's page too), sends it to you as a request to route or \
+                answer, and keeps your note here as the reply to #m. #m then takes back nothing this request delivered. Goes with request \
+                and note alone; the same follow-up again finds the request it opened, never a second."},
             "routes":{"type":"array","minItems":1,"maxItems":MAX_ROUTES,"description":"Required, with title, unless replyTo answers \
-                follow-ups alone.","items":{"type":"object","additionalProperties":false,"required":["kind","why"],"properties":{
+                follow-ups alone, or splitFollowUp opens one as its own request.","items":{"type":"object","additionalProperties":false,"required":["kind","why"],"properties":{
                 "kind":{"type":"string","enum":[CARD,EXISTING,ANSWER]},
                 "why":line("Why this route: shown with it to the user and sent to who takes it."),
                 "title":line("card: the new task's and card's title; at most 300 bytes in UTF-8, as a task's title."),
@@ -289,6 +294,9 @@ struct Call {
     /// Each route as `route` checked it: what is kept and compared. Empty
     /// for an answer alone, which records no route and does none.
     routes: Vec<Value>,
+    /// The follow-up the user asked to be a request of its own (YN-248 ③,
+    /// split.rs), whose answer the note is (`reply_to` names it alone).
+    split: Option<i64>,
 }
 
 /// A short line: not only blank, at most MAX_LINE characters once its
@@ -317,10 +325,22 @@ fn request_number(value: Option<&Value>) -> Result<i64> {
 
 fn parse(input: &Value) -> Result<Call> {
     let object = input.as_object().context("invalid_input: expected an object")?;
-    if let Some(key) = object.keys().find(|key| !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo")) {
+    if let Some(key) = object.keys().find(|key| !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp")) {
         bail!("invalid_input: unknown argument {key}");
     }
     let n = request_number(input.get("request"))?;
+    // A follow-up opened as a request of its own (YN-248 ③): request, note
+    // and splitFollowUp alone. The note answers that follow-up.
+    if let Some(given) = input.get("splitFollowUp") {
+        let m = given.as_i64().filter(|m| *m > 0)
+            .with_context(|| format!("invalid_input: splitFollowUp is {given}; a follow-up's number is a whole number from 1"))?;
+        if let Some(key) = ["title", "routes", "replyTo"].into_iter().find(|key| input.get(*key).is_some()) {
+            bail!("invalid_input: splitFollowUp goes with request and note alone, not {key}: route the new request with its own call once \
+                it is open. Nothing was opened");
+        }
+        let note = line(input, "note", "")?;
+        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m) });
+    }
     let reply_to = reply_to(input.get("replyTo"))?;
     // An answer to follow-ups alone (R-45): request, note and replyTo, no
     // title or routes. Anything else is a routing call, as before.
@@ -328,14 +348,14 @@ fn parse(input: &Value) -> Result<Call> {
         ensure!(input.get("title").is_none(),
             "invalid_input: an answer alone (replyTo without routes) keeps the request's title; leave title out, or send it with the routes");
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to, routes: vec![] });
+        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None });
     }
     let title = line(input, "title", "")?;
     let note = line(input, "note", "")?;
     let given = input.get("routes").and_then(Value::as_array).context("invalid_input: routes is a list of routes")?;
     ensure!((1..=MAX_ROUTES).contains(&given.len()), "invalid_input: routes has 1 to {MAX_ROUTES} routes, not {}", given.len());
     let routes = given.iter().enumerate().map(|(index, given)| route(index, given)).collect::<Result<Vec<_>>>()?;
-    Ok(Call { n, title: Some(title), note, reply_to, routes })
+    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None })
 }
 
 /// replyTo (R-45): absent, or one or more follow-up numbers, each a whole
@@ -475,7 +495,7 @@ pub(super) fn executor(at: &str, given: &Value) -> Result<Value> {
 }
 
 /// The Project whose front desk `actor` is now, or why it routes nothing.
-fn desk(db: &Connection, actor: &str) -> Result<String> {
+pub(super) fn desk(db: &Connection, actor: &str) -> Result<String> {
     const WHO: &str = "only a Project's front desk routes its requests: the lead the user chose for it in the Project's settings, \
         or its only lead. Nothing was routed";
     let project = crate::projects::agent_project(db, actor)?.with_context(|| format!("not_front_desk: you are in no Project; {WHO}"))?;
@@ -651,6 +671,9 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
     // One call at a time per request: a route is never done twice at once.
     let gate = ws.gate(&format!("project-route:{request}")).await;
     let _held = gate.lock().await;
+    if let Some(m) = call.split {
+        return split(&ws, &actor, call, m).await;
+    }
     // Each SHA a route not recorded yet gives is asked of GitHub first, as
     // its dispatch will ask (YN-135): one GitHub says is no commit there
     // refuses the call before anything is recorded; one it can't answer for
@@ -700,6 +723,22 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
         Ok(json!({"request":format!("R-{}", n),"title":title,"routes":routes}))
     })
     .await
+}
+
+/// project_route splitFollowUp (YN-248 ③, split.rs): opens follow-up #m of
+/// the request as the Project's next request (or finds the one it opened),
+/// sends it to the front desk, then keeps the note as the reply to #m, so a
+/// call refused on the way keeps no note for a request that was not opened.
+async fn split(ws: &Arc<Workspace>, actor: &str, call: Call, m: i64) -> Result<Value> {
+    let opened = super::split::open(ws, actor, call.n, m).await?;
+    let to = opened.n();
+    let receipt = super::split::deliver(ws, opened).await?;
+    let (who, n) = (actor.to_owned(), call.n);
+    let ctx = ws.stored(move |store| record(store, &who, &call)).await?;
+    super::announce(ws, &ctx.project);
+    Ok(json!({"request":format!("R-{n}"),"title":ctx.request.title,"splitFollowUp":m,
+        "opened":{"request":format!("R-{to}"),"delivery":receipt.status},
+        "next":format!("R-{to} is the Project's request now, in the user's words; route or answer it with project_route request R-{to}.")}))
 }
 
 /// The front desk's own call of a task or mail tool, as collaboration_call

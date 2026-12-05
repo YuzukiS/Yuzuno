@@ -1023,6 +1023,8 @@ mod route_join_tests;
 mod route_progress_tests;
 #[path = "route_reply_tests.rs"]
 mod route_reply_tests;
+#[path = "route_split_tests.rs"]
+mod route_split_tests;
 #[path = "route_kept_tests.rs"]
 mod route_kept_tests;
 #[path = "route_own_tests.rs"]
