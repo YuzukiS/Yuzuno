@@ -1,14 +1,13 @@
 import { useContext, useId, useState, type ReactNode } from "react";
 import { strings, useLanguage } from "../i18n";
-import { useTimeDisplay } from "../time-preferences";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
-import { absolute, relative } from "./format";
+import { relative } from "./format";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
 import type { BlockCommon } from "./RequestBlocks";
 import {
-  barCells, type BarCell, type BlockNext, type BlockNow, type BlockStale, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
+  barCells, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
   type Segment, type Who,
 } from "./request-blocks";
 
@@ -64,8 +63,6 @@ export const progressText = strings(
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
     related: "Related requests",
-    stale: (time: string, facts: string[]) => `Summary written ${time}${facts.length ? `; since then ${facts.join(", ")}` : ""}: what follows may be out of date`,
-    expired: "Summary past its validity",
     fact: {
       merged: (prs: number[]) => `${prs.map((n) => `#${n}`).join(", ")} merged`,
       result: (task: string) => `${task} reported a result`,
@@ -127,8 +124,6 @@ export const progressText = strings(
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
     related: "相关请求",
-    stale: (time, facts) => `摘要写于 ${time}${facts.length ? `；之后${facts.join("、")}` : ""}，下面可能已不准`,
-    expired: "摘要已过有效期",
     fact: {
       merged: (prs) => `${prs.map((n) => `#${n}`).join("、")} 合入`,
       result: (task) => `${task} 交了 1 次结果`,
@@ -264,30 +259,6 @@ export function NextLine({ next, onShowBlock, common }: { next: BlockNext; onSho
         </button>
       )}
     </p>
-  );
-}
-
-/** That the progress was written before later facts (§2.5): when, and at most three kinds of what came after. */
-export function StaleLine({ stale }: { stale: BlockStale }) {
-  const language = useLanguage();
-  const t = progressText(language);
-  const time = useTimeDisplay();
-  const facts = stale.facts.map((fact) => {
-    switch (fact.kind) {
-      case "merged":
-        return t.fact.merged(fact.prs);
-      case "result":
-        return t.fact.result(fact.task);
-      case "ended":
-        return t.fact.ended(fact.task);
-      case "followUp":
-        return t.fact.followUp(fact.count);
-    }
-  });
-  return (
-    <Tip content={<TipText title={absolute(stale.at, time)} />} describe={false}>
-      <p className="request-stale">{facts.length ? t.stale(relative(stale.at, language), facts) : t.expired}</p>
-    </Tip>
   );
 }
 

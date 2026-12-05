@@ -833,6 +833,63 @@ test("with no Plan, Core's bar from its tasks and PRs, unfolded; with one PR and
   assert.deepEqual(page.errors, []);
 });
 
+// YN-245 (R-60 #3): a bar written before a PR merged and a follow-up (R-41), or from a status past its validity with
+// nothing after it (R-42), has no line above it saying the summary may be out of date, in either language. What stays:
+// the bar, dimmed as before, its segments and next step; folded, the now line's time, what came after it and the
+// status's validity; the follow-up, folded and unfolded.
+const yn245 = () => {
+  const plan = (steps) => ({ root: "body", elements: {
+    body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+    lead: { type: "Markdown", props: { text: "Exporting." } }, plan: { type: "Plan", props: { steps } } } });
+  const card41 = section("yn-231", "status", "Export", 60, { status: { asOf: ago(60), validFor: 86_400, stale: false }, card: bind("YN-231"),
+    author: { agentId: "x", name: "YN-91 · Design" }, body: plan([{ id: "a", text: "Export CSV", state: "doing" }, { id: "b", text: "Export JSON", state: "todo" }]) });
+  const card42 = section("yn-232", "status", "Import", 300, { status: { asOf: ago(300), validFor: 3600, stale: true }, card: bind("YN-232"),
+    author: { agentId: "x", name: "YN-91 · Design" }, body: plan([{ id: "a", text: "Import CSV", state: "doing" }, { id: "b", text: "Import JSON", state: "todo" }]) });
+  const merged = { number: 1130, title: "PR 1130", url: "https://example.test/pull/1130", repository: "o/r", state: "merged", mergedAt: ago(10), installed: null };
+  const r41 = request(41, 200, "doing", [{ ...routed(card41, "YN-231"), prs: { items: [merged] } }], {
+    replies: [{ n: 1, text: "JSON too, please", textBlocks: null, images: [], files: [], at: ago(5), messageId: "m41-1",
+      deliveredTo: [{ agentId: "d", delivery: "accepted" }] }],
+    notes: [{ note: "On it.", by: desk, at: ago(199) }, { note: "Yes: JSON comes after CSV.", by: desk, at: ago(3), replyTo: [1] }] });
+  const r42 = request(42, 400, "doing", [routed(card42, "YN-232")]);
+  return { requests: [r41, r42], sections: [card41, card42] };
+};
+const BANNER = /Summary written|may be out of date|Summary past its validity|摘要写于|可能已不准|摘要已过有效期/;
+
+test("YN-245 no line above the bar says the summary may be out of date; the bar, what came after and the follow-up stay", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    // Unfolded, the bar first in its block, nothing above it.
+    const page = mount({ lang, opened: ["r41", "r42"] });
+    page.window.renderPage(yn245());
+    await tick();
+    for (const n of [41, 42]) {
+      const b = page.block(n);
+      assert.equal(b.querySelector(".request-stale"), null, `R-${n}`);
+      assert.doesNotMatch(page.text(b), BANNER, `R-${n}`);
+      const now = b.querySelector(".request-block-now");
+      assert.ok(now.firstElementChild.classList.contains("request-bar"), `R-${n}: the bar first, no line or space above it`);
+      assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: written before what came after, dimmed as before`);
+      assert.equal(b.querySelectorAll(".request-bar-seg").length, 2, `R-${n}`);
+      assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}: its next step`);
+    }
+    assert.equal(page.text(page.block(41).querySelector(".request-bar-label")), t("Done 0/2", "完成 0/2"));
+    // The follow-up and the project's reply, readable unfolded, whichever way the block draws them.
+    for (const said of ["JSON too, please", "Yes: JSON comes after CSV."]) assert.ok(page.text(page.block(41)).includes(said), said);
+    // Folded: the now line's time, what came after it, the status's validity and the follow-up.
+    const folded = mount({ lang });
+    folded.window.renderPage(yn245());
+    await tick();
+    const now41 = lineOf(folded, 41, "now");
+    assert.match(folded.text(now41.querySelector(".request-look-meta")), t(/since then #1130 merged/, /之后#1130 合入/));
+    assert.ok(now41.hasAttribute("data-dim"));
+    assert.match(folded.text(lineOf(folded, 42, "now").querySelector(".request-look-meta")), t(/past its validity/, /已过有效期/));
+    assert.equal(folded.text(lineOf(folded, 41, "follow").querySelector(".request-look-label")), t("Follow-up #1", "追问 #1"));
+    assert.ok(folded.text(lineOf(folded, 41, "follow")).includes("Yes: JSON comes after CSV."), "the project's reply, folded");
+    for (const n of [41, 42]) assert.doesNotMatch(folded.text(folded.block(n)), BANNER, `R-${n} folded`);
+    assert.deepEqual([...page.errors, ...folded.errors], []);
+  }
+});
+
 test("R-43 with no word of its task yet, the front desk's newest reply is its now line, in both languages", async () => {
   const said = "I'll write the rule into what Agents see when they submit a Job, and check whether main allows a fast-forward.";
   const leadHere = { agentId: "d", name: "Dev Lead", kind: "lead", state: "active" };

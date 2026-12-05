@@ -136,7 +136,10 @@ export type RequestBlock = {
   track: (BlockNow & { kind: "bar" }) | null;
   /** What its first look's evidence line counts (R-38 §2.2): its tasks' PRs, by whether the release has them. */
   evidence: BlockEvidence;
-  /** When its progress was written before later facts Core knows (R-38 §2.5); none otherwise. */
+  /**
+   * When its progress was written before later facts Core knows (R-38 §2.5); none otherwise. Its bar is dimmed then;
+   * no line says so above it (YN-245, R-60 #3).
+   */
   stale: BlockStale | null;
   /** Who wrote the card its bar is read from, and when (the newest, with several); none without a bar. */
   by: { author: string; at: string } | null;
