@@ -5,8 +5,8 @@
 //    on one line, two to a row where Home is 900 px wide), no return
 //    overview; Latest report opens the report page, and Back returns the
 //    focus to that jump, the glance no longer counting it new;
-//  - a Project's name on the rail opens its page; the arrow before it only
-//    folds the group, and Tab goes arrow, name, +;
+//  - a Project's name on the rail opens its page; the arrow after it only
+//    folds the group, and Tab goes name, arrow, + (R-58);
 //  - the page's three groups: Needs you, In progress (cards stay put for the
 //    visit), and Done, closed at first, with the 30-day history inside; what
 //    belongs to no request (R-27): its Ask on its own in Needs you, its cards
@@ -430,17 +430,21 @@ async function check(run) {
       assert.equal(await projectPage().count(), 0, "the arrow opens nothing");
       await fold.click();
       await page.waitForFunction(() => !document.querySelector('.project-group[data-group="p-dev"]')?.classList.contains("is-folded"));
-      // Tab: the arrow, the name, then +.
-      await fold.focus();
+      // Tab from the name: the same project's arrow, then its + (R-58).
+      const focused = () => page.evaluate(() => {
+        const el = document.activeElement;
+        return { control: el?.className.split(" ")[0] ?? null, project: el?.closest(".project-group")?.getAttribute("data-group") ?? null };
+      });
+      await name.focus();
       await page.keyboard.press("Tab");
-      assert.match(await page.evaluate(() => document.activeElement?.className ?? ""), /project-group-toggle/);
+      assert.deepEqual(await focused(), { control: "project-group-fold", project: "p-dev" }, "Tab from the name reaches its arrow");
       await page.keyboard.press("Tab");
-      assert.match(await page.evaluate(() => document.activeElement?.className ?? ""), /project-group-add/);
+      assert.deepEqual(await focused(), { control: "project-group-add", project: "p-dev" }, "Tab from the arrow reaches its +");
       opening = await framesWhile(async () => {
         await name.click();
         await projectPage().waitFor({ timeout: 15_000 });
       });
-      pass("the rail's arrow folds only, its name opens the page, and Tab goes arrow, name, +", { order });
+      pass("the rail's arrow folds only, its name opens the page, and Tab goes name, arrow, +", { order });
     }
     await projectPage().waitFor({ timeout: 15_000 });
     await page.waitForFunction(() => document.querySelectorAll("[data-section-key]").length >= 4, null, { timeout: 15_000 });
