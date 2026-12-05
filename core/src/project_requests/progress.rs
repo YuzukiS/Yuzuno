@@ -333,9 +333,12 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
 /// R-61). A follow-up Core kept takes back what was delivered before it,
 /// whatever the front desk then replies or a card says, until something new
 /// is delivered for it; no Agent has to change a task, deliver or reply for
-/// that. With no card the front desk's note is the request's answer (the
-/// direct answer, `answered`, YN-136): its newest note; work to do goes to a
-/// card, and the request is then one with cards. With cards, delivered is
+/// that. With no card (the direct answer, `answered`, YN-136): its answer
+/// routes, and a note of the front desk's that answers the user's newest
+/// follow-up (`replyTo` names it, R-45) as the answer to that round; a note
+/// naming none, or only earlier follow-ups, is no answer to it (the Lead,
+/// 13127). Work to do goes to a card, and the request is then one with
+/// cards. With cards, delivered is
 /// only what Core records as done: an answer route, and, of each card whose
 /// task ended, the newest setting of it done or cancelled and a result
 /// submitted as done. A note or a reply to a follow-up (an "I'll redo it" as
@@ -355,15 +358,26 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             delivered = at;
         }
     };
-    let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER);
-    if count == 0 {
-        if answers.next().is_some() {
-            deliver(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
+    let latest: Option<(i64, String)> = db
+        .query_row("SELECT n,at FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [request], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER).peekable();
+    if count == 0 && answers.peek().is_some() {
+        if let Some((m, _)) = &latest {
+            deliver(db.query_row(
+                "SELECT MAX(at) FROM project_request_notes WHERE request_id=?1 AND reply_to IS NOT NULL
+                   AND EXISTS(SELECT 1 FROM json_each(reply_to) WHERE value=?2)",
+                params![request, m],
+                |r| r.get(0),
+            )?);
         }
-    } else {
-        for row in answers {
-            deliver(Some(row.at.clone()));
-        }
+    }
+    for row in answers {
+        deliver(Some(row.at.clone()));
+    }
+    if count > 0 {
         for id in tasks(rows) {
             let Some(task) = task(db, &id)? else { continue };
             if !task.ended() {
@@ -375,11 +389,6 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             }
         }
     }
-    let latest: Option<(i64, String)> = db
-        .query_row("SELECT n,at FROM project_request_replies WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [request], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })
-        .optional()?;
     let reopened_by = latest.filter(|(_, at)| delivered.as_deref() < Some(at.as_str())).map(|(n, _)| n);
     Ok(Round { delivered, reopened_by })
 }

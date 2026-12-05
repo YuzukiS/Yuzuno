@@ -235,7 +235,7 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
          for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
          or routes needed); a card, result or report is no reply. The follow-up takes back what R-{n} delivered: Core makes it the \
          user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), \
-         never by your reply or by joining a task that ended before; with no card, your note is its answer.{tasks} The user's words travel as they are:"
+         never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer.{tasks} The user's words travel as they are:"
     )
 }
 

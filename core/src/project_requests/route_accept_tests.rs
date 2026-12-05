@@ -228,7 +228,8 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     let (status, confirmed) = lab.confirm_with(n, seen(&third)).await;
     assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
 
-    // With no card the front desk's note is the answer (YN-136): a follow-up takes it out, its next note brings it back.
+    // With no card (YN-136): a follow-up takes it out; a reply that names the user's newest follow-up is the answer to
+    // it and brings it back, a note naming none or only an earlier follow-up does not (the Lead, 13127).
     let asked = lab.say("CSV 支持 Excel 吗？", "m2").await;
     lab.words_reached();
     let once = vec![answer("只问一句")];
@@ -239,14 +240,23 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     assert_eq!((item["deliveredAt"].clone(), item["since"].clone()), (lab.request(asked)["deliveredAt"].clone(), lab.request(asked)["deliveredAt"].clone()));
     follow_up(&lab.ws, &lab.project, asked, lab.words("WPS 呢？", "f3")).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new());
-    lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"note":"WPS 也行。","replyTo":[1]})).await.unwrap();
-    assert_eq!(lab.accepting().await, vec![asked], "its answer");
+    lab.route("desk", asked, "Excel 兼容", "顺带一提：BOM 可关。", once.clone()).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a note naming no follow-up answers none");
+    follow_up(&lab.ws, &lab.project, asked, lab.words("LibreOffice 呢？", "f3b")).await.unwrap();
+    let reply = |note: &str, to: Value| {
+        lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"note":note,"replyTo":to}))
+    };
+    reply("WPS 也行。", json!([1])).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "only the earlier follow-up answered");
+    assert_eq!(lab.request(asked)["reopenedBy"], json!(2));
+    reply("LibreOffice 也行。", json!([2])).await.unwrap();
+    assert_eq!(lab.accepting().await, vec![asked], "the newest answered, in a sentence");
     // Work to do instead: routed to a card with an "I'll do it", nothing is delivered until the card's task ends.
     follow_up(&lab.ws, &lab.project, asked, lab.words("Numbers 也要支持", "f4")).await.unwrap();
     let mut work = once.clone();
     work.push(to_agent("Numbers 兼容", "lead", "要做"));
     let made = lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"title":"Excel 兼容",
-        "note":"我来做 Numbers 兼容。","routes":work,"replyTo":[2]})).await.unwrap();
+        "note":"我来做 Numbers 兼容。","routes":work,"replyTo":[3]})).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "an \"I'll do it\" is no delivery");
     lab.end(made["routes"][1]["task"].as_str().unwrap(), "done");
     assert_eq!(lab.accepting().await, vec![asked], "delivered by its card");
