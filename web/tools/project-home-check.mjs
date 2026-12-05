@@ -135,7 +135,7 @@ const home = () => ({
       },
     },
     {
-      // Nothing for the user and nothing at work: one line.
+      // Nothing for the user and nothing at work: its last word, dated.
       project: { id: "p-site", name: "Personal site" },
       agents: { working: 0, idle: 1, waiting: 0, error: 0, offline: 0, total: 1 },
       contentEditors: { version: 1, editorAgentIds: ["s"] },
@@ -368,8 +368,9 @@ async function check(run) {
     const needs = await page.locator("[data-needs-you]").evaluateAll((els) => els.map((el) => [el.dataset.needsYou, el.classList.contains("home-needs-card") ? "card" : "row"]));
     assert.deepEqual(needs, [["ask:p-dev:q1", "card"], ["approval:r-1", "card"], ["executor:t:delivering", "row"]]);
     assert.equal(await page.locator('[data-needs-you="ask:p-dev:q1"] [data-section-key="q1"] .home-ask').count(), 1, "the Ask answered in place");
-    const glance = await page.locator("[data-glance-project]").evaluateAll((els) => els.map((el) => [el.dataset.glanceProject, el.classList.contains("is-quiet")]));
-    assert.deepEqual(glance, [["p-dev", false], ["p-notes", false], ["p-site", true]]);
+    // What each glance puts first (R-54, YN-239 design 10): what waits, the report of the last day, the last word.
+    const glance = await page.locator("[data-glance-project]").evaluateAll((els) => els.map((el) => [el.dataset.glanceProject, el.dataset.glanceFocus]));
+    assert.deepEqual(glance, [["p-dev", "needs"], ["p-notes", "reports"], ["p-site", "settled"]]);
     const layout = await page.evaluate(() => {
       const view = document.querySelector(".home-view");
       const style = getComputedStyle(view);
@@ -618,19 +619,17 @@ async function check(run) {
     const ask = await cardMarked("q1");
     await shot("project-ask-marked");
     pass("the page's Asks jump still marks the Ask (R-23)", ask);
-    // And the status card, a glance's recent card on the whole of Home: the page opens at that card, marked.
+    // And the Ask a glance puts first on the whole of Home (R-54): it opens where Needs you answers it, marked.
     if (run.phone) await page.goBack();
     else await page.locator(".catchup-nav:not(.collab-nav)").first().click();
-    // By its whole title: "This week" is also in the Ask's "Ship the settings page this week?".
-    const recent = page.locator('[data-glance-project="p-dev"] .project-glance-recent button', {
-      has: page.locator(".project-glance-card", { hasText: /^This week$/ }),
+    const waiting = page.locator('[data-glance-project="p-dev"] .project-glance-recent button', {
+      has: page.locator(".project-glance-card", { hasText: /^Ship the settings page this week\?$/ }),
     });
-    await recent.waitFor({ timeout: 15_000 });
-    await (run.phone ? recent.tap() : recent.click());
-    await projectPage().waitFor({ timeout: 15_000 });
-    const status = await cardMarked("status");
-    await shot("project-status-marked");
-    pass("the status card, from its glance, opens the page at that card, marked (R-23)", status);
+    await waiting.waitFor({ timeout: 15_000 });
+    await (run.phone ? waiting.tap() : waiting.click());
+    await page.waitForFunction(() => document.querySelector('[data-needs-you="ask:p-dev:q1"] > [data-section-key]')?.hasAttribute("data-home-highlight"), null, { timeout: 10_000 });
+    await shot("glance-ask-marked");
+    pass("the Ask a glance puts first opens at its card in Needs you, marked (R-54)", { marked: true });
     // R-27, the lead's call on YN-218: a project with one card and no request shows it once, as its banner, with the
     // card's own Reply and More actions; the keyboard opens its reply there.
     await page.evaluate(() => { location.hash = "#/home?w=ws-project&p=p-site"; });
