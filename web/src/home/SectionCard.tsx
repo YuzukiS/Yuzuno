@@ -184,8 +184,12 @@ export class CardResize extends Component<ResizeProps, object, Before | null> {
  * Only this button follows the pins, so pinning redraws no card body.
  * `anchor` is the control that keeps its place while the widget comes in
  * (T-19 HM:W5), when this button is not itself always in view: a summary
- * card's More actions pass their trigger (Lead 3643, 3722). */
-export function PinButton({ section, projectId, anchor }: { section: Section; projectId: string; anchor?: RefObject<HTMLElement | null> }) {
+ * card's More actions pass their trigger (Lead 3643, 3722). `labelled`, in a
+ * menu of named actions (a card's one menu in a request's block, R-55 §6.4):
+ * its words beside its icon, as theirs are. */
+export function PinButton({ section, projectId, anchor, labelled = false }: {
+  section: Section; projectId: string; anchor?: RefObject<HTMLElement | null>; labelled?: boolean;
+}) {
   const pins = useContext(PinsContext);
   const t = useStrings(homeText);
   if (!pins || !pinnable(section)) return null;
@@ -196,12 +200,13 @@ export function PinButton({ section, projectId, anchor }: { section: Section; pr
     <Tip content={<TipText title={pinned ? t.unpin : t.pin} />} describe={false}>
       <button
         type="button"
-        className="icon-button home-pin"
+        className={`${labelled ? "quiet-button" : "icon-button"} home-pin`}
         aria-pressed={pinned}
         aria-label={pinned ? t.unpinLabel(section.title) : t.pinLabel(section.title)}
         onClick={(event) => pins.toggle(projectId, section, anchor?.current ?? event.currentTarget)}
       >
         {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+        {labelled && (pinned ? t.unpin : t.pin)}
       </button>
     </Tip>
   );
@@ -238,6 +243,7 @@ export const SectionCard = memo(function SectionCard({
   notice,
   answer = false,
   record = false,
+  inRequest = false,
 }: {
   section: Section;
   projectId: string;
@@ -254,6 +260,8 @@ export const SectionCard = memo(function SectionCard({
   answer?: boolean;
   /** Its answer record open from the first (YN-230): what the user opened was that record, as a request's line. */
   record?: boolean;
+  /** In a request's own block (R-55): its foot says only what the task's line there does not (CardResponsible compact). */
+  inRequest?: boolean;
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -894,6 +902,7 @@ export const SectionCard = memo(function SectionCard({
           readOnly={readOnly}
           reply={replyable ? { open: replying, onToggle: toggleReply, button: replyButton } : null}
           place={{ projectId, workspaceId, agents }}
+          compact={inRequest}
         />
       )}
       {replyable && replying && (

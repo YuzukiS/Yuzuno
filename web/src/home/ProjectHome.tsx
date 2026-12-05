@@ -11,7 +11,7 @@ import { changedSinceSeen, requestDomId, sectionDomId } from "./brief-layout";
 import { settleWhenLanded } from "../settle";
 import { arriveIn } from "../surface";
 import { inSight, markArrived, whenInSight } from "./request-arrival";
-import { revealAround, unfoldAround } from "./card-fold";
+import { unfoldAround } from "./card-fold";
 import { DeckSizes } from "./card-sizes";
 import { relative } from "./format";
 import { homeText } from "./home-text";
@@ -289,8 +289,8 @@ export function ProjectHome({
   }, []);
   /**
    * Scrolls to `target`, opens the card or fold that holds it, and settles once it has landed. `keepFolded`: the
-   * user folded it while this landing waited, and it stays as they left it (YN-227, the lead's comment 12405); the
-   * request's Details it is under open all the same (revealAround), or there is nothing to land on.
+   * user folded it while this landing waited, and it stays as they left it (YN-227, the lead's comment 12405); a
+   * request's Details have no fold of their own (R-55): its block shows them unfolded.
    */
   function jumpTo(target: HTMLElement | null, block: ScrollLogicalPosition = "center", keepFolded = false) {
     if (!target) return;
@@ -300,20 +300,19 @@ export function ProjectHome({
       target.focus({ preventScroll: true });
       settleWhenLanded(target, "data-home-highlight", smooth);
     };
-    if (keepFolded ? revealAround(target) : unfoldAround(target)) requestAnimationFrame(show);
+    if (!keepFolded && unfoldAround(target)) requestAnimationFrame(show);
     else show();
   }
   /**
    * Lands on section `key` (R-45 §3.4, YN-237 ②): its card, by its stable id. An answered Ask of a request's task is
-   * a line under its Details whose card is drawn once the line is opened (YN-223): the Details and the line open, and
-   * the landing is on that card once drawn (review 4324938d).
+   * a line under its Details whose card is drawn once the line is opened (YN-223): the line opens, and the landing is
+   * on that card once drawn (review 4324938d).
    */
   function landOn(key: string, block: ScrollLogicalPosition = "center", keepFolded = false) {
     const card = document.getElementById(sectionDomId(id, key));
     if (card) return jumpTo(card, block, keepFolded);
     const line = [...(root.current?.querySelectorAll<HTMLElement>("[data-answered]") ?? [])].find((el) => el.dataset.answered === key);
     if (!line) return;
-    revealAround(line);
     line.querySelector<HTMLButtonElement>(":scope > .request-task-answered[aria-expanded='false']")?.click();
     requestAnimationFrame(() => jumpTo(document.getElementById(sectionDomId(id, key)), block, keepFolded));
   }

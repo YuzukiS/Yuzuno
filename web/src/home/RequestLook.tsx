@@ -1,18 +1,20 @@
-import type { ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { useTimeDisplay } from "../time-preferences";
 import { absolute, relative } from "./format";
 import { useReportOpen } from "./report/report-open";
-import type { BlockFollowUp, FollowUpItem, LookResult, RequestBlock, StaleFact } from "./request-blocks";
-import { progressText } from "./RequestProgress";
+import { CardAgents } from "./card-responsible";
+import { reportOpens, withoutTask, type BlockFollowUp, type FollowUpItem, type LookResult, type RequestBlock, type StaleFact } from "./request-blocks";
+import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
 
 /**
- * A request's first look (YN-237 ②, the approved design's "收起时也看得到四件事"), in English and Simplified Chinese:
- * what goes on now and since when, what needs the user, its newest result, and its newest follow-up with what came of
- * it, each one line with one step to the whole of it. The words are Core's facts or the author's own first sentence;
- * "Replied" and "Delivered" are said apart, as the user asked: a reply is not the work done.
+ * A request's first look (YN-237 ②; R-55, design A "正文直出"), in English and Simplified Chinese: what goes on now and
+ * since when, what needs the user, its newest result, and its newest follow-up with what came of it. A status's or a
+ * report's lead is written into the request as it is, up to three lines, with one step to the whole of it; the words
+ * are Core's facts or the author's own. "Replied" and "Delivered" are said apart, as the user asked: a reply is not the
+ * work done, and a promise in a status is followed by Core's fact that nothing is delivered yet, never rewritten.
  */
 export const lookText = strings(
   {
@@ -20,7 +22,15 @@ export const lookText = strings(
     asOf: (time: string) => `as of ${time}`,
     expired: "past its validity",
     later: (facts: string) => `since then ${facts}`,
+    beforeFollow: "Written before your follow-up",
+    notYet: "Not delivered yet",
+    notYetTip: "Its task has reported no result yet",
     openStatus: (title: string) => `Open the status “${title}”`,
+    taskLine: (task: string, who: string | null, state: string) => `${task}${who ? ` ${who}` : ""} · ${state}`,
+    alsoGoing: (n: number) => `${n} more in progress`,
+    taskState: { todo: "not started", doing: "in progress", blocked: "blocked", review: "in review", done: "done", cancelled: "cancelled",
+      archived: "archived" } as Record<string, string>,
+    prs: { installed: (n: number) => `installed ${n}`, pending: (n: number) => `merged · install not verified ${n}`, open: (n: number) => `not merged ${n}` },
     needs: "Needs you",
     more: (n: number) => ` (+${n} more)`,
     elsewhere: (n: number) => `under R-${n}`,
@@ -30,12 +40,12 @@ export const lookText = strings(
     whole: "Full text",
     wholeLabel: (title: string) => `Open the full text of “${title}”`,
     follow: (m: number) => `Follow-up #${m}`,
+    project: { answered: "The project replied", later: "The project's later note" },
     state: { answered: "Replied", later: "Later note", waiting: "Waiting for the project's reply", unsent: "Not confirmed delivered" } as Record<
       FollowUpItem["state"], string>,
     failed: "Not delivered",
-    talk: "Conversation",
-    talkLabel: (m: number) => `Show follow-up #${m} in the conversation`,
-    undelivered: "Work still going on, not delivered",
+    undelivered: "Not delivered yet",
+    project1: "Project",
     related: "Related",
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
     openedHere: (n: number) => `R-${n}, opened from a proposal here`,
@@ -46,7 +56,14 @@ export const lookText = strings(
     asOf: (time) => `截至 ${time}`,
     expired: "已过有效期",
     later: (facts) => `之后${facts}`,
+    beforeFollow: "写于你追问之前",
+    notYet: "未交付",
+    notYetTip: "这项任务还没有交结果",
     openStatus: (title) => `打开状态「${title}」`,
+    taskLine: (task, who, state) => `${task}${who ? ` ${who}` : ""} · ${state}`,
+    alsoGoing: (n) => `另 ${n} 项进行中`,
+    taskState: { todo: "未开始", doing: "进行中", blocked: "受阻", review: "待审", done: "已完成", cancelled: "已取消", archived: "已归档" },
+    prs: { installed: (n) => `已装 ${n}`, pending: (n) => `已合入 · 安装待核实 ${n}`, open: (n) => `未合入 ${n}` },
     needs: "需要你",
     more: (n) => `（另 ${n} 项）`,
     elsewhere: (n) => `在 R-${n} 下`,
@@ -56,11 +73,11 @@ export const lookText = strings(
     whole: "全文",
     wholeLabel: (title) => `打开「${title}」全文`,
     follow: (m) => `追问 #${m}`,
+    project: { answered: "项目回复", later: "项目后续留言" },
     state: { answered: "已回复", later: "后续留言", waiting: "等项目回复", unsent: "没确认送达" },
     failed: "送达失败",
-    talk: "对话",
-    talkLabel: (m) => `在对话中查看追问 #${m}`,
-    undelivered: "工作仍在进行，未交付",
+    undelivered: "未交付",
+    project1: "项目",
     related: "相关",
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
     openedHere: (n) => `R-${n} 从这里的提议拆出`,
@@ -96,9 +113,9 @@ function laterText(facts: readonly StaleFact[], p: ReturnType<typeof progressTex
   }).join(p.factJoin);
 }
 
-/** One line of the first look: its label, what it says, and its one step. */
-function Line({ kind, label, children, meta, action, dim }: {
-  kind: string; label: ReactNode; children: ReactNode; meta?: ReactNode; action?: ReactNode; dim?: boolean;
+/** One line of the first look: its label, what it says, its facts and its one step; `sub`, a quiet row under them. */
+function Line({ kind, label, children, meta, action, dim, sub }: {
+  kind: string; label: ReactNode; children: ReactNode; meta?: ReactNode; action?: ReactNode; dim?: boolean; sub?: ReactNode;
 }) {
   return (
     <div className="request-look-line" data-look={kind} data-dim={dim ? "" : undefined}>
@@ -106,6 +123,7 @@ function Line({ kind, label, children, meta, action, dim }: {
       <span className="request-look-text">
         <span className="request-look-said">{children}</span>
         {meta && <span className="request-look-meta">{meta}</span>}
+        {sub && <span className="request-look-sub">{sub}</span>}
       </span>
       {action}
     </div>
@@ -122,21 +140,46 @@ function Step({ label, aria, onClick, data }: { label: string; aria: string; onC
   );
 }
 
+/** Core's fact that nothing is delivered yet, after the author's own words (R-55 §4 rule 7). */
+function NotYet() {
+  const t = lookText(useLanguage());
+  return (
+    <Tip content={<TipText title={t.notYetTip} />}>
+      <span className="request-look-tag" data-state="undelivered">{t.notYet}</span>
+    </Tip>
+  );
+}
+
 /**
- * The four lines (YN-237 ②). `fact`: the block's own fact line, said as its now when no status or progress of its
- * tasks says it (FactLines), or null where another line says the same (an Ask, a result). `onDecide` lands on the open
- * Ask, opening the block; `onElsewhere` shows the block of the request a joined task's Ask is under; `onThread` opens
- * its conversation at the follow-up; `onResult` opens a result that is no report Home has (its deliverable's own way).
+ * The first look (YN-237 ②; R-55, design A), shown folded and unfolded alike: what goes on now, the lead of its newest
+ * status or its task's progress written into the request up to three lines, with when, its task once (its key, who
+ * answers for it, its state) and, while its task has delivered nothing, Core's "not delivered yet"; once a result came
+ * after it, the result in its place. What needs the user: an Ask simple enough to answer here (`askCard`) is the Ask
+ * card itself, else its question and Decide. Its newest result, its lead up to three lines. Its newest follow-up and what
+ * came of it, above what goes on now when that was written before it. `fact`: the block's own fact line, said as its
+ * now when no status or progress of its tasks says it (FactLines), or null where another line says the same; `reply`:
+ * the front desk's newest note said with it while no task wrote anything (R-43). `onDecide` lands on an open Ask,
+ * opening the block; `onElsewhere` shows the block of the request a joined task's Ask is under; `onResult` opens a
+ * result that is no report Home has (its deliverable's own way). The conversation has one way in, the block's foot
+ * (R-55, design A §4 rule 3): no line links to it.
  */
-export function LookLines({ block, projectId, fact, onDecide, onElsewhere, onThread, onResult, onShowBlock, onResend, resending = false, readOnly = false }: {
+export function LookLines({
+  block, projectId, fact, reply = false, askCard = null, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend, resending = false,
+  readOnly = false,
+}: {
   block: RequestBlock;
   projectId: string;
   fact: ReactNode | null;
+  /** Says the front desk's newest note (`block.reply`) as the project's line. */
+  reply?: boolean;
+  /** The Ask answered here, drawn whole in its place (R-55 §4: a few options, no form). */
+  askCard?: ReactNode | null;
+  /** The open Asks of its own besides `askCard`: how many, and the first, which Decide lands on. */
+  askMore?: { count: number; key: string; title: string } | null;
   onDecide: (key: string) => void;
   /** Shows another request's block: one this was opened from, or one opened from it (YN-237 ④). */
   onShowBlock: (n: number) => void;
   onElsewhere: (home: number, key: string) => void;
-  onThread: (m: number, marked: string[]) => void;
   onResult: (result: LookResult, from: HTMLElement) => void;
   onResend?: (m: number) => void;
   resending?: boolean;
@@ -146,27 +189,47 @@ export function LookLines({ block, projectId, fact, onDecide, onElsewhere, onThr
   const t = lookText(language);
   const p = progressText(language);
   const openReport = useReportOpen();
+  const agents = useContext(CardAgents);
+  const nameOf = useFollowUpName();
   const { now, later, ask, result } = block.look;
   const follow = block.follow;
+  // Written before the user's newest follow-up (§4 rule 7): the follow-up first, and the now line says it is older.
+  const before = !!follow && now.kind !== "fact" && !!now.at && Date.parse(now.at) < Date.parse(follow.latest.at);
+  const after = before ? later.filter((fact) => fact.kind !== "followUp") : later;
+  const rows = [...block.tasks, ...block.joined];
+  const row = now.kind !== "fact" ? rows.find((r) => r.task.id === now.task) : undefined;
+  const others = row ? rows.filter((r) => r !== row && !r.task.archived && r.task.status !== "done" && r.task.status !== "cancelled").length : 0;
+  const who = row?.responsible ? withoutTask(agents.get(row.responsible.agentId)?.name || row.responsible.name, row.task.id) : null;
+  const prs = block.evidence;
+  const followLine = follow && <FollowLine follow={follow} block={block} onResend={onResend} resending={resending} readOnly={readOnly} />;
   return (
     <div className="request-look">
+      {before && followLine}
       {now.kind !== "fact" ? (
         <Line
           kind="now"
           label={t.now}
-          dim={now.kind === "status" && now.stale || later.length > 0}
+          dim={now.kind === "status" && now.stale || after.length > 0}
           meta={
             <>
-              {now.at && <>{t.asOf("")}<Ago at={now.at} /></>}
-              {now.kind === "status" && now.stale && <> · <span className="request-block-stale">{t.expired}</span></>}
-              {later.length > 0 && <> · <span className="request-look-later">{t.later(laterText(later, p))}</span></>}
+              {now.undelivered && <NotYet />}
+              {before && <span className="request-look-before">{t.beforeFollow}</span>}
+              {now.at && <span>{t.asOf("")}<Ago at={now.at} /></span>}
+              {now.kind === "status" && now.stale && <span className="request-block-stale">{t.expired}</span>}
+              {after.length > 0 && <span className="request-look-later">{t.later(laterText(after, p))}</span>}
             </>
           }
+          sub={row && (
+            <>
+              <span className="request-look-task">{t.taskLine(row.task.id, who, t.taskState[row.task.archived ? "archived" : row.task.status] ?? row.task.status)}</span>
+              {others > 0 && <span>{t.alsoGoing(others)}</span>}
+            </>
+          )}
           action={now.kind === "status" && openReport ? (
             <Step label={t.whole} aria={t.openStatus(now.section.title)} data="status" onClick={(from) => openReport(projectId, now.section, from)} />
           ) : undefined}
         >
-          {now.text}
+          {now.body}
         </Line>
       ) : fact ? (
         <div className="request-look-line" data-look="fact">
@@ -174,7 +237,18 @@ export function LookLines({ block, projectId, fact, onDecide, onElsewhere, onThr
           <span className="request-look-text">{fact}</span>
         </div>
       ) : null}
-      {ask && (
+      {reply && block.reply && (
+        <Line kind="reply" label={<ProjectWord tip={p.follow.deskTip(nameOf(block.reply.by))}>{t.project1}</ProjectWord>} meta={<Ago at={block.reply.at} />}>
+          {block.reply.text}
+        </Line>
+      )}
+      {askCard ? (
+        <div className="request-look-line" data-look="ask" data-inline="">
+          <span className="request-look-label">{t.needs}</span>
+          <div className="request-look-card">{askCard}</div>
+        </div>
+      ) : null}
+      {ask && (!askCard || ask.home !== null) && (
         <Line
           kind="ask"
           label={t.needs}
@@ -186,23 +260,36 @@ export function LookLines({ block, projectId, fact, onDecide, onElsewhere, onThr
           {ask.count > 1 ? t.more(ask.count - 1) : ""}
         </Line>
       )}
+      {askCard && askMore && (
+        <Line kind="ask" label="" action={<Step label={t.decide} aria={t.decideLabel(askMore.title)} data="decide" onClick={() => onDecide(askMore.key)} />}>
+          {askMore.title}
+          {askMore.count > 1 ? t.more(askMore.count - 1) : ""}
+        </Line>
+      )}
       {result && (
         <Line
           kind="result"
           label={t.result}
           meta={<Ago at={result.at} />}
+          sub={prs.installed.length + prs.pending.length + prs.open.length > 0 && (
+            <>
+              {prs.installed.length > 0 && <span data-evidence="installed">{t.prs.installed(prs.installed.length)}</span>}
+              {prs.pending.length > 0 && <span data-evidence="pending">{t.prs.pending(prs.pending.length)}</span>}
+              {prs.open.length > 0 && <span data-evidence="open">{t.prs.open(prs.open.length)}</span>}
+            </>
+          )}
           action={
             result.section && openReport ? (
               <Step label={t.whole} aria={t.wholeLabel(result.title)} data="report" onClick={(from) => openReport(projectId, result.section!, from)} />
-            ) : result.item && result.item.kind !== "answer" ? (
+            ) : result.item && result.item.kind !== "answer" && !(result.item.kind === "report" && reportOpens(result.item) === null) ? (
               <Step label={t.whole} aria={t.wholeLabel(result.title)} data="deliverable" onClick={(from) => onResult(result, from)} />
             ) : undefined
           }
         >
-          {result.text}
+          {result.body}
         </Line>
       )}
-      {follow && <FollowLine follow={follow} block={block} onThread={onThread} onResend={onResend} resending={resending} readOnly={readOnly} />}
+      {!before && followLine}
       <RelatedLine block={block} onShowBlock={onShowBlock} />
     </div>
   );
@@ -239,45 +326,50 @@ export function RelatedLine({ block, onShowBlock }: { block: RequestBlock; onSho
 }
 
 /**
- * The newest follow-up's line (YN-237 ②): its number, what came of it (the project replied, a later note, waiting, not
- * delivered), the reply's words on one line, and, when the project replied while the work goes on, that it is not
- * delivered: a reply is not the delivery. "Conversation" opens it there, at that follow-up, marked as R-45 marks it.
+ * The newest follow-up's line (YN-237 ②; R-55, design A "有答复"): its number, the user's words and when, then what came
+ * of it: the project's reply (or later note) in its own words, up to three lines, said replied, and, while the work goes
+ * on, not delivered yet: a reply is not the delivery; or that it waits for the project, or is not delivered, with Send
+ * again. Only "the project" speaks; who that was, in its tip. The foot's "Conversation" opens it there, at that
+ * follow-up, marked as R-45 marks it.
  */
-function FollowLine({ follow, block, onThread, onResend, resending, readOnly }: {
-  follow: BlockFollowUp; block: RequestBlock; onThread: (m: number, marked: string[]) => void; onResend?: (m: number) => void;
-  resending: boolean; readOnly: boolean;
+function FollowLine({ follow, block, onResend, resending, readOnly }: {
+  follow: BlockFollowUp; block: RequestBlock; onResend?: (m: number) => void; resending: boolean; readOnly: boolean;
 }) {
   const language = useLanguage();
   const t = lookText(language);
-  const resend = progressText(language).follow.resend;
+  const p = progressText(language);
+  const nameOf = useFollowUpName();
   const { latest } = follow;
-  const marked =
-    latest.state === "answered" ? [`note:${latest.note.n}`]
-      : latest.state === "later" ? [`note:${latest.note.n}`, ...latest.together.filter((n) => n !== latest.n).map((n) => `reply:${n}`)]
-        : [];
   const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || block.state === "followUp";
-  const said = latest.state === "answered" || latest.state === "later" ? latest.note.note : latest.text;
   const state = latest.state === "unsent" && latest.failed ? t.failed : t.state[latest.state];
+  const note = latest.state === "answered" || latest.state === "later" ? latest.note : null;
   return (
     <Line
       kind="follow"
       label={t.follow(latest.n)}
       meta={
         <>
-          <span className="request-look-tag" data-state={latest.state}>{state}</span>
-          {(latest.state === "answered" || latest.state === "later") && !settled && (
-            <span className="request-look-tag" data-state="undelivered">{t.undelivered}</span>
-          )}
+          <Ago at={latest.at} />
+          {!note && <span className="request-look-tag" data-state={latest.state}>{state}</span>}
           {latest.state === "unsent" && onResend && !readOnly && (
             <button type="button" className="talk-link" disabled={resending} onClick={() => onResend(latest.n)}>
-              {resend}
+              {p.follow.resend}
             </button>
           )}
         </>
       }
-      action={<Step label={t.talk} aria={t.talkLabel(latest.n)} data="talk" onClick={() => onThread(latest.n, marked)} />}
+      sub={note && (
+        <span className="request-look-answer" data-state={latest.state}>
+          <ProjectWord tip={p.follow.deskTip(nameOf(note.by))}>{t.project[latest.state as "answered" | "later"]}</ProjectWord>
+          <span className="request-look-reply">{note.note}</span>
+          <span className="request-look-meta">
+            <span className="request-look-tag" data-state={latest.state}>{state}</span>
+            {!settled && <span className="request-look-tag" data-state="undelivered">{t.undelivered}</span>}
+          </span>
+        </span>
+      )}
     >
-      {said}
+      {latest.text}
     </Line>
   );
 }

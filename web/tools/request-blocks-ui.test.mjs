@@ -176,24 +176,37 @@ const look = (page, n) => page.block(n).querySelector(".request-look");
 const lineOf = (page, n, kind) => page.block(n).querySelector(`.request-look-line[data-look="${kind}"]`);
 const lookText = (page, n, kind) => page.text(lineOf(page, n, kind)?.querySelector(".request-look-text"));
 
-// YN-237 ②: folded, each request says in four lines what goes on now and since when, what needs the user, its newest
-// result and its newest follow-up, each with one step; nothing else of its tasks is drawn, an Ask not either.
+// YN-237 ②, R-55 (design A): folded, each request says in a few lines what goes on now and since when, what needs the
+// user, its newest result and its newest follow-up, each with one step; an Ask simple enough is answered there itself;
+// nothing else of its tasks is drawn. Its head's time is its last change; its state is said only where its group does
+// not say it already; one row of ways in.
+const askKeys = (el) => [...el.querySelectorAll(".request-look-card [data-section-key], .request-block-asks [data-section-key]")]
+  .map((card) => card.dataset.sectionKey);
+const decideLine = (page, n) => page.block(n).querySelector('.request-look-line[data-look="ask"]:not([data-inline])');
+const foot = (page, n) => [...page.block(n).querySelectorAll(".request-block-foot > button")].map((b) => [b.dataset.view ?? b.dataset.action, page.text(b)]);
+
 test("each request's first look: what goes on now, what needs you, its result and its follow-up, in English", () => {
   const page = mount();
   const action = (n) => page.block(n).querySelector(".request-block-action");
-  // R-7: its status card's first sentence, as of its time, and the open Ask as one line with Decide.
-  assert.equal(page.text(lineOf(page, 7, "now").querySelector(".request-look-said")), "Two layouts drawn.");
-  assert.match(page.text(lineOf(page, 7, "now").querySelector(".request-look-meta")), /^as of 30 min ago$/);
-  assert.equal(page.text(lineOf(page, 7, "now").querySelector(".request-look-label")), "Now");
-  assert.equal(lookText(page, 7, "ask"), "Which layout?");
-  assert.equal(page.text(lineOf(page, 7, "ask").querySelector(".request-look-label")), "Needs you");
-  assert.equal(page.text(lineOf(page, 7, "ask").querySelector('[data-step="decide"]')), "Decide");
-  assert.equal(page.block(7).querySelector(".request-block-asks, [data-section-key]"), null, "folded: no card or Ask is drawn");
+  // R-7: its status card's first sentence, as of its time, then its task once; Core says nothing is delivered yet.
+  const now7 = lineOf(page, 7, "now");
+  assert.equal(page.text(now7.querySelector(".request-look-said")), "Two layouts drawn.");
+  assert.equal(page.text(now7.querySelector(".request-look-meta")), "Not delivered yetas of 30 min ago");
+  assert.equal(page.text(now7.querySelector(".request-look-sub")), "YN-91 Design · in progress");
+  assert.equal(page.text(now7.querySelector(".request-look-label")), "Now");
+  // Its open Ask, one option and words: the Ask itself, answered in the first look (R-55 §4 "等待选择").
+  const ask7 = lineOf(page, 7, "ask");
+  assert.equal(ask7.dataset.inline, "");
+  assert.equal(page.text(ask7.querySelector(".request-look-label")), "Needs you");
+  assert.deepEqual([...page.block(7).querySelectorAll("[data-section-key]")].map((el) => el.dataset.sectionKey), ["yn-91/pick"],
+    "folded: that Ask alone is drawn, no card");
+  assert.equal(page.block(7).querySelector('[data-step="decide"]'), null, "nothing to go to: it is here");
   assert.equal(lineOf(page, 7, "result"), null, "nothing delivered yet");
   assert.equal(action(7), null);
   assert.equal(page.document.activeElement, page.document.body, "shown, nothing takes the focus");
-  // R-8: ended with its deliverables, waiting for the user: Core's fact is its now; the report is its result.
-  assert.equal(page.text(lineOf(page, 8, "fact").querySelector(".request-block-fact-line")), "YN-92 is done · delivered 2 items");
+  // R-8: ended with its deliverables, waiting for the user: its result is its first look, and its state and Confirm done
+  // say it waits for them; no line says the same again.
+  assert.deepEqual([...look(page, 8).querySelectorAll(":scope > .request-look-line")].map((el) => el.dataset.look), ["result"]);
   assert.equal(page.text(lineOf(page, 8, "result").querySelector(".request-look-said")), "Export formats compared");
   assert.equal(page.text(lineOf(page, 8, "result").querySelector(".request-look-label")), "Result");
   assert.equal(page.text(lineOf(page, 8, "result").querySelector(".request-look-meta")), "10 min ago", "when it was delivered");
@@ -210,29 +223,34 @@ test("each request's first look: what goes on now, what needs you, its result an
   assert.equal(action(9), null);
   // R-10 joined R-9's task: its now is that task's.
   assert.equal(page.text(lineOf(page, 10, "now").querySelector(".request-look-said")), "Halfway through the export.");
+  // A state its group does not say: the user's decision, theirs to accept; in progress and done, the group says it.
   const state = (n) => page.text(page.block(n).querySelector(".request-state"));
-  assert.deepEqual([7, 8, 9, 11].map(state), ["Your decision", "For you to accept", "Team on it", "Done"]);
+  assert.deepEqual([7, 8, 9, 11].map(state), ["Your decision", "For you to accept", "", ""]);
   assert.match(page.text(lineOf(page, 11, "fact").querySelector(".request-block-fact-meta")), /^Confirmed by you · /);
   assert.equal(page.block(11).querySelector(".request-block-action"), null, "a confirmed request has nothing to do");
-  // R-45 §3.4, YN-237: its progress and results, and its conversation, each its own way in.
-  assert.deepEqual([...page.block(7).querySelectorAll(".request-block-foot > .request-block-more")].map((b) => [b.dataset.view, page.text(b)]),
-    [["cards", "Progress and results"], ["thread", "Conversation 3"]]);
+  // Its head's time: its last change, R-7's Ask at 20 min, not when it was made; made, in its tip.
+  const time7 = page.block(7).querySelector(".request-block-time time");
+  assert.equal(page.text(time7), "updated 20 min ago");
+  // R-55 §4 rule 3: one row of ways in, each once: follow up, its conversation, its details with how many they list.
+  assert.deepEqual(foot(page, 7), [["thread", "Conversation 3"], ["cards", "Details 2"]]);
+  assert.deepEqual(foot(page, 9), [["follow", "↩ Follow up"], ["thread", "Conversation 3"], ["cards", "Details 1"]]);
+  assert.equal(page.document.querySelector('[role="tablist"], [role="tab"]'), null, "no tabs");
   assert.deepEqual(page.errors, []);
 });
 
 test("the same in Chinese", () => {
   const page = mount({ lang: "zh" });
-  assert.deepEqual([...look(page, 7).querySelectorAll(".request-look-label")].map(page.text), ["现在", "需要你"]);
-  assert.equal(page.text(lineOf(page, 7, "ask").querySelector('[data-step="decide"]')), "去决定");
-  assert.match(page.text(lineOf(page, 7, "now").querySelector(".request-look-meta")), /^截至 30 分钟前$/);
-  assert.equal(page.text(page.block(8).querySelector(".request-block-fact-line")), "YN-92 已完成 · 交付 2 项");
+  assert.deepEqual([...look(page, 7).querySelectorAll(":scope > .request-look-line > .request-look-label")].map(page.text), ["现在", "需要你"]);
+  assert.match(page.text(lineOf(page, 7, "now").querySelector(".request-look-meta")), /^未交付截至 30 分钟前$/);
+  assert.equal(page.text(lineOf(page, 7, "now").querySelector(".request-look-sub")), "YN-91 Design · 进行中");
+  assert.equal(page.text(page.block(7).querySelector(".request-block-time time")), "20 分钟前更新");
   assert.equal(page.text(lineOf(page, 8, "result").querySelector('[data-step="deliverable"]')), "全文");
   assert.equal(page.text(page.block(8).querySelector(".request-block-action")), "确认完成");
   assert.equal(page.text(page.block(9).querySelector(".request-block-follow")), "↩ 追问");
-  assert.equal(page.text(page.block(9).querySelector(".request-state")), "团队在办");
+  assert.equal(page.block(9).querySelector(".request-state"), null, "进行中：分组已经说了");
   assert.match(page.text(lineOf(page, 9, "now").querySelector(".request-look-meta")), /已过有效期/);
   assert.equal(page.text(lineOf(page, 9, "follow").querySelector(".request-look-label")), "追问 #1");
-  assert.deepEqual([...page.block(7).querySelectorAll(".request-block-foot > .request-block-more")].map(page.text), ["进展与结果", "对话 3"]);
+  assert.deepEqual(foot(page, 7).map(([, text]) => text), ["对话 3", "详情 2"]);
   assert.deepEqual(page.errors, []);
 });
 
@@ -240,15 +258,25 @@ test("each line's one step: the status's page, Decide, the result's full text; a
   const page = mount();
   lineOf(page, 7, "now").querySelector('[data-step="status"]').click();
   lineOf(page, 8, "result").querySelector('[data-step="deliverable"]').click();
-  lineOf(page, 7, "ask").querySelector('[data-step="decide"]').click();
   await tick();
   assert.deepEqual(page.calls(), [
     { open: "yn-91", from: "status" },
     { report: { key: "yn-92", version: 3, sectionId: 999 } },
-    { decide: "yn-91/pick" },
   ]);
-  assert.equal(lineOf(page, 7, "ask"), null, "unfolded: the lines give way");
-  assert.ok(page.block(7).querySelector('.request-block-asks [data-section-key="yn-91/pick"]'), "Decide unfolds it at its Ask");
+  // A second open Ask of its own, four options: the first is answered here, this one is a line with Decide, which
+  // unfolds the block at it.
+  const data = fixtures();
+  const font = section("yn-91/font", "ask", "Pick a font", 10, { owner: { agentId: "x", name: "YN-91 · Design", state: "active" },
+    ask: { question: "Which font?", state: "open",
+      reply: { options: ["Serif", "Sans", "Mono", "Slab"].map((label) => ({ id: label.toLowerCase(), label })) } }, card: bind("YN-91") });
+  page.window.renderPage({ requests: data.requests, sections: [...data.sections, font] });
+  await tick();
+  assert.equal(page.text(decideLine(page, 7).querySelector(".request-look-said")), "Which font?");
+  decideLine(page, 7).querySelector('[data-step="decide"]').click();
+  await tick();
+  assert.deepEqual(page.calls().at(-1), { decide: "yn-91/font" });
+  assert.ok(look(page, 7), "unfolded, the first look stays");
+  assert.deepEqual(askKeys(page.block(7)), ["yn-91/pick", "yn-91/font"], "Decide unfolds it at its Ask, under the one answered here");
   page.block(8).querySelector(".request-block-action").click();
   page.block(9).querySelector(".request-block-follow").click();
   assert.deepEqual(page.calls().slice(-2), [{ action: "confirm", n: 8, key: null }, { action: "follow", n: 9, key: null }]);
@@ -261,7 +289,8 @@ test("each line's one step: the status's page, Decide, the result's full text; a
       lead: { type: "Markdown", props: { text: "**CSV is enough for now.** JSON can wait." } } } } });
   page.window.renderPage({ requests, sections: [...sections, report8] });
   await tick();
-  assert.equal(page.text(lineOf(page, 8, "result").querySelector(".request-look-said")), "CSV is enough for now.", "its conclusion's first sentence");
+  assert.equal(page.text(lineOf(page, 8, "result").querySelector(".request-look-said")), "CSV is enough for now. JSON can wait.",
+    "its conclusion, as written, up to three lines");
   lineOf(page, 8, "result").querySelector('[data-step="report"]').click();
   assert.deepEqual(page.calls().at(-1), { open: "yn-92", from: "report" });
   assert.deepEqual(page.errors, []);
@@ -279,32 +308,31 @@ test("Confirm done has Follow up beside it; waiting for you and confirmed by you
   assert.deepEqual(actions(9).map((b) => b.dataset.action), [], "in progress: no action; Follow up is in its foot (R-38 §2.7)");
   actions(8)[1].click();
   assert.deepEqual(page.calls(), [{ action: "follow", n: 8, key: null }], "Follow up confirms nothing");
-  assert.match(page.text(page.block(8).querySelector(".request-block-fact-meta")), /^Waiting for you to confirm · /);
+  assert.equal(page.block(8).querySelector(".request-block-fact-meta"), null, "its state and Confirm done say it waits for the user");
+  assert.equal(page.text(page.block(8).querySelector(".request-state")), "For you to accept");
   assert.match(page.text(page.block(11).querySelector(".request-block-fact-meta")), /^Confirmed by you · /);
   assert.doesNotMatch(page.text(page.block(9).querySelector(".request-look")), /to confirm|Confirmed by you/);
   const zh = mount({ lang: "zh" });
   assert.deepEqual([...zh.block(8).querySelectorAll(".request-block-action")].map(zh.text), ["确认完成", "继续跟进"]);
-  assert.match(zh.text(zh.block(8).querySelector(".request-block-fact-meta")), /^等你确认 · /);
+  assert.equal(zh.text(zh.block(8).querySelector(".request-state")), "等你验收");
   assert.match(zh.text(zh.block(11).querySelector(".request-block-fact-meta")), /^你已确认 · /);
   assert.deepEqual([...page.errors, ...zh.errors], []);
 });
 
-test("unfolded: what goes on now whole, its Asks, then under Details its tasks, joined tasks and the decisions made", async () => {
+test("unfolded: the first look stays, then under Details its tasks with their cards, joined tasks and the decisions made", async () => {
   const page = mount({ opened: ["r7", "r10", "r9"] });
   const r7 = page.block(7);
-  assert.equal(r7.querySelector(".request-look"), null, "unfolded, the lines give way to the whole");
-  const opened = r7.querySelector(".request-opened");
-  assert.deepEqual([...opened.querySelectorAll(":scope > * [data-section-key], :scope > [data-section-key]")].map((el) => el.dataset.sectionKey),
-    ["yn-91", "yn-91/pick"], "its status card, then its open Ask, answerable there");
-  assert.equal(r7.querySelectorAll('[data-section-key="yn-91"]').length, 1, "the card once: not again under Details");
-  const toggle = r7.querySelector(".request-details-toggle");
-  assert.deepEqual([page.text(toggle), toggle.getAttribute("aria-expanded")], ["Details", "false"]);
-  const details = r7.querySelector(".request-block-details");
-  assert.equal(details.hidden, true, "folded until asked");
-  toggle.click();
-  await tick();
-  assert.equal(details.hidden, false);
-  assert.equal(page.text(details.querySelector('.request-task[data-task="YN-91"] .request-task-line .request-task-meta')), "YN-91 · Design · in progress");
+  assert.ok(r7.querySelector(".request-look"), "unfolded, the first look stays as it was");
+  assert.deepEqual(askKeys(r7), ["yn-91/pick"], "its open Ask, answered in the first look, not drawn again");
+  const body = r7.querySelector(".request-block-body");
+  assert.equal(body.dataset.view, "cards");
+  const details = body.querySelector(".request-block-details");
+  assert.equal(details.hidden, false, "Details is what it opens: no second toggle");
+  assert.equal(r7.querySelector(".request-details-toggle, .request-block-fold, .request-opened"), null);
+  assert.equal(r7.querySelectorAll('[data-section-key="yn-91"]').length, 1, "its card once, under its task");
+  assert.ok(details.querySelector('.request-task[data-task="YN-91"] [data-section-key="yn-91"]'));
+  assert.equal(page.text(details.querySelector('.request-task[data-task="YN-91"] .request-task-line .request-task-meta')), "Design · in progress",
+    "its key said once on its line, not again in who answers for it");
   const line = details.querySelector(".request-details-decisions .request-task-answered");
   assert.equal(page.text(line), "Answered: Casual copy? → Yes");
   // YN-223: the line opens, in place, its answer card: the question, the reply; its owner resolved it, so nothing
@@ -318,9 +346,12 @@ test("unfolded: what goes on now whole, its Asks, then under Details its tasks, 
   assert.equal(answered.querySelector(".home-answer-ask").textContent, "Casual copy?");
   assert.deepEqual([...answered.querySelectorAll(".home-answer-bar button")].map((b) => b.textContent.trim()), ["Hide record"],
     "resolved: nothing more is sent from it");
-  // R-45 §3.4: its progress and its conversation are two views; the first first.
-  assert.deepEqual([...r7.querySelectorAll('.request-block-tabs [role="tab"]')].map((tab) => [page.text(tab), tab.getAttribute("aria-selected")]),
-    [["Progress and results", "true"], ["Conversation 3", "false"]]);
+  // Its foot says which view is shown, and which part of the page it controls; no tabs.
+  const more = (view) => r7.querySelector(`.request-block-foot > .request-block-more[data-view="${view}"]`);
+  assert.deepEqual([more("cards").getAttribute("aria-expanded"), more("thread").getAttribute("aria-expanded")], ["true", "false"]);
+  assert.equal(more("cards").getAttribute("aria-controls"), body.id);
+  assert.equal(more("thread").getAttribute("aria-controls"), null);
+  assert.equal(r7.querySelector('[role="tablist"], [role="tab"], [role="tabpanel"]'), null);
   assert.equal(r7.querySelector(".request-thread"), null);
   // R-10 joined R-9's task: one line under its Details, which shows R-9.
   const joined = page.block(10).querySelector(".request-block-details .request-block-joined");
@@ -329,55 +360,43 @@ test("unfolded: what goes on now whole, its Asks, then under Details its tasks, 
   joined.querySelector("button").click();
   assert.deepEqual(page.calls().at(-1), { show: 9 });
   assert.equal(page.text(page.block(9).querySelector(".request-task-also")), "Also for R-10");
-  // Folding again shows its lines.
-  r7.querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
+  // Pressed again, the way in that is shown folds it; its first look stays.
+  more("cards").click();
   await tick();
   assert.equal(page.block(7).querySelector(".request-block-body"), null);
   assert.ok(page.block(7).querySelector(".request-look"));
+  assert.equal(page.block(7).querySelector('.request-block-more[data-view="cards"]').getAttribute("aria-expanded"), "false");
   assert.deepEqual(page.errors, []);
 });
 
-// R-45 §3.4: unfolded, a request's block shows its progress or its conversation, one view at a time. Its foot opens
-// each; the one shown folds it again; its tabs switch between them, by pointer or by the arrow keys. A request with no
-// task has its conversation only, with no tabs. The conversation is unfolded in its view, each line named.
-test("R-45 two views: its foot opens each, its tabs switch them, the one shown folds it; with no task, its conversation only", async () => {
+// R-45 §3.4, R-55 §4 rule 3: unfolded, a request's block shows its details or its conversation, one at a time, from the
+// same row of ways in, folded or not: each opens its own, the one shown folds it again; no tabs. A request with no task
+// has its conversation only. The conversation is unfolded in its view, each line named.
+test("one row of ways in: each opens its view, the one shown folds it; no tabs; with no task, its conversation only", async () => {
   const page = mount();
   const b = () => page.block(7);
-  const foot = (view) => b().querySelector(`.request-block-foot > .request-block-more[data-view="${view}"]`);
-  const tabs = () => [...b().querySelectorAll('.request-block-tabs [role="tab"]')];
-  foot("thread").click();
+  const more = (view) => b().querySelector(`.request-block-foot > .request-block-more[data-view="${view}"]`);
+  more("thread").click();
   await tick();
   assert.equal(b().querySelector(".request-block-body").dataset.view, "thread");
   assert.deepEqual([...b().querySelectorAll(".request-thread > li")].map((li) => li.dataset.threadItem), ["mine", "note:1", "line:0"]);
   assert.equal(b().querySelector(".request-thread details, .request-thread summary"), null, "unfolded in its view");
-  assert.equal(b().querySelector(".request-opened"), null, "its progress is the other view");
-  assert.deepEqual([foot("cards").getAttribute("aria-expanded"), foot("thread").getAttribute("aria-expanded")], ["false", "true"]);
-  assert.deepEqual(tabs().map((tab) => [tab.getAttribute("aria-selected"), tab.tabIndex]), [["false", -1], ["true", 0]]);
-  const panel = b().querySelector('.request-block-view[role="tabpanel"]');
-  assert.equal(panel.getAttribute("aria-labelledby"), tabs()[1].id);
-  assert.equal(tabs()[1].getAttribute("aria-controls"), panel.id);
-  tabs()[0].click();
+  assert.equal(b().querySelector(".request-block-details"), null, "its details are the other view");
+  assert.deepEqual([more("cards").getAttribute("aria-expanded"), more("thread").getAttribute("aria-expanded")], ["false", "true"]);
+  assert.equal(more("thread").getAttribute("aria-controls"), b().querySelector(".request-block-body").id);
+  assert.ok(b().querySelector(".request-look"), "the first look stays above it");
+  // The other way in shows its view in its place.
+  more("cards").click();
   await tick();
-  assert.ok(b().querySelector('.request-task[data-task="YN-91"]'), "the progress view, its tasks under Details");
+  assert.ok(b().querySelector('.request-task[data-task="YN-91"]'), "its details, its tasks");
   assert.equal(b().querySelector(".request-thread"), null);
-  assert.deepEqual([foot("cards").getAttribute("aria-expanded"), foot("thread").getAttribute("aria-expanded")], ["true", "false"]);
-  // The arrow keys move between the tabs, and the focus with them.
-  b().querySelector(".request-block-tabs").dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  await tick();
-  assert.equal(tabs()[1].getAttribute("aria-selected"), "true");
-  assert.equal(page.document.activeElement, tabs()[1]);
-  assert.ok(b().querySelector(".request-thread"));
-  // The one shown, pressed again in the foot, folds it; so does Fold at the end of what it shows.
-  foot("thread").click();
+  assert.deepEqual([more("cards").getAttribute("aria-expanded"), more("thread").getAttribute("aria-expanded")], ["true", "false"]);
+  // The one shown, pressed again, folds it.
+  more("cards").click();
   await tick();
   assert.equal(b().querySelector(".request-block-body"), null);
-  foot("cards").click();
-  await tick();
-  assert.equal(page.text(b().querySelector(".request-block-fold")), "Fold");
-  b().querySelector(".request-block-fold").click();
-  await tick();
-  assert.equal(b().querySelector(".request-block-body"), null);
-  // No task: only its conversation, in the foot and unfolded, with no tabs.
+  assert.equal(b().querySelector('[role="tablist"], [role="tab"], .request-block-fold'), null);
+  // No task: only its conversation, in its row and unfolded.
   const { requests, sections } = fixtures();
   page.window.renderPage({ requests: [...requests, request(12, 10, "waiting", [])], sections });
   await tick();
@@ -386,14 +405,11 @@ test("R-45 two views: its foot opens each, its tabs switch them, the one shown f
     [["thread", "Conversation 2"]]);
   r12.querySelector('.request-block-more[data-view="thread"]').click();
   await tick();
-  assert.equal(page.block(12).querySelector(".request-block-tabs"), null);
-  assert.equal(page.block(12).querySelector(".request-block-view").getAttribute("role"), null);
+  assert.equal(page.block(12).querySelector(".request-block-body").dataset.view, "thread");
   assert.deepEqual([...page.block(12).querySelectorAll(".request-thread > li")].map((li) => li.dataset.threadItem), ["mine", "note:1"]);
   const zh = mount({ lang: "zh", opened: ["r7"] });
-  assert.deepEqual([...zh.block(7).querySelectorAll('.request-block-tabs [role="tab"]')].map(zh.text), ["进展与结果", "对话 3"]);
-  assert.equal(zh.block(7).querySelector(".request-block-tabs").getAttribute("aria-label"), "「Request 7」显示的内容");
-  assert.equal(zh.text(zh.block(7).querySelector(".request-block-fold")), "收起");
-  assert.equal(zh.text(zh.block(7).querySelector(".request-details-toggle")), "详情");
+  assert.deepEqual([...zh.block(7).querySelectorAll(".request-block-foot > .request-block-more")].map(zh.text), ["对话 3", "详情 2"]);
+  assert.equal(zh.block(7).querySelector(".request-block-details").getAttribute("aria-label"), "「Request 7」的详情");
   assert.deepEqual([...page.errors, ...zh.errors], []);
 });
 
@@ -411,18 +427,19 @@ test("R-45 a jump lands on its follow-up in the conversation, with the focus; it
   assert.equal(page.document.activeElement, reply, "the focus on the follow-up");
   assert.deepEqual(marked(), ["note:1", "reply:1"]);
   assert.deepEqual(page.window.scrolled, [["reply:1", "center"]], "in the middle of the scroller");
-  // Its progress and back: the marks stay, and it does not land again.
-  b().querySelector('.request-block-tabs [data-view="cards"]').click();
+  // Its details and back by its row: Conversation lands on its newest follow-up again, as it does folded.
+  const more = (view) => b().querySelector(`.request-block-foot > .request-block-more[data-view="${view}"]`);
+  more("cards").click();
   await tick();
-  b().querySelector('.request-block-tabs [data-view="thread"]').click();
+  assert.equal(b().querySelector(".request-thread"), null);
+  more("thread").click();
   await tick();
-  assert.deepEqual(marked(), ["note:1", "reply:1"]);
-  assert.equal(page.window.scrolled.length, 1);
+  assert.equal(page.document.activeElement, b().querySelector('.request-thread > li[data-reply="1"]'));
+  assert.deepEqual(page.window.scrolled.at(-1), ["reply:1", "center"]);
   // Folded, the marks go; the next jump marks again.
-  b().querySelector('.request-block-foot > .request-block-more[data-view="thread"]').click();
+  more("thread").click();
   await tick();
-  b().querySelector('.request-block-foot > .request-block-more[data-view="thread"]').click();
-  await tick();
+  assert.equal(b().querySelector(".request-block-body"), null);
   assert.deepEqual(marked(), []);
   page.window.jump(9, { reply: 5 });
   await tick();
@@ -444,7 +461,8 @@ test("a task's earlier cards fold under it in Details; what goes on now is its n
   assert.equal(page.text(fold.querySelector("summary")), "Earlier card 1");
   assert.equal(fold.open, false, "folded");
   assert.ok(fold.querySelector('[data-section-key="yn-91/lead"]'), "the earlier card, in the fold");
-  assert.equal(page.block(7).querySelector('.request-opened [data-section-key]').dataset.sectionKey, "yn-91", "the newest is what goes on now");
+  assert.equal(page.block(7).querySelector('.request-task[data-task="YN-91"] > .request-task-card [data-section-key]').dataset.sectionKey, "yn-91",
+    "the newest is its card");
   assert.equal(page.text(lineOf(page, 12, "now").querySelector(".request-look-said")), "Nine's card.");
   assert.deepEqual(page.errors, []);
 });
@@ -459,10 +477,11 @@ test("what goes on now says who wrote it and that it was written before your rep
   card7.revisions = [{ version: 1, author: { agentId: "x", name: "YN-91 · Design" }, at: ago(90) }];
   page.window.renderPage({ requests, sections });
   await tick();
-  const now = page.block(7).querySelector('.request-opened .request-task-card[data-task="YN-91"]');
+  const now = page.block(7).querySelector('.request-task[data-task="YN-91"] > .request-task-card');
   assert.equal(page.text(now.querySelector(".request-task-before")), "Written before your reply", "the reply at 55 min, the card at 70");
-  assert.equal(page.text(now.querySelector('[data-section-key="yn-91"] .home-card-author')), "Written by Dev Lead", "no author from Core: its owner");
-  assert.equal(page.text(page.block(9).querySelector(".home-card-author")), "Written by YN-93 · Export", "Core's author");
+  assert.equal(page.text(now.querySelector('[data-section-key="yn-91"] .home-card-author')), "Written by Dev Lead",
+    "no author from Core: its owner, not who answers for it, so said");
+  assert.equal(page.block(9).querySelector(".home-card-author"), null, "Core's author is who answers for it: not said again (R-55 §5.5)");
   const versions = now.querySelector(".request-task-versions");
   assert.equal(versions.open, false, "folded");
   assert.equal(page.text(versions.querySelector("summary")), "Earlier version 1");
@@ -490,11 +509,13 @@ test("every open Ask is in its unfolded block once: two of one task, one of a sh
   const render = (sections) => page.window.renderPage({ requests: data.requests, sections, readOnly: false });
   render([...data.sections, font, shared, mine]);
   await tick();
-  const keys = (el) => [...el.querySelectorAll(".request-block-asks [data-section-key]")].map((card) => card.dataset.sectionKey);
+  const keys = askKeys;
   assert.deepEqual(keys(page.block(7)), ["yn-91/pick", "yn-91/font"], "both, in the order they were put, each answerable");
+  assert.ok(lineOf(page, 7, "ask").querySelector('.request-look-card [data-section-key="yn-91/pick"]'), "the first in the first look");
+  assert.ok(page.block(7).querySelector('.request-block-asks [data-section-key="yn-91/font"]'), "the other under it, unfolded");
   assert.deepEqual(keys(page.block(9)), ["yn-93/scope"], "the shared task's Ask under R-9, where its card is");
   assert.deepEqual(keys(page.block(10)), [], "not drawn again under R-10");
-  assert.match(page.text(page.block(10).querySelector(".request-opened .request-block-joined")), /^Waiting for you under R-9: JSON too\?/);
+  assert.match(page.text(page.block(10).querySelector(".request-block-body .request-block-joined")), /^Waiting for you under R-9: JSON too\?/);
   // Folded, R-10 says it in one line, under R-9, and its Decide goes there.
   page.block(10).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
   await tick();
@@ -531,7 +552,7 @@ test("an older Ask in History under the same key stays an Answered line beside t
   page.window.renderPage({ requests: data.requests, sections: [...data.sections, old], readOnly: false });
   await tick();
   const block = page.block(7);
-  const asks = () => [...block.querySelectorAll(".request-block-asks [data-section-key]")].map((el) => el.dataset.sectionKey);
+  const asks = () => askKeys(block);
   assert.deepEqual(asks(), ["yn-91/pick"]);
   assert.equal(page.document.querySelectorAll('[id="home-section-p1-yn-91/pick"]').length, 1, "one card by that id");
   assert.deepEqual([...block.querySelectorAll(".request-task-answered")].map(page.text),
@@ -558,7 +579,7 @@ test("an Ask answered in this visit, resolved and asked again under its key, giv
   const replied = { ...first, version: 3, ask: { ...first.ask, state: "replied", repliedAt: ago(1), replyText: "A" } };
   render([...rest, replied]);
   await tick();
-  assert.equal(block().querySelectorAll(".request-block-asks [data-section-key]").length, 1);
+  assert.equal(askKeys(block()).length, 1);
   const resolved = { ...replied, version: 4, history: true, historyReason: "resolved", ask: { ...replied.ask, state: "resolved" } };
   const again = section("yn-91/pick", "ask", "Pick a layout again", 0, {
     owner: { agentId: "x", name: "YN-91 · Design", state: "active" }, card: bind("YN-91"),
@@ -566,7 +587,7 @@ test("an Ask answered in this visit, resolved and asked again under its key, giv
   });
   render([...rest, resolved, again]);
   await tick();
-  const cards = () => [...block().querySelectorAll(".request-block-asks [data-section-key]")];
+  const cards = () => [...block().querySelectorAll(".request-look-card [data-section-key], .request-block-asks [data-section-key]")];
   assert.equal(cards().length, 1, "the new one alone");
   assert.match(page.text(cards()[0]), /now that A is in/);
   assert.equal(page.document.querySelectorAll('[id="home-section-p1-yn-91/pick"]').length, 1, "one card by that id");
@@ -582,7 +603,8 @@ test("an Ask answered in this visit, resolved and asked again under its key, giv
 test("read only: no action; the lines and, unfolded, what was delivered stay", async () => {
   const page = mount({ readOnly: true, opened: ["r8"] });
   assert.equal(page.document.querySelectorAll(".request-block-action, .request-block-follow").length, 0);
-  assert.equal(page.block(8).querySelectorAll(".request-block-details .request-deliverable").length, 2);
+  assert.equal(page.block(8).querySelectorAll(".request-block-details .request-deliverable").length, 1, "its PR; the report is its result line");
+  assert.ok(lineOf(page, 8, "result").querySelector('[data-step="deliverable"]'), "its result's full text stays");
   assert.equal(page.block(9).querySelector(".request-look-line[data-look='follow'] button.talk-link"), null, "no Send again");
 });
 
@@ -777,11 +799,12 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   page.window.renderPage({ requests: [request(38, 300, "doing", [routedCard])], sections: [card] });
   await tick();
   const b = page.block(38);
-  assert.equal(page.text(b.querySelector(".request-state")), "Team on it", "a design delivered is no request done");
+  assert.equal(b.dataset.group, "doing", "a design delivered is no request done");
+  assert.equal(b.querySelector(".request-state"), null, "in progress: its group says it");
   assert.equal(page.text(b.querySelector(".request-bar-label")), "Done 1/3 · 1 merged · install not verified");
   const segs = [...b.querySelectorAll(".request-bar-seg")];
   assert.deepEqual(segs.map((s) => [s.dataset.state, s.getAttribute("aria-label")]), [
-    ["merged", "Contract: merged · install not verified"], ["doing", "Core: in progress"], ["todo", "View: not started"]]);
+    ["merged", "Contract: merged · install not verified"], ["doing", "Core: in progress"], ["todo", "View: planned"]]);
   segs[0].click();
   await tick();
   assert.equal(page.text(b.querySelector(".request-bar-detail")), "Contract — merged · install not verified: summary.progress; #1121 merged · install not verified");
@@ -874,10 +897,11 @@ test("R-43 with no word of its task yet, the front desk's newest reply is its no
   for (const lang of ["en", "zh"]) {
     const page = mount({ lang });
     page.window.renderPage({ requests: [r42], sections: [] });
-    const reply = page.block(42).querySelector('.request-look .request-reply');
+    assert.deepEqual([...look(page, 42).querySelectorAll(":scope > .request-look-line")].map((el) => el.dataset.look), ["fact", "reply"]);
+    const reply = lineOf(page, 42, "reply");
     assert.ok(reply, "in the first look");
-    assert.equal(page.text(reply.querySelector(".request-reply-text")), said);
-    assert.match(page.text(reply.querySelector(".request-block-fact-meta")), lang === "en" ? /^The project · / : /^项目 · /);
+    assert.equal(page.text(reply.querySelector(".request-look-said")), said);
+    assert.equal(page.text(reply.querySelector(".request-look-label")), lang === "en" ? "Project" : "项目", "the project speaks; who, in its tip");
     assert.equal(reply.querySelector("time").getAttribute("datetime"), r42.notes[0].at);
     assert.deepEqual(page.errors, []);
   }
@@ -901,6 +925,66 @@ test("R-38 §2.2 unfolded, Details list the hand-offs its lead planned after the
     assert.deepEqual([...relay.querySelectorAll("li")].map((li) => [page.text(li), li.dataset.state]),
       [["Release", "doing"], ["You install", "todo"], ["YN-221 re-measures", "todo"]]);
     assert.equal(page.block(31).dataset.group, "doing", "a planned step of the user's is no to-do");
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+// R-55 (design A §4, §5.7–5.9), in R-60's and R-54's shapes (synthetic): a status older than the user's follow-up comes
+// under it, said to be older; a Plan's step not begun is planned, not counted done; a status that only promises says
+// nothing is delivered yet, until the result comes after it and takes its place; reading sends nothing.
+test("R-55: the follow-up above an older status, a planned step, not delivered yet until the result takes the status's place", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const page = mount({ lang });
+    const sent = [];
+    page.window.fetch = async (url, init) => { sent.push([init?.method ?? "GET", String(url)]); return { ok: false, status: 500, json: async () => ({}), text: async () => "" }; };
+    const plan = { root: "body", elements: {
+      body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+      lead: { type: "Markdown", props: { text: "Dedupe in one round passed review, waiting to queue." } },
+      plan: { type: "Plan", props: { steps: [{ id: "a", text: "First ten", state: "done" }, { id: "b", text: "Dedupe", state: "doing" },
+        { id: "c", text: "Windows check", state: "todo" }] } } } };
+    const card = section("yn-221", "status", "R-60 runtime", 120, { status: { asOf: ago(120), validFor: 14_400, stale: false }, card: bind("YN-221"), body: plan });
+    const r60 = request(60, 2900, "doing", [routed(card, "YN-221")], {
+      replies: [{ n: 3, text: "Keep one list by number; build it", textBlocks: null, images: [], files: [], at: ago(90), messageId: "m60-3",
+        deliveredTo: [{ agentId: "d", name: "Dev Lead", delivery: "accepted" }] }],
+      notes: [{ n: 1, note: "On it.", by: desk, at: ago(2899) }, { n: 2, note: "I'll build it: one list by number.", by: desk, at: ago(80), replyTo: [3] }],
+    });
+    page.window.renderPage({ requests: [r60], sections: [card] });
+    await tick();
+    const kinds = () => [...look(page, 60).querySelectorAll(":scope > .request-look-line")].map((el) => el.dataset.look);
+    assert.deepEqual(kinds(), ["follow", "now"], "the status was written before #3");
+    assert.equal(page.text(lineOf(page, 60, "now").querySelector(".request-look-before")), t("Written before your follow-up", "写于你追问之前"));
+    assert.equal(page.text(lineOf(page, 60, "now").querySelector(".request-look-said")), "Dedupe in one round passed review, waiting to queue.");
+    assert.equal(page.text(lineOf(page, 60, "follow").querySelector(".request-look-reply")), "I'll build it: one list by number.");
+    assert.doesNotMatch(page.text(page.block(60)), /\b0 PRs?\b|0 个 PR|No progress summary|还没有进度摘要/, "no count of nothing, no placeholder");
+    // Unfolded: its bar says the step not begun is planned, and so does Details.
+    page.block(60).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
+    await tick();
+    assert.equal(page.text(page.block(60).querySelector(".request-bar-label")), t("Done 1/3", "完成 1/3"));
+    assert.equal([...page.block(60).querySelectorAll(".request-bar-seg")].at(-1).getAttribute("aria-label"),
+      t("Windows check: planned", "Windows check：计划"));
+    const planned = page.block(60).querySelector('.request-details li[data-plan][data-state="todo"]');
+    assert.match(page.text(planned), t(/^Windows check — planned/, /^Windows check — 计划/));
+    // Its status's page, and folding again: nothing is sent (§5.9).
+    lineOf(page, 60, "now").querySelector('[data-step="status"]').click();
+    page.block(60).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
+    await tick();
+    assert.deepEqual(sent.filter(([method]) => method !== "GET"), [], "reading answers nothing");
+    // R-54: a status that only promises its report; then the report, after it.
+    const promise = section("yn-239", "status", "R-54 researching", 1, { status: { asOf: ago(1), validFor: 10_800, stale: false }, card: bind("YN-239") });
+    const r54 = request(54, 3, "doing", [routed(promise, "YN-239")]);
+    page.window.renderPage({ requests: [r54], sections: [promise] });
+    await tick();
+    assert.equal(page.text(lineOf(page, 54, "now").querySelector('.request-look-tag[data-state="undelivered"]')), t("Not delivered yet", "未交付"));
+    const report = section("yn-239", "report", "R-54 conclusion", 0, { version: 3, card: bind("YN-239", "review"),
+      revisions: [{ version: 2, author: { agentId: "x", name: "YN-91 · Design" }, at: ago(1) }] });
+    const item = { kind: "report", title: "R-54 conclusion", note: null, key: "yn-239", version: 3, sectionId: report.id, state: "live", currentVersion: 3 };
+    page.window.renderPage({ requests: [request(54, 3, "ended", [routed(report, "YN-239", "review", designer, [item], 0)])], sections: [report] });
+    await tick();
+    assert.deepEqual([...look(page, 54).querySelectorAll(":scope > .request-look-line")].map((el) => el.dataset.look), ["result"],
+      "the result in the status's place");
+    assert.equal(page.text(lineOf(page, 54, "result").querySelector(".request-look-said")), "R-54 conclusion.");
+    assert.equal(page.block(54).querySelector('[data-state="undelivered"]'), null);
     assert.deepEqual(page.errors, []);
   }
 });
@@ -945,13 +1029,12 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     assert.ok(confirm && !confirm.classList.contains("is-primary"), "Confirm done stays, not as the main action");
     assert.equal(b.querySelector(".request-block-settle"), null, "nothing says it waits for the user to confirm");
     assert.equal(page.text(b.querySelector('.request-block-foot [data-view="thread"]')), t("Conversation 5", "对话 5"));
-    // Unfolded, the whole of it: R-45's zone.
+    // Unfolded, its line stays where it was; nothing says it a second time.
     b.querySelector('.request-block-foot [data-view="cards"]').click();
     await tick();
-    const zone = page.block(44).querySelector(".request-opened .request-follow");
-    assert.equal(zone.dataset.state, "waiting");
-    assert.match(page.text(zone.querySelector(".request-follow-lines")),
-      t(/^Delivered · waiting for the project to reply · waiting 12 min1 more waits for the project's reply$/, /^已送达 · 等项目回复 · 已等 12 分钟另 1 条也在等项目回复$/));
+    assert.ok(lineOf(page, 44, "follow"));
+    assert.equal(page.block(44).querySelectorAll('.request-look-line[data-look="follow"]').length, 1);
+    assert.equal(page.block(44).querySelector(".request-follow"), null, "no second follow-up zone");
     assert.deepEqual(page.errors, []);
   }
   // Replied while the work goes on: replied and not delivered are two tags (the user's R-50).
@@ -960,8 +1043,12 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
   const page = mount();
   page.window.renderPage(data);
   await tick();
-  assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), ["Replied", "Work still going on, not delivered"]);
-  assert.equal(page.text(lineOf(page, 44, "follow").querySelector(".request-look-said")), "Yes: until you look at the turn, the row says Between turns.");
+  const answered = lineOf(page, 44, "follow");
+  assert.equal(page.text(answered.querySelector(":scope > .request-look-text > .request-look-said")), "Will this request not answer me?",
+    "the user's words, then what came of them");
+  assert.equal(page.text(answered.querySelector(".request-look-answer .request-look-reply")), "Yes: until you look at the turn, the row says Between turns.");
+  assert.match(page.text(answered.querySelector(".request-look-answer")), /^The project replied/);
+  assert.deepEqual([...answered.querySelectorAll(".request-look-tag")].map(page.text), ["Replied", "Not delivered yet"]);
   assert.deepEqual(page.errors, []);
 });
 
@@ -977,11 +1064,13 @@ test("R-45 answered and an unmarked note: what came of it said in the line; the 
   await tick();
   follow = lineOf(page, 44, "follow");
   assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), ["Later note"]);
-  assert.equal(page.text(follow.querySelector(".request-look-said")), "Ask on here any time; I missed coming back.");
+  assert.equal(page.text(follow.querySelector(".request-look-reply")), "Ask on here any time; I missed coming back.");
+  assert.match(page.text(follow.querySelector(".request-look-answer")), /^The project's later note/);
   const zh = mount({ lang: "zh" });
   zh.window.renderPage(r44("later"));
   await tick();
   assert.deepEqual([...lineOf(zh, 44, "follow").querySelectorAll(".request-look-tag")].map(zh.text), ["后续留言"]);
+  assert.match(zh.text(lineOf(zh, 44, "follow").querySelector(".request-look-answer")), /^项目后续留言/);
   assert.deepEqual([...page.errors, ...zh.errors], []);
 });
 
@@ -989,9 +1078,8 @@ test("R-45 Conversation opens it at the follow-up, it and what came of it marked
   const page = mount();
   page.window.renderPage(r44("later"));
   await tick();
-  const step = lineOf(page, 44, "follow").querySelector('[data-step="talk"]');
-  assert.equal(step.getAttribute("aria-label"), "Show follow-up #2 in the conversation");
-  assert.equal(page.text(step), "Conversation");
+  assert.equal(lineOf(page, 44, "follow").querySelector("button"), null, "its line has no way of its own: Conversation is the one (R-55 §4 rule 3)");
+  const step = page.block(44).querySelector('.request-block-foot > .request-block-more[data-view="thread"]');
   step.click();
   await tick();
   const b = page.block(44);
@@ -1091,7 +1179,8 @@ test("a proposal bound to no task: answered, an Answered line under Details once
   assert.equal(page.document.querySelectorAll('[data-answered="r9/split"]').length, 1, "one Answered line");
   assert.ok(details.contains(page.document.querySelector('[data-answered="r9/split"]')), "under R-9's Details");
   assert.equal(page.document.querySelectorAll('[data-section-key="r9/split"]').length, 0, "drawn nowhere else");
-  assert.match(page.text(details), /R-51/, "the request it opened, beside it");
+  assert.match(page.text(lineOf(page, 9, "related")), /^RelatedR-51, opened from a proposal here$/, "the request it opened, in its first look, once");
+  assert.doesNotMatch(page.text(details), /R-51/);
   const eleven = page.block(11);
   assert.equal(eleven.dataset.group, "needs", "the user's to decide");
   assert.match(page.text(lineOf(page, 11, "ask")), /Another request for the rest\?/);
