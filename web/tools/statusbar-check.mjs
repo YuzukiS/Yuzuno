@@ -335,8 +335,9 @@ try {
     assert.ok(opened.text.includes(part), `${part}: ${opened.text}`);
   for (const absent of ["@", "3f2a9c1e77", "/fixture"]) assert.ok(!opened.text.includes(absent), `${absent}: ${opened.text}`);
   assert.ok(allowanceReads.includes("?opened=true"), JSON.stringify(allowanceReads));
-  await page.screenshot({ path: resolve(output, "allowances-open-1440.png"), clip: { x: 1440 - 520, y: 900 - 520, width: 520, height: 520 } });
-  report.screenshots.push("allowances-open-1440.png");
+  await accounts.screenshot({ path: resolve(output, "allowances-list-1440.png") });
+  await page.screenshot({ path: resolve(output, "allowances-open-1440.png") });
+  report.screenshots.push("allowances-list-1440.png", "allowances-open-1440.png");
   await page.keyboard.press("Escape");
   await accounts.waitFor({ state: "detached" });
   assert.ok(await item.evaluate((b) => b === document.activeElement), "focus back on the item");
