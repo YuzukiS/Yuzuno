@@ -1984,13 +1984,15 @@ const componentLine = (type: BriefComponent) => {
 };
 
 /**
- * The components brief_update's description names with their props (YN-14
- * A4), so that an ordinary card needs no brief_guide read; the rest are in
- * brief_guide content. A component added later is described there only.
+ * The components brief_update's description lists (YN-14 A4), in this order;
+ * BRIEF_DESCRIBED_COMPONENTS among them with their props: a Task card's Plan
+ * (YN-246 v8, YN-248). The others' props, and every other component, are in
+ * brief_guide content, which a rejection points to.
  */
-export const BRIEF_DESCRIBED_COMPONENTS = [
+export const BRIEF_LISTED_COMPONENTS = [
   "Markdown", "Group", "Columns", "Plan", "Checklist", "Findings", "Metrics", "LiveRefs", "Table", "Attachments",
 ] as const satisfies readonly BriefComponent[];
+export const BRIEF_DESCRIBED_COMPONENTS = ["Plan"] as const satisfies readonly (typeof BRIEF_LISTED_COMPONENTS)[number][];
 /** Props the description's line leaves to brief_guide: rarely needed in a card (a Plan step's prs, R-38, among them). */
 const QUIET_PROPS = new Set(["sourceIds", "selectable", "prs"]);
 
@@ -2013,7 +2015,8 @@ function compactProps(schema: Json, depth: number): string {
 
 /** The description's component line, generated so it never drifts from the catalog. */
 export const briefComponentHints = () =>
-  BRIEF_DESCRIBED_COMPONENTS.map((type) => `${type}${compactProps(jsonSchema(sentProps(type)), 2)}`).join(" ");
+  BRIEF_LISTED_COMPONENTS.map((type) =>
+    (BRIEF_DESCRIBED_COMPONENTS as readonly string[]).includes(type) ? `${type}${compactProps(jsonSchema(sentProps(type)), 2)}` : type).join(", ");
 
 /** Worked examples: each is a valid `put` change. */
 export const BRIEF_EXAMPLES = {
@@ -2109,7 +2112,8 @@ export const BRIEF_EXAMPLES = {
     body: {
       root: "body",
       elements: {
-        body: { type: "BriefBody", props: {}, children: ["answer", "loss"] },
+        // The card leads with its figure (YN-248): a reworded report keeps it by edit or patch.
+        body: { type: "BriefBody", props: { summary: { lead: "answer", visual: "loss", size: "wide" } }, children: ["answer", "loss"] },
         answer: {
           type: "Markdown",
           props: { text: "The larger batch ends with **6% lower validation loss** than the baseline. One seed each, so the gap may be noise; a second seed is queued." },
@@ -2489,6 +2493,7 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `- task (a lead's put or edit, or, for a Task's own card, that of whoever answers for the Task; edit may send task alone, without elements): the Task this section is the card of, by its key (YN-90, T-12): a Task of this Project that is not archived, else invalid_task. A put without task keeps the section's Task, every version keeps it, and task:null unbinds it. brief_get and Home then show card {task {id, title, shortName, status, archived}, responsible}: who answers for it now, the Task's newest executor not yet released, else its assignee; the user's replies to the card go to them. A sub-topic under a card is that Task's too, and an executor's own asks and an ask whose gate names a Task show that Task's card. When the Task becomes done or cancelled, or is archived, its card and the sub-topics under it leave the live Brief with reason archived, a report the user has not read yet too (Home shows it in Done for its ${L.historyDays} days); an unresolved ask stays until its owner resolves it. When the user no longer lists an Agent as a lead, its reports and statuses leave with reason lead-left; its asks stay. A new dispatch of the same Task keeps the card; its new executor answers for it.`,
     `- One Task, one card: its key in lower case (yn-90 for YN-90), a status while the Task goes on and the same key put again as a report when it ends; its Asks go under it (yn-90/pick). Routing a request to a Task puts no card: whoever answers for the Task writes the first one, at that key with task naming its Task (no other key, no other Task: invalid_task). The Project's leads and whoever answers for the Task (its newest executor not yet released; with none, its assignee unless that is an executor) put, edit and patch the card whoever owns it: its owner and its task stay (only its owner removes it or binds it elsewhere), and each version names who wrote it (author {agentId, name}); each write keeps the version it replaces for ${L.historyDays} days, read by its version and listed on Home's card (revisions). The current executor may also write report and status sub-topics under the card's topic (yn-90/result), its own; anywhere else such a write of an executor's is refused with not_card_responsible. Keep a Task's state in its one card rather than a second status or report.`,
     `- refresh (a lead's put or edit of a report; edit may send refresh alone): makes the report refresh itself, see refresh. A put without refresh keeps the card's; refresh:null removes it.`,
+    `- drops (a put of a report): what it leaves out of the report's last version on purpose. A put replaces a section whole, so to change a report's words, edit or patch its blocks: the card's figure, the details, sources and files stay. A put of a report over its last version (the live one, or one the user marked seen or whose Task ended, while history keeps it) is refused with visual_dropped when it leaves out the figure that version named as summary.visual (a picture among the files keeps a picture) or a structured block (Table, chart, Metrics, ResearchDesk, Findings, Plan, Checklist, Steps, Timeline, Figure, Diagram, Collection, Calc, Math, Sources) that no block of this put stands for: one with its id, of its type, or of a kind that shows the same (a chart or Metrics for a Table, a Table or Checklist for Findings). The rejection names each and how to keep it. To keep them, put them in the body again; brief_get keys:[key] returns a report no longer live under left, whole, to copy them from. To leave them out on purpose, send the put again with drops naming them: block ids, and "summary.visual" for the figure. A report that was text stays free to be text, and a new report is never judged by its length.`,
     `- markdown instead of body, for a section that is text: Core makes the body one Markdown block "text" under the BriefBody, then "files", an Attachments block of every registered attachment; size (${CARD_SIZES.join(", ")}) names the card's size, as summary {lead:"text", size}. Give body or markdown, not both. It works for every kind: an ask's explanation, a status's state. A later edit or patch reaches the text at /elements/text/props/text, e.g. {op:"put", key:"release", kind:"report", title:"core.25 is out", markdown:"**core.25** is installed; the two regressions are fixed in core.26.", size:"small"}.`,
     `edit {op:"edit", key, elements:{<id>: {type, props, children?}}, status?} replaces blocks of a section you own by id and keeps the rest as it was: the other blocks and their order, title, attachments, time and the ask's state. Each id is one the body already has, or a new block named as a child by a block you edit; the root is not edited (rearrange with put). Core checks the whole section again. For a status section, status {asOf, validFor} says when its facts are from; an edit of blocks or a patch that sends none sets asOf to the time of the write and keeps validFor (an edit of task alone keeps asOf), and an edit may send status alone, without elements. Day to day, edit the blocks that changed, e.g. {op:"edit", key:"overview", elements:{progress:{type:"Plan", props:{steps:[...]}}}}; put a section to create it or change its layout.`,
     `patch {op:"patch", key, patch:[...], status?} changes single values of a section you own by RFC 6902 operations (add, remove, replace, move, copy, test) on its body; each path (and from) is a JSON Pointer into body, e.g. {op:"patch", key:"work", patch:[{op:"replace", path:"/elements/tasks/props/items/1/note", value:"Merged."}]}. On an array, @<id> names its one item whose id is <id> wherever an index can go, so the path stays right when items are added or reordered: /elements/runs/props/rows/@r8/cells/status is the status of row r8; as the last token of add it is the place before that item. Indices, - and object keys mean what they always do (on an object @x is the key "@x"), and an id is unescaped like any token (~1 is /). It keeps what edit keeps and Core checks the whole section again; it may also add a block and name it under the root (/elements/<id>, then /elements/<root>/children/-). Operations apply in order; a path or from that is not in the body (an @<id> that names no item, or two), a from of "" (the whole body) for move or copy, or a test whose value differs, refuses the change (patch_path, patch_test), and so does a patch that would build a body far over the limit (too_large); nothing is changed then. Use it for one note, one state or one value; edit to replace whole blocks; put to create a section or change its title.`,
@@ -2609,6 +2614,7 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `- proposal_not_lead, proposal_request_unknown: a proposal from a member who is not a lead, or naming a request this Project does not have (see ask).`,
     `- invalid_task: task names no Task, a Task of another Project or an archived one, or comes from a member who is not a lead (see sections).`,
     `- not_card_responsible: an executor's report or status sub-topic outside the card of the Task it is the current executor of (see sections).`,
+    `- visual_dropped: a put of a report leaves out the card's figure or a structured block its last version showed, and drops does not name them; the reason lists them with how to keep them (see sections).`,
     `- not_project_lead, refresh_report_only, refresh_invalid, refresh_needs_user_turn, refresh_too_often, refresh_limit: a refresh from a member who is not a lead, on a section that is not a report, that does not read, made or made faster outside a Turn the user started, more often than the user allows, or one more than the user allows on at once (see refresh).`,
     `Repairs: when a section fails these checks for a slip Core can fix without guessing, Core repairs it and accepts the update instead: the answer (and a validateOnly check that passes) lists repairs {code, path, reason, guide}, at most ${L.callProblems} in all (moreRepairs counts the rest), a section that needs more than ${L.repairsPerSection} is refused as sent, and Home marks the section while a repair stays: a put replaces them all; an edit removes those of the blocks it replaces, and those of the section as a whole (its tree, the root's layout, an ask's options) stay until a put. Send it right next time: the repairs say what Core changed. Outside the body Core repairs only an ask's reply options (reply_options), and a put's unused registration is shown in the body, never changed or removed: it never repairs key, kind, title, the ask's question or its other replies, status, time or an attachment's registration, nor an ask without a usable reply, anything over a limit, a reference to a file, source or research record, a ResearchDesk or Sources block, or content a component needs and you did not give (a Finding's source). When the repaired section still fails, the rejection lists the problems of the section as you sent it. Codes:`,
     ...Object.entries(BRIEF_REPAIR_CODES).map(([code, meaning]) => `- ${code}: ${meaning}`),
@@ -2661,12 +2667,13 @@ export const BRIEF_TOOL_DESCRIPTIONS = {
     `recentlyLeft (your sections that left lately and why: a report the user marked seen is no longer among the sections), recentlyLeftMore, capabilities; ` +
     `for a lead (a Home editor) homeHint, and homePreference once the user set one: how they like results presented, current as of this read, ` +
     `granting nothing}; the limits are in brief_guide limits. ` +
-    `keys: omit for every section with its body; [] for an index of the sections without bodies; [key, ...] for those sections in full. ` +
+    `keys: omit for every section with its body; [] for an index of the sections without bodies; [key, ...] for those sections in full ` +
+    `(a key no longer live: its last version, kept ${BRIEF_LIMITS.historyDays} days, whole under left {reason, at}, e.g. a report the user marked seen). ` +
     `Pass its version to brief_update as expectedVersion. projectId defaults to your own Project. Nothing requires reading or updating the Brief each turn. Formats: brief_guide.`,
   brief_update:
     `Write when something changed, not each turn. Ask-only members write only their own Asks and a Task card they answer for. ` +
     `Pass expectedVersion from brief_get and a new requestId (reuse it only to retry); noChange:true changes nothing. ` +
-    `Changes: put {op:"put", key, kind, title, body|markdown, ask?, status?, time?, attachments?, task?} creates or replaces your section ` +
+    `Changes: put {op:"put", key, kind, title, body|markdown, ask?, status?, time?, attachments?, task?, drops?} creates or replaces your section ` +
     `(markdown: its text as one block); edit {op:"edit", key, elements:{<id>: block}} replaces only those blocks; ` +
     `patch {op:"patch", key, patch:[RFC 6902 ops on the body]} ` +
     `changes single values (@<id> names an array item by its id, e.g. /elements/t/props/rows/@r8/cells/x); resolve {op:"resolve", key} resolves your ask; remove {op:"remove", key} removes your section; ` +
@@ -2676,7 +2683,10 @@ export const BRIEF_TOOL_DESCRIPTIONS = {
     `key is topic or topic/sub (a-z, 0-9, -); ` +
     `add to another's topic with your own sub-key. kind ask needs ask {question, reply: options[{id, label}], ` +
     `freeText, form or choice}; kind status needs status {asOf, validFor}. body is {root, elements} with a BriefBody root; ` +
-    `elements are {type, props, children?}: ${/* @__PURE__ */ briefComponentHints()}; the rest in brief_guide content. ` +
+    `elements are {type, props, children?}: ${/* @__PURE__ */ briefComponentHints()}; props in brief_guide content. ` +
+    `Reword a report by edit or patch: its figure, details, sources and files stay; a put leaving out its last version's ` +
+    `summary.visual or a structured block is refused (visual_dropped) unless drops names them. ` +
+    `Lead data or a comparison with a Table, chart or Metrics as summary.visual. ` +
     `A rejection lists problems {code, path, reason, guide}: fix them, ` +
     `retry with a new requestId; on version_conflict merge the latest it returns. validateOnly:true pre-checks without writing. ` +
     `Formats: brief_guide.`,
