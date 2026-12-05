@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { BadgeCheck, Bell, CircleAlert, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
+import { BadgeCheck, Bell, CircleAlert, ClipboardCheck, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
 import { PendingCard } from "../components";
 import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
@@ -222,22 +222,14 @@ export function NeedsYou({
                     data-needs-you={key}
                     onClick={() => onJump(item)}
                   >
-                    {item.kind === "approval" ? (
-                      <ShieldCheck size={14} />
-                    ) : item.kind === "question" ? (
-                      <MessagesSquare size={14} />
-                    ) : item.kind === "executor" ? (
-                      item.state === "delivering" ? <BadgeCheck size={14} /> : item.state === "failed" ? <CircleAlert size={14} /> : <OctagonPause size={14} />
-                    ) : (
-                      <MessageCircleQuestionMark size={14} />
-                    )}
+                    <NeedsIcon item={item} />
                     <span className="home-needs-text">
                       {/* An executor you dispatched (T-36 S3): what it waits for,
                           then its task; its name repeats its task's number. */}
                       <span className="home-needs-source">
                         {projectName(item.projectId)} · {item.kind === "executor" && item.state ? t.executorNeeds[item.state] : item.agentName}
                       </span>
-                      <strong>{item.kind === "executor" && item.taskId ? `${item.taskId} · ${item.title}` : item.title}</strong>
+                      <strong>{needsTitle(item)}</strong>
                       {/* Why (T-43 S4a): why its start failed, what blocks its task. */}
                       {item.kind === "executor" && item.reason && <span className="home-needs-reason">{item.reason}</span>}
                     </span>
@@ -253,3 +245,29 @@ export function NeedsYou({
     </section>
   );
 }
+
+/** An item of Needs you by its kind, as Needs you and a project's glance draw it. */
+export function NeedsIcon({ item, size = 14 }: { item: NeedsYouItem; size?: number }) {
+  return item.kind === "approval" ? (
+    <ShieldCheck size={size} />
+  ) : item.kind === "question" ? (
+    <MessagesSquare size={size} />
+  ) : item.kind === "executor" ? (
+    item.state === "delivering" ? <BadgeCheck size={size} /> : item.state === "failed" ? <CircleAlert size={size} /> : <OctagonPause size={size} />
+  ) : item.kind === "request" ? (
+    <ClipboardCheck size={size} />
+  ) : (
+    <MessageCircleQuestionMark size={size} />
+  );
+}
+
+/**
+ * What an item of Needs you is about: an executor you dispatched (T-36 S3) by its task, a request waiting for acceptance
+ * (YN-241) by its number, as its block names it, else its title.
+ */
+export const needsTitle = (item: NeedsYouItem) =>
+  item.kind === "executor" && item.taskId
+    ? `${item.taskId} · ${item.title}`
+    : item.kind === "request" && item.n !== undefined
+      ? `R-${item.n} · ${item.title}`
+      : item.title;

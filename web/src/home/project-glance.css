@@ -1,6 +1,7 @@
 /* Each project at a glance on the whole of Home (ProjectGlance.tsx, YN-86
  * §2.1): one card a project, two to a row where Home is 900 px wide or more,
- * else one; a quiet project is one line. Colours are Home's own (home.css). */
+ * else one; under its name, the one thing its state puts first (R-54, YN-239
+ * design 10). Colours are Home's own (home.css). */
 .project-glance-list {
   display: grid;
   gap: 10px;
@@ -69,7 +70,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* What the project says now: at most two lines, where it came from after it. */
+/* The one thing first, in a line of its own: at most two lines, where it came from after it. */
 .project-glance-line {
   min-width: 0;
   font-size: calc(10px + var(--font-adjust, 3px));
@@ -94,17 +95,35 @@
   margin: 0;
   display: inline;
 }
-.project-glance-source,
-.project-glance-none {
-  color: var(--home-ink-2);
+.project-glance-line strong {
+  font-weight: 600;
 }
+/* The card a line comes from: it opens there. */
 .project-glance-source {
   display: block;
+  max-width: 100%;
   margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--home-ink-2);
+  font: inherit;
   font-size: calc(8.5px + var(--font-adjust, 3px));
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  cursor: pointer;
+}
+.project-glance-source:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+/* What is counted past the list, and an expected time a card gave. */
+.project-glance-more {
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
 }
 .project-glance-facts {
   display: flex;
@@ -122,6 +141,17 @@
 }
 .project-glance-facts > .is-error {
   color: var(--home-error-ink);
+}
+/* A settled project's way to the card its line comes from, among its facts. */
+.project-glance-link {
+  padding: 0 4px;
+  margin-left: -4px;
+  border-radius: 5px;
+  color: var(--home-new);
+  font-size: inherit;
+}
+.project-glance-link:hover {
+  background: var(--home-soft);
 }
 .project-glance-recent {
   display: grid;
@@ -151,6 +181,43 @@
 }
 .project-glance-recent button:hover {
   background: var(--home-soft);
+}
+/* What was said then, its date first: quieter than what is current. */
+.project-glance-recent li.is-stale button {
+  color: var(--home-ink-2);
+}
+.project-glance-recent button > svg {
+  flex: none;
+  align-self: center;
+  color: var(--home-ink-2);
+}
+/* What is running, one toggle away: each executor's task or Job, and its state. */
+.project-glance-work {
+  margin-top: 0;
+  cursor: auto;
+}
+.project-glance-work > summary {
+  width: fit-content;
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-glance-work > ul {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-glance-work li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.project-glance-state {
+  flex: none;
+  margin-left: auto;
+  color: var(--home-ink-2);
 }
 .project-glance-card {
   min-width: 0;
@@ -186,30 +253,8 @@
 .project-glance-open:hover {
   background: var(--home-soft);
 }
-/* A quiet project: its name, when it last changed, and the way in, on one line. */
-.project-glance.is-quiet {
-  grid-template-columns: auto minmax(0, auto) minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-}
-.project-glance-quiet {
-  min-width: 0;
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .project-glance .home-reorder {
   flex: none;
-}
-/* A quiet project's arrows and its way in keep the row's end, with or without the arrows. */
-.project-glance.is-quiet > .home-reorder {
-  grid-column: -3 / -2;
-}
-.project-glance.is-quiet > .project-glance-open {
-  grid-column: -2 / -1;
 }
 .project-glance-head > .home-reorder {
   margin-left: 4px;
@@ -224,12 +269,5 @@
   .project-glance-note {
     margin-left: 0;
     flex-basis: 100%;
-  }
-  .project-glance.is-quiet {
-    grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
-  .project-glance.is-quiet .project-glance-quiet {
-    grid-column: 2;
-    grid-row: 2;
   }
 }
