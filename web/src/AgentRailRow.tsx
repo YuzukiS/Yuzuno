@@ -12,7 +12,7 @@ import { strings, useLanguage, type Language } from "./i18n";
 import { executorView, type ExecutorPR } from "./executor-display";
 import { stateText } from "./ExecutorRowState";
 import { AgentIsland, clockShort, islandText, lineText, stayText, stayTone, useIslandShell, waitText, type IslandPill } from "./AgentIsland";
-import { islandView, waitOn, type IslandAction, type IslandForm } from "./agent-island";
+import { islandView, taskLine, waitOn, type IslandAction, type IslandForm } from "./agent-island";
 import { AgentRowCard } from "./AgentRowCard";
 import { Tip, type TipSide } from "./Tip";
 import { useExecutorPR, useMinute } from "./live-executors";
@@ -40,6 +40,7 @@ export function summaryOrigin(summary: WorkSummary, language: Language = "en"): 
 const text = strings({
   host: "Core host",
   open: (name: string) => `Open ${name}`,
+  openTask: (name: string, key: string) => `Open ${name}, ${key}`,
   description: (label: string, detail: string | null, machine: string, unread: number) =>
     `${label}${detail ? ` (${detail})` : ""}, on ${machine}${unread > 0 ? `, ${unread} unread updates` : ""}`,
   reported: "Reported · ",
@@ -51,6 +52,7 @@ const text = strings({
 }, {
   host: "Core 主机",
   open: (name) => `打开 ${name}`,
+  openTask: (name, key) => `打开 ${name}，${key}`,
   description: (label, detail, machine, unread) =>
     `${label}${detail ? `（${detail}）` : ""}，位于 ${machine}${unread > 0 ? `，${unread} 条未读更新` : ""}`,
   reported: "已报告 · ",
@@ -270,8 +272,11 @@ export const AgentRailRow = memo(function AgentRailRow({
   };
   // Line one: a standing Agent's name; an executor's task, by its short
   // name, else its title (the user, v11: what task it is doing, in words a
-  // person reads at a glance; no keys or PR numbers). Line two, small: what
-  // it is doing now, then its clock; for a standing Agent what it last said.
+  // person reads at a glance), then its task key, small, at its right
+  // (R-57, YN-242); never a PR number. An executor whose task isn't read
+  // shows its own name, without a key. Line two, small: what it is doing
+  // now, then its clock; for a standing Agent what it last said.
+  const line = taskLine(island.title ?? agent.name, executor && island.title ? island.task : null);
   const time = island.clock ? clockShort(island.clock, now, language) : null;
   const alert = !executor && (island.state === "waiting" || island.state === "failed");
   const progress = executor ? lineText(island.line, language) : "";
@@ -324,7 +329,7 @@ export const AgentRailRow = memo(function AgentRailRow({
         ref={select}
         className="agent-select agent-row-top"
         onClick={() => onSelect(agent.id)}
-        aria-label={t.open(agent.name)}
+        aria-label={!executor ? t.open(agent.name) : line.key ? t.openTask(line.name, line.key) : t.open(line.name)}
         aria-description={kind ? `${kind} · ${said}` : said}
         aria-current={selected ? "true" : undefined}
         onKeyDown={actions ? (event) => {
@@ -336,7 +341,10 @@ export const AgentRailRow = memo(function AgentRailRow({
         } : undefined}
       >
         {executor ? (
-          <span className="agent-line-one agent-task-name" data-state={island.state}>{island.title ?? agent.name}</span>
+          <span className="agent-task-line">
+            <span className="agent-line-one agent-task-name" data-state={island.state}>{line.name}</span>
+            {line.key && <span className="agent-task-key">{line.key}</span>}
+          </span>
         ) : (
           <span className="agent-line-one agent-identity">
             <span className="agent-name">{agent.name}</span>

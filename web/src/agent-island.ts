@@ -323,6 +323,25 @@ export function islandView(facts: IslandFacts): IslandView {
   };
 }
 
+/** An executor's line one: its task's name as shown, and its task key to
+ * show at the name's right, small (R-57, the user: 「次级信息标识写在name右边，
+ * 小字」; YN-242). `key` is its lifecycle's task key, never read from a name.
+ * A name that begins with that key, as `[YN-88] …`, `【YN-88】…`,
+ * `(YN-88) …`, `YN-88: …`, `YN-88 · …` or `YN-88 …`, shows without it, the
+ * key at its right; one that names the key elsewhere, as a word of its own,
+ * shows as it is and the key isn't said twice. The task's name is not
+ * changed. No key: the name alone. */
+export function taskLine(title: string, key: string | null): { name: string; key: string | null } {
+  if (!key) return { name: title, key: null };
+  const k = key.replace(/[.*+?^${}()|[\]\\-]/g, "\\$&");
+  const prefix = new RegExp(`^\\s*(?:[\\[(（【]\\s*${k}\\s*[\\])）】]|${k}(?=\\s*[:：·・|—–]|\\s))[\\s:：·・|—–-]*`, "i");
+  const head = title.match(prefix);
+  const rest = head ? title.slice(head[0].length).trim() : "";
+  if (rest) return { name: rest, key };
+  const named = new RegExp(`(^|[^A-Za-z0-9])${k}([^A-Za-z0-9]|$)`, "i").test(title);
+  return named ? { name: title, key: null } : { name: title, key };
+}
+
 /** Where the ring goes, by state. Needs you: Home's Needs you. An
  * executor's: its task (why its start failed, its result, its place in the
  * queue, or the task), and for a Turn that failed, the conversation. A

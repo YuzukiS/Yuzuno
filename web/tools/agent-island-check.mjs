@@ -25,8 +25,9 @@
 //   outline, line one's words clear of it; needs you and failed are row
 //   islands; an executor waiting for a routing candidate, not a slot, says
 //   等候选 and its card its template and route (YN-57);
-// - an executor's line one is its task's short name, else its title; line
-//   two what it is doing and its clock; no task key or PR number on a row;
+// - an executor's line one is its task's short name, else its title, then
+//   its task key, small (R-57, YN-242); line two what it is doing and its
+//   clock; no PR number on a row;
 // - only a lead shows updates unread, as a dot; no count anywhere;
 // - no row has a "…"; the context-menu key on a row's link opens its menu;
 // - the selected row looks as a hovered row does: its background only;
@@ -190,6 +191,8 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     return n;
   };
   const one = r.querySelector(":scope > .agent-row-top .agent-line-one");
+  // Line one's words: an executor's name and its task key (R-57).
+  const words1 = r.querySelector(":scope > .agent-row-top .agent-task-line") ?? one;
   const two = r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state");
   const cut = (el) => !!el && (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
   // The words as shown: line one, and line two when it has words; each
@@ -201,7 +204,7 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     const end = el.getBoundingClientRect().bottom + 1;
     return [...range.getClientRects()].filter((x) => x.width > 0 && x.height > 0 && x.bottom <= end);
   };
-  const words = [...shown(one), ...shown(two)];
+  const words = [...shown(words1), ...shown(two)];
   const textMid = words.length ? (Math.min(...words.map((x) => x.top)) + Math.max(...words.map((x) => x.bottom))) / 2 : null;
   const pill = island?.querySelector(".island-pill");
   const outline = r.querySelector(":scope > .island-shell");
@@ -209,9 +212,9 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
   const mid = (b) => b.top + b.height / 2;
   // Line one's words end before the pill's outline begins.
   const wordsEnd = (() => {
-    if (!one) return 0;
+    if (!words1) return 0;
     const range = document.createRange();
-    range.selectNodeContents(one);
+    range.selectNodeContents(words1);
     return Math.max(0, ...[...range.getClientRects()].map((x) => x.right));
   })();
   return {
@@ -235,7 +238,7 @@ const rows = (page) => page.locator(".agent-list article[data-agent-id]").evalua
     rings: island ? [...island.querySelectorAll("svg circle")].map((c) => c.getAttribute("class")) : [],
     one: one?.textContent ?? null, lines: lines(one) + lines(two), cut: [one, two].some(cut) && !pill,
     clear: !pill || !shell || wordsEnd <= shell.left + 0.5, pillLeft: !pill || !ring || pill.getBoundingClientRect().right <= ring.left + 0.5,
-    height: Math.round(row.height), text: r.textContent,
+    height: Math.round(row.height), text: r.textContent, key: r.querySelector(".agent-task-key")?.textContent ?? null,
   };
 }));
 
@@ -320,7 +323,10 @@ async function run({ width, height, theme, lang = "zh", rail = 240, density = "d
       assert.ok(r.lines >= 1 && r.lines <= 3, `${tag}: ${id} is ${r.lines} lines`);
       assert.ok(r.clear && r.pillLeft, `${tag}: ${id}'s pill left of its ring, line one's words clear of it`);
       assert.equal(r.notch || r.menu, false, `${tag}: ${id} has no count and no "…"`);
-      if (id.startsWith("yn")) assert.doesNotMatch(r.text, /#\d|YN-\d/, `${tag}: ${id} shows no key or PR number`);
+      if (id.startsWith("yn")) {
+        assert.doesNotMatch(r.text, /#\d/, `${tag}: ${id} shows no PR number`);
+        assert.equal(r.key, id.toUpperCase().replace("YN", "YN-"), `${tag}: ${id} shows its task key (R-57)`);
+      }
       if (phone) assert.ok(r.height >= 44, `${tag}: ${id} is ${r.height} px tall on a phone`);
     }
     assert.ok(seen.yn20?.archived, `${tag}: the archived row measured`);
@@ -346,7 +352,7 @@ async function run({ width, height, theme, lang = "zh", rail = 240, density = "d
         r.append(guide);
         // The words' middle, dotted (YN-41): line one, and line two when it has words, clamped lines left out.
         const rects = [];
-        for (const el of [r.querySelector(":scope > .agent-row-top .agent-line-one"), r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state")]) {
+        for (const el of [r.querySelector(":scope > .agent-row-top .agent-task-line, :scope > .agent-row-top .agent-line-one"), r.querySelector(":scope > .agent-row-meta, :scope > .agent-row-state")]) {
           if (!el || getComputedStyle(el).display === "none") continue;
           const range = document.createRange();
           range.selectNodeContents(el);
