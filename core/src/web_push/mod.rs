@@ -2,8 +2,9 @@
 //! with VAPID (RFC 8292), to Apple's push service only.
 //!
 //! A device's page subscribes with the key this Core made, and says which
-//! of T-188's kinds it wants. Core compares one read of the Agent list and
-//! Home's Asks with the next, as a page does (see `notices`), and sends
+//! of T-188's kinds it wants. Core compares one read of the Agent list,
+//! Home's Asks and the requests waiting for the user to accept them (YN-241)
+//! with the next, as a page does (see `notices`), and sends
 //! each new notice to the devices that want its kind: no conversation text,
 //! no URL, at most one push per event. A push service that says the
 //! subscription is gone, or refuses it, stops sending to it; a send it does
@@ -259,13 +260,13 @@ async fn subscribe(AppState(ws): AppState<Arc<Workspace>>, headers: HeaderMap, J
     if auth.len() != 16 || !crypto::device_key_usable(&p256dh) {
         return refused("push_subscription_invalid", "The subscription's keys are not a P-256 key and a 16-byte secret.");
     }
-    let Some(asked) = input["kinds"].as_array() else { return refused("push_kind_unknown", "Say which kinds to send: needsYou, finished, failed.") };
+    let Some(asked) = input["kinds"].as_array() else { return refused("push_kind_unknown", "Say which kinds to send: needsYou, requestAccept, finished, failed.") };
     let mut kinds = Vec::new();
     for kind in asked {
         match serde_json::from_value::<Kind>(kind.clone()) {
             Ok(kind) if !kinds.contains(&kind) => kinds.push(kind),
             Ok(_) => {}
-            Err(_) => return refused("push_kind_unknown", format!("{kind} is not a kind of notification: needsYou, finished or failed.")),
+            Err(_) => return refused("push_kind_unknown", format!("{kind} is not a kind of notification: needsYou, requestAccept, finished or failed.")),
         }
     }
     // Browsers send the page's origin with every POST.
@@ -384,12 +385,41 @@ fn read_now(store: &Store) -> Result<Read> {
         owner: refresh.owner,
         turn: refresh.turn,
     }).collect();
-    Ok(Read { agents, asks, executors, refreshes })
+    let requests = requests_now(store)?;
+    Ok(Read { agents, asks, executors, requests, refreshes })
 }
 
-/// A message after which the Agent list or Home's Asks may read otherwise.
+/// Requests that wait for the user to accept them (YN-241), as Home's Needs
+/// you lists them; a Project whose requests can't be read is left out of
+/// this read, as Needs you leaves it.
+fn requests_now(store: &Store) -> Result<Vec<notices::RequestState>> {
+    let projects = store.projects()?;
+    let db = store.db.read()?;
+    let mut requests = vec![];
+    for project in &projects {
+        match crate::project_requests::awaiting(&db, &project.id) {
+            Ok(found) => requests.extend(found.into_iter().map(|request| notices::RequestState {
+                project: project.id.clone(), project_name: project.name.clone(), n: request.n, since: request.since,
+            })),
+            Err(error) => eprintln!("Push notifications skipped the requests of Project {}: {error:#}", project.id),
+        }
+    }
+    Ok(requests)
+}
+
+/// The requests a push read finds waiting for acceptance, by Project and
+/// number (tests compare them with Needs you).
+#[cfg(test)]
+pub(crate) fn requests_read(store: &Store) -> Vec<(String, i64)> {
+    requests_now(store).unwrap().into_iter().map(|request| (request.project, request.n)).collect()
+}
+
+/// A message after which the Agent list, Home's Asks or the requests to
+/// accept may read otherwise: a task's row (a result that settles a request)
+/// or a Project's requests changed.
 fn worth_reading(data: &str) -> bool {
-    ["\"type\":\"agent.changed\"", "\"type\":\"agent.progress\"", "\"scope\":\"brief\""].iter().any(|t| data.contains(t))
+    ["\"type\":\"agent.changed\"", "\"type\":\"agent.progress\"", "\"scope\":\"brief\"", "\"scope\":\"requests\"", "\"tasks\":true"]
+        .iter().any(|t| data.contains(t))
 }
 
 impl Workspace {

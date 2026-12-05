@@ -24,8 +24,6 @@ pub(crate) struct Awaiting {
     pub hint: String,
     /// Its front desk when it was sent, who answers its follow-ups.
     pub front_agent_id: String,
-    /// ended (every card's task ended) or answered (the front desk answered it, no card).
-    pub state: &'static str,
     /// Since when it waits: its newest change.
     pub since: String,
     /// What it delivered, in a line (`result`), or null.
@@ -83,7 +81,6 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
             title: request.title.clone().filter(|title| !title.trim().is_empty()),
             hint: clip(&request.text, HINT_CHARS),
             front_agent_id: request.front_agent_id.clone(),
-            state: standing.state,
             since: standing.changed.unwrap_or_else(|| request.created_at.clone()),
             result,
         });

@@ -13,7 +13,7 @@ impl Lab {
     /// Needs you as the user's Home reads it alone (`GET /api/home/needs`), held to Home's whole read.
     async fn needs(&self) -> Vec<Value> {
         let app = crate::project_brief::router().with_state(self.ws.clone());
-        let mut read = |uri: &str| {
+        let read = |uri: &str| {
             let app = app.clone();
             let uri = uri.to_owned();
             async move {
@@ -26,6 +26,14 @@ impl Lab {
         let alone = read("/api/home/needs").await;
         let whole = read("/api/home?history=index").await;
         assert_eq!(alone["needsYou"], whole["needsYou"], "Needs you alone is Home's");
+        // What a push read compares (web_push): the same requests, by Project and number.
+        let listed: Vec<(String, i64)> = alone["needsYou"].as_array().unwrap().iter().filter(|item| item["kind"] == "request")
+            .map(|item| (item["projectId"].as_str().unwrap().to_owned(), item["n"].as_i64().unwrap())).collect();
+        let mut pushed = crate::web_push::requests_read(&self.ws.store);
+        let mut sorted = listed.clone();
+        pushed.sort();
+        sorted.sort();
+        assert_eq!(pushed, sorted, "a push read finds what Needs you lists");
         alone["needsYou"].as_array().unwrap().clone()
     }
 
@@ -105,7 +113,7 @@ async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it()
     let item = items[0];
     assert_eq!((item["projectId"].clone(), item["projectName"].clone(), item["n"].clone(), item["title"].clone(), item["untitled"].clone()),
         (json!(lab.project), json!("Code"), json!(n), json!("导出两种格式"), json!(false)));
-    assert_eq!((item["state"].clone(), item["agentId"].clone()), (json!("ended"), json!("desk")));
+    assert_eq!(item["agentId"], json!("desk"), "its front desk");
     assert_eq!(item["since"], lab.request(n)["lines"].as_array().unwrap().last().unwrap()["at"], "since its last task ended");
     let result = &item["result"];
     assert_eq!((result["kind"].clone(), result["title"].clone(), result["task"].clone(), result["key"].clone()),
@@ -147,7 +155,7 @@ async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_bring
     lab.route("desk", asked, "Excel 兼容", "支持，带 BOM。", vec![answer("只问一句")]).await.unwrap();
     let needs = lab.needs().await;
     let item = needs.iter().find(|item| item["kind"] == "request" && item["n"] == asked).unwrap();
-    assert_eq!((item["state"].clone(), item["result"].clone()), (json!("answered"), json!({"kind":"note","text":"支持，带 BOM。"})));
+    assert_eq!(item["result"], json!({"kind":"note","text":"支持，带 BOM。"}), "answered with no card: the front desk's answer");
 }
 
 // An open Ask of the request's own task, outliving it, is the user's to
@@ -193,6 +201,27 @@ async fn a_request_settled_before_confirmations_is_not_listed_and_an_untitled_on
     assert_eq!((item["title"].clone(), item["untitled"].clone(), item["result"].clone()),
         (json!("把导出改成流式写入，避免大表内存峰值"), json!(true), Value::Null), "{item}");
     lab.ws.store.db.write().unwrap()
-        .execute("UPDATE workspace_meta SET value='9999-01-01T00:00:00Z' WHERE key=?1", [progress::CONFIRM_FROM]).unwrap();
+        .execute("UPDATE workspace_meta SET value='9999-01-01T00:00:00Z' WHERE key=?1", [crate::project_requests::progress::CONFIRM_FROM]).unwrap();
     assert_eq!((lab.accepting().await, lab.request(n)["state"].clone()), (Vec::<i64>::new(), json!("done")));
+}
+
+// An older request that waits for the user to accept it is kept on the
+// Project's first page beside its own, as one going on is (YN-237): Home's
+// Needs you opens it there. Confirmed, it is on its own page again.
+#[tokio::test]
+async fn the_first_page_keeps_an_older_request_that_waits_for_acceptance() {
+    let lab = lab();
+    let n = lab.say("导出 CSV", "m1").await;
+    let code = lab.route("desk", n, "导出", "好。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.end(&code, "done");
+    lab.say("二", "m2").await;
+    lab.say("三", "m3").await;
+    let kept = |lab: &Lab| -> Vec<i64> {
+        let page = crate::project_requests::page_for(&lab.ws.store.db.read().unwrap(), &lab.project, None, Some(2), None).unwrap();
+        page["kept"].as_array().unwrap().iter().map(|r| r["n"].as_i64().unwrap()).collect()
+    };
+    assert_eq!(kept(&lab), vec![n], "its task ended and its card gone, kept while it waits for the user");
+    lab.confirm_done(n).await;
+    assert_eq!(kept(&lab), Vec::<i64>::new(), "confirmed: on its own page again");
 }

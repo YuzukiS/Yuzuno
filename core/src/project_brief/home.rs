@@ -286,7 +286,7 @@ impl<'a> Waiting<'a> {
                         let desk = self.by_id.get(&request.front_agent_id).map_or("", |a| a.name.as_str());
                         let item = json!({"kind":"request","projectId":id,"projectName":name,"agentId":request.front_agent_id,
                             "agentName":desk,"n":request.n,"title":request.title.as_deref().unwrap_or(&request.hint),
-                            "untitled":request.title.is_none(),"state":request.state,"result":request.result,"since":request.since});
+                            "untitled":request.title.is_none(),"result":request.result,"since":request.since});
                         needs.push((priority, time(&request.since), item));
                     }
                 }

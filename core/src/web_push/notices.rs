@@ -1,5 +1,6 @@
 //! What Core pushes (T-200): the notices of T-188 (web/src/notification-events.ts),
-//! from comparing one read of the Agent list and Home's Asks with the next,
+//! from comparing one read of the Agent list, Home's Asks and the requests
+//! waiting for the user to accept them (YN-241) with the next,
 //! as a page compares them, with their texts as a page shows them without a
 //! preview. No conversation text is ever in one.
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
     NeedsYou,
+    /// A request of the user's waits for them to accept it (YN-241).
+    RequestAccept,
     Failed,
     Finished,
 }
@@ -19,6 +22,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::NeedsYou => "needsYou",
+            Kind::RequestAccept => "requestAccept",
             Kind::Failed => "failed",
             Kind::Finished => "finished",
         }
@@ -27,7 +31,7 @@ impl Kind {
     /// T-188's order: requests first, then failures, then finished Turns.
     fn priority(self) -> u8 {
         match self {
-            Kind::NeedsYou => 0,
+            Kind::NeedsYou | Kind::RequestAccept => 0,
             Kind::Failed => 1,
             Kind::Finished => 2,
         }
@@ -70,11 +74,23 @@ pub struct ExecutorNeed {
     pub since: String,
 }
 
+/// A request in Home's Needs you that waits for the user to accept it
+/// (YN-241, project_requests::awaiting): one however much it delivered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RequestState {
+    pub project: String,
+    pub project_name: String,
+    pub n: i64,
+    /// Since when it waits: settled again later, it is another wait.
+    pub since: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Read {
     pub agents: Vec<AgentState>,
     pub asks: Vec<AskState>,
     pub executors: Vec<ExecutorNeed>,
+    pub requests: Vec<RequestState>,
     /// Home cards that refresh themselves (YN-113 R4): their last run and
     /// how they are paused.
     pub refreshes: Vec<RefreshState>,
@@ -112,8 +128,10 @@ pub struct Notice {
     pub tag: String,
     pub title: String,
     pub body: String,
-    /// The Agent a click opens; none opens Home.
+    /// The Agent a click opens, or the request's block on its project's
+    /// page (YN-241); neither opens Home.
     pub agent: Option<String>,
+    pub request: Option<(String, i64)>,
     /// One notification for a burst.
     pub summary: bool,
     /// The kinds it tells of: a device must still want each of them.
@@ -146,7 +164,7 @@ fn agent_notice(before: &AgentState, after: &AgentState, refresh_turns: &HashSet
         return None;
     }
     let notice = |kind: Kind, title: String, body: &str, event: String| Notice {
-        kind, tag: tag(kind, &after.id), title, body: body.into(), agent: Some(after.id.clone()), summary: false, covers: vec![kind], event,
+        kind, tag: tag(kind, &after.id), title, body: body.into(), agent: Some(after.id.clone()), request: None, summary: false, covers: vec![kind], event,
     };
     if after.pending > before.pending || (after.status == "waiting" && before.status != "waiting") {
         // A request replayed after a reconnect is the same request again.
@@ -205,6 +223,7 @@ fn refresh_notices(before: &[RefreshState], after: &[RefreshState]) -> Vec<Notic
                         title,
                         body,
                         agent: refresh.owner.clone(),
+                        request: None,
                         summary: false,
                         covers: vec![kind],
                         event: format!("refresh:{}:{}:{slot}:{state}", refresh.project, refresh.identity),
@@ -227,6 +246,7 @@ fn refresh_notices(before: &[RefreshState], after: &[RefreshState]) -> Vec<Notic
                     title: format!("“{named}” paused"),
                     body: format!("{project} · {why}"),
                     agent: refresh.owner.clone(),
+                    request: None,
                     summary: false,
                     covers: vec![Kind::Failed],
                     event: format!("refresh-paused:{}:{}:{}", refresh.project, refresh.identity, refresh.version),
@@ -242,7 +262,8 @@ fn refresh_notices(before: &[RefreshState], after: &[RefreshState]) -> Vec<Notic
 /// user dispatched that is new there (T-43 S4a), and one per refresh run that
 /// ended (YN-113 R4). Like an Ask, an executor's opens Home, where it is; its
 /// words are Core's own, never what the executor wrote. A refresh Turn's end
-/// is its refresh's notice, not an Agent's.
+/// is its refresh's notice, not an Agent's. A request new to wait for the
+/// user's acceptance is one notice that opens its block (YN-241).
 pub fn notices(before: &Read, after: &Read) -> Vec<Notice> {
     let earlier: HashMap<&str, &AgentState> = before.agents.iter().map(|a| (a.id.as_str(), a)).collect();
     let refresh_turns: HashSet<&str> = after.refreshes.iter().filter_map(|refresh| refresh.turn.as_deref()).collect();
@@ -259,6 +280,7 @@ pub fn notices(before: &Read, after: &Read) -> Vec<Notice> {
             title: format!("{} asks you", ask.agent_name),
             body: "An Ask is waiting for your answer on Home.".into(),
             agent: None,
+            request: None,
             summary: false,
             covers: vec![Kind::NeedsYou],
             event: format!("ask:{key}:{}", ask.since),
@@ -277,9 +299,28 @@ pub fn notices(before: &Read, after: &Read) -> Vec<Notice> {
             title,
             body: body.into(),
             agent: None,
+            request: None,
             summary: false,
             covers: vec![kind],
             event: format!("executor:{}:{}:{}", need.agent, need.state, need.since),
+        });
+    }
+    // A request that came to wait for the user's acceptance (YN-241): once
+    // each time it comes, by its Project and number; Core's own words, never
+    // what it delivered.
+    let accepting: HashSet<(&str, i64)> = before.requests.iter().map(|r| (r.project.as_str(), r.n)).collect();
+    for request in after.requests.iter().filter(|r| !accepting.contains(&(r.project.as_str(), r.n))) {
+        let project = if request.project_name.trim().is_empty() { "A project" } else { request.project_name.as_str() };
+        found.push(Notice {
+            kind: Kind::RequestAccept,
+            tag: tag(Kind::RequestAccept, &format!("{}:{}", request.project, request.n)),
+            title: format!("{project} · R-{} is ready for you to accept", request.n),
+            body: "Its work is delivered: confirm it done, or follow it up.".into(),
+            agent: None,
+            request: Some((request.project.clone(), request.n)),
+            summary: false,
+            covers: vec![Kind::RequestAccept],
+            event: format!("request:{}:{}:{}", request.project, request.n, request.since),
         });
     }
     found
@@ -307,6 +348,7 @@ pub fn merged(mut notices: Vec<Notice>) -> Vec<Notice> {
         title: format!("{} updates in your Workspace", notices.len()),
         body: clip(&names.join(" · "), PREVIEW_CHARS),
         agent: None,
+        request: None,
         summary: true,
         covers,
         event: String::new(),
@@ -320,13 +362,16 @@ pub fn payload(notice: &Notice, workspace: &str) -> Value {
         "v": 1,
         "kind": if notice.summary { "summary" } else { notice.kind.name() },
         "workspaceId": workspace,
-        "open": if notice.agent.is_some() { "agent" } else { "home" },
+        "open": if notice.agent.is_some() { "agent" } else if notice.request.is_some() { "request" } else { "home" },
         "title": clip(&notice.title, TITLE_CHARS),
         "body": clip(&notice.body, BODY_CHARS),
         "tag": notice.tag,
     });
     if let Some(agent) = &notice.agent {
         value["agentId"] = json!(agent);
+    } else if let Some((project, n)) = &notice.request {
+        value["projectId"] = json!(project);
+        value["n"] = json!(n);
     }
     value
 }
@@ -436,6 +481,41 @@ mod tests {
         let later = Read { executors: vec![need("1", "blocked", "t5")], ..Read::default() };
         assert_eq!(notices(&before, &later).len(), 1);
         assert!(notices(&after, &after).is_empty(), "nothing new: nothing");
+    }
+
+    /// YN-241: a request that comes to wait for the user's acceptance is one
+    /// notice that opens its block, by its Project and number (two Projects'
+    /// R-1 are two); read again while it waits, none; settled again after it
+    /// left, another event.
+    #[test]
+    fn a_request_to_accept_is_one_notice_that_opens_its_block() {
+        let request = |project: &str, name: &str, n: i64, since: &str| RequestState { project: project.into(), project_name: name.into(), n, since: since.into() };
+        let before = Read { requests: vec![request("p1", "Atlas", 1, "t1")], ..Read::default() };
+        let after = Read { requests: vec![request("p1", "Atlas", 1, "t1"), request("p2", "", 1, "t2"), request("p1", "Atlas", 2, "t3")], ..Read::default() };
+        let found = notices(&before, &after);
+        assert_eq!(found.iter().map(|n| (n.kind, n.title.as_str(), n.body.as_str())).collect::<Vec<_>>(), [
+            (Kind::RequestAccept, "A project · R-1 is ready for you to accept", "Its work is delivered: confirm it done, or follow it up."),
+            (Kind::RequestAccept, "Atlas · R-2 is ready for you to accept", "Its work is delivered: confirm it done, or follow it up."),
+        ]);
+        assert_eq!((found[0].tag.as_str(), found[0].event.as_str()), ("yuzuno:requestAccept:p2:1", "request:p2:1:t2"));
+        assert_eq!(found[0].covers, vec![Kind::RequestAccept]);
+        assert_eq!(payload(&found[1], "w1"), json!({"v":1,"kind":"requestAccept","workspaceId":"w1","open":"request",
+            "projectId":"p1","n":2,"title":"Atlas · R-2 is ready for you to accept",
+            "body":"Its work is delivered: confirm it done, or follow it up.","tag":"yuzuno:requestAccept:p1:2"}));
+        assert!(notices(&after, &after).is_empty(), "still waiting: nothing");
+        // Confirmed, then delivered again: it comes back, a new event.
+        let mut recent = Recent::default();
+        assert_eq!(recent.fresh(notices(&Read::default(), &before)).len(), 1);
+        assert!(recent.fresh(notices(&Read::default(), &before)).is_empty(), "the same wait read again after a gap");
+        let again = Read { requests: vec![request("p1", "Atlas", 1, "t9")], ..Read::default() };
+        assert_eq!(recent.fresh(notices(&Read::default(), &again)).len(), 1);
+        // In a burst it leads with the requests.
+        let mut many = after.clone();
+        many.requests.push(request("p3", "Beta", 4, "t4"));
+        many.requests.push(request("p3", "Beta", 5, "t5"));
+        let one = merged(notices(&before, &many));
+        assert_eq!((one.len(), one[0].kind, one[0].covers.clone()), (1, Kind::RequestAccept, vec![Kind::RequestAccept]));
+        assert_eq!(payload(&one[0], "w1")["open"], "home");
     }
 
     #[test]
