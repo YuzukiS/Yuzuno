@@ -1096,10 +1096,18 @@ pub(crate) struct Confirm {
     pub workspace_id: String,
     /// The request's newest delivery as that page showed it (`deliveredAt`,
     /// a time or null; YN-241, R-61): a page that showed another one, from
-    /// before a follow-up or another delivery, confirms nothing. Left out by
-    /// a page from before, which only the follow-up rule then holds.
-    #[serde(default)]
+    /// before a follow-up or another delivery, confirms nothing; a null it
+    /// sent is what it showed (none yet), held like a time (review
+    /// 6b6397ca). Left out (None) by a page from before, which only the
+    /// follow-up rule then holds.
+    #[serde(default, deserialize_with = "sent")]
     pub delivered_at: Option<Value>,
+}
+
+/// A field the page sent, null included: Some(Value::Null) for a null, so it
+/// is told apart from a field left out (`#[serde(default)]`, None).
+fn sent<'de, D: serde::Deserializer<'de>>(field: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(field).map(Some)
 }
 
 /// `POST /api/projects/{id}/requests/{n}/confirm` (YN-184): the user

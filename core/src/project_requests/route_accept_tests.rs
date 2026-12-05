@@ -88,6 +88,13 @@ impl Lab {
         self.ws.store.db.write().unwrap().execute("UPDATE agent_receipts SET data=json_set(data,'$.status','accepted')", []).unwrap();
     }
 
+    /// The task archived, its status left as it is.
+    fn archive(&self, key: &str) {
+        let version = self.task(key)["version"].clone();
+        self.ws.store.collaboration_call(None, "task_update", json!({"requestId":format!("archive {key}"),"taskId":key,
+            "expectedVersion":version,"patch":{"archived":true}})).unwrap();
+    }
+
     fn reopen(&self, key: &str, status: &str) {
         let version = self.task(key)["version"].clone();
         self.ws.store.collaboration_call(None, "task_update", json!({"requestId":format!("{status} again {key}"),"taskId":key,
@@ -193,9 +200,7 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     lab.route("desk", n, "导出", "并到旧卡。", joined.clone()).await.unwrap();
     assert_eq!(lab.request(n)["state"], json!("ended"));
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a task that ended before, joined: nothing new");
-    let version = lab.task(&old)["version"].clone();
-    lab.ws.store.collaboration_call(None, "task_update", json!({"requestId":"archive old","taskId":old,"expectedVersion":version,
-        "patch":{"archived":true}})).unwrap();
+    lab.archive(&old);
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "that task archived: nothing new");
     assert_eq!(lab.request(n)["deliveredAt"], first, "still the delivery before the follow-up");
     for body in [json!({"workspaceId":lab.workspace}), seen(&first)] {
@@ -260,6 +265,49 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "an \"I'll do it\" is no delivery");
     lab.end(made["routes"][1]["task"].as_str().unwrap(), "done");
     assert_eq!(lab.accepting().await, vec![asked], "delivered by its card");
+}
+
+// Review 6b6397ca (the Lead, 13153): a page that showed no delivery yet
+// sends deliveredAt null, held like a time: what was delivered since refuses
+// it, and none since lets it confirm. A page from before, which sends none,
+// is held by the follow-up rule alone, and a follow-up still takes it out.
+#[tokio::test]
+async fn a_page_that_showed_no_delivery_confirms_none_delivered_after() {
+    let lab = lab();
+    let n = lab.say("清理旧导出", "m1").await;
+    lab.words_reached();
+    let routes = vec![to_agent("清理", "lead", "开发")];
+    let code = lab.route("desk", n, "清理", "好。", routes.clone()).await.unwrap()["routes"][0]["task"].as_str().unwrap().to_owned();
+    lab.archive(&code);
+    assert_eq!(lab.accepting().await, vec![n], "ended by archiving alone: the user's to accept");
+    assert_eq!(lab.request(n)["deliveredAt"], Value::Null, "nothing delivered");
+    let none = json!({"workspaceId":lab.workspace,"deliveredAt":null});
+    let mut answered = routes.clone();
+    answered.push(answer("一句话"));
+    lab.route("desk", n, "清理", "旧导出已清。", answered).await.unwrap();
+    assert!(lab.request(n)["deliveredAt"].is_string());
+    let (status, refused) = lab.confirm_with(n, none.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"].as_str().unwrap().starts_with("request_changed: R-1 was delivered again"), "{refused}");
+    assert_eq!(lab.request(n)["confirmedAt"], Value::Null);
+    // A page from before sends none: confirmed.
+    lab.confirm_done(n).await;
+    assert_eq!(lab.request(n)["state"], json!("done"));
+    // Followed up after: out again, and a page from before is refused by the follow-up rule.
+    follow_up(&lab.ws, &lab.project, n, lab.words("还有 tmp 目录", "f1")).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+    let (status, refused) = lab.confirm_with(n, json!({"workspaceId":lab.workspace})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refused["error"].as_str().unwrap().starts_with("request_followed_up: you followed R-1 up (#1)"), "{refused}");
+
+    // Null it showed, and still none delivered: it confirms.
+    let other = lab.say("清理缓存", "m2").await;
+    lab.words_reached();
+    let cache = lab.route("desk", other, "清理缓存", "好。", vec![to_agent("清缓存", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.archive(&cache);
+    let (status, confirmed) = lab.confirm_with(other, none).await;
+    assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
 }
 
 // An open Ask of the request's own task, outliving it, is the user's to
