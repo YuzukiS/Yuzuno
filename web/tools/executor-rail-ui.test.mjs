@@ -103,7 +103,7 @@ const home = () => ({
 // The archived fold open, so the archived executor is listed.
 const opened = { "yuzuno.archivedExecutorsOpen.ws-rail": JSON.stringify(["all"]) };
 
-async function mount({ storage = {}, needsYou = (items) => items } = {}) {
+async function mount({ storage = {}, needsYou = (items) => items, extra = [] } = {}) {
   const errors = [];
   const calls = [];
   const vc = new VirtualConsole();
@@ -123,7 +123,7 @@ async function mount({ storage = {}, needsYou = (items) => items } = {}) {
     const text = JSON.stringify(value);
     return { ok: status === 200, status, json: async () => JSON.parse(text), text: async () => text };
   };
-  const listed = agents();
+  const listed = [...agents(), ...extra];
   w.fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || "GET" });
     if (url.endsWith("/api/workspace")) return respond({ workspace: { id: "ws-rail" }, projects: [project], agents: listed, runtime: { connected: true }, defaultCwd: "/w" });
@@ -142,7 +142,10 @@ async function mount({ storage = {}, needsYou = (items) => items } = {}) {
   const part = (id, name) => row(id)?.querySelector(name)?.textContent ?? null;
   return {
     w, doc, calls, errors, row,
-    // Its ring (T-43 v10.1): its state and form; line one and line two.
+    // Its ring (T-43 v10.1): its state and form; line one and line two;
+    // line one's task key (R-57) and the row's link's name.
+    key: (id) => row(id)?.querySelector(":scope > .agent-row-top .agent-task-key")?.textContent ?? null,
+    label: (id) => row(id)?.querySelector(":scope > .agent-row-top")?.getAttribute("aria-label") ?? null,
     island: (id) => row(id)?.querySelector(":scope > .agent-island") ?? null,
     form: (id) => row(id)?.dataset.form ?? null,
     state: (id) => {
@@ -211,8 +214,12 @@ test("line one is the task's short name, else its title; the ring is one of five
     assert.equal(p.doc.querySelectorAll(".agent-list .r-rounds, .agent-list .r-march, .agent-list .r-dots, .agent-list .r-box, .agent-list .r-dashed").length, 0);
     assert.equal(p.island("a").querySelectorAll("svg path.r-mark").length, 1, "done: its ✓");
     assert.equal(p.island("k").querySelectorAll("svg .r-spin .r-arc").length, 1, "working: its turning arc");
-    // No numbers on the row: no task key, no PR.
-    for (const id of ["v", "k", "q", "a", "g"]) assert.doesNotMatch(p.row(id).textContent, /#\d|YN-/, `${id}: no key or PR on the row`);
+    // No PR number on the row; its task key only as line one's key (R-57), never in its name.
+    for (const id of ["v", "k", "q", "a", "g"]) {
+      assert.doesNotMatch(p.row(id).textContent, /#\d/, `${id}: no PR on the row`);
+      assert.doesNotMatch(p.state(id)[1], /YN-/, `${id}: no key in its name`);
+      assert.equal(p.key(id), `YN-${id}`, `${id}: its task key`);
+    }
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
@@ -396,6 +403,85 @@ test("the row's card says in full what the row shortens: a lead's updates unread
     assert.ok(k.includes("YN-k · Keep the selection after a refresh"), k.join(" | "));
     assert.ok(k.includes("YN-k · Design first · Core host"), k.join(" | "));
     for (const lines of [v, k]) assert.doesNotMatch(lines.join("\n"), /Open |See |Click|Ring:|Row:/, "nothing about where a click goes");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-57 (YN-242, design v2, option A): an executor's task key, small, at its
+// name's right; from its lifecycle's task, never from its own name.
+const keyed = [
+  // Named for another key than its task's now.
+  executor("m", "YN-999 · Design first", "running", {}, { task: { id: "YN-240", title: "Request card body and talk", shortName: "请求卡正文与对话" } }),
+  executor("t", "Agent t", "running", {}, { task: { id: "T-87", title: "Tidy up without a project" } }),
+  executor("n", "Agent n", "running", {}, { task: { id: "NEXTGEN-10234", title: "Migrate old data and check counts", shortName: "迁移旧数据并核对计数" } }),
+  // Its name begins with its key; names it elsewhere; a longer number; nothing but the key.
+  executor("x", "Agent x", "running", {}, { task: { id: "YN-88", title: "Fix the login return", shortName: "[YN-88] Fix login" } }),
+  executor("y", "Agent y", "running", {}, { task: { id: "YN-88", title: "Follow up YN-88 regression" } }),
+  executor("z", "Agent z", "running", {}, { task: { id: "YN-88", title: "YN-880 cleanup" } }),
+  executor("o", "Agent o", "running", {}, { task: { id: "YN-88", title: "Only the key", shortName: "YN-88" } }),
+  // Its task not read: its own name, no key.
+  executor("e", "YN-198 · Design", "running", {}, { task: null }),
+];
+
+test("an executor's task key is small at its name's right, from its task, said once; a standing Agent has none (R-57)", async () => {
+  const p = await mount({ extra: keyed });
+  try {
+    await waitFor(() => p.row("e") && p.row("m"), "the keyed rows");
+    const line = (id) => p.row(id).querySelector(":scope > .agent-row-top > .agent-task-line");
+    // The key is the name's next sibling in line one, inside the row's link.
+    for (const id of ["k", "w", "m"]) {
+      const name = line(id).querySelector(":scope > .agent-line-one.agent-task-name");
+      assert.equal(name.nextElementSibling?.className, "agent-task-key", `${id}: the key right after its name`);
+      assert.equal(line(id).children.length, 2, `${id}: its name and key only`);
+      assert.equal(p.row(id).querySelector(".agent-task-key").closest("button")?.classList.contains("agent-select"), true, `${id}: in the row's link`);
+    }
+    assert.deepEqual([p.state("k")[1], p.key("k"), p.label("k")], ["Keep selection", "YN-k", "Open Keep selection, YN-k"]);
+    // Its key is its task's now, not the one in its own name.
+    assert.deepEqual([p.state("m")[1], p.key("m"), p.label("m")], ["请求卡正文与对话", "YN-240", "Open 请求卡正文与对话, YN-240"]);
+    assert.doesNotMatch(p.row("m").textContent, /YN-999/);
+    // T-<n> and a long key, whole.
+    assert.deepEqual([p.state("t")[1], p.key("t")], ["Tidy up without a project", "T-87"]);
+    assert.deepEqual([p.state("n")[1], p.key("n")], ["迁移旧数据并核对计数", "NEXTGEN-10234"]);
+    // Its name begins with its key: shown without it, the key at its right.
+    assert.deepEqual([p.state("x")[1], p.key("x"), p.label("x")], ["Fix login", "YN-88", "Open Fix login, YN-88"]);
+    // Named elsewhere: its name as it is, the key not said again.
+    assert.deepEqual([p.state("y")[1], p.key("y"), p.label("y")], ["Follow up YN-88 regression", null, "Open Follow up YN-88 regression"]);
+    assert.deepEqual([p.state("z")[1], p.key("z")], ["YN-880 cleanup", "YN-88"], "YN-880 is another key");
+    assert.deepEqual([p.state("o")[1], p.key("o"), p.label("o")], ["YN-88", null, "Open YN-88"]);
+    // Its task not read: its own name, no key and no room kept for one.
+    assert.deepEqual([p.state("e")[1], p.key("e"), p.label("e")], ["YN-198 · Design", null, "Open YN-198 · Design"]);
+    assert.equal(line("e").children.length, 1);
+    // A standing Agent: its name, no key, its link as before.
+    for (const [id, name] of [["l", "Dev Lead"], ["s", "Agent s"], ["u", "Agent u"]]) {
+      assert.equal(p.row(id).querySelector(".agent-task-key, .agent-task-line"), null, `${id}: no key`);
+      assert.equal(p.label(id), `Open ${name}`);
+    }
+    // No stop of its own: the key is no link and takes no focus.
+    assert.equal(p.doc.querySelectorAll(".agent-list .agent-task-key[tabindex], .agent-list a .agent-task-key, .agent-list .agent-task-key a").length, 0);
+    assert.equal(p.doc.querySelectorAll(".agent-list .agent-task-key[aria-label], .agent-list .agent-task-key[role]").length, 0);
+    // The row's card keeps its key and title as before.
+    const m = await readTip(p.w, p.row("m").querySelector(".agent-select"));
+    assert.ok(m.includes("YN-240 · Request card body and talk"), m.join(" | "));
+    // A click on the key opens the conversation, as the row does.
+    const reads = () => p.calls.filter((c) => c.url.endsWith("/api/agents/m")).length;
+    const before = reads();
+    p.row("m").querySelector(".agent-task-key").click();
+    await waitFor(() => reads() > before, "m's conversation opens");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("in Chinese the row's link names its task and key in Chinese (R-57)", async () => {
+  const p = await mount({ extra: keyed, storage: { "yuzuno.language": JSON.stringify({ language: "zh-Hans" }) } });
+  try {
+    await waitFor(() => p.label("m") === "打开 请求卡正文与对话，YN-240", "m's link in Chinese");
+    assert.equal(p.label("x"), "打开 Fix login，YN-88");
+    assert.equal(p.label("e"), "打开 YN-198 · Design");
+    assert.equal(p.label("l"), "打开 Dev Lead");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

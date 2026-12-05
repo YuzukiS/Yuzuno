@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clockMs, islandTime, islandView, waitOn, WAIT_ORDER } from "../src/agent-island.ts";
+import { clockMs, islandTime, islandView, taskLine, waitOn, WAIT_ORDER } from "../src/agent-island.ts";
 import { executorView } from "../src/executor-display.ts";
 
 // T-43 rail v11 (the user's answers to design/ask-rail-readability): the ring
@@ -321,4 +321,48 @@ test("an executor at rest whose pill says what it waits on doesn't say it again 
   // Only a Job to check: no wait, so no pill says it; line two still does.
   const check = at(agent(), "Check job", null);
   assert.deepEqual([check.stay, check.line], [{ kind: "between" }, { kind: "detail", detail: { kind: "waiting", label: "Check job" } }]);
+});
+
+test("an executor's line one: its task's name, and its key at its right, said once (R-57, YN-242)", () => {
+  const rows = [
+    // [name, key, shown name, shown key]
+    ["Keep selection", "YN-240", "Keep selection", "YN-240"],
+    ["没有项目的整理任务", "T-87", "没有项目的整理任务", "T-87"],
+    ["迁移旧数据并核对计数", "NEXTGEN-10234", "迁移旧数据并核对计数", "NEXTGEN-10234"],
+    // The same key at its start: shown without it, the key at its right.
+    ["[YN-88] Fix login", "YN-88", "Fix login", "YN-88"],
+    ["[ yn-88 ]Fix login", "YN-88", "Fix login", "YN-88"],
+    ["【YN-88】修复登录回跳", "YN-88", "修复登录回跳", "YN-88"],
+    ["(YN-88) Fix", "YN-88", "Fix", "YN-88"],
+    ["（YN-88）修复", "YN-88", "修复", "YN-88"],
+    ["YN-88: Fix", "YN-88", "Fix", "YN-88"],
+    ["YN-88：修复", "YN-88", "修复", "YN-88"],
+    ["YN-88 · Fix", "YN-88", "Fix", "YN-88"],
+    ["YN-88 | Fix", "YN-88", "Fix", "YN-88"],
+    ["YN-88 — Fix", "YN-88", "Fix", "YN-88"],
+    ["YN-88 Fix", "YN-88", "Fix", "YN-88"],
+    // Nothing left without it: as it is, and the key not said twice.
+    ["YN-88", "YN-88", "YN-88", null],
+    ["[YN-88]", "YN-88", "[YN-88]", null],
+    ["YN-88:", "YN-88", "YN-88:", null],
+    // The key elsewhere, as a word of its own: as it is, the key not said twice.
+    ["Follow up YN-88 regression", "YN-88", "Follow up YN-88 regression", null],
+    ["跟进 yn-88 的回归", "YN-88", "跟进 yn-88 的回归", null],
+    ["Fix (YN-88)", "YN-88", "Fix (YN-88)", null],
+    // Not the same key: a longer number, another key, or the key inside a word.
+    ["YN-880 cleanup", "YN-88", "YN-880 cleanup", "YN-88"],
+    ["YN-8 cleanup", "YN-88", "YN-8 cleanup", "YN-88"],
+    ["XYN-88 cleanup", "YN-88", "XYN-88 cleanup", "YN-88"],
+    ["YN-88x cleanup", "YN-88", "YN-88x cleanup", "YN-88"],
+    // A key with characters a pattern reads specially is matched as written.
+    ["A.B-1 tidy", "A.B-1", "tidy", "A.B-1"],
+    ["AXB-1 tidy", "A.B-1", "AXB-1 tidy", "A.B-1"],
+    // No key: the name alone.
+    ["Keep selection", null, "Keep selection", null],
+  ];
+  for (const [title, key, name, shown] of rows) assert.deepEqual(taskLine(title, key), { name, key: shown }, `${title} / ${key}`);
+  // Its key is the lifecycle's: islandView gives the task's own, whatever the executor is named.
+  const view = exec(life("running", { task: { id: "YN-240", title: "Request card body", shortName: "请求卡正文与对话" } }), agent({ name: "YN-999 · Design first" }));
+  assert.deepEqual([view.title, view.task], ["请求卡正文与对话", "YN-240"]);
+  assert.deepEqual(exec(life("running", { task: null })).task, null, "no task: no key");
 });
