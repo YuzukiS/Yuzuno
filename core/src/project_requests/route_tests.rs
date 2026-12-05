@@ -1025,3 +1025,5 @@ mod route_progress_tests;
 mod route_reply_tests;
 #[path = "route_kept_tests.rs"]
 mod route_kept_tests;
+#[path = "route_own_tests.rs"]
+mod route_own_tests;

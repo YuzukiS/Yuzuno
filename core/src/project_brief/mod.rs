@@ -873,8 +873,10 @@ fn get(store: &Store, actor: Option<&str>, input: &Value) -> Result<Value> {
         let left_more = left.len().saturating_sub(sections::RECENTLY_LEFT);
         let left: Vec<Value> = left.iter().take(sections::RECENTLY_LEFT).map(sections::left_json).collect();
         let can_edit = editors::can_edit(store, &db, &project, actor)?;
+        // The Task cards it writes as the one who answers for them (YN-248 ④).
+        let (cards, cards_more) = cards::yours(&db, &project, actor, &rows)?;
         let mut you = json!({"agentId":actor,"ownsKeys":owned,"openAsks":open,"repliedAsks":replied,"staleStatus":stale,
-            "recentlyLeft":left,"recentlyLeftMore":left_more,
+            "recentlyLeft":left,"recentlyLeftMore":left_more,"cards":cards,"cardsMore":cards_more,
             "capabilities":{"editContent":can_edit,"requiresTurnUpdate":false,
                 "writeOwnAsk":own.as_deref() == Some(project.as_str()) && !crate::projects::is_archived(&db, &project)?
                     && store.brief_in(&db, actor)?.is_some_and(|a| a.agent.closed_at.is_none())}});

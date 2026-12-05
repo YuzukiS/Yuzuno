@@ -20,7 +20,7 @@ pub(crate) mod routes;
 pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
-pub(crate) use progress::handoffs;
+pub(crate) use progress::{handoffs, task_requests};
 
 use crate::{
     collaboration_credentials::MessageNotSubmitted,
