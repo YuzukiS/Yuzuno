@@ -14,6 +14,7 @@ import { inSight, markArrived, whenInSight } from "./request-arrival";
 import { unfoldAround } from "./card-fold";
 import { DeckSizes } from "./card-sizes";
 import { relative } from "./format";
+import { historyRevision, useHistoryPages } from "./history-pages";
 import { homeText } from "./home-text";
 import type { HomeTarget } from "./home-navigation";
 import type { SeenMark } from "./home-api";
@@ -123,6 +124,8 @@ export function ProjectHome({
   agents,
   needsYou,
   readOnly,
+  covered = false,
+  historyEpoch = "",
   refreshing,
   onRefresh,
   onNavigate,
@@ -143,6 +146,8 @@ export function ProjectHome({
   /** Core's Needs you, for this project only. */
   needsYou: NeedsYouItem[];
   readOnly: boolean;
+  covered?: boolean;
+  historyEpoch?: string;
   refreshing: boolean;
   onRefresh: () => void;
   onNavigate: (target: HomeTarget) => void;
@@ -206,7 +211,31 @@ export function ProjectHome({
   );
   const sections = panel?.brief.sections ?? [];
   const team = panel?.brief.teamSections;
-  const history = panel?.brief.history;
+  const compact = typeof panel?.brief.historyCount === "number";
+  const generation = historyRevision(panel, historyEpoch);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyRequested, setHistoryRequested] = useState(false);
+  const [doneOpen, setDoneOpen] = useState(false);
+  const requestsShown = !covered && view === "requests";
+  const taskKeys = [...new Set(requests.flatMap((r) => r.cards.map((c) => c.task.id)))].sort();
+  // With more than the endpoint's 50 named tasks, read the project's bound rows through the same cursor.
+  const filter = new URLSearchParams({ bound: "true" });
+  if (taskKeys.length <= 50) filter.set("tasks", taskKeys.join(","));
+  const bound = useHistoryPages(workspaceId, id, generation,
+    compact && panel?.brief.historyCount && taskKeys.length ? filter.toString() : null, true, requestsShown);
+  const pages = useHistoryPages(workspaceId, id, generation, compact && historyRequested ? "" : null, false, requestsShown && doneOpen && historyOpen);
+  const history = useMemo(() => {
+    if (!compact) return panel?.brief.history ?? [];
+    const seen = new Set<string>();
+    // The ordinary pages form a prefix in Core's order. The remaining rows are references for
+    // cards of this project's tasks and its pins, even before the user unfolds History.
+    return [...pages.entries, ...bound.entries, ...(panel?.brief.history ?? [])].filter((s) => {
+      const ref = JSON.stringify([s.id, s.key, s.version]);
+      if (seen.has(ref)) return false;
+      seen.add(ref);
+      return true;
+    });
+  }, [compact, panel?.brief.history, bound.entries, pages.entries]);
   // Every section the requests' tasks may have: the leads', the team's, and History's (a card archived with its task).
   const all = useMemo(() => [...sections, ...(team ?? []), ...(history ?? [])], [sections, team, history]);
   const { blocks, project: projectBlock } = useMemo(() => pageBlocks(requests, all), [requests, all]);
@@ -274,7 +303,10 @@ export function ProjectHome({
     () => new Set(blocks.flatMap((block) => block.tasks.flatMap((row) => [row.card, ...row.asks, ...row.earlier]).map((s) => s?.key))),
     [blocks],
   );
-  const restOfHistory = useMemo(() => (history ?? []).filter((s) => !shownKeys.has(s.key)), [history, shownKeys]);
+  const restOfHistory = useMemo(() => (compact ? pages.entries : history).filter((s) => !shownKeys.has(s.key)), [compact, history, pages.entries, shownKeys]);
+  const historyCount = compact
+    ? Math.max(restOfHistory.length, panel!.brief.historyCount! - history.filter((s) => shownKeys.has(s.key)).length)
+    : restOfHistory.length;
   // The live report updated last on this project, as Home's jump goes to it.
   const latest = useMemo(() => {
     let found: { section: Section; at: number } | null = null;
@@ -467,6 +499,7 @@ export function ProjectHome({
     if (!focus || jumped.current === focus.n) return;
     // A card is in its request's block: wait until the requests are read to know which. A request's block, too.
     if ((focus.key || focus.request !== undefined) && talkRequests === null) return;
+    if (focus.key && !all.some((s) => s.key === focus.key) && (bound.reading || bound.failed)) return;
     jumped.current = focus.n;
     // A request from Home's Needs you (YN-241): its block, opened at its cards; Follow up as its own button does.
     if (focus.request !== undefined) {
@@ -480,7 +513,7 @@ export function ProjectHome({
     landOn(focus.key, "center", keepFolded);
     // The page is drawn by the time this runs, its read or its first render; a card in a block waits for the requests.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus, talkRequests]);
+  }, [focus, talkRequests, all, bound.reading, bound.failed]);
   const toAsk = () => {
     const item = nextAsk(asks, lastAsk.current);
     if (!item?.sectionKey) return;
@@ -613,7 +646,7 @@ export function ProjectHome({
   );
   // The requests' read failed: neither "none" nor "nothing here" can be said.
   const unread = talkRequests !== null && !requestsKnown;
-  const empty = !needsShown && !groups.doing.length && !groups.done.length && !projectBlock && !restOfHistory.length;
+  const empty = !needsShown && !groups.doing.length && !groups.done.length && !projectBlock && !historyCount;
   return (
     <ProjectTalkLink.Provider value={talkLink}>
     <div className="project-home" data-project-home={id} data-view={view} ref={root}>
@@ -715,6 +748,7 @@ export function ProjectHome({
           {arrival && !arrival.inCard && arrival.note}
           {empty && !unread && <p className="home-note home-brief-empty">{t.noContent}</p>}
           <div className="request-blocks">
+            {bound.failed && <p role="alert">{t.historyPageFailed} <button type="button" className="quiet-button" onClick={bound.retry}>{t.historyBody.retry}</button></p>}
             {needsShown > 0 ? (
               <section className="request-group" data-group="needs" aria-label={tb.groups.needs}>
                 <h2 className="request-group-title">
@@ -737,13 +771,13 @@ export function ProjectHome({
                 {groups.doing.map(blockView)}
               </section>
             ) : null}
-            {(groups.done.length > 0 || restOfHistory.length > 0) && (
-              <details className="request-group request-done" data-group="done">
+            {(groups.done.length > 0 || historyCount > 0) && (
+              <details className="request-group request-done" data-group="done" onToggle={(event) => setDoneOpen(event.currentTarget.open)}>
                 <summary className="request-group-title">
                   {tb.groups.done} <span>{groups.done.length}</span>
                 </summary>
                 {groups.done.map(blockView)}
-                <History30 sections={restOfHistory} projectId={id} reply={readOnly ? undefined : { workspaceId, agents, referable }} />
+                <History30 sections={restOfHistory} projectId={id} total={historyCount} onToggle={(open) => { setHistoryOpen(open); if (open) setHistoryRequested(true); }} pages={compact ? pages : undefined} reply={readOnly ? undefined : { workspaceId, agents, referable }} />
               </details>
             )}
             {older?.hasMore && (
@@ -761,6 +795,9 @@ export function ProjectHome({
               agents={agents}
               cardKeys={live.filter((s) => s.kind !== "ask").map((s) => s.key)}
               referable={referable}
+              liveKeys={live.map((s) => s.key)}
+              historyRevision={compact ? generation : undefined}
+              visible={requestsShown}
             />
           )}
         </div>

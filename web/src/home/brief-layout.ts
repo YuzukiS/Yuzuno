@@ -79,7 +79,8 @@ export function keepUnchanged(previous: HomeData | null, next: HomeData): HomeDa
   const before = new Map<string, { json: string; section: Section }>();
   const slot = (projectId: string, section: Section) =>
     JSON.stringify([projectId, section.history, section.key, section.version]);
-  for (const panel of previous.projects)
+  const unchanged = new Set(next.projects.filter((panel) => previous.projects.includes(panel)));
+  for (const panel of previous.projects.filter((panel) => !unchanged.has(panel)))
     for (const section of [...panel.brief.sections, ...(panel.brief.teamSections ?? []), ...panel.brief.history])
       before.set(slot(panel.project.id, section), { json: JSON.stringify(section), section });
   const keep = (projectId: string) => (section: Section) => {
@@ -88,7 +89,7 @@ export function keepUnchanged(previous: HomeData | null, next: HomeData): HomeDa
   };
   return {
     ...next,
-    projects: next.projects.map((panel) => ({
+    projects: next.projects.map((panel) => unchanged.has(panel) ? panel : ({
       ...panel,
       brief: {
         ...panel.brief,

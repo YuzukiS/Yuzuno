@@ -10,20 +10,24 @@
  * that shows it, and every test of which entry it is, has the one same
  * section. An older Core sends each entry whole, and nothing here is read.
  */
-import { useEffect, useSyncExternalStore } from "react";
-import { api, requestScope } from "../api";
+import { useEffect, useSyncExternalStore, type RefObject } from "react";
+import { requestScope, requestScopeVersion } from "../api";
+import { readSnapshot } from "../snapshot-request";
+import { homeRecoveryVersion, onHomeRecovery, transientReadError } from "./read-recovery";
 import type { HomeData, Section } from "./types";
 
 /** How Home asks for its history as an index (S1); an older Core ignores it. */
 export const HISTORY_INDEX: Readonly<Record<string, string>> = Object.freeze({ "X-Yuzuno-History": "index" });
+export const COMPACT_HOME_HEADERS = Object.freeze({ ...HISTORY_INDEX, "X-Yuzuno-Home": "compact" });
 
 /** At most this many entries in one read (Core's home::ENTRIES_AT_ONCE). */
 const AT_ONCE = 50;
 
-type Entry = { full: Section } | { missing: true } | { failed: true };
+type Entry = { full: Section } | { missing: true } | { failed: true; retryable: boolean; recovered: boolean };
 
 /** The Workspace what is kept was read from (api.ts requestScope). */
-let scope = "";
+let scope = -1;
+const retried = new Set<string>();
 const entries = new Map<string, Entry>();
 const inFlight = new Set<string>();
 const queued = new Map<string, Map<string, { id: number; version: number }>>();
@@ -35,10 +39,11 @@ const keyOf = (projectId: string, id: number, entryVersion: number) => `${projec
 
 /** What was read for another Workspace is never this one's: a Core at the same address may number its entries alike. */
 function inScope() {
-  const now = requestScope();
+  const now = requestScopeVersion();
   if (now === scope) return;
   scope = now;
   entries.clear();
+  retried.clear();
   inFlight.clear();
   queued.clear();
   changed();
@@ -62,7 +67,7 @@ export const useHistoryBodies = () => useSyncExternalStore(subscribe, current, c
 export function wantBody(projectId: string, id: number, entryVersion: number) {
   inScope();
   const key = keyOf(projectId, id, entryVersion);
-  // Read once: a failed read is read again only when the user asks (retryBody).
+  // Mounted copies of the same version share one read and one recovery attempt.
   if (entries.has(key) || inFlight.has(key)) return;
   inFlight.add(key);
   let project = queued.get(projectId);
@@ -74,14 +79,17 @@ export function wantBody(projectId: string, id: number, entryVersion: number) {
 }
 
 /** Reads again an entry whose read failed. */
-export function retryBody(projectId: string, id: number, entryVersion: number) {
+export function retryBody(projectId: string, id: number, entryVersion: number, automatic = false) {
   inScope();
   const key = keyOf(projectId, id, entryVersion);
   const had = entries.get(key);
-  if (had && "failed" in had) {
-    entries.delete(key);
-    changed();
-  }
+  if (!had || !("failed" in had)) return;
+  if (automatic) {
+    if (!had.retryable || retried.has(key)) return;
+    retried.add(key);
+  } else retried.delete(key);
+  entries.delete(key);
+  changed();
   wantBody(projectId, id, entryVersion);
 }
 
@@ -95,18 +103,24 @@ function flush() {
   queued.clear();
 }
 
-type EntriesAnswer = { entries?: Section[]; missing?: { id: number; version: number }[] };
+type EntriesAnswer = { workspaceId?: string; entries?: Section[]; missing?: { id: number; version: number }[] };
 
-async function read(asked: string, projectId: string, batch: [string, { id: number; version: number }][]) {
+async function read(asked: number, projectId: string, batch: [string, { id: number; version: number }][]) {
   const list = batch.map(([, entry]) => `${entry.id}:${entry.version}`).join(",");
+  const before = homeRecoveryVersion();
   let answer: EntriesAnswer | null = null;
+  let retryable = false;
   try {
-    answer = await api<EntriesAnswer>(`/projects/${encodeURIComponent(projectId)}/brief/history?entries=${list}`);
-  } catch {
-    answer = null;
+    const workspace = requestScope();
+    const headers = workspace ? { "X-Yuzuno-Home-Workspace": workspace } : undefined;
+    const result = await readSnapshot<EntriesAnswer>(`/projects/${encodeURIComponent(projectId)}/brief/history?entries=${list}`, new AbortController().signal, headers);
+    if (workspace && result.workspaceId && result.workspaceId !== workspace) throw new Error("Workspace changed.");
+    answer = result;
+  } catch (error) {
+    retryable = transientReadError(error);
   }
   // Another Workspace since: nothing read for this one is kept.
-  if (asked !== scope) return;
+  if (asked !== scope || asked !== requestScopeVersion()) return;
   const found = new Map<string, Entry>();
   for (const section of Array.isArray(answer?.entries) ? answer.entries : [])
     if (typeof section?.id === "number") found.set(keyOf(projectId, section.id, section.version), { full: section });
@@ -114,7 +128,7 @@ async function read(asked: string, projectId: string, batch: [string, { id: numb
     found.set(keyOf(projectId, gone.id, gone.version), { missing: true });
   for (const [key] of batch) {
     inFlight.delete(key);
-    entries.set(key, answer ? found.get(key) ?? { missing: true } : { failed: true });
+    entries.set(key, answer ? found.get(key) ?? { missing: true } : { failed: true, retryable, recovered: before !== homeRecoveryVersion() });
   }
   changed();
 }
@@ -151,7 +165,7 @@ function shownRow(projectId: string, row: Section): Section {
  * other section is itself.
  */
 export const wholeSection = <S extends Section | null | undefined>(projectId: string, section: S): S =>
-  section && scope === requestScope() ? (shownRow(projectId, section) as S) : section;
+  section && scope === requestScopeVersion() ? (shownRow(projectId, section) as S) : section;
 
 /**
  * Home's data with each entry read whole put in place of its index row; the
@@ -159,7 +173,7 @@ export const wholeSection = <S extends Section | null | undefined>(projectId: st
  * useHistoryBodies answered, is what a caller recomputes it on.
  */
 export function withBodies(data: HomeData | null, _read?: number): HomeData | null {
-  if (!data || scope !== requestScope() || !entries.size) return data;
+  if (!data || scope !== requestScopeVersion() || !entries.size) return data;
   let any = false;
   const projects = data.projects.map((panel) => {
     let changedHere = false;
@@ -182,13 +196,18 @@ export function withBodies(data: HomeData | null, _read?: number): HomeData | nu
 export function indexRows(data: HomeData): HomeData {
   if (!Array.isArray(data?.projects)) return data;
   for (const panel of data.projects)
-    for (const row of Array.isArray(panel?.brief?.history) ? panel.brief.history : [])
-      if (row?.bodyOmitted) {
-        row.body ??= null;
-        row.attachments ??= [];
-        row.refs ??= {};
-      }
+    if (Array.isArray(panel?.brief?.history)) prepareIndexRows(panel.brief.history);
   return data;
+}
+
+export function prepareIndexRows(rows: Section[]): Section[] {
+  for (const row of rows) {
+    if (!row?.bodyOmitted) continue;
+    row.body ??= null;
+    row.attachments ??= [];
+    row.refs ??= {};
+  }
+  return rows;
 }
 
 export type BodyState = "whole" | "reading" | "failed" | "missing";
@@ -197,17 +216,28 @@ export type BodyState = "whole" | "reading" | "failed" | "missing";
  * Where a section shown has its body: whole, being read (asked for here
  * when it is shown), not readable now, or no longer kept by History.
  */
-export function useHistoryBody(projectId: string, section: Section | null | undefined): BodyState {
+export function useHistoryBody(projectId: string, section: Section | null | undefined, location?: RefObject<HTMLElement | null>): BodyState {
   useHistoryBodies();
   const omitted = !!section?.bodyOmitted && !section.bodyMissing && typeof section.id === "number";
   const id = section?.id;
   const entryVersion = section?.version;
+  const entry = omitted && scope === requestScopeVersion() ? entries.get(keyOf(projectId, id!, entryVersion!)) : undefined;
+  const recovered = !!entry && "failed" in entry && entry.recovered;
   useEffect(() => {
-    if (omitted && typeof id === "number" && typeof entryVersion === "number") wantBody(projectId, id, entryVersion);
-  }, [omitted, projectId, id, entryVersion]);
+    if (!omitted || typeof id !== "number" || typeof entryVersion !== "number") return;
+    wantBody(projectId, id, entryVersion);
+    if (!location) return;
+    const generation = requestScopeVersion();
+    const retry = () => {
+      const el = location.current;
+      if (generation === requestScopeVersion() && document.visibilityState !== "hidden" && el?.isConnected && !el.closest("[inert], [hidden], details:not([open])"))
+        retryBody(projectId, id, entryVersion, true);
+    };
+    if (recovered) retry();
+    return onHomeRecovery(retry);
+  }, [omitted, projectId, id, entryVersion, location, recovered]);
   if (!section?.bodyOmitted) return "whole";
   if (section.bodyMissing || typeof section.id !== "number") return "missing";
-  const entry = scope === requestScope() ? entries.get(keyOf(projectId, section.id, section.version)) : undefined;
   // A row Home no longer has (wholeSection makes it whole): until then, as it was read.
   if (!entry) return "reading";
   return "failed" in entry ? "failed" : "missing" in entry ? "missing" : "whole";

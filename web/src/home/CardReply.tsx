@@ -10,6 +10,7 @@ import type { Agent } from "../types";
 import { TargetPicker } from "./AskReply";
 import { dropPendingReply, explain, latestSection, OLDER_CORE, olderCore, olderCoreFiles, olderCoreImages, outboxKey, pendingReply, resendReply, sendReply } from "./home-api";
 import { replyRecipient } from "./card-responsible";
+import { useHistoryPages } from "./history-pages";
 import { homeText } from "./home-text";
 import { draftStore } from "./reply-drafts";
 import { ReplyLength, replyTooLong } from "./reply-limit";
@@ -370,6 +371,9 @@ export function KeptCardReplies({
   agents,
   cardKeys,
   referable,
+  historyRevision,
+  liveKeys,
+  visible,
 }: {
   projectId: string;
   workspaceId: string;
@@ -378,6 +382,9 @@ export function KeptCardReplies({
   cardKeys: string[];
   /** History entries a reply may still refer to (referableHistory). */
   referable: Section[];
+  historyRevision?: string;
+  liveKeys: string[];
+  visible?: boolean;
 }) {
   const t = useStrings(homeText);
   const [, redraw] = useState(0);
@@ -385,43 +392,47 @@ export function KeptCardReplies({
   if (!kept.length) return null;
   return (
     <div className="home-kept-replies" role="list" aria-label={t.repliesNotSent}>
-      {kept.map(([slot, draft]) => {
-        const inHistory = referable.find((section) => section.key === draft.key);
-        return (
-          <div role="listitem" key={slot} className="home-kept-reply">
-            {inHistory ? (
-              <>
-                <p className="home-note">{t.keptInHistory(draft.title)}</p>
-                <CardReply section={inHistory} projectId={projectId} workspaceId={workspaceId} agents={agents} />
-              </>
-            ) : (
-              <>
-                <p className="home-note">{t.keptNotSent(draft.title)}</p>
-                <blockquote>{draft.text}</blockquote>
-                {/* Its images and files, kept with it, never sent from here. */}
-                <ImageAttachments images={draft.images ?? []} imageUrl={(id, thumb) => homeImageUrl(projectId, id, thumb)} />
-                <FileAttachments files={draft.files ?? []} href={(file) => homeFileUrl(projectId, file.id, file.name)} projectId={projectId} />
-              </>
-            )}
-            <span className="home-kept-reply-actions">
-              {!inHistory && (
-                // Says it copied, or that it could not (T-19 HM:S11).
-                <CopyButton text={draft.text} label={t.copyText} />
-              )}
-              <button
-                type="button"
-                className="quiet-button"
-                onClick={() => {
-                  update(slot, { draft: null });
-                  redraw((n) => n + 1);
-                }}
-              >
-                <Trash2 size={13} /> {t.discard}
-              </button>
-            </span>
-          </div>
-        );
-      })}
+      {kept.map(([slot, draft]) => <KeptReply key={slot} draft={draft} workspaceId={workspaceId} projectId={projectId} agents={agents}
+        known={referable.find((section) => section.key === draft.key)} revision={liveKeys.includes(draft.key) ? undefined : historyRevision} visible={visible}
+        discard={() => { update(slot, { draft: null }); redraw((n) => n + 1); }} />)}
+    </div>
+  );
+}
+
+function KeptReply({ draft, workspaceId, projectId, agents, known, revision, visible, discard }: {
+  draft: CardDraft; workspaceId: string; projectId: string; agents: Agent[]; known?: Section;
+  revision?: string; visible?: boolean; discard: () => void;
+}) {
+  const t = useStrings(homeText);
+  // A draft's original card might be outside the loaded history page. Only the newest section under
+  // its key may receive the reply. Checking it is a GET; sending still requires the user's button.
+  const query = revision ? new URLSearchParams({ key: draft.key, limit: "1" }).toString() : null;
+  const lookup = useHistoryPages(workspaceId, projectId, revision ?? "", query, false, visible);
+  const inHistory = query ? referableHistory(lookup.entries, [])[0] : known;
+  return (
+    <div role="listitem" className="home-kept-reply">
+      {lookup.reading ? <p role="status">{t.reading}</p> : lookup.failed ? (
+        <p role="alert">{t.historyPageFailed} <button type="button" className="quiet-button" onClick={lookup.retry}>{t.historyBody.retry}</button></p>
+      ) : inHistory ? (
+        <>
+          <p className="home-note">{t.keptInHistory(draft.title)}</p>
+          <CardReply section={inHistory} projectId={projectId} workspaceId={workspaceId} agents={agents} />
+        </>
+      ) : (
+        <>
+          <p className="home-note">{t.keptNotSent(draft.title)}</p>
+          <blockquote>{draft.text}</blockquote>
+          {/* Its images and files, kept with it, never sent from here. */}
+          <ImageAttachments images={draft.images ?? []} imageUrl={(id, thumb) => homeImageUrl(projectId, id, thumb)} />
+          <FileAttachments files={draft.files ?? []} href={(file) => homeFileUrl(projectId, file.id, file.name)} projectId={projectId} />
+        </>
+      )}
+      <span className="home-kept-reply-actions">
+        {!inHistory && <CopyButton text={draft.text} label={t.copyText} />}
+        <button type="button" className="quiet-button" onClick={discard}>
+          <Trash2 size={13} /> {t.discard}
+        </button>
+      </span>
     </div>
   );
 }

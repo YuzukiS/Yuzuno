@@ -10,7 +10,10 @@ import { ReplyArrival } from "../home-reply/ReplyArrival";
 import { rememberSeenBlocks } from "./brief/block-changes";
 import { keepUnchanged, projectDomId, sectionDomId, widgetsDomId } from "./brief-layout";
 import { useHistoryBodies, withBodies } from "./history-bodies";
-import { markOpened, markSeen, readHomeSnapshot, saveHomeOrder, type SeenMark } from "./home-api";
+import { historyRevision, useHistoryPages } from "./history-pages";
+import { readCompactHome } from "./compact-home";
+import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadError } from "./read-recovery";
+import { markOpened, markSeen, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
 import { ProjectGlance } from "./ProjectGlance";
@@ -25,7 +28,7 @@ import { NeedsYou, needsYouKey } from "./NeedsYou";
 import { PinNotes, PinnedSection } from "./PinnedSection";
 import { previewHome, previewProjectAgents } from "./preview-home";
 import type { HomeData, NeedsYouItem, Section } from "./types";
-import { PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, type PinControl } from "./widget-layout";
+import { PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, visiblePinKeys, type PinControl } from "./widget-layout";
 import { DeckSizes, sizable, useHeldSizes } from "./card-sizes";
 import { cardContent, shownSize, type CardSize } from "./card-preview";
 import { SummaryCard } from "./SummaryCard";
@@ -100,6 +103,7 @@ const reducedMotion = () =>
  */
 export function Home({
   revision,
+  historyChanges = 0,
   jobsRevision,
   workspaceId,
   agents,
@@ -120,6 +124,7 @@ export function Home({
 }: {
   /** Bumped (debounced) on Agent changes and anything else Home shows. */
   revision: number;
+  historyChanges?: number;
   jobsRevision: number;
   workspaceId: string;
   agents: Agent[];
@@ -157,7 +162,7 @@ export function Home({
   const t = homeText(language);
   // A late read from a previous Workspace must never seed the new
   // Workspace's overview (or its cards). Abort is checked before writes.
-  const [reading, setReading] = useState<{ workspaceId: string; value: HomeData } | null>(null);
+  const [reading, setReading] = useState<{ workspaceId: string; value: HomeData; historyEpoch: string } | null>(null);
   // Under Home's scroller, where a Project's page keeps its composer on screen (YN-212 §4.1).
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const read = readOnly ? previewHome : reading?.workspaceId === workspaceId ? reading.value : null;
@@ -254,14 +259,36 @@ export function Home({
   // Refresh asked for and not yet answered (T-19 HM:H3): its icon turns and it says it is busy. The reads Home makes
   // on its own (a revision, the safety net) show nothing.
   const [refreshing, setRefreshing] = useState(false);
+  const historyEvents = useRef(historyChanges);
+  historyEvents.current = historyChanges;
+  const manualReads = useRef(0);
+  const explicitRefresh = () => {
+    manualReads.current++;
+    setRefreshing(true);
+    reload();
+  };
   // One read of Home at a time (YN-221): a change while one is on its way
   // asks for one more after it and never aborts it, since Core would build
   // the aborted answer whole anyway. Only leaving, or another Workspace,
   // drops the read on its way; one Core does not answer ends at the snapshot
   // deadline (readHomeSnapshot), and the read asked for after it goes next.
-  const readInFlight = useRef<{ controller: AbortController | null; again: boolean }>({ controller: null, again: false });
+  const widgetLayout = useWidgetLayout(workspaceId);
+  const layout = widgetLayout.layout;
+  const pinKeys = visiblePinKeys(layout);
+  const recovery = useRef({ pending: false, retried: false });
+  const homeWasUnavailable = useRef(false);
   useEffect(() => {
     if (readOnly) return;
+    return onHomeRecovery(() => {
+      if (recovery.current.pending && !recovery.current.retried) {
+        recovery.current = { pending: false, retried: true };
+        reload();
+      }
+    });
+  }, [readOnly, workspaceId, reload]);
+  const readInFlight = useRef<{ controller: AbortController | null; again: boolean }>({ controller: null, again: false });
+  useEffect(() => {
+    if (readOnly || !workspaceId) return;
     const state = readInFlight.current;
     if (state.controller) {
       state.again = true;
@@ -276,9 +303,12 @@ export function Home({
       const controller = new AbortController();
       state.controller = controller;
       state.again = false;
-      readHomeSnapshot(controller.signal)
+      recovery.current.pending = false;
+      const before = homeRecoveryVersion();
+      const historyEpoch = `${historyEvents.current}:${manualReads.current}`;
+      readCompactHome(workspaceId, pinKeys, controller.signal)
         .then((value) => {
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || activeWorkspace.current !== workspaceId) return;
           // Busy until the read a Refresh asked for has answered, not an older one.
           if (!state.again) setRefreshing(false);
           if (!value || !Array.isArray(value.projects) || !Array.isArray(value.needsYou)) {
@@ -287,17 +317,28 @@ export function Home({
             return;
           }
           setReading((previous) => ({
-            workspaceId,
-            value: keepUnchanged(previous?.workspaceId === workspaceId ? previous.value : null, value),
+            workspaceId, historyEpoch,
+            value: "token" in value ? value : keepUnchanged(previous?.workspaceId === workspaceId ? previous.value : null, value),
           }));
+          recovery.current = { pending: false, retried: false };
+          // Concurrent Home reads can succeed throughout a history endpoint outage. Only a failed
+          // snapshot becoming readable again is evidence that HTTP connectivity recovered.
+          if (homeWasUnavailable.current) signalHomeRecovery();
+          homeWasUnavailable.current = false;
           onNeedsYou?.(value.needsYou);
           setError(null);
           setReadState({ workspaceId, at: new Date().toISOString(), failed: false });
         })
         .catch((e) => {
           // The last read stays on screen; nothing is blanked while retrying.
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || activeWorkspace.current !== workspaceId) return;
           if (!state.again) setRefreshing(false);
+          recovery.current.pending = transientReadError(e);
+          homeWasUnavailable.current = recovery.current.pending;
+          if (recovery.current.pending && !recovery.current.retried && before !== homeRecoveryVersion() && document.visibilityState !== "hidden") {
+            recovery.current = { pending: false, retried: true };
+            state.again = true;
+          }
           setError({ kind: "read", reason: errorText(e) });
           failed();
         })
@@ -310,13 +351,15 @@ export function Home({
     read();
     // A new report callback is not a reason to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly, workspaceId, revision, jobsRevision, tick]);
+  }, [readOnly, workspaceId, revision, jobsRevision, tick, pinKeys]);
   useEffect(() => () => {
     const state = readInFlight.current;
     state.controller?.abort();
     state.controller = null;
     state.again = false;
-  }, [readOnly, workspaceId]);
+    recovery.current = { pending: false, retried: false };
+    homeWasUnavailable.current = false;
+  }, [readOnly, workspaceId, pinKeys]);
   useEffect(() => {
     if (readOnly) return;
     const timer = setInterval(() => {
@@ -445,8 +488,31 @@ export function Home({
   // version is said there, from what Home reads now, never decided before,
   // and never of another section.
   const arrived = useRef(0);
+  const visibleHistoryEpoch = reading?.workspaceId === workspaceId ? reading.historyEpoch : "";
   const replyPanel = arrival && data ? data.projects.find((p) => p.project.id === arrival.origin.projectId) : undefined;
-  const landed = arrival && data ? arrivalOf(arrival.origin, replyPanel) : null;
+  const initialArrival = arrival && data ? arrivalOf(arrival.origin, replyPanel) : null;
+  const origin = arrival?.origin;
+  const lookupArrival = !!replyPanel?.brief.historyCount && initialArrival?.kind === "unknown" && !!origin?.key &&
+    (origin.sectionId != null || origin.version != null);
+  // A section's report, over Home (T-18). Home stays mounted and laid out
+  // below it, so its scroll place, folds and drafts are as they were. The
+  // report link is in the address while the page is open, so a reload opens
+  // it again; the browser's Back closes it as the page's Back and Escape do,
+  // and focus returns to what opened it. Nothing here marks seen or touches
+  // a draft; the page records a live report it showed whole as opened
+  // (YN-86), which leaves it on Home where it is.
+  const [openedReport, setReport] = useState<OpenReport | null>(null);
+  // A report belongs to the Workspace its link names: from the first frame
+  // after the Workspace changes (Core at this address answering as another),
+  // it is neither drawn nor acted on, and nothing of it reaches the other
+  // Workspace's Home (T-18 R2).
+  const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
+  const arrivalRows = useHistoryPages(workspaceId, origin?.projectId ?? "", historyRevision(replyPanel, visibleHistoryEpoch),
+    lookupArrival ? new URLSearchParams({ key: origin.key!, limit: "1", ...(origin.sectionId != null
+      ? { sectionId: String(origin.sectionId) } : { version: String(origin.version) }) }).toString() : null, false, !report && (arrived.current !== arrival?.n || project === origin?.projectId));
+  const landed = lookupArrival && origin && replyPanel
+    ? arrivalRows.reading || arrivalRows.failed ? null : arrivalOf(origin, { ...replyPanel, brief: { ...replyPanel.brief, history: arrivalRows.entries } })
+    : initialArrival;
   const landedNote = (ask: boolean) =>
     arrival && landed && (
       <ReplyArrival
@@ -509,19 +575,6 @@ export function Home({
       settled?.();
     };
   }, [reveal]);
-  // A section's report, over Home (T-18). Home stays mounted and laid out
-  // below it, so its scroll place, folds and drafts are as they were. The
-  // report link is in the address while the page is open, so a reload opens
-  // it again; the browser's Back closes it as the page's Back and Escape do,
-  // and focus returns to what opened it. Nothing here marks seen or touches
-  // a draft; the page records a live report it showed whole as opened
-  // (YN-86), which leaves it on Home where it is.
-  const [openedReport, setReport] = useState<OpenReport | null>(null);
-  // A report belongs to the Workspace its link names: from the first frame
-  // after the Workspace changes (Core at this address answering as another),
-  // it is neither drawn nor acted on, and nothing of it reaches the other
-  // Workspace's Home (T-18 R2).
-  const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
   // While a report is still closing over Home, Home is out of reach: the
   // arrival lands once the page has gone (T-18 R3).
   useEffect(() => {
@@ -537,7 +590,7 @@ export function Home({
     // Its project's page, at the very section answered, else at its top; the page says what became of it.
     onOpenProject?.(projectId, key !== null && sameSectionLive(landed) ? key : undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [arrival, data, report]);
+  }, [arrival, data, report, landed]);
   const shownReport = useRef(report);
   shownReport.current = report;
   const reportEntry = useRef(0);
@@ -687,7 +740,6 @@ export function Home({
       a.executor?.reason, a.executor?.blocked].join("\t"))
     .join("\n");
   const cardAgents = useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [cardAgentsKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  const widgetLayout = useWidgetLayout(workspaceId);
   // The sizes the deck's cards are shown at in this visit (T-18).
   const deckSizes = useHeldSizes(readOnly ? "" : workspaceId, visit);
   // How each pinned card is shown, fixed for the visit by its pin (Lead 2604): as its summary card, or
@@ -696,7 +748,7 @@ export function Home({
   const pinPaths = useRef({ workspaceId, visit, paths: new Map<string, "card" | "full">() });
   if (pinPaths.current.workspaceId !== workspaceId || pinPaths.current.visit !== visit)
     pinPaths.current = { workspaceId, visit, paths: new Map() };
-  const { layout, pin, unpin, resize, resetSizes } = widgetLayout;
+  const { pin, unpin, resize, resetSizes } = widgetLayout;
   // A section pinned here (T-19 HM:W5): what was pressed keeps its place
   // while the widget column above it grows, and the new widget comes in over
   // small (opacity, 4 px up) and settles once; under reduced motion it is
@@ -932,7 +984,7 @@ export function Home({
                 {reordering ? t.reorderDone : t.reorder}
               </button>
             )}
-            {!readOnly && <RefreshHome busy={refreshing} onRefresh={() => { setRefreshing(true); reload(); }} />}
+            {!readOnly && <RefreshHome busy={refreshing} onRefresh={explicitRefresh} />}
           </span>
         </header>
       )}
@@ -954,6 +1006,11 @@ export function Home({
           </p>
         </div>
       )}
+      {lookupArrival && (arrivalRows.reading || arrivalRows.failed) && (
+        <p className="home-note" role={arrivalRows.failed ? "alert" : "status"}>
+          {arrivalRows.failed ? <>{t.historyBody.failed} <button className="quiet-button" onClick={arrivalRows.retry}>{t.historyBody.retry}</button></> : t.historyBody.reading}
+        </p>
+      )}
       {!data ? (
         !error && (
           <div className="loading-state">
@@ -967,15 +1024,14 @@ export function Home({
           dock={dock}
           projectId={project}
           panel={projectPanel ?? null}
+          covered={!!report}
+          historyEpoch={visibleHistoryEpoch}
           workspaceId={workspaceId}
           agents={projectAgents(project)}
           needsYou={data.needsYou.filter((item) => item.projectId === project)}
           readOnly={readOnly}
           refreshing={refreshing}
-          onRefresh={() => {
-            setRefreshing(true);
-            reload();
-          }}
+          onRefresh={explicitRefresh}
           onNavigate={onNavigate}
           onChanged={changed}
           onSeen={seen}
@@ -1043,6 +1099,7 @@ export function Home({
       <ReportPage
         key={report.entry}
         link={report.link}
+        historyEpoch={visibleHistoryEpoch}
         back={!!report.back}
         data={data}
         readFailed={readFailed}
@@ -1065,7 +1122,7 @@ export function Home({
         onOpened={opened}
         onRefreshChanged={changed}
         readError={error?.kind === "read" || error?.kind === "unavailable" ? error : null}
-        onRetry={reload}
+        onRetry={explicitRefresh}
       />
     )}
     </div>

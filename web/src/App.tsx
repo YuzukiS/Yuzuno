@@ -388,6 +388,9 @@ export function App() {
   const [fullRevision, fullRefresh] = useRefreshTrigger("full", "pause");
   const [workspaceRevision, workspaceRefresh] = useRefreshTrigger("workspace", HIDDEN_READ_MS);
   const [homeRevision, homeRefresh] = useRefreshTrigger("home", "pause");
+  // A compact panel omits historical rows. Their task, handoff and author metadata may
+  // change independently of the panel. Consume this generation with the next Home read.
+  const homeHistoryChanges = useRef(0);
   const [boardRevision, boardRefresh] = useRefreshTrigger("board", "pause");
   const [machinesRevision, machinesRefresh] = useRefreshTrigger("machines", "pause");
   const [jobsRevision, jobsRefresh] = useRefreshTrigger("jobs", "pause");
@@ -1078,6 +1081,11 @@ export function App() {
   const pushProgress = useProgressBatch(applyProgress);
   const onWorkspaceEvent = useCallback(
     (event: WorkspaceEvent) => {
+      if (event.type === "agent.changed" ||
+          (event.type === "reset" && event.reason !== "poll" && event.reason !== "offline") ||
+          (event.type === "workspace.changed" && !event.onlyMergeQueue &&
+            (event.tasks || ["projects", "requests", "executors", "workspace"].includes(event.scope))))
+        homeHistoryChanges.current++;
       switch (event.type) {
         case "agent.delta":
         case "agent.item":
@@ -1144,8 +1152,10 @@ export function App() {
             homeRefresh.soon(250);
             asksRefresh.soon(250);
           }
-          else if (event.scope === "projects" || event.scope === "runtime")
+          else if (event.scope === "projects" || event.scope === "runtime") {
             workspaceRefresh.soon(250);
+            if (event.scope === "projects") homeRefresh.soon(250);
+          }
           // An executor's lifecycle (T-36 S3): its row, Home, its task's card.
           else if (event.scope === "executors") {
             workspaceRefresh.soon(250);
@@ -4171,6 +4181,7 @@ export function App() {
         {homeOpen ? (
           <Home
             revision={homeRevision}
+            historyChanges={homeHistoryChanges.current}
             jobsRevision={jobsRevision}
             workspaceId={workspaceId}
             agents={workspace?.agents || []}

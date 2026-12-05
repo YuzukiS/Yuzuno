@@ -174,6 +174,49 @@ const notice = (page) => page.report()?.querySelector(".report-notice p")?.textC
 const flow = (page) => [...page.report().querySelectorAll(".report-main > .report-block")].map((b) => b.id.replace("report-block-", ""));
 const once = (page, text) => page.report().textContent.split(text).length - 1;
 
+test("a compact Home report link reads its exact archived version and keeps it read-only when a newer entry exists", async (t) => {
+  const snapshot = homeData([]);
+  snapshot.projects[0].brief.historyCount = 539;
+  const archived = section("eval", 7, 3, { history: true, historyReason: "seen" });
+  const index = { ...archived, bodyOmitted: true, body: undefined, attachments: undefined, refs: undefined };
+  const page = await openHome(() => snapshot, { link: linkTo(3), back: null, fromAddress: true, n: 1 }, (url) => {
+    const path = new URL(url, "https://report.test/");
+    if (path.pathname.endsWith("/history/page")) {
+      assert.equal(path.searchParams.get("key"), "eval");
+      const rows = path.searchParams.get("version") === "3" ? [index] : [{ ...index, version: 4 }];
+      return { entries: rows, nextCursor: null };
+    }
+    if (path.pathname.endsWith("/brief/history")) {
+      assert.equal(path.searchParams.get("entries"), "7:3");
+      return { entries: [archived], missing: [] };
+    }
+  }, null);
+  t.after(page.close);
+  await until(() => page.report()?.querySelector(".report-lead"), "the linked version's body");
+  assert.match(notice(page), /marked this report seen/);
+  assert.match(page.report().querySelector(".report-meta").textContent, /version 3/);
+  assert.equal(page.button(page.report(), "Reply"), undefined);
+  assert.equal(page.requests.filter((r) => r.url.endsWith("/opened") || r.url.endsWith("/seen")).length, 0);
+  assert.deepEqual(page.errors, []);
+});
+
+test("a compact Home resolves a reply by its original section identity when its key is reused", async (t) => {
+  const snapshot = homeData([section("eval", 41, 8)]);
+  snapshot.projects[0].brief.historyCount = 539;
+  const page = await openHome(() => snapshot, null, (url) => {
+    const path = new URL(url, "https://report.test/");
+    if (path.pathname.endsWith("/history/page")) {
+      assert.equal(path.searchParams.get("sectionId"), "7");
+      assert.equal(path.searchParams.get("limit"), "1");
+      return { entries: [section("eval", 7, 4, { history: true, historyReason: "archived" })], nextCursor: null };
+    }
+  }, null);
+  t.after(page.close);
+  page.window.renderHome(null, 0, "ws-1", 1, { origin: linkTo(3), back, n: 1 });
+  await until(() => page.document.querySelector(".home-reply-arrival")?.textContent.includes("archived"), "the original identity's archive status");
+  assert.deepEqual(page.errors, []);
+});
+
 test("a card opens its report as a page over Home: the summary its author named first, each block once, then the rest in order", async (t) => {
   const page = await openHome(() => homeData([section("eval", 7, 3), ask]));
   t.after(page.close);

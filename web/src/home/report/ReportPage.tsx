@@ -17,6 +17,7 @@ import { homeText } from "../home-text";
 import { SectionBody } from "../SectionBody";
 import { HistoryBodyState } from "../HistoryBodyState";
 import { useHistoryBody, wholeSection } from "../history-bodies";
+import { historyRevision, useHistoryPages } from "../history-pages";
 import type { BodyDrawn } from "../brief/BriefSectionBody";
 import { BriefStateScope } from "../brief/brief-state";
 import { SectionTime } from "../SectionCard";
@@ -50,6 +51,7 @@ export function ReportPage({
   link,
   back,
   data,
+  historyEpoch = "",
   readFailed,
   workspaceId,
   agents,
@@ -67,6 +69,7 @@ export function ReportPage({
   /** Whether Back goes to the message the link was opened from. */
   back: boolean;
   data: HomeData | null;
+  historyEpoch?: string;
   readFailed: boolean;
   workspaceId: string;
   /** The project's open Agents, for a reply. */
@@ -90,14 +93,32 @@ export function ReportPage({
   const t = useStrings(reportText);
   const home = homeText(language);
   const links = useMessageLinks();
-  const panel = data?.projects.find((p) => p.project.id === link.projectId);
-  const place: ReportPlace | null = data ? reportPlace(link, panel) : null;
+  const snapshot = data?.projects.find((p) => p.project.id === link.projectId);
+  const initial = data ? reportPlace(link, snapshot) : null;
+  const revisionKey = historyRevision(snapshot, historyEpoch);
+  const lookup = !!snapshot?.brief.historyCount && initial?.kind !== "found";
+  const exact = useHistoryPages(workspaceId, link.projectId, revisionKey,
+    lookup ? new URLSearchParams({ key: link.key, version: String(link.version) }).toString() : null);
+  const row = exact.entries.find((s) => link.sectionId === undefined || link.sectionId === s.id);
+  const liveNow = snapshot && [...snapshot.brief.sections, ...(snapshot.brief.teamSections ?? [])].find((s) => s.key === link.key);
+  // For a reply, prove that a seen report is still the newest entry under its key.
+  // For a link whose version has left History, offer versions of that identity a page at a time.
+  const checkLatest = row?.historyReason === "seen" && !readOnly && !liveNow && !snapshot?.brief.history.some((s) => s.key === link.key);
+  const alternatives = lookup && !row && !exact.reading && !exact.failed && link.sectionId !== undefined;
+  const related = useHistoryPages(workspaceId, link.projectId, revisionKey, checkLatest
+    ? new URLSearchParams({ key: link.key, limit: "1" }).toString()
+    : alternatives ? new URLSearchParams({ key: link.key, sectionId: String(link.sectionId) }).toString() : null);
+  const panel = snapshot && lookup ? {
+    ...snapshot, brief: { ...snapshot.brief, history: [...snapshot.brief.history, ...related.entries, ...exact.entries] },
+  } : snapshot;
+  const finding = lookup && !row && (exact.reading || (alternatives && related.reading && !related.entries.length));
+  const lookupFailed = exact.failed || related.failed;
+  const place: ReportPlace | null = data && !finding && !(lookupFailed && !row && !related.entries.length) ? reportPlace(link, panel) : null;
   // The version on screen stays on screen when Home no longer has it (a
   // newer one replaced it), until the user opens another: never new data
   // under the version linked.
   const [kept, setKept] = useState<Section | null>(null);
   if (place?.kind === "found" && place.section !== kept) setKept(place.section);
-  const liveNow = panel && [...panel.brief.sections, ...(panel.brief.teamSections ?? [])].find((s) => s.key === link.key);
   // A task's card's earlier version (YN-212 C2): Home holds only its newest, so the version linked, which the card's
   // history still keeps, is read from Core by the card's identity and shown read only, its current version offered.
   const [revised, setRevised] = useState<Section | null>(null);
@@ -196,7 +217,7 @@ export function ReportPage({
   const railed = !!parts && (parts.sources.length > 0 || parts.attachments.length > 0 || dataFiles.length > 0);
   // A reply where Home takes one (T-174): on the live version, or on a report marked seen that a reply can still
   // refer to (replyableIn), as its card and pin do (Lead 2655). Never another version kept in History.
-  const replyable = !readOnly && !oldIssue && place?.kind === "found" && replyableIn(panel, place.section);
+  const replyable = !readOnly && !oldIssue && place?.kind === "found" && (!checkLatest || related.entries.length > 0) && replyableIn(panel, place.section);
   const [replying, setReplying] = useState(false);
   // Only ever opened by the user here; closed, focus goes back to Reply (T-19 HM:S7).
   const replyButton = useRef<HTMLButtonElement>(null);
@@ -250,11 +271,11 @@ export function ReportPage({
     <Notice actions={openNewer ?? toProject}>{newer ? t.arrived(shown.version, newer.version) : t.notKept(shown.version)}</Notice>
   ) : place?.kind === "unavailable" ? (
     <Notice
-      actions={place.versions.map((section, index) => (
+      actions={<>{place.versions.map((section, index) => (
         <button key={`${section.history}:${section.version}`} type="button" className={index === 0 ? "report-notice-main" : "secondary-button"} onClick={() => open(section)}>
           {section.history ? t.openKept(section.version) : t.openCurrent(section.version)}
         </button>
-      ))}
+      ))}{related.nextCursor && <button type="button" className="secondary-button" disabled={related.reading} onClick={related.more}>{home.showMore}</button>}</>}
     >
       {t.unavailable(link.version)}
     </Notice>
@@ -346,7 +367,10 @@ export function ReportPage({
             {retry}
           </div>
         )}
-        {!data && !readFailed && (
+        {lookupFailed && <Notice actions={<button type="button" className="report-notice-main" onClick={exact.failed ? exact.retry : related.retry}>{t.retry}</button>}>
+          {home.historyBody.failed}
+        </Notice>}
+        {((!data && !readFailed) || finding) && (
           <div className="loading-state">
             <LoaderCircle className="spin" size={19} />
             {t.reading}

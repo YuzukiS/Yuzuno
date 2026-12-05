@@ -2,11 +2,11 @@
  * Home's reads and writes (interfaces.md §3). Core owns every fact here; the
  * client only sends what the user explicitly did, with the versions it showed.
  */
-import { api, errorText, HttpError, post, remove } from "../api";
+import { api, errorText, HttpError, post, remove, requestScope, requestScopeVersion } from "../api";
 import { readSnapshot } from "../snapshot-request";
 import type { MessageReceipt } from "../types";
 import type { HomeData, MachineLive, MachineLoad, NeedsYouItem, RefreshCadence, Section, SectionRefresh } from "./types";
-import { HISTORY_INDEX, indexRows } from "./history-bodies";
+import { COMPACT_HOME_HEADERS, indexRows } from "./history-bodies";
 import type { HomeFile } from "./home-files";
 import { randomId } from "../random-id";
 
@@ -66,15 +66,19 @@ export type LinkedRepositories = {
   links: import("../GitHubLinks").GitHubLink[];
 };
 
-/** Home, its history as an index where Core has one (YN-221 S2): an entry is
- * read whole where it is shown (history-bodies.ts). */
-export const readHome = (signal?: AbortSignal) =>
-  api<HomeData>("/home", { signal, headers: HISTORY_INDEX }).then(indexRows);
+/** A fresh compact snapshot for callers outside the Home refresh queue. An
+ * older Core ignores the compact header and supplies its usual index. */
+export async function readHome(signal = new AbortController().signal, pins?: [string, string][]) {
+  const scope = requestScope();
+  const generation = requestScopeVersion();
+  const headers = pins?.length ? { ...COMPACT_HOME_HEADERS, "X-Yuzuno-Home-Pins": JSON.stringify(pins) } : COMPACT_HOME_HEADERS;
+  const result = await readSnapshot<HomeData & { workspaceId?: string }>("/home", signal, headers);
+  if (generation !== requestScopeVersion() || (scope && result.workspaceId && result.workspaceId !== scope))
+    throw new DOMException("Workspace changed", "AbortError");
+  return indexRows(result);
+}
 
-/** Home read under the snapshot deadline (SNAPSHOT_TIMEOUT_MS, YN-221): a
- * read Home and the open Asks make one at a time, so that one Core never
- * answers cannot hold every later read. */
-export const readHomeSnapshot = (signal: AbortSignal) => readSnapshot<HomeData>("/home", signal, HISTORY_INDEX).then(indexRows);
+export const readHomeSnapshot = readHome;
 
 /** Needs you alone (YN-221 S1), for the open Asks' count away from Home. */
 export const readNeedsSnapshot = (signal: AbortSignal) =>
@@ -84,10 +88,10 @@ export const readNeedsSnapshot = (signal: AbortSignal) =>
  * The section under `key` as Core has it now (YN-38): the live one, else the
  * newest entry History keeps under it, else null. Read only after Core
  * refused a reply because the version on screen is no longer the latest, so
- * the reply can go to the latest: it reads Home whole.
+ * the reply can go to the latest. Include the newest history row under that key.
  */
 export async function latestSection(projectId: string, key: string): Promise<Section | null> {
-  const home = await readHome();
+  const home = await readHome(undefined, [[projectId, key]]);
   const panel = home.projects.find((entry) => entry.project.id === projectId);
   if (!panel) return null;
   const live = [...panel.brief.sections, ...(panel.brief.teamSections ?? [])].find((section) => section.key === key);
