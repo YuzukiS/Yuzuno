@@ -25,6 +25,7 @@ version; a later slice adds to it.
 | YN-138 PR 1 | [A queued executor whose candidate, account or key left](#routing-at-dispatch-s3b2) is routed again before it starts | Done |
 | YN-138 PR 2 | [A started Claude executor whose account left its pool](#claude-swap-accounts) moves to another account of it and resumes its session | This version |
 | YN-119 S3 | [DeepSeek Harness](dsh.md) (`dsh`) candidates: a DeepSeek key only, on this Core host, with dsh's own reasoning effort; the [levels](#permission-levels-yn-56) dsh keeps | This version |
+| YN-244 | [Account allowances](#account-allowances-yn-244): every account's quota and each DeepSeek key's balance, for the status bar | This version |
 
 An executor starts with a routing key or account only when its runtime
 profile names one. Routing sets it at the executor's dispatch, while the
@@ -34,7 +35,8 @@ routing policy is on ([Routing at dispatch](#routing-at-dispatch-s3b2)).
 
 A routing key is an API key an executor may later be started with: for
 Anthropic (Claude Code), OpenAI (Codex) or DeepSeek (OpenCode and
-[DeepSeek Harness](dsh.md)). Each key has an
+[DeepSeek Harness](dsh.md)). A DeepSeek key is also used to read its
+account's balance ([Account allowances](#account-allowances-yn-244)). Each key has an
 id (1 to 48 of `a-z`, `0-9` and `-`) and chooses its source:
 
 - **local**: you enter the value, and Core keeps it in the key file.
@@ -317,8 +319,10 @@ file, `/proc/<pid>/environ` and login files are all yours to read.
 
 ## Readings
 
-These are what routing decides with, as Core last observed them. Nothing
-here runs a model, calls a network service, or holds a key's value.
+These are what routing decides with, as Core last observed them, and what
+the status bar shows of them. Nothing here runs a model. Only a DeepSeek
+key's [balance read](#a-deepseek-keys-balance) holds a key's value: it sends
+it to DeepSeek.
 
 ### Time windows
 
@@ -380,7 +384,8 @@ older Core kept is not shown.
   - a Codex candidate on the host login or a Codex home, with a `quota` condition;
   - on another machine (YN-175), its own logins, for a Claude Code or Codex `login` candidate with a `quota` condition that names `weekLeftPct` and may run there: on every registered machine when it has no `machine` condition, else on those its `machine` conditions all name.
 
-  Otherwise nothing is read. `cswap` is `null`, and `codex` and `machines` are empty, until the first read.
+  The host's own (claude-swap, Codex) are also read while a window shows the
+  status bar's [account allowances](#account-allowances-yn-244). Otherwise nothing is read. `cswap` is `null`, and `codex` and `machines` are empty, until the first read.
 - **claude-swap accounts** come from `cswap list --json`. claude-swap reads each account's usage from Anthropic itself; its `pct` is the share used, and the readings show what is left. An account claude-swap has no usage for (an expired login, say) carries `unknown` with the claude-swap status as its code. When `cswap` cannot be run, `cswap.unavailable` says why.
 - **Codex** quotas are read for the host's own login and for each listed Codex home. Each read starts a `codex app-server` in that home, asks `account/read`, then `account/rateLimits/read`, and ends it. It runs no model. A login that is not a ChatGPT subscription (an API key, say) has no quota and carries `unknown`. A home taken off the list leaves the readings at the next refresh.
 - **Another machine's own logins** (YN-175) are read on that machine, through the same one-shot SSH helper Agents there start with, one request per machine and pass, machines one after another:
@@ -406,6 +411,54 @@ older Core kept is not shown.
 ```
 
 S3 adds `spend.capUsd` and `spend.byCandidate`.
+
+### Account allowances (YN-244)
+
+What each account and key in Accounts & keys has left, for the status bar.
+It is the Workspace's: the same in every window, on Home and whichever Agent
+is open. `GET /api/routing/allowances` has the readings' boundary (Core's own
+port and the phone entry; any `Authorization` header is refused) and answers
+from what Core keeps: no request runs claude-swap, Codex or a network read
+itself.
+
+```jsonc
+{ "at": "…", "staleAfterSeconds": 600,
+  "reading": false,       // true: a read of what this answer lacks is under way; ask again soon
+  "nextAt": "…",          // when the background pass runs next
+  "claude": { "observedAt": "…", "stale": false,             // null until claude-swap is first read
+    "unavailable": { "code": "…", "message": "…", "messageZh": "…" },   // only when it could not be read
+    "accounts": [ { "number": 1, "fingerprint": "3f2a…", "active": true,
+      "week": { "leftPct": 100, "resetsAt": "…" }, "unknown": { … } } ] },
+  "codex": [ { "id": "login" },                                // this host's login, not read yet
+             { "id": "work", "label": "Work", "observedAt": "…", "stale": false, "week": { … } } ],
+  "deepseek": [ { "keyId": "deepseek", "source": "local", "observedAt": "…", "stale": false, "available": true,
+                  "balances": [ { "currency": "CNY", "total": "110.00", "granted": "10.00", "toppedUp": "100.00" } ] },
+                { "keyId": "deepseek-op", "source": "1password" } ],   // not read yet
+  "noAllowance": [ { "keyId": "anthropic", "provider": "anthropic" } ],
+  "keysUnavailable": { … } }                                   // only when the key file could not be read
+```
+
+- A share is what is left of the 7-day window, as in the readings above; an Agent's own details show what is used.
+- An account is its number and fingerprint, a Codex home its id and label. No email, alias, folder or key value is in the answer.
+- Another machine's own logins (YN-175) are not in it: they are not in Accounts & keys.
+
+**When Core reads them.** A request is a window looking.
+
+- A request that finds a part missing or stale (over 10 minutes) wakes the background reader once for it. A read already under way, or already asked for, is not asked for again, and every window shares the one reader.
+- For 10 minutes after the last request, each 5-minute pass also reads claude-swap, Codex and the local DeepSeek keys, whatever the routing policy needs. With no window looking, only what routing needs is read (above).
+- A DeepSeek key kept in 1Password is read only while a window has the list of every account open (`?opened=true`), and not again within 10 minutes: each read is an `op read` against the service account's limits.
+- These reads never read another machine.
+
+#### A DeepSeek key's balance
+
+Besides an executor started with a key, this is the one place a key's value
+goes. Core asks `GET https://api.deepseek.com/user/balance` with the key as a
+Bearer token ([DeepSeek: Get User Balance](https://api-docs.deepseek.com/api/get-user-balance)).
+
+- **How:** over Core's HTTPS client (webpki roots, HTTPS only), through `HTTPS_PROXY`'s CONNECT tunnel when one is set (`NO_PROXY` is honoured; a proxy that is not `http://` stops the read rather than go around it). The header is marked sensitive. No redirect is followed: it would carry the key elsewhere. A read takes at most 10 seconds, and an answer over 64 KiB is not read.
+- **What is kept:** whether the balance is enough for calls (`is_available`), and each currency's total, granted and topped-up amounts, each checked as a decimal, in Core's readings as `balance:<keyId>`. DeepSeek's answer, its error text and the key are never kept, logged or returned. A failure is one of a few fixed reasons: `keyRefused` (401, 403), `rateLimited`, `redirected`, `http:<status>`, `unreachable`, `timeout`, `unreadable`, `keyUnreadable`, `keyInvalid`, `proxyUnusable`.
+- **What it means:** a balance is the account's. Two keys of one account show the same balance, and nothing adds balances up. It is not a spend: [the daily API spend](#the-daily-api-spend) is a separate estimate.
+- A key that is removed leaves its balance at the next read.
 
 ## Shapes for routing and its Settings page
 
