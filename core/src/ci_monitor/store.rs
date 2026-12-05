@@ -67,7 +67,7 @@ fn untimed(w: &Value) -> Value {
     }
     w
 }
-fn watch(db: &Connection, id: &str) -> Result<Value> {
+pub(super) fn watch(db: &Connection, id: &str) -> Result<Value> {
     watch_in(db, id, Place::Main)
 }
 fn watch_in(db: &Connection, id: &str, place: Place) -> Result<Value> {
@@ -146,7 +146,8 @@ fn waiting_seconds(db: &Connection, w: &Value) -> Result<i64> {
     })
 }
 fn notify(db: &Connection, watch_id: &str) -> Result<bool> {
-    let mut q = db.prepare("SELECT s.id,s.data,r.id,r.data FROM ci_subscriptions s JOIN ci_watch_runs w ON w.watch_id=s.watch_id JOIN ci_runs r ON r.id=w.run_id LEFT JOIN ci_notifications n ON n.subscription_id=s.id AND n.run_id=r.id WHERE s.watch_id=?1 AND s.active=1 AND s.expires>?2 AND EXISTS(SELECT 1 FROM ci_watches cw WHERE cw.id=s.watch_id AND cw.failures<8) AND json_extract(r.data,'$.rawStatus')='completed' AND json_type(r.data,'$.conclusion')='text' AND n.message_id IS NULL LIMIT 100")?;
+    // A subscription per head (YN-248 ⑤) is told in head::settled.
+    let mut q = db.prepare(&format!("SELECT s.id,s.data,r.id,r.data FROM ci_subscriptions s JOIN ci_watch_runs w ON w.watch_id=s.watch_id JOIN ci_runs r ON r.id=w.run_id LEFT JOIN ci_notifications n ON n.subscription_id=s.id AND n.run_id=r.id WHERE {} AND s.watch_id=?1 AND s.active=1 AND s.expires>?2 AND EXISTS(SELECT 1 FROM ci_watches cw WHERE cw.id=s.watch_id AND cw.failures<8) AND json_extract(r.data,'$.rawStatus')='completed' AND json_type(r.data,'$.conclusion')='text' AND n.message_id IS NULL LIMIT 100", super::head::PER_RUN))?;
     let rows = q
         .query_map(params![watch_id, chrono::Utc::now().timestamp()], |r| {
             Ok((
@@ -201,7 +202,8 @@ fn notify(db: &Connection, watch_id: &str) -> Result<bool> {
             params![sid, rid, id],
         )?;
     }
-    Ok(sent)
+    let settled = super::head::settled(db, watch_id)?;
+    Ok(sent || settled)
 }
 
 /// Other attempts of this run's workflow (same repository and workflow), the
@@ -313,7 +315,9 @@ impl Store {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
         let before = tx.total_changes();
-        let id: Option<String> = tx.query_row("SELECT s.watch_id FROM ci_subscriptions s JOIN ci_watch_runs w ON w.watch_id=s.watch_id JOIN ci_runs r ON r.id=w.run_id WHERE s.active=1 AND s.expires>?1 AND EXISTS(SELECT 1 FROM ci_watches cw WHERE cw.id=s.watch_id AND cw.failures<8) AND json_extract(r.data,'$.rawStatus')='completed' AND json_type(r.data,'$.conclusion')='text' AND NOT EXISTS(SELECT 1 FROM ci_notifications n WHERE n.subscription_id=s.id AND n.run_id=r.id) LIMIT 1", [chrono::Utc::now().timestamp()], |r| r.get(0)).optional()?;
+        // A subscription per head is due only once its head has settled (YN-248
+        // ⑤): one whose runs still run holds no other watch's mail back.
+        let id: Option<String> = tx.query_row(&format!("SELECT s.watch_id FROM ci_subscriptions s JOIN ci_watch_runs w ON w.watch_id=s.watch_id JOIN ci_runs r ON r.id=w.run_id WHERE ({} OR {}) AND s.active=1 AND s.expires>?1 AND EXISTS(SELECT 1 FROM ci_watches cw WHERE cw.id=s.watch_id AND cw.failures<8) AND json_extract(r.data,'$.rawStatus')='completed' AND json_type(r.data,'$.conclusion')='text' AND NOT EXISTS(SELECT 1 FROM ci_notifications n WHERE n.subscription_id=s.id AND n.run_id=r.id) LIMIT 1", super::head::PER_RUN, super::head::SETTLED), [chrono::Utc::now().timestamp()], |r| r.get(0)).optional()?;
         let sent = if let Some(id) = id {
             notify(&tx, &id)?
         } else {
@@ -342,6 +346,10 @@ impl Store {
         kind: &str,
         number: u64,
     ) -> Result<Value> {
+        ensure!(
+            input.notify.as_deref().is_none_or(|n| n == super::head::EACH_RUN || n == super::head::HEAD_SETTLED),
+            "invalid_input: notify is each_run or head_settled"
+        );
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
         if let Some(v) = previous(&tx, actor, &input)? {
@@ -421,10 +429,35 @@ impl Store {
         }
         tx.execute("INSERT INTO ci_watches(id,next_poll,data) VALUES(?1,0,?2) ON CONFLICT(id) DO UPDATE SET next_poll=MIN(next_poll,?3),failures=0",params![wid,w.to_string(),epoch+30])?;
         super::admission::admitted(&tx, &task, &wid, agent_id)?;
-        let id = mine.map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.0);
+        let id = mine.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.0.clone());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(MONITOR_SECONDS);
-        let sub = json!({"id":id,"watchId":wid,"agentId":agent_id,"agent":recipient,"taskId":task,"taskRef":reference,"source":source,"createdAt":now(),"expiresAt":expires.to_rfc3339(),"active":true});
-        tx.execute(&format!("INSERT INTO ci_subscriptions(rowid,id,watch_id,agent_id,task_id,active,expires,data) VALUES({},?1,?2,?3,?4,1,?5,?6) ON CONFLICT(id) DO UPDATE SET active=1,expires=excluded.expires,data=excluded.data", archive::NEXT_SUBSCRIPTION),params![id,wid,agent_id,task,expires.timestamp(),sub.to_string()])?;
+        let mut sub = json!({"id":id,"watchId":wid,"agentId":agent_id,"agent":recipient,"taskId":task,"taskRef":reference,"source":source,"createdAt":now(),"expiresAt":expires.to_rfc3339(),"active":true});
+        if let Some(notify) = &input.notify {
+            sub["notify"] = json!(notify);
+        }
+        // A renewal of a subscription still active, in the notify it has,
+        // keeps when it began and the notices it gave (headNoticeId,
+        // noRunYetNoticeId): a new head is told once, and no_run_yet ten
+        // minutes after it began, however often it is renewed (Lead 13363).
+        // One that changes notify starts that choice afresh, as before, and
+        // so does one ended or expired.
+        if let Some((sid, true)) = &mine {
+            let raw: String = tx.query_row("SELECT data FROM ci_subscriptions WHERE id=?1", [sid], |r| r.get(0))?;
+            let old: Value = serde_json::from_str(&raw)?;
+            let had = old["notify"].as_str().unwrap_or(super::head::EACH_RUN);
+            if input.notify.as_deref().is_none_or(|notify| notify == had) {
+                for field in ["createdAt", "headNoticeId", "noRunYetNoticeId"] {
+                    if !old[field].is_null() {
+                        sub[field] = old[field].clone();
+                    }
+                }
+            }
+        }
+        // A renewal without notify (Core's delivery sends none) keeps the
+        // subscription's choice (YN-248 ⑤).
+        tx.execute(&format!("INSERT INTO ci_subscriptions(rowid,id,watch_id,agent_id,task_id,active,expires,data) VALUES({},?1,?2,?3,?4,1,?5,?6) ON CONFLICT(id) DO UPDATE SET active=1,expires=excluded.expires,\
+            data=CASE WHEN json_type(excluded.data,'$.notify') IS NULL AND json_type(ci_subscriptions.data,'$.notify') IS NOT NULL \
+            THEN json_set(excluded.data,'$.notify',json_extract(ci_subscriptions.data,'$.notify')) ELSE excluded.data END", archive::NEXT_SUBSCRIPTION),params![id,wid,agent_id,task,expires.timestamp(),sub.to_string()])?;
         tx.execute("INSERT INTO collaboration_requests(actor,operation,request_id,input_json,response_json) VALUES(?1,'ci_subscribe',?2,?3,?4)",params![actor_key(actor),input.request_id,as_sent(&input)?.to_string(),json!({"subscriptionId":id}).to_string()])?;
         super::lifecycle::register(
             &tx,
@@ -838,6 +871,8 @@ impl Store {
         if w["state"] == "conflicting" {
             super::lifecycle::conflict_notice(&tx, &w)?;
         }
+        // A subscription per head hears of a new head or of no run (YN-248 ⑤).
+        super::head::observed(&tx, &w)?;
         super::lifecycle::reconcile(&tx, None)?;
         let followed = tx.total_changes() != written;
         tx.commit()?;

@@ -5,6 +5,7 @@ pub(crate) mod archive;
 mod client;
 mod live;
 pub(crate) mod lifecycle;
+mod head;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
@@ -103,6 +104,11 @@ pub(crate) struct Subscribe {
     branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     event: Option<String>,
+    /// Mail per run (each_run, the default) or per head (head_settled,
+    /// YN-248 ⑤, head.rs). Absent keeps old receipts byte-identical, and a
+    /// renewal without it keeps the subscription's choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notify: Option<String>,
     /// The prefix the request named its PR's or run's head by, once Core has
     /// resolved it to the full head: a lost-reply retry is compared with the
     /// request as sent (see store::as_sent). Never read from a request.
@@ -1116,10 +1122,13 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
     vec![
         make(
             "ci_subscribe",
-            "Persistently watch an explicit GitHub.com PR at expectedSha, an Actions run, or a commit's runs on one branch for one event (a commit URL with branch and event, for example a merge commit on main for push, before any run exists), for your Agent and existing task. Core shares bounded reads, monitors for up to seven days and sends each completed run/attempt once through normal system mailbox; you may end your Turn. A commit watch waits for runs to appear (state waiting_for_run), reading less often while none does; it matches only runs of that exact SHA, branch, event and repository, never a PR's run or another branch's; if no matching run was observed by its expiry, one mail says so (with any failed reads), which is not proof that none ran. PR head changes never change the watched SHA. A PR head GitHub reports as conflicting with its base, with no run on it, shows state conflicting and mails once: GitHub starts no pull_request CI for it. Same SHA reruns remain separate attempts. No workflow trigger/cancel/rerun, local CPU/RAM reservation, task completion or PR approval. Use a stable requestId for lost-reply retries; a new request explicitly renews monitoring. PR candidates close on task closure or observed PR merge; run and commit verification survive task closure until their fresh terminal results are notified (a commit watch also needs ten minutes of complete reads after the request that see nothing new, a bounded window for later workflows). Old request replay never reactivates monitoring.",
+            "Persistently watch an explicit GitHub.com PR at expectedSha, an Actions run, or a commit's runs on one branch for one event (a commit URL with branch and event, for example a merge commit on main for push, before any run exists), for your Agent and existing task. Core shares bounded reads, monitors for up to seven days and mails each completed run/attempt once (notify each_run, the default) through normal system mailbox; you may end your Turn. With notify head_settled it mails once every run seen on the watched commit has completed, listing each with the overall status (again if a run seen later completes), once if the PR's head moves on, and once if no run appears in 10 minutes. A commit watch waits for runs to appear (state waiting_for_run), reading less often while none does; it matches only runs of that exact SHA, branch, event and repository, never a PR's run or another branch's; if no matching run was observed by its expiry, one mail says so (with any failed reads), which is not proof that none ran. PR head changes never change the watched SHA. A PR head GitHub reports as conflicting with its base, with no run on it, shows state conflicting and mails once: GitHub starts no pull_request CI for it. Same SHA reruns remain separate attempts. No workflow trigger/cancel/rerun, local CPU/RAM reservation, task completion or PR approval. Use a stable requestId for lost-reply retries; a new request explicitly renews monitoring. PR candidates close on task closure or observed PR merge; run and commit verification survive task closure until their fresh terminal results are notified (a commit watch also needs ten minutes of complete reads after the request that see nothing new, a bounded window for later workflows). Old request replay never reactivates monitoring.",
             json!({"requestId":string,"taskId":task_reference,"url":{"type":"string","description":"A GitHub.com pull request, Actions run or commit URL (https://github.com/{owner}/{repo}/commit/{sha})."},"expectedSha":expected_schema(),
                 "branch":{"type":"string","description":"Commit URL only, and required there: GitHub's exact head branch of the runs to watch, for example main."},
-                "event":{"type":"string","description":"Commit URL only, and required there: GitHub's exact event of the runs to watch, for example push."}}),
+                "event":{"type":"string","description":"Commit URL only, and required there: GitHub's exact event of the runs to watch, for example push."},
+                "notify":{"type":"string","enum":[head::EACH_RUN, head::HEAD_SETTLED],"description":"each_run (default): a mail per completed run attempt. \
+                    head_settled: one mail per commit once all its runs seen have completed, and one when a PR's head moves on or no run came in 10 minutes. \
+                    Left out of a renewal, the subscription keeps its choice."}}),
             vec!["requestId", "taskId", "url"],
         ),
         make(
