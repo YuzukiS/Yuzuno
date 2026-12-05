@@ -1,11 +1,13 @@
 // YN-248 ② in Chromium, every API answered here (no Core, no daily configuration), through the production build:
 // how a Task card's step names read on its request's bar, the measure behind brief_guide's advice (name each step by
 // its action and object in about 10-20 Chinese characters; advice long_step_name above 40 wide).
-// Four requests, each the team's, unfolded:
-//   R-80: five steps named as the guide says (8-11 Chinese characters);
+// Five requests, each the team's, unfolded:
+//   R-80: five short steps named as the guide says (7-9 Chinese characters);
 //   R-81: five steps whose names carry their evidence (30-40 characters);
 //   R-82: a card bound to its Task whose Plan no summary slot names (advice plan_not_progress): no bar;
-//   R-83: a card at the Task's key with summary.progress but not bound to it (no task): no bar.
+//   R-83: a card at the Task's key with summary.progress but not bound to it (no task): no bar;
+//   R-84: five steps across the guide's range, exactly 10, 12, 15, 18 and 20 Chinese characters (Lead 13370),
+//         each read whole by keyboard or tap, cut or not.
 // For each step it records the name, its width as the advice counts it, the cell's width, how much of the name shows
 // and whether it is cut; every name stays on one line under its own cell. A cut name reads whole under the bar by
 // keyboard (Tab to it, Enter) at 1180 px and by a tap on a 390 px phone, and whole in each cell's accessible name.
@@ -44,7 +46,7 @@ const lead = { agentId: "l", name: "Dev Lead", state: "active" };
 const executor = { agentId: "x", name: "YN-310 · 按批准的设计实现", kind: "executor", state: "running" };
 const node = (type, props, children) => (children ? { type, props, children } : { type, props });
 
-// Synthetic step names. GUIDED as brief_guide asks: an action and its object, 8-11 Chinese characters.
+// Synthetic step names. GUIDED as brief_guide asks: an action and its object, 7-9 Chinese characters.
 const GUIDED = ["定位过时提示的来源", "改版时保留表格", "写明步骤名的长度", "测量窄屏下的截断", "登记验证与发布状态"];
 // LONG: what a step's evidence would say, put in its name.
 const LONG = [
@@ -55,6 +57,15 @@ const LONG = [
   "在 PR 里登记测试 Job、CI 运行、评审结论以及已验证和待发布的状态",
 ];
 const FEW = ["复现问题", "修复并测试"];
+// RANGE: the guide's 10-20 Chinese characters, at 10, 12, 15, 18 and 20.
+const RANGE = [
+  "核对进度条上的步骤名",
+  "补齐窄屏进度条的读全测试",
+  "在指南写明每个步骤名的建议字数",
+  "为未命名进度计划的任务卡给出命名建议",
+  "按宽屏和手机两种宽度测量每个步骤名的截断",
+];
+assert.deepEqual(RANGE.map((name) => [...name].length), [10, 12, 15, 18, 20]);
 
 let id = 800;
 /**
@@ -78,6 +89,7 @@ const cases = [
   { n: 81, names: LONG, bar: true },
   { n: 82, names: FEW, bar: false, options: { progress: false } },
   { n: 83, names: FEW, bar: false, options: { bound: false } },
+  { n: 84, names: RANGE, bar: true },
 ];
 const sections = cases.map((c, i) => card(`yn-${310 + i}`, `YN-${310 + i}`, c.names, 2 + i, c.options));
 const requests = cases.map((c, i) => ({
@@ -100,6 +112,7 @@ const home = () => ({
 });
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 const planned = { en: "planned", "zh-Hans": "计划" };
+const states = { en: ["done", "in progress", "planned"], "zh-Hans": ["完成", "在做", "计划"] };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
 const runs = [
@@ -230,36 +243,60 @@ async function check(run) {
       await shot(`r${c.n}`, b);
       pass(`R-${c.n}: ${c.names.length} names on one line each, ${steps.filter((s) => s.cut).length} cut`, { n: c.n, steps });
     }
-    const [guided, long] = result.checks.slice(-2).map((one) => one.steps);
+    const stepsAt = (n) => result.checks.find((one) => one.n === n).steps;
+    const [guided, long, range] = [stepsAt(80), stepsAt(81), stepsAt(84)];
     // Each long name is past the advice's width and over the guided names' widest.
     assert.ok(long.every((s) => s.width > BRIEF_LIMITS.advice.stepWidth), JSON.stringify(long.map((s) => s.width)));
     assert.ok(guided.every((s) => s.width <= BRIEF_LIMITS.advice.stepWidth), JSON.stringify(guided.map((s) => s.width)));
+    // The guide's range is within the advice's width: 20 Chinese characters are 40 wide, no advice.
+    assert.deepEqual(range.map((s) => s.width), [20, 24, 30, 36, 40]);
     // A long name is cut on every screen measured; a guided one shows more of itself than a long one.
     assert.ok(long.every((s) => s.cut), "every long name is cut");
     const share = (steps) => steps.reduce((sum, s) => sum + s.shownChars / s.chars, 0) / steps.length;
     assert.ok(share(guided) > share(long), `guided ${share(guided)} against long ${share(long)}`);
-    pass(`guided names show ${Math.round(100 * share(guided))}% of their characters on average, long ones ${Math.round(100 * share(long))}%`);
+    pass(`guided names show ${Math.round(100 * share(guided))}% of their characters on average, the 10-20 range ${Math.round(100 * share(range))}%, long ones ${Math.round(100 * share(long))}%`);
 
-    // A cut long name, whole: by keyboard (Tab from its title to the third step, Enter) or by a tap, under the bar; again, gone.
-    const b81 = block(81);
-    const third = b81.locator(".request-bar-seg").nth(2);
-    if (run.phone) await third.tap();
-    else {
-      await b81.locator(".request-block-title").focus();
-      let reached = -1;
-      for (let i = 0; i < 20 && reached !== 2; i++) {
-        await page.keyboard.press("Tab");
-        reached = await b81.locator(".request-bar-seg").evaluateAll((els) => els.indexOf(document.activeElement));
+    // A step's name, whole: by keyboard (Tab from its title to step `index`, Enter) or by a tap, under the bar; again, gone.
+    const reveal = async (b, index) => {
+      const seg = b.locator(".request-bar-seg").nth(index);
+      if (run.phone) await seg.tap();
+      else {
+        await b.locator(".request-block-title").focus();
+        let reached = -1;
+        for (let i = 0; i < 20 && reached !== index; i++) {
+          await page.keyboard.press("Tab");
+          reached = await b.locator(".request-bar-seg").evaluateAll((els) => els.indexOf(document.activeElement));
+        }
+        assert.equal(reached, index, `Tab reaches step ${index + 1}`);
+        await page.keyboard.press("Enter");
       }
-      assert.equal(reached, 2, "Tab reaches the third step");
-      await page.keyboard.press("Enter");
-    }
-    assert.equal(await text(b81.locator(".request-bar-detail")), `${LONG[2]} — ${planned[run.language]}`);
+      const shown = await text(b.locator(".request-bar-detail"));
+      return { shown, hide: async () => {
+        if (run.phone) await seg.tap();
+        else await page.keyboard.press("Enter");
+        assert.equal(await text(b.locator(".request-bar-detail")), "");
+      } };
+    };
+    const b81 = block(81);
+    const third = await reveal(b81, 2);
+    assert.equal(third.shown, `${LONG[2]} — ${planned[run.language]}`);
     await shot("r81-third-whole", b81);
-    if (run.phone) await third.tap();
-    else await page.keyboard.press("Enter");
-    assert.equal(await text(b81.locator(".request-bar-detail")), "");
+    await third.hide();
     pass(`R-81: ${run.phone ? "a tap" : "Tab and Enter"} shows the third step's cut name whole, and again hides it`);
+
+    // The guide's range: each of the five names, cut or not, read whole the same way.
+    const b84 = block(84);
+    const read = [];
+    for (const [index, name] of RANGE.entries()) {
+      const one = await reveal(b84, index);
+      assert.equal(one.shown, `${name} — ${states[run.language][Math.min(index, 2)]}`, `R-84 step ${index + 1}`);
+      if (index === RANGE.length - 1) await shot("r84-last-whole", b84);
+      await one.hide();
+      read.push([...name].length);
+    }
+    const cut = range.filter((s) => s.cut).map((s) => s.chars);
+    pass(`R-84: names of ${read.join(", ")} characters each read whole by ${run.phone ? "a tap" : "Tab and Enter"}; cut: ${cut.length ? cut.join(", ") : "none"}`,
+      { n: 84, read, cut });
 
     // No bar: a bound card whose Plan no summary slot names, and a card at the key that is not bound to the task.
     for (const c of cases.filter((one) => !one.bar)) {
