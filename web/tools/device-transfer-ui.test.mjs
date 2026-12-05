@@ -231,7 +231,7 @@ test("the language goes as chosen and notifications without whether the device n
   await until(() => exportedFrom.exported.length === 1, "an export");
   const data = JSON.parse(await exportedFrom.read(exportedFrom.exported[0]));
   assert.deepEqual(data.language, { language: "system" }, "the choice, not what System resolved to");
-  assert.deepEqual(data.notifications, { categories: { needsYou: true, failed: true, finished: false, backupFailed: false }, preview: true, muted: false });
+  assert.deepEqual(data.notifications, { categories: { needsYou: true, requestAccept: false, failed: true, finished: false, backupFailed: false }, preview: true, muted: false });
   assert.ok(!("enabled" in data.notifications), "whether a device notifies is never in the file");
   exportedFrom.close();
 
@@ -262,7 +262,7 @@ test("the language goes as chosen and notifications without whether the device n
   await until(() => JSON.parse(page.stored("notifications")).muted, "notifications saved");
   assert.deepEqual(JSON.parse(page.stored("notifications")), {
     enabled: false,
-    categories: { needsYou: true, failed: true, finished: false, backupFailed: true },
+    categories: { needsYou: true, requestAccept: false, failed: true, finished: false, backupFailed: true },
     preview: true,
     muted: true,
   }, "the kinds, previews and mute; whether this device notifies stays its own");

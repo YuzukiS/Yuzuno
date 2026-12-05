@@ -1025,8 +1025,8 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     assert.doesNotMatch(page.text(follow), /Dev Lead|YN-91/, "only the project replies (YN-233)");
     assert.equal(page.text(b.querySelector(".request-state")), t("Waiting for a reply", "等回复"));
     assert.equal(b.dataset.group, "doing");
-    const confirm = b.querySelector('.request-block-action[data-action="confirm"]');
-    assert.ok(confirm && !confirm.classList.contains("is-primary"), "Confirm done stays, not as the main action");
+    assert.equal(b.querySelector('[data-action="confirm"]'), null, "nothing to confirm while it waits (R-61)");
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
     assert.equal(b.querySelector(".request-block-settle"), null, "nothing says it waits for the user to confirm");
     assert.equal(page.text(b.querySelector('.request-block-foot [data-view="thread"]')), t("Conversation 5", "对话 5"));
     // Unfolded, its line stays where it was; nothing says it a second time.
@@ -1072,6 +1072,34 @@ test("R-45 answered and an unmarked note: what came of it said in the line; the 
   assert.deepEqual([...lineOf(zh, 44, "follow").querySelectorAll(".request-look-tag")].map(zh.text), ["后续留言"]);
   assert.match(zh.text(lineOf(zh, 44, "follow").querySelector(".request-look-answer")), /^项目后续留言/);
   assert.deepEqual([...page.errors, ...zh.errors], []);
+});
+
+// R-61: R-54 as the screenshot showed it: followed up after its delivery and replied ("I'll redo it"), nothing delivered
+// since. Core says so (`reopenedBy`); the block waits for a new delivery, with no Confirm done, until Core says one came.
+test("R-61 replied with nothing delivered since: waiting for a new delivery, no Confirm done; delivered again, the user's to accept", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const data = r44("answered");
+    data.requests[0] = { ...data.requests[0], deliveredAt: ago(12.5), reopenedBy: 2 };
+    const page = mount({ lang });
+    page.window.renderPage(data);
+    await tick();
+    const b = page.block(44);
+    assert.equal(page.text(b.querySelector(".request-state")), t("Waiting for a new delivery", "等新交付"));
+    assert.equal(b.dataset.group, "doing");
+    assert.equal(b.querySelector('[data-action="confirm"]'), null);
+    assert.equal(b.querySelector(".request-block-settle"), null);
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
+    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text),
+      [t("Replied", "已回复"), t("Nothing new delivered yet", "还没有新交付")]);
+    // Something new delivered: Core says no follow-up came after it.
+    page.window.renderPage({ ...data, requests: [{ ...data.requests[0], deliveredAt: ago(1), reopenedBy: null }] });
+    await tick();
+    assert.equal(page.text(page.block(44).querySelector(".request-state")), t("For you to accept", "等你验收"));
+    assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
+    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), [t("Replied", "已回复")]);
+    assert.deepEqual(page.errors, []);
+  }
 });
 
 test("R-45 Conversation opens it at the follow-up, it and what came of it marked; each line says what it is", async () => {

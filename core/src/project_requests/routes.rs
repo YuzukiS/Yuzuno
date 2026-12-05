@@ -117,7 +117,10 @@ pub(crate) fn tool_definition() -> Value {
                 "description":"The user's follow-ups your note answers, by number, as Core's message names each (follow-up #m): every one must be \
                     this request's, or nothing is done. The user's page shows your note as their answer. With replyTo, title and routes may be \
                     left out: the call then only adds your answer, and no route is done, sent again or retried. Leave replyTo out for a note \
-                    that answers none; a card, result or report is no answer."},
+                    that answers none; a card, result or report is no answer. A follow-up after the request's work ended takes back what it delivered: \
+                    only something new delivered (a task of it set done or cancelled, or an answer route) makes it the user's to \
+                    accept again, never your reply or a route joining a task that ended before; with no card, a reply naming the newest \
+                    follow-up is its answer."},
             "routes":{"type":"array","minItems":1,"maxItems":MAX_ROUTES,"description":"Required, with title, unless replyTo answers \
                 follow-ups alone.","items":{"type":"object","additionalProperties":false,"required":["kind","why"],"properties":{
                 "kind":{"type":"string","enum":[CARD,EXISTING,ANSWER]},

@@ -4,7 +4,8 @@ import type { NeedsYouItem } from "./home/types";
 import { readRefreshes, type RefreshItem } from "./brief-refreshes";
 import { knownDesktopNotifier, readDesktopNotifier, useDesktopNotifier } from "./desktop-notifier";
 import { browserHost, notificationAccess, reachesSystem, showSystemNotification } from "./notification-access";
-import { agentNotices, askNotices, backupNotice, merged, refreshNotices, refreshTurns, type AgentState, type BackupRun, type Notice } from "./notification-events";
+import { agentNotices, askNotices, backupNotice, merged, refreshNotices, refreshTurns, requestNotices, type AgentState, type BackupRun, type Notice } from "./notification-events";
+import { resultLine } from "./home/request-accept";
 import { notifies } from "./notification-prefs";
 import { useNotificationPrefs } from "./notification-store";
 
@@ -75,7 +76,8 @@ export function useRefreshRuns(workspaceId: string, revision: number, enabled = 
 
 /**
  * Shows this device's system notifications for what changed between the
- * Workspace's reads (T-188): the Agent list, the Asks in Home's Needs you,
+ * Workspace's reads (T-188): the Agent list, the Asks in Home's Needs you and
+ * the requests that came there to be accepted (YN-241),
  * the daily backup's last run (T-196), and Home cards' scheduled refreshes
  * (YN-113 R4). It shows them only where this device chose them and its
  * system allows them, and asks the system nothing; it sends nothing to Core.
@@ -160,7 +162,8 @@ export function useSystemNotifications(
   useEffect(() => {
     if (!asks) return;
     const seen = before();
-    const notices = askNotices(seen.asks, asks, prefs.current.preview);
+    const preview = prefs.current.preview;
+    const notices = [...askNotices(seen.asks, asks, preview), ...requestNotices(seen.asks, asks, preview, (item) => resultLine(item.result, null, item.projectId))];
     seen.asks = asks;
     show(notices);
     // eslint-disable-next-line react-hooks/exhaustive-deps

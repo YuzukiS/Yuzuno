@@ -78,6 +78,15 @@ test("a Home link names its Workspace only, as a push notification opens it (T-2
   assert.deepEqual(parseAppLink(project), { kind: "home", workspaceId: "ws-1", projectId: "p-1" });
   for (const text of ["#/home?", "#/home?w=", "#/home?w=ws-1&a=agent-a", "#/home?w=ws 1", "#/homeland?w=ws-1", "#/home?w=ws-1&p=", "#/home?w=ws-1&p=a b"])
     assert.equal(parseHomeLink(text), null, text);
+  // A request's block on a Project's page (YN-241), as a push about a request to accept opens it: a number, on a page.
+  const request = homeLinkHref("https://phone.example.ts.net/", { workspaceId: "ws-1", projectId: "p-1", request: 12 });
+  assert.equal(request, "https://phone.example.ts.net/#/home?w=ws-1&p=p-1&r=12");
+  assert.deepEqual(parseHomeLink(request), { workspaceId: "ws-1", projectId: "p-1", request: 12 });
+  assert.deepEqual(parseAppLink(request), { kind: "home", workspaceId: "ws-1", projectId: "p-1", request: 12 });
+  assert.equal(homeLinkHref("https://phone.example.ts.net/", { workspaceId: "ws-1", request: 12 }), "https://phone.example.ts.net/#/home?w=ws-1", "no page, no request");
+  for (const text of ["#/home?w=ws-1&r=12", "#/home?w=ws-1&p=p-1&r=0", "#/home?w=ws-1&p=p-1&r=-1", "#/home?w=ws-1&p=p-1&r=1.5", "#/home?w=ws-1&p=p-1&r=x",
+    "#/home?w=ws-1&p=p-1&r=012", "#/home?w=ws-1&p=p-1&r=99999999999999999", "#/home?w=ws-1&p=p-1&r=1&r=2"])
+    assert.equal(parseHomeLink(text), null, text);
   // A message or Agent link is still read as one, not as a Home.
   assert.equal(parseAppLink("#/agent?w=ws-1&a=agent-a").kind, "agent");
 });

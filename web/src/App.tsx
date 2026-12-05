@@ -659,7 +659,7 @@ export function App() {
    * or the whole of Home it is a history entry of its own, which Back leaves;
    * an address or a notification opens it in the entry it came in.
    */
-  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push") {
+  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push", request?: { n: number; follow?: boolean }) {
     setHomeReport(null);
     setHomeProject(projectId);
     setHomeOpen(true);
@@ -673,7 +673,7 @@ export function App() {
       if (mode === "replace") history.replaceState(state, "", href);
       else history.pushState(state, "", href);
     }
-    setHomeJump((last) => ({ projectId, sectionKey, n: (last?.n ?? 0) + 1 }));
+    setHomeJump((last) => ({ projectId, sectionKey, request: request?.n, follow: request?.follow, n: (last?.n ?? 0) + 1 }));
   }
   /** The Project's page from the rail or from Home, one more press on the same page being a fresh jump. */
   function openProject(projectId: string, sectionKey?: string) {
@@ -682,6 +682,15 @@ export function App() {
       return;
     }
     enterProject(projectId, sectionKey, "push");
+  }
+  /** A request's block on its Project's page (YN-241), from Needs you, a notification or "next needs you"; `follow`:
+   * with the composer following it up. */
+  function openRequest(projectId: string, n: number, follow = false) {
+    if (homeOpen && homeProject === projectId) {
+      setHomeJump((last) => ({ projectId, request: n, follow, n: (last?.n ?? 0) + 1 }));
+      return;
+    }
+    enterProject(projectId, undefined, "push", { n, follow });
   }
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   const [taskFocus, setTaskFocus] = useState<{ taskId: string; reviewId?: string; section?: "workspaces"; at: number } | null>(null);
@@ -1114,7 +1123,11 @@ export function App() {
             boardRefresh.now();
             // A task's row changed: Home's live task references read it
             // again, one read for a burst of changes (T-9).
-            if (event.tasks) homeRefresh.atMostEvery(2_000);
+            if (event.tasks) {
+              homeRefresh.atMostEvery(2_000);
+              // A task that ends may settle a request to accept (YN-241): Needs you away from Home reads again.
+              asksRefresh.atMostEvery(2_000);
+            }
           }
           // A burst of Job changes, one read (YN-221).
           else if (event.scope === "jobs") jobsRefresh.soon(250);
@@ -1126,7 +1139,11 @@ export function App() {
             setRefreshRevision((n) => n + 1);
           }
           // A Project's requests (YN-86 §4.2): read again with Home, whose page shows them.
-          else if (event.scope === "requests") homeRefresh.soon(250);
+          // Needs you, read away from Home, lists the requests to accept (YN-241).
+          else if (event.scope === "requests") {
+            homeRefresh.soon(250);
+            asksRefresh.soon(250);
+          }
           else if (event.scope === "projects" || event.scope === "runtime")
             workspaceRefresh.soon(250);
           // An executor's lifecycle (T-36 S3): its row, Home, its task's card.
@@ -2033,7 +2050,8 @@ export function App() {
       if (notice.backup.workspaceId !== workspaceId) return;
       setSettingsAt({ editor: "backup", nonce: Date.now() });
       setUpdatesOpen(true);
-    } else if (notice.home) goHome();
+    } else if (notice.request) openRequest(notice.request.projectId, notice.request.n);
+    else if (notice.home) goHome();
     else if (notice.agentId) selectAgent(notice.agentId);
   }, backupRun, refreshRuns);
   // Settings closed, however (its own close, or a card that opens another
@@ -2091,7 +2109,7 @@ export function App() {
     [needsYouItems, activeAgents],
   );
   const lastNeedsJump = useRef<NeedsJump | null>(null);
-  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; n: number } | null>(null);
+  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; n: number } | null>(null);
   const goNextNeedsYou = () => {
     const shown: NeedsTarget | null = homeOpen
       ? lastNeedsJump.current && lastNeedsJump.current.target.kind !== "agent" ? lastNeedsJump.current.target : null
@@ -2102,6 +2120,8 @@ export function App() {
     const { target } = jump;
     if (target.kind === "agent") {
       selectAgent(target.agentId);
+    } else if (target.kind === "request") {
+      openRequest(target.projectId, target.n);
     } else {
       goHome();
       setHomeJump((last) => ({ projectId: target.projectId, n: (last?.n ?? 0) + 1, sectionKey: target.sectionKey }));
@@ -2840,7 +2860,7 @@ export function App() {
       setNotice(shell.linkOtherHome);
       return;
     }
-    if (link.projectId) enterProject(link.projectId, undefined, "replace");
+    if (link.projectId) enterProject(link.projectId, undefined, "replace", link.request ? { n: link.request } : undefined);
     else goHome();
   }
   /** Opens the report a link names (T-18) over Home; from a message, Back
@@ -4166,6 +4186,7 @@ export function App() {
             visit={homeVisit}
             project={homeOpen ? homeProject : null}
             onOpenProject={openProject}
+            onOpenRequest={openRequest}
             onCloseProject={goHome}
           />
         ) : agent ? (

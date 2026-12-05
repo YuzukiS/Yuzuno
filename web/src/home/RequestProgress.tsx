@@ -23,6 +23,8 @@ export const progressText = strings(
       followUp: "Waiting for a reply", accept: "For you to accept", condition: "Waiting on a condition", team: "Team on it", going: "In progress",
       frontDesk: "With the front desk",
     } as Record<BlockState, string>,
+    /** Followed up and replied, nothing delivered since (R-61): not the user's to accept until something new is. */
+    redo: "Waiting for a new delivery",
     /** A follow-up's words (R-45 §3.2): the project replies, never an Agent by name (the user's choice on YN-233). */
     follow: {
       resend: "Send again",
@@ -88,6 +90,7 @@ export const progressText = strings(
       done: "已完成", deliveryFailed: "送达失败", unconfirmed: "未确认送达", decide: "等你决定", followUp: "等回复", accept: "等你验收", condition: "等条件",
       team: "团队在办", going: "进行中", frontDesk: "前台在看",
     },
+    redo: "等新交付",
     follow: {
       resend: "再发一次",
       deskTip: (who) => `项目的前台：${who}`,
@@ -146,10 +149,11 @@ export const progressText = strings(
   },
 );
 
-/** The status label (§2.3): a state, never the condition's own words. Waiting for the user is the solid mark. */
-export function StateMark({ state }: { state: BlockState }) {
+/** The status label (§2.3): a state, never the condition's own words. Waiting for the user is the solid mark. `redo`:
+ * followed up and replied, nothing delivered since (R-61). */
+export function StateMark({ state, redo = false }: { state: BlockState; redo?: boolean }) {
   const t = progressText(useLanguage());
-  return <span className="request-state" data-state={state}>{t.state[state]}</span>;
+  return <span className="request-state" data-state={state}>{redo ? t.redo : t.state[state]}</span>;
 }
 
 /**

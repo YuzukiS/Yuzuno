@@ -65,6 +65,8 @@ export const homeText = strings({
   waitingSince: (title: string, at: string) => `${title} · waiting since ${at}`,
   nothingNeedsYou: "Nothing needs you right now.",
   needsAnswerHere: "Answer here; its project's page shows the same card.",
+  // A request waiting for the user to accept it, in Needs you (YN-241).
+  requestFrom: "Request",
   // Each project at a glance on the whole of Home (YN-86 §2.1).
   glanceTitle: "Projects",
   glanceCount: (count: number) => `${count} ${count === 1 ? "project" : "projects"}`,
@@ -512,6 +514,7 @@ export const homeText = strings({
   waitingSince: (title, at) => `${title} · 自 ${at} 起等待`,
   nothingNeedsYou: "目前没有需要你处理的事项。",
   needsAnswerHere: "直接在这里回答；项目页里也是这一张。",
+  requestFrom: "请求",
   glanceTitle: "项目一览",
   glanceCount: (count) => `${count} 个项目`,
   glanceNote: "按项目优先级",

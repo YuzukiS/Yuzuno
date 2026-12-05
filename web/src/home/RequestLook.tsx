@@ -45,6 +45,8 @@ export const lookText = strings(
       FollowUpItem["state"], string>,
     failed: "Not delivered",
     undelivered: "Not delivered yet",
+    /** Replied, and nothing delivered since the follow-up (R-61): what came before it is taken back. */
+    redo: "Nothing new delivered yet",
     project1: "Project",
     related: "Related",
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
@@ -77,6 +79,7 @@ export const lookText = strings(
     state: { answered: "已回复", later: "后续留言", waiting: "等项目回复", unsent: "没确认送达" },
     failed: "送达失败",
     undelivered: "未交付",
+    redo: "还没有新交付",
     project1: "项目",
     related: "相关",
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
@@ -340,9 +343,11 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
   const p = progressText(language);
   const nameOf = useFollowUpName();
   const { latest } = follow;
-  const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || block.state === "followUp";
-  const state = latest.state === "unsent" && latest.failed ? t.failed : t.state[latest.state];
   const note = latest.state === "answered" || latest.state === "later" ? latest.note : null;
+  // Followed up and replied, nothing delivered since (R-61): said as such, not as settled.
+  const redo = block.state === "followUp" && note !== null;
+  const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || (block.state === "followUp" && !redo);
+  const state = latest.state === "unsent" && latest.failed ? t.failed : t.state[latest.state];
   return (
     <Line
       kind="follow"
@@ -364,7 +369,7 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
           <span className="request-look-reply">{note.note}</span>
           <span className="request-look-meta">
             <span className="request-look-tag" data-state={latest.state}>{state}</span>
-            {!settled && <span className="request-look-tag" data-state="undelivered">{t.undelivered}</span>}
+            {!settled && <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>}
           </span>
         </span>
       )}

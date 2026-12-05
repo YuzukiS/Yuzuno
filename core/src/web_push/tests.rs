@@ -134,6 +134,9 @@ async fn only_apples_push_service_usable_keys_known_kinds_and_a_page_origin_are_
     bad["keys"] = json!({});
     assert_eq!(refusal(&ws, bad).await, "push_subscription_invalid");
     assert_eq!(refusal(&ws, subscription(&mine, ENDPOINT, json!(["backupFailed"]))).await, "push_kind_unknown");
+    let (status, said) = call(&ws, "POST", "/api/push/subscriptions", Some(subscription(&mine, ENDPOINT, json!(["requestAccept", "needsYou"])))).await;
+    assert_eq!((status, &said["kinds"]), (StatusCode::OK, &json!(["requestAccept", "needsYou"])), "a request to accept is a kind (YN-241)");
+    call(&ws, "POST", "/api/push/subscriptions/remove", Some(json!({"endpoint": ENDPOINT}))).await;
     let mut bad = subscription(&mine, ENDPOINT, json!([]));
     bad.as_object_mut().unwrap().remove("kinds");
     assert_eq!(refusal(&ws, bad).await, "push_kind_unknown");
@@ -396,4 +399,19 @@ async fn a_refused_send_stops_the_subscription_and_says_why() {
     let stopped = state_now(&ws);
     assert_eq!((stopped["state"].as_str(), stopped["reason"].as_str()), (Some("failed"), Some("The push service refused it (HTTP 403): BadJwtToken.")));
     assert!(stopped["stoppedAt"].is_string());
+}
+
+/// YN-241: a task's row or a Project's requests changing may settle a request
+/// to accept, so the push read looks again; mail and comments do not.
+#[test]
+fn a_task_or_a_projects_requests_changing_is_worth_reading() {
+    let typed = |value: Value| {
+        let events = crate::events::Events::new();
+        let mut stream = events.subscribe(None);
+        events.send(value);
+        stream.try_next().unwrap().data.clone()
+    };
+    assert!(worth_reading(&typed(json!({"collaboration":true,"tasks":true}))));
+    assert!(worth_reading(&typed(json!({"type":"workspace.changed","scope":"requests","projectId":"p1"}))));
+    assert!(!worth_reading(&typed(json!({"collaboration":true,"tasks":false}))), "mail or a comment");
 }

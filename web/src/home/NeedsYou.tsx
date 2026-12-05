@@ -9,6 +9,7 @@ import { requestDomId } from "./brief-layout";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import type { HomeTarget } from "./home-navigation";
+import { RequestAccept } from "./RequestAccept";
 import { SectionCard } from "./SectionCard";
 import type { HomeData, NeedsYouItem, Section } from "./types";
 import { FoldButton, useCardFold } from "./card-fold";
@@ -22,7 +23,9 @@ export const needsYouKey = (item: NeedsYouItem) =>
       ? `question:${item.agentId}:${item.turnId}:${item.itemId}`
       : item.kind === "executor"
           ? `executor:${item.agentId}:${item.state}`
-          : `ask:${item.projectId}:${item.sectionKey}`;
+          : item.kind === "request"
+            ? `request:${item.projectId}:${item.n}`
+            : `ask:${item.projectId}:${item.sectionKey}`;
 
 /**
  * The keys Needs you shows, in order: Core's now, and, each where it stood,
@@ -52,6 +55,7 @@ export function heldOrder(previous: readonly string[], now: readonly string[], k
 type Shown =
   | { kind: "ask"; key: string; item: NeedsYouItem; projectId: string; section: Section }
   | { kind: "approval"; key: string; item: NeedsYouItem; projectId: string; request: PendingRequest & { agentName: string } }
+  | { kind: "accept"; key: string; item: NeedsYouItem; projectId: string }
   | { kind: "row"; key: string; item: NeedsYouItem };
 
 /**
@@ -59,7 +63,9 @@ type Shown =
  * user's A), in Core's order (Project Priority, then wait time): each open
  * Ask as its own card and each approval as its own request, answered here,
  * named by its project; the same section its project's page shows, never a
- * copy. A question is answered in its conversation and an executor's matter
+ * copy. A request that waits for the user to accept it (YN-241) is its own card
+ * too, once however much it delivered, confirmed here or followed up on its
+ * project's page. A question is answered in its conversation and an executor's matter
  * in its session, so each stays a row that goes there. An Ask answered here
  * keeps its card in its place until the next visit. Only what waits for the
  * user (YN-3): a Turn that ended unseen, a CI run or a Job that finished, is
@@ -77,6 +83,7 @@ export function NeedsYou({
   onSeen,
   onChanged,
   onNavigate,
+  onOpenRequest,
 }: {
   items: NeedsYouItem[];
   /** Home's read: where each Ask's section and each approval's request is. */
@@ -93,6 +100,8 @@ export function NeedsYou({
   onSeen: (projectId: string, marks: SeenMark[]) => Promise<void>;
   onChanged: () => void;
   onNavigate: (target: HomeTarget) => void;
+  /** A request's block on its project's page (YN-241); `follow`: with the composer following it up. */
+  onOpenRequest?: (projectId: string, n: number, follow?: boolean) => void;
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -127,6 +136,7 @@ export function NeedsYou({
     if (section && item.projectId) return { kind: "ask", key, item, projectId: item.projectId, section };
     const request = item.kind === "approval" ? panelOf(item.projectId)?.pending.find((r) => r.id === item.requestId) : undefined;
     if (request && item.projectId) return { kind: "approval", key, item, projectId: item.projectId, request };
+    if (item.kind === "request" && item.projectId && item.n !== undefined) return { kind: "accept", key, item, projectId: item.projectId };
     return { kind: "row", key, item };
   });
   useLayoutEffect(() => {
@@ -137,7 +147,7 @@ export function NeedsYou({
   const from = (entry: Exclude<Shown, { kind: "row" }>) => (
     <span className="home-needs-from">
       <span className="project-dot" style={{ background: projectColour(entry.projectId) }} aria-hidden />
-      {projectName(entry.projectId)} · {entry.item.agentName}
+      {projectName(entry.projectId)} · {entry.kind === "accept" ? t.requestFrom : entry.item.agentName}
     </span>
   );
   const viewChanges = (request: PendingRequest) => () =>
@@ -161,7 +171,19 @@ export function NeedsYou({
         {cards.length > 0 && (
           <div className="home-needs-cards">
             {cards.map((entry) =>
-              entry.kind === "ask" ? (
+              entry.kind === "accept" ? (
+                <div key={entry.key} className="home-needs-card" data-needs-you={entry.key} tabIndex={-1}>
+                  {from(entry)}
+                  <RequestAccept
+                    item={entry.item}
+                    data={data}
+                    workspaceId={workspaceId}
+                    readOnly={readOnly}
+                    onOpen={(n, follow) => onOpenRequest?.(entry.projectId, n, follow)}
+                    onChanged={onChanged}
+                  />
+                </div>
+              ) : entry.kind === "ask" ? (
                 <div key={entry.key} className="home-needs-card" data-needs-you={entry.key} tabIndex={-1}>
                   {from(entry)}
                   <SectionCard

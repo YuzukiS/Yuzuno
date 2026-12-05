@@ -24,7 +24,8 @@ async function readNeeds(signal: AbortSignal, older: { workspaceId: string; home
 const AWAY_SAFETY_NET_MS = 60_000;
 
 /**
- * The open Asks and executors the user dispatched (T-36 S3) in Needs you,
+ * The open Asks, executors the user dispatched (T-36 S3) and requests to
+ * accept (YN-241) in Needs you,
  * for the Home tab's count, so that it counts what Needs you lists (YN-3).
  * Approvals and questions are counted from the Agent list, which is live;
  * the rest are read from Home's data: Home
@@ -84,6 +85,6 @@ export function useOpenAsks(workspaceId: string, away: boolean, revision: number
     return () => clearInterval(timer);
   }, [away]);
   const items = read?.workspaceId === workspaceId ? read.items : null;
-  // Neither is in an Agent's pendingCount, so neither is counted twice.
-  return [items ? items.filter((item) => item.kind === "ask" || item.kind === "executor").length : 0, report, items] as const;
+  // None is in an Agent's pendingCount, so none is counted twice. A request to accept counts once (YN-241).
+  return [items ? items.filter((item) => item.kind === "ask" || item.kind === "executor" || item.kind === "request").length : 0, report, items] as const;
 }

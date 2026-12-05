@@ -10,12 +10,14 @@
 //! from its cards' tasks (progress.rs), the user reassigns a card
 //! (reassign.rs), and the user alone confirms a request done (`confirm`,
 //! YN-184).
+mod acceptance;
 mod front_desk;
 mod owed;
 pub(crate) mod pending;
 mod progress;
 mod reassign;
 pub(crate) mod routes;
+pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
 pub(crate) use progress::handoffs;
@@ -100,6 +102,17 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_requests') WHERE name='confirmed_at')", [], |r| r.get(0))?;
     if !has {
         db.execute_batch("ALTER TABLE project_requests ADD COLUMN confirmed_at TEXT")?;
+    }
+    // settled: whether the request was settled (every card's task ended, or
+    // answered with no card; confirmed or not) when the user wrote the
+    // follow-up (YN-241, R-61): only such a follow-up takes back what was
+    // delivered before it (progress.rs `round`). Written once, as the
+    // follow-up is kept; NULL for one kept before, read from the records
+    // then. Older Cores ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_replies') WHERE name='settled')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_replies ADD COLUMN settled INTEGER")?;
     }
     // from_*: the proposal a request was opened from (YN-237 ④), on the
     // user's "new": the request it was proposed under, the Ask by its
@@ -204,7 +217,8 @@ pub(crate) fn proposal_head(workspace: &str, project: &str, project_id: &str, n:
 /// choice on YN-233: only the front desk replies): the follow-up by its
 /// number m; that it replies for the project where the user reads it, by
 /// that number; and the request's tasks with who answers for each now,
-/// whom it asks for material itself. Each name at most a line (MAX_LINE).
+/// whom it asks for material itself; and that the follow-up takes back what
+/// the request delivered (R-61). Each name at most a line (MAX_LINE).
 /// `desk` is None for an Agent that is not the front desk now (a follow-up
 /// sent again under its client ID to whom it first went, before R-45): only
 /// its number.
@@ -230,7 +244,9 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
     format!(
         "Follow-up #{m} to request R-{n} from the user, in the project {project} (Workspace {workspace}, Project {project_id}). You reply \
          for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
-         or routes needed); a card, result or report is no reply.{tasks} The user's words travel as they are:"
+         or routes needed); a card, result or report is no reply. A follow-up after R-{n}'s work ended takes back what it delivered: Core makes it the \
+         user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), \
+         never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer.{tasks} The user's words travel as they are:"
     )
 }
 
@@ -909,13 +925,15 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
         refuse_images(&tx, &to, &said.images)?;
         refuse_files(&tx, &to, &said.files)?;
         let m: i64 = tx.query_row("SELECT COALESCE(MAX(n),0)+1 FROM project_request_replies WHERE request_id=?1", [&request.id], |r| r.get(0))?;
+        // Written while the request was settled, it takes back what was delivered before it (R-61); while its work went on, nothing.
+        let settled = progress::settled(&tx, &request.id, request.confirmed_at.as_deref())?;
         let reply = Reply { n: m, text: said.text, text_blocks: said.text_blocks, at: crate::model::now(), message_id: said.client_message_id,
             delivered_to: to, images: said.images, files: said.files };
         tx.execute(
-            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files,settled)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![request.id, reply.n, reply.text, kept_blocks(&reply.text_blocks)?, reply.at, reply.message_id,
-                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?],
+                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?, settled],
         )?;
         let (tasks, desk) = (request_tasks(&tx, &request.id)?, front_desk::in_project(&tx, &id)?.effective_agent_id);
         tx.commit()?;
@@ -1089,12 +1107,29 @@ fn opened_under(db: &Connection, request: &str) -> Result<Vec<Opening>> {
 pub(crate) struct Confirm {
     /// The Workspace whose page the user confirmed on.
     pub workspace_id: String,
+    /// The request's newest delivery as that page showed it (`deliveredAt`,
+    /// a time or null; YN-241, R-61): a page that showed another one, from
+    /// before a follow-up or another delivery, confirms nothing; a null it
+    /// sent is what it showed (none yet), held like a time (review
+    /// 6b6397ca). Left out (None) by a page from before, which only the
+    /// follow-up rule then holds.
+    #[serde(default, deserialize_with = "sent")]
+    pub delivered_at: Option<Value>,
+}
+
+/// A field the page sent, null included: Some(Value::Null) for a null, so it
+/// is told apart from a field left out (`#[serde(default)]`, None).
+fn sent<'de, D: serde::Deserializer<'de>>(field: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(field).map(Some)
 }
 
 /// `POST /api/projects/{id}/requests/{n}/confirm` (YN-184): the user
 /// confirms that request R-n is done. Only while it waits for them (its
-/// cards' tasks all ended, or answered with no card): Core keeps the time,
-/// and the request is done until something changes after it (progress.rs).
+/// cards' tasks all ended, or answered with no card) and no follow-up of the
+/// user's stands after its newest delivery (R-61): Core keeps the time, and
+/// the request is done until something changes after it (progress.rs). A
+/// page that showed another delivery than the newest confirms nothing, so a
+/// window or device left on an earlier round never confirms a later one.
 /// Again once done, nothing changes. Only the user's page sends it
 /// (`router`); no Agent tool reads or writes a confirmation.
 pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: Confirm) -> Result<Value> {
@@ -1117,6 +1152,14 @@ pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: C
             "ended" | "answered" => {}
             "doing" => anyhow::bail!("request_not_ready: R-{n} still has a card going on. Nothing was confirmed."),
             _ => anyhow::bail!("request_not_ready: R-{n} has no card or answer yet. Nothing was confirmed."),
+        }
+        if let Some(m) = shown["reopenedBy"].as_i64() {
+            anyhow::bail!("request_followed_up: you followed R-{n} up (#{m}) after its last delivery; it waits for what comes of that. \
+                Nothing was confirmed.");
+        }
+        if input.delivered_at.as_ref().is_some_and(|seen| *seen != shown["deliveredAt"]) {
+            anyhow::bail!("request_changed: R-{n} was delivered again since this page showed it; look at what came, then confirm. \
+                Nothing was confirmed.");
         }
         let at = crate::model::now();
         tx.execute("UPDATE project_requests SET confirmed_at=?2 WHERE id=?1", params![request.id, at])?;
@@ -1165,7 +1208,17 @@ pub(crate) fn page_for(db: &Connection, project: &str, before: Option<i64>, limi
     let more = rows.len() > limit;
     rows.truncate(limit);
     let kept = match (before, rows.last()) {
-        (None, Some(lowest)) if more => kept_below(db, project, lowest.n)?,
+        (None, Some(lowest)) if more => {
+            // Those that cannot be weighed are kept only as the rest are: the page still reads, as Home's Needs you does.
+            let accepting: Vec<i64> = match awaiting_numbers(db, project) {
+                Ok(numbers) => numbers.into_iter().filter(|n| *n < lowest.n).collect(),
+                Err(error) => {
+                    eprintln!("The first page of Project {project} kept no older request waiting for acceptance: {error:#}");
+                    vec![]
+                }
+            };
+            kept_below(db, project, lowest.n, &accepting)?
+        }
         _ => vec![],
     };
     let shown = |rows: Vec<Request>| rows.into_iter().map(|request| view(db, project, request, installed)).collect::<Result<Vec<_>>>();
@@ -1186,10 +1239,11 @@ pub(crate) fn page_for(db: &Connection, project: &str, before: Option<i64>, limi
 /// among them); or routed nowhere yet and never confirmed, waiting for its
 /// front desk; or named by a lead's proposal still open or answered and not
 /// resolved (YN-237 ④, review 4d93b1ad): the proposal is asked in that
-/// request, done or not, so Home finds it there whatever page it is on. One
-/// that only waits for the user to confirm it, its tasks ended and its cards
-/// gone, stays on its own page.
-fn kept_below(db: &Connection, project: &str, below: i64) -> Result<Vec<Request>> {
+/// request, done or not, so Home finds it there whatever page it is on; or
+/// waiting for the user to accept it (`accepting`, acceptance.rs, YN-241):
+/// Home's Needs you lists it across Projects and opens it here, so the page
+/// shows it in its own Needs you as well.
+fn kept_below(db: &Connection, project: &str, below: i64, accepting: &[i64]) -> Result<Vec<Request>> {
     let bound: Vec<String> = crate::project_brief::live_card_tasks(db, project)?.into_iter().collect();
     Ok(db
         .prepare_cached(&format!(
@@ -1201,11 +1255,12 @@ fn kept_below(db: &Connection, project: &str, below: i64) -> Result<Vec<Request>
                OR (q.confirmed_at IS NULL AND NOT EXISTS(SELECT 1 FROM project_routes r WHERE r.request_id=q.id AND r.state='{done}'))
                OR q.n IN (SELECT json_extract(s.data,'$.ask.proposal.request') FROM project_brief_sections s
                  WHERE s.project_id=?1 AND s.live=1 AND s.kind='ask' AND s.ask_state IN ('open','replied')
-                   AND json_extract(s.data,'$.ask.proposal.request') IS NOT NULL))
+                   AND json_extract(s.data,'$.ask.proposal.request') IS NOT NULL)
+               OR q.n IN (SELECT value FROM json_each(?5)))
              ORDER BY q.n DESC LIMIT ?4",
             done = routes::DONE, card = routes::CARD, existing = routes::EXISTING,
         ))?
-        .query_map(params![project, below, serde_json::to_string(&bound)?, PAGE_MAX as i64], request_row)?
+        .query_map(params![project, below, serde_json::to_string(&bound)?, PAGE_MAX as i64, serde_json::to_string(accepting)?], request_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
