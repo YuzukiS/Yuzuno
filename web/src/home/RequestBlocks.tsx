@@ -62,7 +62,7 @@ export const blockText = strings(
     followOn: "Follow up",
     actionLabel: (action: string, n: number) => `${action}: R-${n}`,
     /** The foot's way to the block's details (R-55): how many things it lists. */
-    detailsCount: (n: number) => `Details ${n}`,
+    detailsCount: (n: number) => (n ? `Details ${n}` : "Details"),
     proposal: "On “new”, Core opens this request:",
     opened: (title: string) => `What goes on in “${title}”`,
     details: "Details",
@@ -146,7 +146,7 @@ export const blockText = strings(
     actions: { answer: "回答", resend: "再发一次", confirm: "确认完成", follow: "追问" },
     followOn: "继续跟进",
     actionLabel: (action, n) => `${action}：R-${n}`,
-    detailsCount: (n) => `详情 ${n}`,
+    detailsCount: (n) => (n ? `详情 ${n}` : "详情"),
     proposal: "选「新建」时，Core 会新建这个请求：",
     opened: (title) => `「${title}」的进展`,
     details: "详情",
@@ -603,13 +603,14 @@ export function RequestBlockView({
   const rowAsks = new Set(ofTasks);
   const answered = [...ofTasks, ...block.asks.filter((a) => !rowAsks.has(a))].filter((a) => a.ask?.state !== "open" && !common.upFront(a));
   // What its Details lists, as its way in counts it: its tasks, its PRs, what was delivered besides the result the
-  // first look says, and the decisions the user made.
+  // first look says (its Full text opens that one), and the decisions the user made.
   const resultItem = look.result?.item ?? null;
   const resultKey = look.result?.section?.key ?? null;
-  const deliveredMore = block.delivered.flatMap((group) => group.items)
-    .filter((item) => item !== resultItem && !(item.kind === "report" && item.key === resultKey)).length;
+  const delivered = block.delivered
+    .map((group) => ({ ...group, items: group.items.filter((item) => item !== resultItem && !(item.kind === "report" && item.key === resultKey)) }))
+    .filter((group) => group.items.length > 0);
   const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
-  const detailsCount = tasks + prs + deliveredMore + answered.length;
+  const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
   return (
     <article
       className="request-block"
@@ -776,9 +777,9 @@ export function RequestBlockView({
                   </p>
                 ))}
                 <EvidenceList block={block} />
-                {block.delivered.length > 0 && (
+                {delivered.length > 0 && (
                   <ul className="request-block-delivered" aria-label={t.delivered(title)}>
-                    {block.delivered.flatMap((group) =>
+                    {delivered.flatMap((group) =>
                       group.items.map((item, index) => (
                         <li key={`${group.task}:${index}`} data-task={group.task}>
                           <DeliverableLine
