@@ -737,6 +737,110 @@ test("R-64 a bar draws at most five cells a row: five, one row; six, 5 + 1; seve
   assert.equal(barColumns(0), 1);
 });
 
+// YN-249 (R-64 follow-up #1): a task several requests share has its whole progress under the request it is shown under,
+// once. A request that only joined it says where that is, one step there, and keeps its own reply; it draws no Plan,
+// no bar Core draws, no count and no next step of that task, and counts none of its PRs as its own. A request with a
+// task of its own sums its own steps only, the shared task still under its Details. Synthetic data throughout.
+const SHARED_STEPS = Array.from({ length: 8 }, (_, i) => ({
+  id: `s${i + 1}`, text: `共享步骤 ${i + 1}`, state: i === 0 ? "done" : i === 1 ? "doing" : "todo", ...(i === 0 ? { prs: [1150] } : {}),
+}));
+const OWN_STEPS = [
+  { id: "a", text: "写红测", state: "done" },
+  { id: "b", text: "修复归属", state: "doing", prs: [1160] },
+  { id: "c", text: "浏览器核对", state: "todo" },
+];
+const x249 = who("x249", "YN-249 · 红测先行修复");
+/** R-63 routed to YN-248 first; R-64 joined it later and, with `own`, has YN-249 of its own too. */
+function sharedPage({ own = false, order = "oldest", done = false } = {}) {
+  ids = 3100;
+  const shared = planCard("yn-248", "YN-248", SHARED_STEPS, 30);
+  const mine = planCard("yn-249", "YN-249", OWN_STEPS, 20, { card: binding("YN-249", "doing", x249) });
+  const sharedRoute = (status) => withTask(routed(shared, "YN-248", status, status === "done" ? null : x227), {
+    progress: "共享任务第 2 步进行中。", progressAt: at(25), prs: [pull(1150, false)] });
+  const r63 = request(63, 120, done ? "done" : "doing", [sharedRoute(done ? "done" : "doing")], done ? { confirmedAt: at(5) } : {});
+  const r64 = request(64, 60, done ? "ended" : "doing", [
+    sharedRoute(done ? "done" : "doing"),
+    ...(own ? [withTask(routed(mine, "YN-249", "doing", x249), { prs: [pull(1160, null, "open")] })] : []),
+  ], { notes: [{ note: "并入 YN-248；五步换行已交付。", by: desk, at: at(10) }] });
+  const requests = order === "oldest" ? [r63, r64] : [r64, r63];
+  return pageBlocks(requests, own ? [shared, mine] : [shared]).blocks;
+}
+
+test("YN-249 two requests, one task: its whole Plan once, under R-63; R-64 names where it is and keeps its own reply", () => {
+  const blocks = sharedPage();
+  const r63 = block(blocks, 63);
+  const r64 = block(blocks, 64);
+  // R-63 holds the task's whole progress: eight outcomes, its next step, its PRs.
+  assert.deepEqual([r63.now.kind, r63.now.total, r63.now.done], ["bar", 8, 1]);
+  assert.deepEqual(r63.next, { kind: "step", text: "共享步骤 2", task: "YN-248", who: x227 });
+  assert.deepEqual(r63.evidence.pending.map((pr) => pr.number), [1150]);
+  // R-64 only joined it: no bar, no count, no next step, no Details of its outcomes, none of its PRs.
+  assert.equal(r64.now, null, "no bar and no count of the task it joined");
+  assert.equal(r64.track, null, "no bar Core draws from that task either");
+  assert.equal(r64.details, null);
+  assert.notEqual(r64.next?.kind, "step", "no next step from another request's Plan");
+  assert.deepEqual([r64.evidence.installed, r64.evidence.pending, r64.evidence.open], [[], [], []], "no PR guessed to be R-64's");
+  assert.deepEqual([r64.by, r64.stale], [null, null]);
+  // Where its progress is, one step there: the task and the request it is shown under; that request points nowhere.
+  assert.deepEqual(r64.look.source, [{ task: "YN-248", title: "YN-248 进展", home: 63 }]);
+  assert.deepEqual(r63.look.source, []);
+  assert.deepEqual(r64.joined.map((row) => [row.task.id, row.home]), [["YN-248", 63]], "still reachable under its Details");
+  // Its own reply, newer than the shared card, is its own to say.
+  assert.equal(r64.reply?.text, "并入 YN-248；五步换行已交付。");
+});
+
+test("YN-249 a request with a task of its own sums its own steps only; the shared task stays reachable", () => {
+  const blocks = sharedPage({ own: true });
+  const r63 = block(blocks, 63);
+  const r64 = block(blocks, 64);
+  assert.deepEqual([r63.now.total, r63.now.segments.every((s) => s.task === "YN-248")], [8, true], "R-63 unchanged");
+  assert.deepEqual(r64.now.segments.map((s) => [s.task, s.name, s.state]), [
+    ["YN-249", "写红测", "done"], ["YN-249", "修复归属", "doing"], ["YN-249", "浏览器核对", "todo"]], "its own three, named as its own");
+  assert.deepEqual([r64.now.done, r64.now.total], [1, 3]);
+  assert.deepEqual(r64.next, { kind: "step", text: "修复归属", task: "YN-249", who: x249 });
+  assert.deepEqual([...r64.details.got, ...r64.details.left].map((i) => i.task), ["YN-249", "YN-249", "YN-249"]);
+  assert.deepEqual([r64.evidence.pending, r64.evidence.open.map((pr) => pr.number)], [[], [1160]], "its own PR, not the shared one");
+  assert.deepEqual(r64.tasks.map((row) => row.task.id), ["YN-249"]);
+  assert.deepEqual(r64.joined.map((row) => [row.task.id, row.home]), [["YN-248", 63]]);
+  assert.deepEqual(r64.look.source, [], "its own progress is its first look; the shared task is under Details");
+  assert.equal(r64.track, null);
+});
+
+test("YN-249 with no Plan, the bar Core draws and the task's own progress stay with the request it is shown under", () => {
+  ids = 3200;
+  const card = section("yn-250", "status", "共享任务", 1, 30, lead, { status: status(30), card: binding("YN-250", "doing", x227) });
+  const route = () => withTask(routed(card, "YN-250", "doing", x227), {
+    progress: "第一片已合入，第二片待审查。", progressAt: at(25), prs: [pull(1170, true), pull(1171, null, "open")] });
+  const r65 = request(65, 120, "doing", [route()]);
+  const r66 = request(66, 60, "doing", [route()], { notes: [{ note: "并入 YN-250。", by: desk, at: at(40) }] });
+  const { blocks } = pageBlocks([r66, r65], [card]);
+  const home = block(blocks, 65);
+  const joined = block(blocks, 66);
+  assert.deepEqual(home.track.segments.map((s) => s.state), ["available", "doing"]);
+  assert.deepEqual(home.now, { kind: "progress", text: "第一片已合入，第二片待审查。", task: "YN-250" });
+  assert.equal(joined.track, null, "no second copy of Core's bar");
+  assert.equal(joined.now, null, "no copy of the task's own progress as its progress");
+  assert.equal(joined.stale, null);
+  assert.deepEqual([joined.evidence.installed, joined.evidence.open], [[], []]);
+  assert.deepEqual(joined.look.source, [{ task: "YN-250", title: "共享任务", home: 65 }]);
+  // Its note is older than the shared card: the card is newer, so no reply of its own is said over it (R-43).
+  assert.equal(joined.reply, null);
+});
+
+test("YN-249 which request shows a shared task holds whatever order the page reads or draws them in", () => {
+  const read = (blocks) => blocks.map((b) => [b.request.n, b.tasks.map((r) => r.task.id), b.joined.map((r) => r.task.id), b.now?.total ?? null,
+    (b.look.source ?? []).map((s) => s.home)]);
+  const oldest = sharedPage();
+  const newest = sharedPage({ order: "newest" });
+  const sorted = (blocks) => read(blocks).sort((a, b) => a[0] - b[0]);
+  assert.deepEqual(sorted(newest), sorted(oldest), "read newest first or oldest first, the same");
+  assert.deepEqual(sorted(oldest), [[63, ["YN-248"], [], 8, []], [64, [], ["YN-248"], null, [63]]]);
+  // R-63 confirmed done and drawn under Done, after R-64: R-64 still points to it, and draws none of its Plan.
+  const settled = sharedPage({ done: true, order: "newest" });
+  assert.deepEqual(settled.map((b) => [b.request.n, b.group]), [[64, "needs"], [63, "done"]]);
+  assert.deepEqual(sorted(settled), [[63, ["YN-248"], [], 8, []], [64, [], ["YN-248"], null, [63]]]);
+});
+
 test("R-38 §2.4 a project card relates to requests only by the tasks its LiveRefs name, each request once", () => {
   ids = 900;
   const card = planCard("yn-227", "YN-227", [{ id: "a", text: "a", state: "doing" }], 10);
