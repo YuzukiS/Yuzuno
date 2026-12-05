@@ -64,6 +64,11 @@ impl Server {
     pub fn requests(&self) -> Vec<String> {
         self.seen.lock().unwrap().clone()
     }
+    /// The certificate a client trusts as this stand-in's root, for another
+    /// reader on Core's HTTPS client (a DeepSeek balance read, YN-244).
+    pub fn root(&self) -> CertificateDer<'static> {
+        self.root.clone()
+    }
 }
 
 /// Serves each request with `answer(path, its own port)`, one request per

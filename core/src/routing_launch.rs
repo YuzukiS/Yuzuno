@@ -354,8 +354,9 @@ impl Workspace {
     }
 
     /// A routing key's value: the local one, or read from 1Password once.
-    /// Why it cannot be had is the error, never the value.
-    async fn routing_key(&self, key_id: &str) -> Result<(Provider, Secret)> {
+    /// Why it cannot be had is the error, never the value. Used to start an
+    /// executor with it, and to read a DeepSeek key's balance (YN-244).
+    pub(crate) async fn routing_key(&self, key_id: &str) -> Result<(Provider, Secret)> {
         let (dir, id) = (self.data_dir.clone(), key_id.to_owned());
         let source = tokio::task::spawn_blocking(move || KeyStore::of(&dir).source(&id)).await??;
         match source {
