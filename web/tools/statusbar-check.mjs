@@ -305,7 +305,9 @@ try {
       await page.getByRole("textbox", { name: "Message Mori" }).waitFor();
     }],
     ["Home", async () => {
-      await page.getByRole("button", { name: "Home", exact: true }).click();
+      // The toolbar's Home, its name with what waits there ("Home 1").
+      await page.locator(".toolbar-nav .catchup-nav").first().click();
+      await page.locator('.toolbar-nav .catchup-nav[aria-current="page"]').waitFor();
       await page.waitForTimeout(300);
     }],
   ]) {
