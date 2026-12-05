@@ -42,6 +42,17 @@ export function absolute(iso: string | null | undefined, time: TimeDisplay) {
   return Number.isFinite(at.getTime()) ? absoluteTime(time).format(at) : "";
 }
 
+const dayOfYear = timeFormatter({ month: "numeric", day: "numeric" });
+const dayWithYear = timeFormatter({ year: "numeric", month: "numeric", day: "numeric" });
+/** "11/28": the day only, with its year when that is not this year's; in this device's time zone. */
+export function shortDate(iso: string | null | undefined, time: TimeDisplay, now = new Date()) {
+  if (!iso) return "";
+  const at = new Date(iso);
+  if (!Number.isFinite(at.getTime())) return "";
+  const year = (date: Date) => dayWithYear(time).formatToParts(date).find((part) => part.type === "year")?.value;
+  return (year(at) === year(now) ? dayOfYear : dayWithYear)(time).format(at);
+}
+
 const clockSeconds = timeFormatter({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
 /** "14:31:40": a time of day with seconds, in this device's clock format. */
 export function clockTime(iso: string | null | undefined, time: TimeDisplay) {

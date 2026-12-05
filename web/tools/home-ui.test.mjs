@@ -359,10 +359,11 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
     assert.doesNotMatch(p.doc.querySelector(".home-view").textContent, /unread|final answer/i);
     assert.deepEqual(chips(p, "p-app"), ["1 needs you", "2 new"]);
     assert.deepEqual(chips(p, "p-res"), ["1 needs you"]);
-    // In progress as its page groups it: the unread review, and the read report of its topic with it.
-    assert.match(p.glance("p-app").querySelector(".project-glance-facts").textContent, /2 cards in progress.*1 Job running/);
+    // What waits for the user comes first on its project's glance (R-54, design 10), its work and errors still counted.
+    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).dataset.glanceFocus), ["needs", "needs", "updated"]);
+    assert.equal(p.glance("p-app").querySelector(".project-glance-line").textContent, "1 thing waits for you");
+    assert.match(p.glance("p-app").querySelector(".project-glance-facts").textContent, /1 Job running/);
     assert.match(p.glance("p-res").querySelector(".project-glance-facts").textContent, /1 error/);
-    assert.ok(p.glance("p-docs").classList.contains("is-quiet"), "nothing for the user and nothing at work: one line");
     await waitFor(() => /of 16 cores/.test(p.doc.querySelector(".home-machines").textContent), "cores read as a plural");
     // Each card in Needs you says its project; the approval answers from Home.
     assert.equal(p.doc.querySelector('[data-needs-you="approval:r-1"] .home-needs-from').textContent, "Research · Sora");
@@ -388,32 +389,58 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
   }
 });
 
-test("a quiet project is one line; a glance opens its project's page, a recent card opens it at that card (YN-86 §2.1)", async () => {
+test("each glance puts first what its project's state does, in its own place: what waits, the work and its basis, then the last word, dated (R-54)", async () => {
   const home = homeFixture();
-  const sections = home.projects[0].brief.sections;
-  sections.find((s) => s.key === "notes/review").updatedAt = at(1);
-  sections.find((s) => s.key === "budget").updatedAt = at(2);
+  // Docs has not changed for three days: its last word, with the day it is from.
+  home.projects[2].brief.sections[0].updatedAt = at(3 * 24 * 60);
   const p = await mount({ home });
   try {
-    const docs = p.glance("p-docs");
-    assert.match(docs.textContent, /^Docs.*Quiet · updated .* ago/);
-    assert.equal(docs.querySelector(".project-glance-open").getAttribute("aria-label"), "Open Docs's project page");
-    const app = p.glance("p-app");
-    assert.ok(!app.classList.contains("is-quiet"));
-    // No lead wrote a status: the latest report's title says what the project has.
-    assert.equal(app.querySelector(".project-glance-line").textContent, "Latest report: Review notes");
-    const recent = [...app.querySelectorAll(".project-glance-recent li")];
-    assert.deepEqual(recent.map((li) => li.querySelector(".project-glance-card").textContent), ["Review notes", "Which plan?"], "the two cards that changed last");
-    assert.ok(recent.every((li) => li.querySelector(".project-glance-new")), "neither read yet");
-    // A recent card: its project's page, at that card.
-    recent[0].querySelector("button").click();
-    await waitFor(() => p.panel("p-app"), "App's page");
-    await waitFor(() => card(p, "p-app", "notes/review")?.hasAttribute("data-home-highlight"), "at that card");
-    assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-app");
+    // What waits: each item opens where Needs you answers it.
+    const asks = [...p.glance("p-app").querySelectorAll(".project-glance-recent li")];
+    assert.deepEqual(asks.map((li) => li.querySelector(".project-glance-card").textContent), ["Ship today?"]);
+    asks[0].querySelector("button").click();
+    await waitFor(() => p.doc.querySelector('.home-needs-cards [data-needs-you="ask:p-app:release"] > [data-section-key]')?.hasAttribute("data-home-highlight"), "at its card in Needs you");
+    assert.ok(!p.panel("p-app"), "still the whole of Home");
+    p.glance("p-res").querySelector(".project-glance-recent button").click();
+    await waitFor(() => p.doc.querySelector('[data-needs-you="approval:r-1"]')?.hasAttribute("data-home-highlight"), "at the approval");
+    // The settled project: its last word, dated, and the way to that card.
+    const quiet = p.glance("p-docs");
+    assert.equal(quiet.dataset.glanceFocus, "settled");
+    assert.match(quiet.querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
+    assert.match(quiet.querySelector(".project-glance-facts").textContent, /No card changed in 24 hours.*Nothing waits or runs/);
+    assert.equal(quiet.querySelector(".project-glance-open").getAttribute("aria-label"), "Open Docs's project page");
+    p.button("View that card", quiet).click();
+    await waitFor(() => card(p, "p-docs", "guide")?.hasAttribute("data-home-highlight"), "Docs's page at that card");
     await wholeHome(p);
     // A click anywhere on a glance but its controls opens the page too.
     p.glance("p-docs").querySelector("h3").click();
     await waitFor(() => p.panel("p-docs"), "Docs's page");
+    await wholeHome(p);
+    // The same project once nothing waits: in its place, its work, the card that says what it is, and its newest report.
+    const next = structuredClone(p.state.home);
+    next.needsYou = next.needsYou.filter((item) => item.projectId !== "p-app");
+    const appPanel = next.projects.find((x) => x.project.id === "p-app");
+    appPanel.brief.sections.find((s) => s.key === "notes/review").updatedAt = at(1);
+    appPanel.brief.sections.push(section("plan", "status", "Plan", 2, owner("b", "Hana"), {
+      body: body("Two runs go on tonight. The second waits for the first."),
+      status: { asOf: at(3), validFor: 86_400, stale: false },
+      card: { task: { id: "YN-5", title: "Ship it", status: "doing", archived: false }, responsible: null },
+    }));
+    appPanel.jobs[0].taskRef = "YN-5";
+    p.state.home = next;
+    p.doc.querySelector('[aria-label="Refresh Home"]').click();
+    await waitFor(() => p.glance("p-app")?.dataset.glanceFocus === "working", "App's glance shows its work");
+    assert.deepEqual([...p.doc.querySelectorAll("[data-glance-project]")].map((e) => e.dataset.glanceProject), ["p-res", "p-app", "p-docs"], "every project in its place");
+    const working = p.glance("p-app");
+    assert.equal(working.querySelector(".project-glance-line").textContent, "Two runs go on tonight.");
+    assert.match(working.querySelector(".project-glance-facts").textContent, /1 Job running/);
+    const basis = [...working.querySelectorAll(".project-glance-recent li")];
+    assert.deepEqual(basis.map((li) => li.querySelector(".project-glance-card").textContent), ["Two runs go on tonight.", "Review notes body"]);
+    assert.match(working.querySelector(".project-glance-work").textContent, /What is running.*cargo test · Mori.*running/);
+    // A card a glance names: its project's page, at that card.
+    basis[1].querySelector("button").click();
+    await waitFor(() => card(p, "p-app", "notes/review")?.hasAttribute("data-home-highlight"), "at that card");
+    assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-app");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

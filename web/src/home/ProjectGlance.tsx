@@ -1,26 +1,27 @@
 import { ArrowDown, ArrowRight, ArrowUp } from "lucide-react";
-import type { MouseEvent } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
 import { useTimeDisplay } from "../time-preferences";
 import { Tip, TipText } from "../Tip";
 import type { Agent } from "../types";
-import { BriefMarkdown } from "./brief/Markdown";
-import { projectDomId } from "./brief-layout";
-import { cardTask } from "./card-responsible";
-import { absolute, relative } from "./format";
+import { projectDomId, unreadChange } from "./brief-layout";
+import { absolute, relative, shortDate } from "./format";
 import { homeText } from "./home-text";
-import { projectGlance } from "./project-glance";
-import type { NeedsYouItem, ProjectPanel } from "./types";
+import { NeedsIcon, needsTitle, needsYouKey } from "./NeedsYou";
+import { GLANCE_DAY_MS, GLANCE_LIST, glanceText, projectGlance, type Glance, type GlanceLine } from "./project-glance";
+import { authorOf } from "./request-blocks";
+import type { NeedsYouItem, ProjectPanel, Section } from "./types";
 import "./project-glance.css";
 
 /**
  * Each project at a glance on the whole of Home (YN-86 §2.1), in Project
- * Priority: what needs the user and what is new to them, what the project
- * says now, the facts Core has of its work, and the cards that changed last.
- * A project with none of that is one line. The whole card opens the
- * project's page, as its Open project button does for the keyboard; a recent
- * card opens the page at that card. Nothing here is answered or marked.
+ * Priority: the one thing its state puts first (R-54, YN-239 design 10 "按状态选重点",
+ * project-glance.ts `GlanceFocus`): what waits for the user, each opening where it is answered; else the work going
+ * on, the card that says what it is and its newest result; else the reports of the last day; else what changed in it;
+ * else what the project said last, dated. A project keeps its place whichever it is. The whole card opens the
+ * project's page, as its Open project button does for the keyboard; a card named on it opens the page at that card.
+ * Nothing here is answered or marked.
  */
 export function ProjectGlance({
   panels,
@@ -28,6 +29,7 @@ export function ProjectGlance({
   agentsOf,
   reorder,
   onOpen,
+  onNeeds,
 }: {
   /** The projects in Home's order. */
   panels: ProjectPanel[];
@@ -37,15 +39,168 @@ export function ProjectGlance({
   /** While the user reorders: each project's arrows, unavailable while the order saves. */
   reorder: { busy: boolean; move: (index: number, by: -1 | 1) => void } | null;
   onOpen: (projectId: string, sectionKey?: string) => void;
+  /** Where an item of Needs you is answered, as Needs you itself goes there. */
+  onNeeds: (item: NeedsYouItem) => void;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   const t = homeText(language);
-  // A click on the card opens its page; one on a control in it does what the control does.
+  // A click on the card opens its page; one on a control in it, or in the work it lists, does what that does.
   const openFrom = (projectId: string) => (event: MouseEvent<HTMLElement>) => {
-    if ((event.target as Element).closest("button, a, summary, input, textarea, select")) return;
+    if ((event.target as Element).closest("button, a, summary, details, input, textarea, select")) return;
     onOpen(projectId);
   };
+  const when = (at: string) => (
+    <Tip content={<TipText title={absolute(at, time)} />}>
+      <time dateTime={at}>{relative(at, language)}</time>
+    </Tip>
+  );
+  /** Cards a glance names, each opening its project's page at it: its line, else its title. */
+  const cards = (projectId: string, sections: readonly Section[], label: string) =>
+    sections.length > 0 && (
+      <ul className="project-glance-recent" aria-label={label}>
+        {sections.map((section) => (
+          <li key={section.key}>
+            <button type="button" title={section.title} onClick={() => onOpen(projectId, section.key)}>
+              {unreadChange(section) && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
+              <span className="project-glance-card">{glanceText(section)}</span>
+            </button>
+            {when(section.updatedAt)}
+          </li>
+        ))}
+      </ul>
+    );
+  /** A line older than the last day says the day its facts are from; one out of date sooner, how long ago. */
+  const dated = (line: GlanceLine) =>
+    Date.now() - Date.parse(line.at) > GLANCE_DAY_MS
+      ? t.glanceDated(shortDate(line.at, time), line.text)
+      : line.stale
+        ? t.glanceDated(relative(line.at, language), line.text)
+        : line.text;
+  const lead = (text: string) => (
+    <div className="project-glance-line">
+      <p><strong>{text}</strong></p>
+    </div>
+  );
+  /** Core's facts of its work, each only when it holds, and what a state adds after them. */
+  const factsOf = ({ facts }: Glance, extra?: ReactNode) => {
+    const executors = [facts.running ? t.glanceRunning(facts.running) : "", facts.queued ? t.glanceQueued(facts.queued) : ""]
+      .filter(Boolean)
+      .join(" · ");
+    if (!executors && !facts.jobs && !facts.jobsWaiting && !facts.errors && !extra) return null;
+    return (
+      <p className="project-glance-facts">
+        {executors && (
+          <span>
+            <span className={`status-dot ${facts.running ? "working" : "waiting"}`} aria-hidden />
+            {t.glanceExecutors(executors)}
+          </span>
+        )}
+        {facts.jobs > 0 && <span>{t.glanceJobs(facts.jobs)}</span>}
+        {facts.jobsWaiting > 0 && <span>{t.glanceJobsWaiting(facts.jobsWaiting)}</span>}
+        {facts.errors > 0 && <span className="is-error">{t.glanceErrors(facts.errors)}</span>}
+        {extra}
+      </p>
+    );
+  };
+  const more = (count: number, text: (count: number) => string) => count > 0 && <p className="project-glance-more">{text(count)}</p>;
+  function focusOf(projectId: string, glance: Glance) {
+    const { focus } = glance;
+    switch (focus.kind) {
+      case "needs":
+        return (
+          <>
+            {lead(t.glanceNeeds(focus.items.length))}
+            <ul className="project-glance-recent" aria-label={t.glanceNeedsList}>
+              {focus.items.slice(0, GLANCE_LIST).map((item) => (
+                <li key={needsYouKey(item)}>
+                  <button type="button" onClick={() => onNeeds(item)}>
+                    <NeedsIcon item={item} size={12} />
+                    <span className="project-glance-card">{needsTitle(item)}</span>
+                  </button>
+                  {when(item.since)}
+                </li>
+              ))}
+            </ul>
+            {more(focus.items.length - GLANCE_LIST, t.glanceNeedsMore)}
+            {factsOf(glance)}
+          </>
+        );
+      case "working":
+        return (
+          <>
+            {lead(focus.headline ?? t.glanceAtWork)}
+            {factsOf(glance)}
+            {focus.eta && <p className="project-glance-more">{t.glanceEta(absolute(focus.eta, time))}</p>}
+            {cards(projectId, [focus.basis, focus.result].filter((s): s is Section => !!s), t.glanceBasis)}
+            <details className="home-replied-details project-glance-work">
+              <summary>{t.glanceWork}</summary>
+              <ul>
+                {focus.work.map((work, index) => (
+                  <li key={index}>
+                    <span className="project-glance-card">
+                      {work.kind === "executor" ? work.task ?? work.name : work.agent ? `${work.name} · ${work.agent}` : work.name}
+                    </span>
+                    <span className="project-glance-state">
+                      {work.running ? t.glanceWorkRunning : work.kind === "executor" ? t.glanceWorkQueued : t.glanceJobWaiting}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          </>
+        );
+      case "reports":
+        return (
+          <>
+            {lead(t.glanceReports(focus.reports.length))}
+            {factsOf(glance)}
+            {cards(projectId, focus.reports.slice(0, GLANCE_LIST), t.glanceReportsList)}
+            {more(focus.reports.length - GLANCE_LIST, t.glanceMore)}
+          </>
+        );
+      case "updated": {
+        const { line } = focus;
+        const changed = focus.changed.filter((section) => section.key !== line?.section.key);
+        return (
+          <>
+            {line ? (
+              <div className="project-glance-line">
+                <p><strong>{dated(line)}</strong></p>
+                <button type="button" className="project-glance-source" onClick={() => onOpen(projectId, line.section.key)}>
+                  {t.glanceSource(authorOf(line.section), line.section.title)}
+                </button>
+              </div>
+            ) : (
+              lead(t.glanceChanged)
+            )}
+            {factsOf(glance)}
+            {cards(projectId, changed.slice(0, GLANCE_LIST), t.glanceChanged)}
+          </>
+        );
+      }
+      case "settled": {
+        const { line } = focus;
+        return (
+          <>
+            {lead(line ? dated(line) : t.glanceNoCards)}
+            {factsOf(
+              glance,
+              <>
+                {line && <span>{t.glanceNoChange}</span>}
+                <span>{t.glanceIdle}</span>
+                {line && (
+                  <button type="button" className="project-glance-link" title={line.section.title} onClick={() => onOpen(projectId, line.section.key)}>
+                    {t.glanceOpenLine}
+                  </button>
+                )}
+              </>,
+            )}
+          </>
+        );
+      }
+    }
+  }
   return (
     <section className="project-glance-list" aria-labelledby="home-projects-title">
       <h2 className="project-glance-title" id="home-projects-title">
@@ -60,7 +215,7 @@ export function ProjectGlance({
           {panels.map((panel, index) => {
             const id = panel.project.id;
             const name = panel.project.name;
-            const glance = projectGlance(panel, needsYou, agentsOf(id), (section) => cardTask(section.card));
+            const glance = projectGlance(panel, needsYou, agentsOf(id));
             const arrows = reorder && (
               // Unavailable while the order saves, or at the end it would move past, an arrow says so but stays
               // focusable, so the one just pressed keeps the focus (T-19 HM:H7).
@@ -87,33 +242,17 @@ export function ProjectGlance({
                 </button>
               </span>
             );
-            const dot = <span className="project-dot" style={{ background: projectColour(id) }} aria-hidden />;
-            const open = (
-              <button type="button" className="project-glance-open" aria-label={t.openProject(name)} onClick={() => onOpen(id)}>
-                {glance.quiet ? t.glanceOpenShort : t.glanceOpen}
-                <ArrowRight size={13} aria-hidden />
-              </button>
-            );
-            if (glance.quiet)
-              return (
-                <article key={id} id={projectDomId(id)} className="project-glance is-quiet" data-glance-project={id} onClick={openFrom(id)}>
-                  {dot}
-                  <h3>{name}</h3>
-                  <span className="project-glance-quiet">
-                    {glance.updatedAt ? t.glanceQuietSince(relative(glance.updatedAt, language)) : t.glanceQuiet}
-                  </span>
-                  {arrows}
-                  {open}
-                </article>
-              );
-            const { facts } = glance;
-            const executors = [facts.running ? t.glanceRunning(facts.running) : "", facts.queued ? t.glanceQueued(facts.queued) : ""]
-              .filter(Boolean)
-              .join(" · ");
             return (
-              <article key={id} id={projectDomId(id)} className="project-glance" data-glance-project={id} onClick={openFrom(id)}>
+              <article
+                key={id}
+                id={projectDomId(id)}
+                className="project-glance"
+                data-glance-project={id}
+                data-glance-focus={glance.focus.kind}
+                onClick={openFrom(id)}
+              >
                 <header className="project-glance-head">
-                  {dot}
+                  <span className="project-dot" style={{ background: projectColour(id) }} aria-hidden />
                   <h3>{name}</h3>
                   <span className="home-panel-chips">
                     {glance.needs > 0 && <span className="home-chip is-attention">{t.needCount(glance.needs)}</span>}
@@ -121,46 +260,11 @@ export function ProjectGlance({
                   </span>
                   {arrows}
                 </header>
-                <div className="project-glance-line">
-                  {glance.line?.kind === "status" ? (
-                    <>
-                      {glance.line.text ? <BriefMarkdown text={glance.line.text} /> : <p>{glance.line.section.title}</p>}
-                      <small className="project-glance-source">{t.glanceSource(glance.line.section.owner.name, glance.line.section.title)}</small>
-                    </>
-                  ) : glance.line?.kind === "report" ? (
-                    <p>{t.glanceLatestReport(glance.line.section.title)}</p>
-                  ) : (
-                    <p className="project-glance-none">{t.glanceNoCards}</p>
-                  )}
-                </div>
-                <p className="project-glance-facts">
-                  <span>{t.glanceDoing(facts.doing)}</span>
-                  {executors && (
-                    <span>
-                      <span className={`status-dot ${facts.running ? "working" : "waiting"}`} aria-hidden />
-                      {t.glanceExecutors(executors)}
-                    </span>
-                  )}
-                  {facts.jobs > 0 && <span>{t.glanceJobs(facts.jobs)}</span>}
-                  {facts.jobsWaiting > 0 && <span>{t.glanceJobsWaiting(facts.jobsWaiting)}</span>}
-                  {facts.errors > 0 && <span className="is-error">{t.glanceErrors(facts.errors)}</span>}
-                </p>
-                {glance.recent.length > 0 && (
-                  <ul className="project-glance-recent" aria-label={t.glanceRecent}>
-                    {glance.recent.map(({ section, unread }) => (
-                      <li key={section.key}>
-                        <button type="button" onClick={() => onOpen(id, section.key)}>
-                          {unread && <span className="project-glance-new" aria-label={t.glanceUnread} role="img" />}
-                          <span className="project-glance-card">{section.title}</span>
-                        </button>
-                        <Tip content={<TipText title={absolute(section.updatedAt, time)} />}>
-                          <time dateTime={section.updatedAt}>{relative(section.updatedAt, language)}</time>
-                        </Tip>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {open}
+                {focusOf(id, glance)}
+                <button type="button" className="project-glance-open" aria-label={t.openProject(name)} onClick={() => onOpen(id)}>
+                  {t.glanceOpen}
+                  <ArrowRight size={13} aria-hidden />
+                </button>
               </article>
             );
           })}

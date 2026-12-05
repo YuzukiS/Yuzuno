@@ -1006,6 +1006,7 @@ export function Home({
               agentsOf={projectAgents}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
               onOpen={(projectId, sectionKey) => onOpenProject?.(projectId, sectionKey)}
+              onNeeds={(item) => jump(item)}
             />
           </div>
           {/* The design preview has no workspace: its own default layout, not changed. */}
