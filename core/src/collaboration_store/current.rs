@@ -129,6 +129,8 @@ pub(super) fn current(db: &Connection, task: &SharedTask) -> Result<Value> {
         "status": task.status,
         "version": task.version,
         "projectId": project,
+        // The requests routed to its card (YN-248 ④): [] when none came to it.
+        "requests": crate::project_requests::task_requests(db, &task.id)?,
         "assignee": task.assignee.as_ref().map(|a| json!({"kind": a.kind, "id": a.id, "name": a.name})),
         "progress": short(&task.progress),
         "blocker": short(&task.blocker),

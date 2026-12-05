@@ -66,6 +66,24 @@ fn a_range_reads_with_either_name_for_its_minimum_and_keeps_its_fields() {
     assert_eq!(fixed.cpu(), FIXED);
 }
 
+/// YN-248 ⑥: swapMiB left out is 0, as the guide says, and the request
+/// serializes as one that named it, so its identity and retries are the same.
+#[test]
+fn a_request_without_swap_reserves_none_and_reads_as_one_that_named_zero() {
+    let left_out: Requested = serde_json::from_value(json!({"cpuMillis":2000,"memoryMiB":4096})).unwrap();
+    let named: Requested = serde_json::from_value(json!({"cpuMillis":2000,"memoryMiB":4096,"swapMiB":0})).unwrap();
+    assert_eq!(left_out, named);
+    assert_eq!(serde_json::to_value(&left_out).unwrap(), json!({"cpuMillis":2000,"memoryMiB":4096,"swapMiB":0}));
+    // memoryMiB stays required, as the schema says.
+    assert!(serde_json::from_value::<Requested>(json!({"cpuMillis":2000,"swapMiB":0})).is_err());
+    let schema = crate::jobs::tool_definitions().into_iter().find(|tool| tool["name"] == "job_submit").unwrap();
+    let resources = &schema["inputSchema"]["properties"]["resources"];
+    assert_eq!(resources["required"], json!(["memoryMiB"]));
+    assert_eq!(resources["properties"]["swapMiB"]["default"], 0);
+    let said = resources["description"].as_str().unwrap();
+    assert!(said.contains("one of them is required") && said.contains("swapMiB (0 when left out)"), "{said}");
+}
+
 #[test]
 fn a_request_with_both_names_or_neither_or_an_unknown_policy_is_refused() {
     let both = serde_json::from_value::<Requested>(json!({"cpuMillis":2000,"cpuMillisMin":2000,"memoryMiB":64,"swapMiB":0})).unwrap_err();

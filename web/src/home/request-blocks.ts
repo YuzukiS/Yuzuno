@@ -126,15 +126,21 @@ export type RequestBlock = {
   last: number;
   /** Its status label (R-38 §2.3). */
   state: BlockState;
-  /** Its progress: the bar of its tasks' outcomes, else its task's own progress, else none (R-38 §2.2, §3). */
+  /**
+   * Its progress: the bar of its own tasks' outcomes, else its own task's progress, else none (R-38 §2.2, §3). A task
+   * it only joined has its progress under the request it is shown under, never here too (YN-249).
+   */
   now: BlockNow;
   /** The one real next step, or none (R-38 §2.3). */
   next: BlockNext | null;
   /** What it has and still lacks, by outcome; only with a bar. */
   details: BlockDetails | null;
-  /** With no Plan to name its outcomes, the bar Core draws from its tasks and PRs (YN-237 ③); none otherwise. */
+  /** With no Plan to name its outcomes, the bar Core draws from its own tasks and PRs (YN-237 ③); none otherwise. */
   track: (BlockNow & { kind: "bar" }) | null;
-  /** What its first look's evidence line counts (R-38 §2.2): its tasks' PRs, by whether the release has them. */
+  /**
+   * What its first look's evidence line counts (R-38 §2.2): its own tasks' PRs, by whether the release has them. A PR
+   * of a task it joined is not known to be its own (YN-249).
+   */
   evidence: BlockEvidence;
   /**
    * When its progress was written before later facts Core knows (R-38 §2.5); none otherwise. Its bar is dimmed then;
@@ -182,10 +188,18 @@ export type LookResult = { task: string; text: string; body: string; title: stri
 export type LookAsk = { key: string; title: string; count: number; home: number | null };
 
 /**
- * A request's first look (YN-237 ②): each line one step from the whole of it. `later`: what Core knows that came after
- * the now line (PRs merged, results, tasks ended, the user's follow-ups), said after it, at most three kinds.
+ * A task a request only joined (YN-249, R-64 follow-up #1): its key, its title and the request it is shown under,
+ * whose block has its whole progress.
  */
-export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null; result: LookResult | null };
+export type LookSource = { task: string; title: string; home: number };
+
+/**
+ * A request's first look (YN-237 ②): each line one step from the whole of it. `later`: what Core knows that came after
+ * the now line (PRs merged, results, tasks ended, the user's follow-ups), said after it, at most three kinds. `source`:
+ * with no task of its own, the tasks it joined, each one step to the request that shows its progress (YN-249); none
+ * with a task of its own, whose progress it shows (the tasks it joined are under its Details).
+ */
+export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null; result: LookResult | null; source: LookSource[] };
 
 /**
  * A request's status label (R-38 §2.3), the first of these that holds: done (the user confirmed it); its words'
@@ -868,9 +882,14 @@ function relayed(rows: readonly TaskRow[]): RelayStep[] {
     steps.map((step) => ({ task: row.task.id, text: planned.length > 1 ? `${shortOf(row)} · ${step.text}` : step.text, state: step.state })));
 }
 
-/** A block's progress parts (R-38 §2): from its own tasks, else (none of its own) those it joined. */
+/**
+ * A block's progress parts (R-38 §2): from its own tasks only (YN-249). A task several requests share has its Plan,
+ * its bar, its count, its next step and its PRs under the request it is shown under, once: which of its steps or PRs
+ * another request it serves is owed is not known, so that request says none of them, only where they are
+ * (`BlockLook.source`). Its front desk's reply (R-43) reads the tasks it went to, its own else those it joined.
+ */
 function requestProgress(request: ProjectRequest, own: readonly TaskRow[], joined: readonly TaskRow[], follow: BlockFollowUp | null) {
-  const rows = own.length ? own : joined;
+  const rows = own;
   const bar = barOf(rows);
   const state = stateOf(request, own, joined, follow);
   let now: BlockNow = bar?.now ?? null;
@@ -880,8 +899,9 @@ function requestProgress(request: ProjectRequest, own: readonly TaskRow[], joine
   const newest = bar?.sources.reduce((a, b) => (time(b.updatedAt) > time(a.updatedAt) ? b : a));
   // R-43's reply is from before the user's first follow-up; what came after is the follow-up zone's (R-45 §3.3).
   const note = noteBefore(request);
+  const told = own.length ? own : joined;
   const reply =
-    !now && rows.length && note?.note.trim() && rows.every((row) => !row.card || time(row.card.updatedAt) < time(note.at))
+    !now && told.length && note?.note.trim() && told.every((row) => !row.card || time(row.card.updatedAt) < time(note.at))
       ? { text: note.note.trim(), by: note.by, at: note.at }
       : null;
   return {
@@ -1015,7 +1035,8 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
   const ask = open.length
     ? { key: open[0].ask.key, title: open[0].ask.ask?.question || open[0].ask.title, count: open.length, home: mine.length ? null : open[0].row.home }
     : null;
-  return { now, later, ask, result };
+  const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
+  return { now, later, ask, result, source };
 }
 
 /** Within Needs you: an Ask first, then words not delivered, then what waits for a confirmation. */
@@ -1066,7 +1087,7 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
       unread: own.some(changedSinceSeen),
       ...progress,
       look: lookOf(request, tasks, joined, all),
-      track: trackOf(tasks.length ? tasks : joined),
+      track: trackOf(tasks),
       last: Math.max(
         time(request.createdAt),
         ...own.map((s) => time(s.updatedAt)),

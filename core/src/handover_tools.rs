@@ -90,7 +90,7 @@ pub(crate) fn tool_definition(name: &str) -> Value {
     let project = json!({"type":"string","description":"Project ID from projects_list. Omit for your own Project."});
     let (description, properties, required): (&str, Value, &[&str]) = match name {
         "handover_get" => (
-            "Read your Project's handover document: the Markdown an executor of the Project starts with, its version (pass it to handover_update as expectedVersion), who changed it last, when and with what note (lastModified), and canWrite: whether you may write it (a lead of the Project). For members of the Project.",
+            "Read your Project's handover document: the Markdown an executor of the Project starts with, its version (pass it to handover_update as expectedVersion), who changed it last, when and with what note (lastModified), and canWrite: whether you may write it (a lead of the Project). For members of the Project. This is the document as it is now; a dispatch's materials (task_get with its dispatchId) keep it as it was when that executor was dispatched.",
             json!({"projectId": project}),
             &[],
         ),

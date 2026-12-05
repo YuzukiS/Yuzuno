@@ -541,10 +541,15 @@ pub(crate) fn handoffs(db: &Connection, task: &str) -> Result<Option<Value>> {
     if rows.is_empty() {
         return Ok(None);
     }
+    let events = rows.iter().map(|row| routes::json(db, row)).collect::<Result<Vec<_>>>()?;
+    Ok(Some(json!({"requests":routed_requests(db, &rows)?,"events":events})))
+}
+
+/// The requests `rows` (a task's routes) put on its card, each once by
+/// number, oldest first: {n, title, at, merged, messageId}.
+fn routed_requests(db: &Connection, rows: &[RouteRow]) -> Result<Vec<Value>> {
     let mut requests: Vec<Value> = Vec::new();
-    let mut events = Vec::new();
-    for row in &rows {
-        events.push(routes::json(db, row)?);
+    for row in rows {
         let Some(request) = row.request_id.as_deref().filter(|_| to_card(row)) else { continue };
         let found: Option<(i64, Option<String>, String, String)> = db
             .query_row(
@@ -559,5 +564,13 @@ pub(crate) fn handoffs(db: &Connection, task: &str) -> Result<Option<Value>> {
         }
         requests.push(json!({"n":n,"title":title,"at":at,"merged":row.kind == routes::EXISTING,"messageId":message}));
     }
-    Ok(Some(json!({"requests":requests,"events":events})))
+    Ok(requests)
+}
+
+/// The requests routed to a task's card (YN-248 ④), as task_get's current
+/// view lists them: {n, title} each once, oldest first; [] when none came
+/// to it. The same as its card's handoffs, without what happened to them.
+pub(crate) fn task_requests(db: &Connection, task: &str) -> Result<Vec<Value>> {
+    let requests = routed_requests(db, &routes::of_task(db, task)?)?;
+    Ok(requests.into_iter().map(|r| json!({"n":r["n"],"title":r["title"]})).collect())
 }

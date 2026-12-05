@@ -52,6 +52,10 @@ export const lookText = strings(
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
     openedHere: (n: number) => `R-${n}, opened from a proposal here`,
     showRequest: (n: number) => `Show R-${n}`,
+    /** A task it only joined (YN-249): its whole progress is under the request it is shown under. */
+    source: "Progress",
+    joined: (task: string, title: string, home: number) => `Joined ${task} “${title}” · its whole progress is under R-${home}`,
+    showSource: (task: string, home: number) => `Show R-${home}, where ${task}'s progress is`,
   },
   {
     now: "现在",
@@ -85,6 +89,9 @@ export const lookText = strings(
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
     openedHere: (n) => `R-${n} 从这里的提议拆出`,
     showRequest: (n) => `查看 R-${n}`,
+    source: "进度",
+    joined: (task, title, home) => `并入 ${task}「${title}」· 整份进度在 R-${home} 下`,
+    showSource: (task, home) => `查看 R-${home}，${task} 的进度在那里`,
   },
 );
 
@@ -159,7 +166,8 @@ function NotYet() {
  * answers for it, its state) and, while its task has delivered nothing, Core's "not delivered yet"; once a result came
  * after it, the result in its place. What needs the user: an Ask simple enough to answer here (`askCard`) is the Ask
  * card itself, else its question and Decide. Its newest result, its lead up to three lines. Its newest follow-up and what
- * came of it, above what goes on now when that was written before it. `fact`: the block's own fact line, said as its
+ * came of it, above what goes on now when that was written before it. With no task of its own, each task it joined,
+ * one step to the request whose block has its whole progress (YN-249). `fact`: the block's own fact line, said as its
  * now when no status or progress of its tasks says it (FactLines), or null where another line says the same; `reply`:
  * the front desk's newest note said with it while no task wrote anything (R-43). `onDecide` lands on an open Ask,
  * opening the block; `onElsewhere` shows the block of the request a joined task's Ask is under; `onResult` opens a
@@ -194,7 +202,7 @@ export function LookLines({
   const openReport = useReportOpen();
   const agents = useContext(CardAgents);
   const nameOf = useFollowUpName();
-  const { now, later, ask, result } = block.look;
+  const { now, later, ask, result, source } = block.look;
   const follow = block.follow;
   // Written before the user's newest follow-up (§4 rule 7): the follow-up first, and the now line says it is older.
   const before = !!follow && now.kind !== "fact" && !!now.at && Date.parse(now.at) < Date.parse(follow.latest.at);
@@ -240,6 +248,17 @@ export function LookLines({
           <span className="request-look-text">{fact}</span>
         </div>
       ) : null}
+      {source.map((joined) => (
+        <Line
+          key={joined.task}
+          kind="source"
+          label={t.source}
+          action={<Step label={t.showRequest(joined.home)} aria={t.showSource(joined.task, joined.home)} data="source"
+            onClick={() => onShowBlock(joined.home)} />}
+        >
+          {t.joined(joined.task, joined.title, joined.home)}
+        </Line>
+      ))}
       {reply && block.reply && (
         <Line kind="reply" label={<ProjectWord tip={p.follow.deskTip(nameOf(block.reply.by))}>{t.project1}</ProjectWord>} meta={<Ago at={block.reply.at} />}>
           {block.reply.text}

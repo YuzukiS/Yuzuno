@@ -849,6 +849,45 @@ test("R-64 seven outcomes: five columns, the sixth and seventh in a second row, 
   assert.deepEqual(page.errors, []);
 });
 
+// YN-249 (R-64 follow-up #1): R-63 and R-64 share one task with a Plan of seven. Its bar is drawn once, under R-63; R-64,
+// unfolded too, draws no bar, no count and no next step of it: its first look says where that progress is, one step
+// there, and its own reply stays; the task is still under its Details. Synthetic data.
+test("YN-249 a task two requests share: its bar once, under R-63; R-64 says where it is, one step there, in both languages", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang, opened: ["r63", "r64"] });
+    const steps = Array.from({ length: 7 }, (_, i) => ({ id: `s${i + 1}`, text: `Step ${i + 1}`, state: i === 0 ? "done" : i === 1 ? "doing" : "todo" }));
+    const card = section("yn-63", "status", "R-63 in progress", 40, { status: { asOf: ago(40), validFor: 3600, stale: false }, card: bind("YN-63"),
+      body: { root: "body", elements: {
+        body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+        lead: { type: "Markdown", props: { text: "Implementing." } }, plan: { type: "Plan", props: { title: "Steps", steps } } } } });
+    const r63 = request(63, 300, "doing", [routed(card, "YN-63")]);
+    const r64 = request(64, 100, "doing", [routed(card, "YN-63")], { notes: [{ note: "Joined YN-63; the rows change is in.", by: desk, at: ago(10) }] });
+    page.window.renderPage({ requests: [r64, r63], sections: [card] });
+    await tick();
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    assert.equal(page.block(63).querySelectorAll(".request-bar-seg").length, 7, "the whole Plan under R-63");
+    assert.equal(page.text(page.block(63).querySelector(".request-bar-label")), t("Done 1/7", "完成 1/7"));
+    assert.equal(lineOf(page, 63, "source"), null, "R-63 shows the progress itself");
+    const b = page.block(64);
+    assert.ok(b.querySelector(".request-block-body"), "R-64 unfolded");
+    assert.equal(b.querySelector(".request-block-now, .request-bar-seg, .request-bar-label, .request-next"), null,
+      "no bar, no count, no next step of the task it joined");
+    const source = lineOf(page, 64, "source");
+    assert.equal(page.text(source.querySelector(".request-look-label")), t("Progress", "进度"));
+    assert.equal(page.text(source.querySelector(".request-look-said")),
+      t("Joined YN-63 “R-63 in progress” · its whole progress is under R-63", "并入 YN-63「R-63 in progress」· 整份进度在 R-63 下"));
+    const step = source.querySelector('[data-step="source"]');
+    assert.equal(page.text(step), t("Show R-63", "查看 R-63"));
+    assert.equal(step.getAttribute("aria-label"), t("Show R-63, where YN-63's progress is", "查看 R-63，YN-63 的进度在那里"));
+    step.click();
+    assert.deepEqual(page.calls().at(-1), { show: 63 });
+    // Its own reply, newer than the shared card, is its own line; the shared task is still under its Details.
+    assert.equal(lookText(page, 64, "reply"), t("Joined YN-63; the rows change is in.10 min ago", "Joined YN-63; the rows change is in.10 分钟前"));
+    assert.ok(b.querySelector(".request-block-details .request-block-joined"));
+    assert.deepEqual(page.errors, []);
+  }
+});
+
 // YN-237 ③: a request no Plan names the outcomes of: Core draws its bar from its tasks and PRs, one segment each.
 test("with no Plan, Core's bar from its tasks and PRs, unfolded; with one PR and one task, no bar", async () => {
   const page = mount({ opened: ["r60"] });
