@@ -52,7 +52,8 @@ export function RailHeading({
       {scope === "closed" ? (
         <button type="button" className="rail-back" aria-label={t.back} onClick={() => onScope("active")}>
           <ChevronLeft size={15} aria-hidden="true" />
-          {t.closed} <span>{closed}</span>
+          {/* The narrowest rail keeps the arrow and the count, as it keeps the buttons over the title. */}
+          <span className="rail-back-label">{t.closed}</span> <span className="rail-back-count">{closed}</span>
         </button>
       ) : (
         <span>{t.heading}</span>

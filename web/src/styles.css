@@ -437,7 +437,8 @@ p {
   overflow-wrap: normal;
   word-break: keep-all;
 }
-.rail[data-rail-width="tight"] .rail-heading > span {
+.rail[data-rail-width="tight"] .rail-heading > span,
+.rail[data-rail-width="tight"] .rail-back-label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -464,13 +465,22 @@ p {
   min-width: 0;
   margin-left: -6px;
   padding: 3px 8px 3px 4px;
+  overflow: hidden;
   border-radius: 7px;
   color: var(--ink);
   font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 650;
   white-space: nowrap;
 }
-.rail-back > span {
+.rail-back > svg {
+  flex: none;
+}
+.rail-back-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rail-back-count {
   color: var(--text-quiet, #858d7e);
   font-weight: 500;
   font-variant-numeric: tabular-nums;

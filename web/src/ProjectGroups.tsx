@@ -11,6 +11,7 @@ import "./project-groups.css";
 // A group's own controls and marks; its name is the project's (T-189).
 const text = strings({
   count: (count: number) => `${count} ${count === 1 ? "agent" : "agents"}`,
+  agentsWord: (count: number): string => (count === 1 ? "agent" : "agents"),
   overview: "Project overview",
   overviewLabel: (name: string) => `Project overview: ${name}`,
   newIn: (name: string) => `New agent in ${name}`,
@@ -25,6 +26,7 @@ const text = strings({
   listJoin: ", ",
 }, {
   count: (count) => `${count} 个 Agent`,
+  agentsWord: () => "个 Agent",
   newIn: (name) => `在 ${name} 中新建 Agent`,
   newWithout: "新建不属于任何项目的 Agent",
   collapse: (name) => `折叠 ${name}`,
@@ -260,8 +262,11 @@ function GroupSection({
       <span className="project-group-name">{group.name}</span>
       <span className="project-group-sub">
         {group.projectId && <span className="project-group-home">{t.home}</span>}
-        {/* A narrow rail's count, which leaves the fold button there. */}
-        <span className="project-group-agents">{t.count(count)}</span>
+        {/* A narrow rail's count, which leaves the fold button there; the narrowest keeps only its number. */}
+        <span className="project-group-agents">
+          {count}
+          <span className="project-group-agents-word"> {t.agentsWord(count)}</span>
+        </span>
         {marked && <Summary {...summary} />}
       </span>
     </>

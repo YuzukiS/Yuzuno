@@ -380,6 +380,9 @@
 .rail[data-rail-width] .project-group-sub:has(.project-group-summary) .project-group-agents {
   display: none;
 }
+.rail[data-rail-width="tight"] .project-group-agents-word {
+  display: none;
+}
 .rail[data-rail-width] .project-group-tile {
   width: 26px;
   height: 26px;

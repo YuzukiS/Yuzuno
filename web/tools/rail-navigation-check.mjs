@@ -146,6 +146,11 @@ const measure = (page) =>
       add: box(card.querySelector(".project-group-add")),
       row: box(card.querySelector(".agent-row")),
       closed: box(document.querySelector(".closed-entry")),
+      // The line under the name shows all it holds: nothing cut off.
+      subClipped: (() => {
+        const sub = card.querySelector(".project-group-sub");
+        return sub.scrollWidth > sub.clientWidth + 1;
+      })(),
       lastInList: list.lastElementChild?.className ?? null,
       pill: !!document.querySelector(".agent-scope"),
     };
@@ -184,6 +189,7 @@ try {
         assert.ok(gap >= 4, `${label} ${rail}: the arrow is before +, ${gap} px apart`);
         assert.equal(m.lastInList, "closed-entry", "Closed is the list's last entry");
         if (rail < 220) assert.ok(m.title.width < 2, "the narrowest rail hides the title rather than break it");
+        assert.equal(m.subClipped, false, `${label} ${rail}: the line under the card's name is not cut off`);
         if (label === "classic") {
           assert.ok(m.gutter > 0, "a classic scrollbar has a gutter");
           if (rail === 302 || rail === 244) await shot(page, `agent-open-${rail}.png`);
@@ -250,6 +256,32 @@ try {
     await current.close();
     current = null;
     check("the light Garden theme keeps the same edges");
+    // The narrowest rail's closed list: its way back keeps the arrow and the
+    // count, clear of the heading's buttons (PR 1150 R1).
+    current = await open(browser, { rail: 180 });
+    await current.page.locator(".closed-entry").click();
+    await current.page.locator('.agent-row[data-agent-id="old1"]').waitFor();
+    const back = await current.page.evaluate(() => {
+      const heading = document.querySelector(".rail-heading");
+      const button = heading.querySelector(".rail-back").getBoundingClientRect();
+      const actions = heading.querySelector(".rail-actions").getBoundingClientRect();
+      const count = heading.querySelector(".rail-back-count").getBoundingClientRect();
+      return {
+        backRight: button.right, actionsLeft: actions.left, countWidth: count.width, countRight: count.right,
+        label: heading.querySelector(".rail-back-label").getBoundingClientRect().width,
+        overflow: heading.scrollWidth > heading.clientWidth + 1,
+        name: heading.querySelector(".rail-back").getAttribute("aria-label"),
+      };
+    });
+    report.measures.push({ state: "closed list, 180 px", ...back });
+    assert.ok(back.backRight <= back.actionsLeft && back.countRight <= back.backRight && back.countWidth > 0 && !back.overflow,
+      `180 px: the way back is clear of the buttons: ${JSON.stringify(back)}`);
+    assert.ok(back.label < 2, "the word Closed gives way, the count stays");
+    assert.equal(back.name, "Back to active agents");
+    await shot(current.page, "closed-180.png");
+    await current.close();
+    current = null;
+    check("the narrowest rail's closed list: the way back keeps its arrow and count, clear of the buttons");
   } finally {
     await browser.close();
   }
