@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { AlarmClock, ArrowRight, Eye, FileText, Globe, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareReply, MoreHorizontal, RefreshCw, Square, SquareCheckBig } from "lucide-react";
 import { errorText } from "../api";
 import { CopyButton } from "../components";
@@ -291,7 +291,10 @@ export const SummaryCard = memo(function SummaryCard({
               </button>
             </Tip>
           )}
-          <MoreActions section={section} projectId={projectId} readOnly={readOnly} widget={widget && own ? { ...widget, own } : undefined} />
+          {/* In a request's block, its Pin and Copy are in the one menu at its foot, with its task's actions (R-55 §6.4). */}
+          {!(inRequest && bound) && (
+            <MoreActions section={section} projectId={projectId} readOnly={readOnly} widget={widget && own ? { ...widget, own } : undefined} />
+          )}
         </span>
       </header>
       {/* The text, and beside it on a wide card or under it otherwise, the one figure; a Collection, which needs the
@@ -358,6 +361,9 @@ export const SummaryCard = memo(function SummaryCard({
           reply={replyable ? { open: replying, onToggle: toggleReply, button: replyButton } : null}
           place={{ projectId, workspaceId, agents }}
           compact={inRequest}
+          more={inRequest && (!readOnly || section.kind === "report")
+            ? (anchor) => <PinAndCopy section={section} projectId={projectId} readOnly={readOnly} anchor={anchor} />
+            : undefined}
         />
       )}
       {refresh && refreshOpen && (
@@ -476,6 +482,21 @@ export function MoreActions({
         {copy && <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={homeText(language).copyReport} />}
       </span>
     </span>
+  );
+}
+
+/**
+ * A card's own Pin (unless read-only) and Copy report (a report's), as its More actions list them, for the one menu of
+ * a card in a request's block (CardResponsible `more`); `anchor`, that menu's button.
+ */
+function PinAndCopy({ section, projectId, readOnly, anchor }: { section: Section; projectId: string; readOnly: boolean; anchor: RefObject<HTMLButtonElement | null> }) {
+  const language = useLanguage();
+  const time = useTimeDisplay();
+  return (
+    <>
+      {!readOnly && <PinButton section={section} projectId={projectId} anchor={anchor} />}
+      {section.kind === "report" && <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={homeText(language).copyReport} />}
+    </>
   );
 }
 

@@ -32,10 +32,12 @@ export const openTask = (taskId: string) =>
  * `compact`, in a request's own block (R-55, design A §4 rule 2, §6.4): its
  * task's line above already says the task, who answers for it and in what
  * state, and the block is the request, so the foot says who wrote this version
- * only where that is someone else, and its actions are under one "More
- * actions" button, the request's own row being its ways in; no source line,
- * which would name the request it is in. The reply and the reassign dialog
- * give the focus back to that button when they close.
+ * only where that is someone else, and every action of the card is under its
+ * one "More actions" button, the request's own row being its ways in: these,
+ * and the card's own (`more`: Pin, Copy report), each on its usual condition.
+ * No source line, which would name the request it is in. The reply and the
+ * reassign dialog give the focus back to that button when they close; the
+ * list closes once the focus leaves it, without taking the focus back.
  */
 export function CardResponsible({
   section,
@@ -44,6 +46,7 @@ export function CardResponsible({
   reply,
   place,
   compact = false,
+  more,
 }: {
   section: Section;
   card: CardBinding;
@@ -54,6 +57,8 @@ export function CardResponsible({
   reply?: { open: boolean; onToggle: () => void; button: RefObject<HTMLButtonElement | null> } | null;
   /** In a request's own block: its actions, and its writer only when not who answers for it. */
   compact?: boolean;
+  /** Compact, the card's own actions (Pin, Copy report), after these in its one menu; `anchor`, the menu's button. */
+  more?: (anchor: RefObject<HTMLButtonElement | null>) => ReactNode;
 }) {
   const language = useLanguage();
   const t = homeText(language);
@@ -183,7 +188,7 @@ export function CardResponsible({
         {byline && (kept ? <Tip content={<TipText title={kept} />}>{wrote}</Tip> : wrote)}
       </span>
       {actions.length > 0 && !compact && <span className="home-card-responsible-actions">{actions}</span>}
-      {actions.length > 0 && compact && (
+      {(actions.length > 0 || more) && compact && (
         <span
           ref={menu}
           className="home-summary-more home-card-responsible-actions home-card-more"
@@ -194,6 +199,12 @@ export function CardResponsible({
               setMenuOpen(false);
               trigger.current?.focus();
             }
+          }}
+          // Tabbed past (review b021789d): closed where the focus went, which it keeps. A focus going nowhere (a click a
+          // browser does not focus) is the pointer's, which closes the list itself.
+          onBlur={(event) => {
+            const to = event.relatedTarget;
+            if (menuOpen && to instanceof Node && !event.currentTarget.contains(to)) setMenuOpen(false);
           }}
         >
           <Tip content={menuOpen ? null : <TipText title={t.moreActions} />} describe={false}>
@@ -215,6 +226,7 @@ export function CardResponsible({
           </Tip>
           <span id={menuId} className="home-summary-more-list" role="group" aria-label={t.moreActions} hidden={!menuOpen}>
             {actions}
+            {more?.(trigger)}
           </span>
         </span>
       )}

@@ -181,7 +181,9 @@ function mount({ language, loose = false } = {}) {
   const card = (key) => (unfoldBlocks(document), document.querySelector(`.project-home [data-section-key="${key}"]`));
   const strip = (key) => card(key)?.querySelector(".home-card-responsible") ?? null;
   const words = (element) => element.textContent.replace(/\s+/g, " ").trim();
-  return { window, document, errors, requests, opened, state, card, strip, words, close: () => window.close() };
+  // A menu item by what it says, an icon's by its name.
+  const named = (element) => words(element) || element.getAttribute("aria-label");
+  return { window, document, errors, requests, opened, state, card, strip, words, named, close: () => window.close() };
 }
 
 async function openPage(options) {
@@ -236,8 +238,13 @@ test("a card bound to a task says who answers for it at its foot, in the rail's 
   assert.equal(more.getAttribute("aria-label"), "More actions for “Page spec”");
   assert.equal(more.getAttribute("aria-controls"), menu.id);
   assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true]);
-  assert.deepEqual([...menu.querySelectorAll("button")].map(p.words), ["Reply", "Open session", "Reassign"]);
+  // The card's one More actions (Lead 13004): its task's actions, then its own Pin and Copy report, which leave its head.
+  assert.deepEqual([...menu.querySelectorAll("button")].map(p.named),
+    ["Reply", "Open session", "Reassign", "Pin “Page spec” to My widgets", "Copy report"]);
   assert.deepEqual([...strip.querySelectorAll("button")].filter((b) => !menu.contains(b)), [more], "nothing else in its foot");
+  assert.equal(spec.querySelectorAll(".home-summary-more").length, 1, "one More actions on the card");
+  assert.equal(spec.querySelector(".home-summary-head .home-summary-more, .home-summary-head .home-pin"), null);
+  assert.ok(side.querySelector(".home-summary-head .home-summary-more"), "under Other, its head keeps its own, as before");
   more.click();
   await tick();
   assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["true", false]);
@@ -246,6 +253,20 @@ test("a card bound to a task says who answers for it at its foot, in the rail's 
   await tick();
   assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true], "Escape closes it");
   assert.equal(p.document.activeElement, more, "the focus back on its button");
+  // Moving within it keeps it open; tabbed past it, it closes where the focus went, which stays there (review
+  // b021789d, P3).
+  more.click();
+  await tick();
+  const items = [...menu.querySelectorAll("button")];
+  items[0].focus();
+  items.at(-1).focus();
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["true", false], "the focus within it");
+  const away = p.document.querySelector('[data-request-block="1"] .request-block-foot button');
+  away.focus();
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true], "closed once the focus left it");
+  assert.equal(p.document.activeElement, away, "the focus where it went");
   // Reassign its dialog (S3b, §4.3); cancelled, the focus is back on More actions.
   more.click();
   await tick();
@@ -345,7 +366,8 @@ test("a card whose task is done is in its request's block in Done: a report not 
     assert.equal(strip.querySelector(".home-card-responsible-name, .home-card-task"), null, `${key}: said by its task's line`);
     assert.equal(strip.querySelector(".home-card-reassign"), null, `${key}: nothing to reassign`);
   }
-  assert.deepEqual([...p.strip("design").querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.words), ["Open session"], "no reply to an archived card");
+  assert.deepEqual([...p.strip("design").querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.named), ["Open session", "Copy report"],
+    "no reply to an archived card, nothing to pin; its copy, as its head offered it");
   assert.equal(design.querySelector(".home-seen"), null, "nothing to mark seen");
   p.strip("design").querySelector(".home-card-session").click();
   assert.deepEqual(realm(p.window.navigated), [{ kind: "agent", agentId: "z" }], "the released executor's session");
@@ -408,7 +430,8 @@ test("the responsible line and Done's archived cards in Chinese (YN-86 S2b)", as
   assert.equal(full.querySelector(".home-card-task").getAttribute("aria-label"), "打开任务 YN-9");
   const strip = p.strip("spec");
   assert.equal(strip.getAttribute("aria-label"), "“Page spec”的负责人");
-  assert.deepEqual([...strip.querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.words), ["回复", "打开会话", "改派"]);
+  assert.deepEqual([...strip.querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.named),
+    ["回复", "打开会话", "改派", "将“Page spec”固定到我的组件", "复制报告"]);
   assert.equal(strip.querySelector(".home-card-more-open").getAttribute("aria-label"), "「Page spec」的更多操作");
   assert.equal(strip.querySelector(".home-card-author").textContent, "Mori 写");
   assert.equal(p.words(p.document.querySelector('[data-request-block="2"] .request-task[data-task="YN-5"] .request-task-meta')), "Design page · 已完成");

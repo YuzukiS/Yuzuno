@@ -334,7 +334,8 @@ async function check(run) {
   const scrollTo = (n) => block(n).evaluate((el) => el.scrollIntoView({ block: "start" }));
   // R-55 §6.4: a card's actions in its request's block, under its "More actions" button. By the keyboard at 1280 px: it
   // opens, Escape closes it, and the focus is back on it after the reassign dialog is cancelled or done and after the
-  // reply is closed. By touch on the phone: it opens inside the window, and its Reassign opens the dialog.
+  // reply is closed; tabbed past its last item, it closes and the focus stays where it went (review b021789d). By touch
+  // on the phone: it opens inside the window, and its Reassign opens the dialog.
   const moreActions = async (n) => {
     const more = block(n).locator(".home-card-more-open");
     const list = block(n).locator(".home-card-more .home-summary-more-list");
@@ -398,11 +399,22 @@ async function check(run) {
       await page.keyboard.press("Enter");
       await box.waitFor({ state: "detached", timeout: 5000 });
       facts.afterReply = await focusedOnMore();
+      // Tabbed past its last item: closed, the focus on what comes next, not taken back.
+      await page.keyboard.press("Enter");
+      await list.locator("button").last().focus();
+      await page.keyboard.press("Tab");
+      await list.waitFor({ state: "hidden", timeout: 3000 });
+      facts.tabbedPast = await page.evaluate(() => {
+        const at = document.activeElement;
+        return { onMore: !!at?.classList.contains("home-card-more-open"), inMenu: !!at?.closest(".home-card-more"), on: at?.tagName ?? null };
+      });
+      facts.expandedAfterTab = await more.getAttribute("aria-expanded");
       assert.deepEqual([facts.expanded, facts.firstItem, facts.afterEscape, facts.afterCancel, facts.afterDone, facts.afterReply],
         ["true", w("Reply", "回复"), true, true, true, true], JSON.stringify(facts));
+      assert.deepEqual([facts.tabbedPast.onMore, facts.tabbedPast.inMenu, facts.expandedAfterTab], [false, false, "false"], JSON.stringify(facts));
     }
     result.facts[`r${n}more`] = facts;
-    pass(run, "More actions: opens, closes, and keeps the focus through the dialog and the reply (§6.4)", facts);
+    pass(run, "More actions: opens, closes, keeps the focus through the dialog and the reply, closes when tabbed past (§6.4)", facts);
   };
   try {
     await page.goto(`http://${HOST}/#/home?w=ws-240`);
@@ -463,7 +475,10 @@ async function check(run) {
       byline: await block(54).locator(".home-card-author").count(),
       responsibleBar: await block(54).locator(".home-card-responsible-name, .home-card-task").count(),
       visible: await block(54).locator(".home-card-responsible button:visible").evaluateAll((all) => all.map((b) => b.getAttribute("aria-label") || b.textContent.trim())),
-      actions: await block(54).locator(".home-card-more .home-summary-more-list button").evaluateAll((all) => all.map((b) => b.textContent.trim())),
+      actions: await block(54).locator(".home-card-more .home-summary-more-list button").evaluateAll((all) => all.map((b) => b.textContent.trim() || b.getAttribute("aria-label"))),
+      // Lead 13004: one More actions on each card, none left in its head.
+      menus: await block(54).locator(".home-summary-card").evaluateAll((all) => all.map((c) => c.querySelectorAll(".home-summary-more").length)),
+      headMenus: await block(54).locator(".home-summary-head .home-summary-more, .home-summary-head .home-pin").count(),
       looksStay: await looks(54),
     };
     result.facts.r54.unfolded = unfolded54;
@@ -473,10 +488,13 @@ async function check(run) {
     assert.equal(unfolded54.responsibleBar, 0, "no second line of who, its state and its task");
     const title54 = "R-54 · 全局 Home 的卡片方向：调研中";
     assert.deepEqual(unfolded54.visible, [w(`More actions for “${title54}”`, `「${title54}」的更多操作`)], "one button in its foot (§6.4)");
-    assert.deepEqual(unfolded54.actions, [w("Reply", "回复"), w("Open session", "打开会话"), w("Reassign", "改派")], "its actions, in its menu");
+    assert.deepEqual(unfolded54.actions, [w("Reply", "回复"), w("Open session", "打开会话"), w("Reassign", "改派"),
+      w(`Pin “${title54}” to My widgets`, `将“${title54}”固定到我的组件`)], "all its actions, its own Pin too, in its one menu");
+    assert.ok(unfolded54.menus.length > 0 && unfolded54.menus.every((count) => count === 1), `one More actions on each card: ${unfolded54.menus}`);
+    assert.equal(unfolded54.headMenus, 0, "none in its head");
     assert.deepEqual(unfolded54.looksStay, ["now"], "the first look stays unfolded");
     await shot("r54-promise-unfolded", block(54));
-    pass(run, "R-54 unfolded: one way each, no tab list, no source line, its card's actions under More actions", unfolded54);
+    pass(run, "R-54 unfolded: one way each, no tab list, no source line, every action of its card under its one More actions", unfolded54);
     await moreActions(54);
     await fold(54);
 
@@ -521,6 +539,12 @@ async function check(run) {
     facts53.listedAgain = await block(53).locator(".request-block-delivered li").count();
     assert.equal(facts53.versions, w("Earlier version 1", "旧版本 1"));
     assert.equal(facts53.listedAgain, 0, "its result, under its card, not listed again as delivered");
+    // A report's card: its Copy report too, in its one menu (Lead 13004).
+    facts53.menu = await block(53).locator(".home-summary-card").first().locator(".home-card-more .home-summary-more-list button")
+      .evaluateAll((all) => all.map((b) => b.textContent.trim() || b.getAttribute("aria-label")));
+    facts53.menus = await block(53).locator(".home-summary-card").evaluateAll((all) => all.map((c) => c.querySelectorAll(".home-summary-more").length));
+    assert.ok(facts53.menu.includes(w("Copy report", "复制报告")), JSON.stringify(facts53.menu));
+    assert.ok(facts53.menus.length > 0 && facts53.menus.every((count) => count === 1), `one More actions on each card: ${facts53.menus}`);
     assert.deepEqual(facts53.ways, { conversation: 1, details: 1, tablist: 0, sources: 0 });
     result.facts.r53 = facts53;
     await shot("r53-today-unfolded", block(53));
