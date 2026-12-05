@@ -231,7 +231,12 @@ async function run({ width, rail = 244, theme = "light", density = "detailed", f
   await context.route("**/*", route);
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(`${tag}: ${error.message}`));
-  page.on("console", (message) => message.type() === "error" && report.errors.push(`${tag} console: ${message.text()}`));
+  // An open executor reads its Overview, which this fixture answers 404 on
+  // purpose; any other failure counts.
+  const unanswered = /\/api\/agents\/[^/]+\/executor$/;
+  page.on("console", (message) => message.type() === "error"
+    && !(message.text().startsWith("Failed to load resource") && unanswered.test(new URL(message.location().url || "x:", "https://x/").pathname))
+    && report.errors.push(`${tag} console: ${message.text()} (${message.location().url})`));
   const list = page.locator(".agent-list");
   try {
     await page.goto(`https://${HOST}/`, { waitUntil: "load" });
