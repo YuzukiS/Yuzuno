@@ -136,9 +136,8 @@ test("a Task's card with a Plan no summary slot names is advised to name it in s
   assert.equal(advice.path, "body.elements.body.props.summary");
   assert.match(advice.reason, /Plan "plan" is in no summary slot, so this Task's request shows no progress bar from it\./);
   assert.match(advice.reason, /summary \{lead, progress: "plan"\}/);
-  // No summary at all, and a card known by its key alone (an edit sends no task): the same.
+  // No summary at all: the same.
   assert.ok(codes(card(short)).includes("plan_not_progress"));
-  assert.deepEqual(codes(card(short, { lead: "lead", size: "small" }, { task: undefined })), ["plan_not_progress"]);
   // Named as progress, or as relay with no progress: nothing to say.
   assert.deepEqual(card(short, { lead: "lead", progress: "plan", size: "small" }), []);
   assert.deepEqual(card(short, { lead: "lead", relay: "plan", size: "small" }), []);
@@ -151,8 +150,10 @@ test("a Task's card with a Plan no summary slot names is advised to name it in s
       plan: { type: "Plan", props: { steps: [{ id: "a", text: "Step", state: "done" }] } },
     } },
   })), []);
-  // Not a Task's card: another key with no task, or a key unbound with task null.
-  assert.deepEqual(card(short, { lead: "lead", size: "small" }, { key: "overview", task: undefined }), []);
+  // Not known as a Task's card: no task named, whatever its key (round-12 is shaped like yn-90, review
+  // 87a8b9f6), or a key unbound with task null.
+  for (const key of ["overview", "round-12", "yn-90"])
+    assert.deepEqual(card(short, { lead: "lead", size: "small" }, { key, task: undefined }), [], key);
   assert.deepEqual(card(short, { lead: "lead", size: "small" }, { task: null }), []);
 });
 

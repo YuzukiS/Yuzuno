@@ -27,8 +27,6 @@ export const adviceChars = (text: string) => [...text].length;
 const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF60\uFFE0-\uFFE6]/u;
 /** A step's name as a request's bar sets it (YN-248 ②): a wide character counts 2, any other 1. */
 export const stepWidth = (text: string) => [...text].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0);
-/** A Task's card key, its task's key in lower case (yn-90), as project_route names it. */
-const TASK_CARD = /^[a-z][a-z0-9]*-[0-9]+$/;
 
 /** The blocks reached from the root, in body order. */
 function reached(section: BriefSection): [string, Block][] {
@@ -123,7 +121,9 @@ export function adviseBriefSection(section: BriefSection): BriefAdvice[] {
   // step with the step's name in one line, five to a row, cut on a narrow screen (the whole name on focus or tap).
   const root = section.body.elements[section.body.root] as unknown as Block | undefined;
   const named = root?.props?.summary as { size?: unknown; progress?: unknown; relay?: unknown } | undefined;
-  const card = typeof section.task === "string" || (section.task === undefined && TASK_CARD.test(section.key));
+  // A Task's card by the task its put names. A key alone says nothing: round-12 is shaped like yn-90 (review
+  // 87a8b9f6). An edit never replaces the root this advice names, so Core keeps none of it for an edit.
+  const card = typeof section.task === "string";
   // A summary slot names one of the root's own blocks, so only those are offered for progress.
   const own = new Set(root?.children ?? []);
   const plans = blocks.filter(([key, block]) => block.type === "Plan" && own.has(key));

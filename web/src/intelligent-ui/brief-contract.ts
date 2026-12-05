@@ -811,7 +811,7 @@ type ProblemCode = keyof typeof BRIEF_PROBLEM_CODES;
 /** Advice on a valid report or status section (brief-advice.ts); none refuses anything. */
 export const BRIEF_ADVICE_CODES = {
   summary_size_missing: "A BriefBody summary with no size: Home can only guess its card's size from its figure.",
-  plan_not_progress: "A Task's card (task given, or its key as yn-90) with a Plan no summary slot names: its request shows no progress bar from it.",
+  plan_not_progress: "A Task's card, put with task, with a Plan no summary slot names: its request shows no progress bar from it.",
   long_step_name: `A step of the Plan summary.progress names over ${L.advice.stepWidth} wide (a CJK character counts 2: about ${L.advice.stepWidth / 2} Chinese characters): a request's bar shows each step's name in one line and cuts it on a narrow screen.`,
   long_markdown: `A Markdown block over ${L.advice.markdownChars} characters, which Home shows in a report or status from its headings and first paragraph, the rest behind Show all; or a section whose Markdown is over ${L.advice.sectionMarkdownChars} characters in all.`,
   summary_may_be_missing: "A Table or chart and no non-empty Markdown, Findings or Metrics block.",
