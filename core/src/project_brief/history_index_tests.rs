@@ -240,7 +240,7 @@ async fn seed(ws: &Arc<Workspace>, project: &str, request: String, change: Value
 }
 
 /// Median of seven builds, in milliseconds, and the bytes of one.
-fn timed(store: &Store, history: home::History) -> (f64, usize) {
+fn timed(store: &Store, history: home::History<'_>) -> (f64, usize) {
     let mut times = vec![];
     let mut bytes = 0;
     for _ in 0..7 {
@@ -251,6 +251,100 @@ fn timed(store: &Store, history: home::History) -> (f64, usize) {
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     (times[3], bytes)
+}
+
+#[tokio::test]
+async fn compact_home_keeps_the_visible_rows_and_diffs_the_whole_panel() {
+    let (_dir, ws, project) = lab();
+    let second = ws.store.create_project("Other", Default::default()).unwrap().id;
+    accept(&ws, "a", input("compact", 0, vec![put("visible", "report"), put("pin", "report"), put("other", "report"), put("choice", "ask")])).await;
+    sections::mark_seen(&ws.store, &project, &[("pin".into(), 1), ("other".into(), 1)]).unwrap();
+    home::set_order(&ws.store, &[second.clone(), project.clone()]).unwrap();
+    let index = home::build_with(&ws.store, home::History::Index).unwrap();
+    let pins = [(project.clone(), "pin".into())];
+    let full = compact::read(&ws.store, &pins, None).unwrap();
+    assert_eq!(full["base"], Value::Null);
+    assert_eq!(full["workspaceId"], ws.store.workspace_id().unwrap());
+    assert_eq!(full["order"], index["order"]);
+    assert_eq!(full["needsYou"], index["needsYou"]);
+    let mut expected = index["projects"][1].clone();
+    expected["brief"]["history"].as_array_mut().unwrap().retain(|row| row["key"] == "pin");
+    assert_eq!(expected["brief"]["history"].as_array().unwrap().len(), 1);
+    expected["brief"]["historyCount"] = json!(2);
+    expected["brief"]["historyRevision"] = full["projects"][1]["brief"]["historyRevision"].clone();
+    assert_eq!(full["projects"][1], expected);
+    let since = full["token"].as_str();
+    let warm = compact::read(&ws.store, &pins, since).unwrap();
+    assert_eq!(warm["projects"], json!([]));
+    assert_eq!(warm["base"], full["token"]);
+    let unknown = compact::read(&ws.store, &pins, Some("unknown-token")).unwrap();
+    assert_eq!(unknown["base"], Value::Null);
+    assert_eq!(unknown["projects"], full["projects"]);
+    // No Brief update is involved in either change.
+    idle(&ws, "b");
+    ws.store.delete_project(&second).unwrap();
+    let changed = compact::read(&ws.store, &pins, since).unwrap();
+    assert_eq!(changed["order"], json!([project]));
+    assert_eq!(changed["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(changed["projects"][0]["agents"]["idle"], 1);
+    assert_eq!(changed["projects"][0]["brief"]["version"], expected["brief"]["version"]);
+    // The compact projection never asks SQLite to decode unrequested history.
+    ws.store.db.write().unwrap().execute("UPDATE project_brief_sections SET data='invalid' WHERE key='other'", []).unwrap();
+    assert!(compact::read(&ws.store, &pins, None).is_ok());
+}
+
+#[tokio::test]
+async fn paged_history_uses_date_and_sequence_and_resolves_exact_keys() {
+    let (_dir, ws, project) = lab();
+    accept(&ws, "a", input("seed", 0, vec![put("one", "report"), put("two", "report"), put("three", "report")])).await;
+    sections::mark_seen(&ws.store, &project, &[("one".into(), 1), ("two".into(), 1), ("three".into(), 1)]).unwrap();
+    let app = router().with_state(ws.clone());
+    let path = format!("/api/projects/{project}/brief/history/page");
+    let (status, first) = get(&app, &format!("{path}?limit=1")).await;
+    assert_eq!(status, 200, "{first}");
+    let old = home::build_with(&ws.store, home::History::Index).unwrap()["projects"][0]["brief"]["history"].as_array().unwrap().clone();
+    assert_eq!(first["entries"], json!([old[0]]));
+    let cursor = first["nextCursor"].as_str().unwrap();
+    // A new item appears at the front between pages. Existing entries retain
+    // their order, including the ones marked seen together with the same date.
+    seed(&ws, &project, "new".into(), put("new", "report")).await;
+    sections::mark_seen(&ws.store, &project, &[("new".into(), 1)]).unwrap();
+    let (status, second) = get(&app, &format!("{path}?cursor={cursor}")).await;
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(second["entries"], json!(old[1..]));
+    assert!(second["nextCursor"].is_null());
+    assert_eq!(get(&app, &format!("{path}?key=one&cursor={cursor}")).await.0, 400);
+    assert_eq!(get(&app, &format!("{path}?limit=51")).await.0, 400);
+    let (status, exact) = get(&app, &format!("{path}?key=one&version=1")).await;
+    assert_eq!(status, 200);
+    assert_eq!(exact["entries"][0]["key"], "one");
+    assert_eq!(exact["entries"][0]["seen"]["version"], 1);
+    assert_eq!(exact["entries"][0]["bodyOmitted"], true);
+    let id = exact["entries"][0]["id"].as_i64().unwrap();
+    let workspace = ws.store.workspace_id().unwrap();
+    assert_eq!(exact["workspaceId"], workspace);
+    for uri in [&path, &format!("/api/projects/{project}/brief/history?entries={id}:1")] {
+        let scoped = |expected: &str| Request::builder().uri(uri).header("x-yuzuno-home-workspace", expected).body(Body::empty()).unwrap();
+        assert_eq!(app.clone().oneshot(scoped("different")).await.unwrap().status(), 400);
+        let good = app.clone().oneshot(scoped(&workspace)).await.unwrap();
+        let read: Value = serde_json::from_slice(&axum::body::to_bytes(good.into_body(), 64 << 20).await.unwrap()).unwrap();
+        assert_eq!(read["workspaceId"], workspace);
+    }
+    assert_eq!(get(&app, &format!("{path}?key=one&sectionId={id}")).await.1["entries"], exact["entries"]);
+    assert_eq!(get(&app, &format!("{path}?key=one&sectionId=0")).await.1["entries"], json!([]));
+    assert_eq!(get(&app, &format!("{path}?bound=true")).await.1["entries"], json!([]));
+
+    let task = ws.store.collaboration_call(None, "task_create", json!({"requestId":"make","title":"A task","projectId":project})).unwrap();
+    let task = task["task"]["id"].as_str().unwrap();
+    let key = task.to_lowercase();
+    let mut card = put(&key, "status");
+    card["task"] = json!(task);
+    seed(&ws, &project, "card".into(), card).await;
+    seed(&ws, &project, "remove".into(), op("remove", &key)).await;
+    let (status, bound) = get(&app, &format!("{path}?bound=true&tasks={task}")).await;
+    assert_eq!(status, 200, "{bound}");
+    assert_eq!(bound["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(bound["entries"][0]["card"]["task"]["id"], task);
 }
 
 /// YN-221 S1: Home's bytes and build time with its history whole and as an

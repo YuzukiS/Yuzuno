@@ -66,6 +66,7 @@ pub(super) fn record(store: &Store, note: &Note) -> Result<bool> {
 pub(super) fn of_project(db: &Connection, project: &str) -> Result<HashMap<i64, Vec<Value>>> {
     let mut query = db.prepare_cached(
         "SELECT identity,version,at,text,agent_id,images,files FROM project_brief_ask_notes WHERE project_id=?1
+         AND identity IN (SELECT COALESCE(lineage,seq) FROM project_brief_sections WHERE project_id=?1 AND live=1 AND kind='ask')
          ORDER BY identity, at DESC, rowid DESC",
     )?;
     let rows = query.query_map([project], |r| {

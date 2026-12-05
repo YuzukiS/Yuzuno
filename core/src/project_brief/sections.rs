@@ -81,7 +81,11 @@ replied_at,reply_text,deferred_until,updated_at,updated_turn_id,history_reason,h
 CASE WHEN author_version IS version AND author_id IS NOT NULL THEN author_id ELSE owner_id END,CASE WHEN author_version IS version AND author_id IS NOT NULL THEN author_name ELSE owner_name END";
 
 fn read_columns(db: &Connection, columns: &str, condition: &str, values: impl rusqlite::Params) -> Result<Vec<Row>> {
-    let mut query = db.prepare(&format!("SELECT {columns} FROM project_brief_sections WHERE {condition}"))?;
+    read_query(db, &format!("SELECT {columns} FROM project_brief_sections WHERE {condition}"), values)
+}
+
+fn read_query(db: &Connection, sql: &str, values: impl rusqlite::Params) -> Result<Vec<Row>> {
+    let mut query = db.prepare(sql)?;
     let rows = query.query_map(values, |r| {
         Ok((
             Row {
@@ -188,6 +192,54 @@ pub(super) fn history_index(db: &Connection, project: &str) -> Result<Vec<Row>> 
     read_columns(db, HISTORY_INDEX_COLUMNS, &format!("{HISTORY} ORDER BY history_at DESC, seq DESC"), params![project, history_cutoff()])
 }
 
+/// Count and fingerprint the index membership. This walks only identifiers
+/// and versions, never decoding section JSON or building a list of entries.
+pub(super) fn history_summary(db: &Connection, project: &str, cutoff: &str) -> Result<(usize, String)> {
+    use sha2::{Digest, Sha256};
+    let mut query = db.prepare_cached(&format!(
+        "SELECT seq,version FROM project_brief_sections WHERE {HISTORY} ORDER BY history_at DESC,seq DESC"
+    ))?;
+    let mut rows = query.query(params![project, cutoff])?;
+    let mut count = 0;
+    let mut hash = Sha256::new();
+    while let Some(row) = rows.next()? {
+        hash.update(row.get::<_, i64>(0)?.to_be_bytes());
+        hash.update(row.get::<_, i64>(1)?.to_be_bytes());
+        count += 1;
+    }
+    Ok((count, format!("{:x}", hash.finalize())))
+}
+
+/// A pin follows a key only while its newest section is still the identity
+/// the user pinned. The client needs at most that one history row per key.
+pub(super) fn pinned_history(db: &Connection, project: &str, keys: &[&str], cutoff: &str) -> Result<Vec<Row>> {
+    if keys.is_empty() { return Ok(vec![]); }
+    read_columns(db, HISTORY_INDEX_COLUMNS,
+        &format!("seq IN (SELECT (SELECT seq FROM project_brief_sections WHERE {HISTORY} AND key=p.value
+                  ORDER BY history_at DESC,seq DESC LIMIT 1) FROM json_each(?3) p) ORDER BY history_at DESC,seq DESC"),
+        params![project, cutoff, serde_json::to_string(keys)?])
+}
+
+/// Keyset pagination uses the same order and eligibility as history_index.
+/// Rows inserted ahead of the cursor cannot shift the next page.
+pub(super) fn history_page(db: &Connection, project: &str, query: &compact::Page, tasks: &[String],
+    before: Option<(&str, i64)>, limit: usize) -> Result<Vec<Row>> {
+    // The possible sources of a task binding are those of cards::Cards::binding.
+    // Check the gate's spelling and actual task when rendering the row.
+    let sql = format!("WITH wanted(id) AS (SELECT value FROM json_each(?9) UNION ALL SELECT id FROM collaboration_tasks WHERE ?9 IS NULL)
+        SELECT {HISTORY_INDEX_COLUMNS} FROM project_brief_sections WHERE {HISTORY} AND (?3 IS NULL OR key=?3)
+        AND (?4 IS NULL OR version=?4) AND (?5 IS NULL OR (history_at,seq)<(?5,?6)) AND (?8 IS NULL OR COALESCE(lineage,seq)=?8)
+        AND (NOT ?10 OR task_id IN wanted OR (instr(key,'/')>0 AND (SELECT p.task_id FROM project_brief_sections p
+          WHERE p.project_id=?1 AND p.key=substr(project_brief_sections.key,1,instr(project_brief_sections.key,'/')-1)
+          ORDER BY p.live DESC,p.seq DESC LIMIT 1) IN wanted)
+          OR owner_id IN (SELECT agent_id FROM agent_roles WHERE kind='executor' AND task_id IN wanted)
+          OR (kind='ask' AND json_type(data,'$.ask.gate.taskId')='text'))
+        ORDER BY history_at DESC,seq DESC LIMIT ?7");
+    let ids = (!tasks.is_empty()).then(|| serde_json::to_string(tasks)).transpose()?;
+    read_query(db, &sql, params![project, history_cutoff(), query.key, query.version, before.map(|v| v.0), before.map(|v| v.1),
+        i64::try_from(limit)?, query.section_id, ids, query.bound])
+}
+
 /// The entries of Home's history (`history`) with these identities and
 /// versions, in full and in its order. A pair that is no entry of it (live,
 /// expired, a past issue, an earlier version of a card, another Project's)
@@ -202,18 +254,13 @@ pub(super) fn history_entries(db: &Connection, project: &str, wanted: &[(i64, i6
     )
 }
 
-/// The identity of each entry of Home's history, in its order, by seq.
-pub(super) fn history_order(db: &Connection, project: &str) -> Result<Vec<(i64, i64)>> {
-    let mut query = db.prepare(&format!("SELECT seq,COALESCE(lineage,seq) FROM project_brief_sections WHERE {HISTORY} ORDER BY history_at DESC, seq DESC"))?;
-    let rows = query.query_map(params![project, history_cutoff()], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-/// The identities of the live sections.
-pub(super) fn live_identities(db: &Connection, project: &str) -> Result<std::collections::HashSet<i64>> {
-    let mut query = db.prepare_cached("SELECT COALESCE(lineage,seq) FROM project_brief_sections WHERE project_id=?1 AND live=1")?;
-    let rows = query.query_map([project], |r| r.get(0))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+/// Only the newest entry of a card with no live section shows its refresh.
+pub(super) fn shows_history_refresh(db: &Connection, row: &Row) -> Result<bool> {
+    Ok(db.query_row(&format!("SELECT NOT EXISTS(SELECT 1 FROM project_brief_sections
+        WHERE project_id=?1 AND live=1 AND COALESCE(lineage,seq)=?3) AND ?4=(
+        SELECT seq FROM project_brief_sections WHERE {HISTORY} AND COALESCE(lineage,seq)=?3
+        ORDER BY history_at DESC,seq DESC LIMIT 1)"),
+        params![row.project_id, history_cutoff(), row.identity, row.seq], |r| r.get::<_, Option<bool>>(0))?.unwrap_or(false))
 }
 
 /// The live open asks, in the live Brief's order, with only their title,
@@ -345,15 +392,26 @@ pub(super) fn brief_version(db: &Connection, project: &str) -> Result<i64> {
 
 /// Per key, the version the user explicitly marked seen and when.
 pub(super) fn seen(db: &Connection, project: &str) -> Result<HashMap<String, (i64, String)>> {
-    let mut query = db.prepare("SELECT key,version,at FROM project_brief_seen WHERE project_id=?1")?;
-    let rows = query.query_map([project], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+    seen_keys(db, project, None)
+}
+
+pub(super) fn seen_keys(db: &Connection, project: &str, keys: Option<&[&str]>) -> Result<HashMap<String, (i64, String)>> {
+    let (condition, values) = match keys {
+        None => ("", vec![project.to_owned()]),
+        Some(keys) => ("AND key IN (SELECT value FROM json_each(?2))", vec![project.to_owned(), serde_json::to_string(keys)?]),
+    };
+    let mut query = db.prepare_cached(&format!("SELECT key,version,at FROM project_brief_seen WHERE project_id=?1 {condition}"))?;
+    let rows = query.query_map(rusqlite::params_from_iter(values), |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
     rows.map(|row| Ok(row?)).collect()
 }
 
 /// Per section identity on Home, the newest version the user's browser showed
 /// whole while it was live, and when (YN-86). Never a Seen mark.
 pub(super) fn opened(db: &Connection, project: &str) -> Result<HashMap<i64, (i64, String)>> {
-    let mut query = db.prepare("SELECT section_id,version,at FROM project_brief_opened WHERE project_id=?1")?;
+    // Opened marks appear only on live sections and count only toward their
+    // unseen total. A report can still continue a previously seen identity.
+    let mut query = db.prepare("SELECT section_id,version,at FROM project_brief_opened WHERE project_id=?1
+        AND section_id IN (SELECT COALESCE(lineage,seq) FROM project_brief_sections WHERE project_id=?1 AND live=1)")?;
     let rows = query.query_map([project], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
     rows.map(|row| Ok(row?)).collect()
 }

@@ -1,7 +1,7 @@
 //! Home's HTTP API (acceptance/t85/spec/interfaces.md section 3). Section
 //! keys may hold '/' (topic/sub): clients send them percent-encoded as one
 //! path segment (encodeURIComponent), which Path decodes.
-use super::{attachments, editors, home, presentation, refresh_writes, sections};
+use super::{attachments, compact, editors, home, json_response, presentation, refresh_writes, sections};
 use crate::{server::ApiError, workspace::Workspace};
 use axum::{
     body::Body,
@@ -22,6 +22,7 @@ pub(super) fn routes() -> Router<Arc<Workspace>> {
         .route("/api/home", get(view))
         .route("/api/home/needs", get(needs))
         .route("/api/projects/{id}/brief/history", get(history_entries))
+        .route("/api/projects/{id}/brief/history/page", get(history_page))
         .route("/api/home/order", post(order))
         .route("/api/home/presentation", get(home_presentation).put(save_home_presentation))
         .route("/api/projects/{id}/home-editors", get(content_editors).put(save_content_editors))
@@ -68,15 +69,40 @@ async fn view(State(ws): State<Arc<Workspace>>, Query(query): Query<HomeQuery>, 
     if asked.iter().flatten().any(|value| *value != "index") {
         return Ok(invalid("history is index, or not given"));
     }
-    let history = if asked.iter().any(Option::is_some) { home::History::Index } else { home::History::Full };
-    let bytes = ws.stored(move |store| Ok(serde_json::to_vec(&home::build_with(store, history)?)?)).await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+    let indexed = asked.iter().any(Option::is_some);
+    let compact = match headers.get("x-yuzuno-home").map(|v| v.as_bytes()) {
+        None => false,
+        Some(b"compact") => true,
+        _ => return Ok(invalid("X-Yuzuno-Home is compact, or not given")),
+    };
+    let mut pins = vec![];
+    let since = headers.get("x-yuzuno-home-since").and_then(|h| h.to_str().ok()).map(str::to_owned);
+    if let Some(value) = headers.get("x-yuzuno-home-pins").filter(|_| compact) {
+        let Ok(parsed) = serde_json::from_slice::<Vec<(String, String)>>(value.as_bytes()) else {
+            return Ok(invalid("pins must be a list of project and key pairs"));
+        };
+        // The widget layout keeps up to twelve pins per device.
+        if parsed.len() > 12 || parsed.iter().any(|(id, key)| id.len() > 128 || !super::update::valid_key(key)) {
+            return Ok(invalid("up to twelve pins with valid project and section keys are supported"));
+        }
+        pins = parsed;
+    }
+    let mut response = json_response::read(&ws, &headers, move |store| {
+        let data = if compact {
+            compact::read(store, &pins, since.as_deref())?
+        } else {
+            home::build_with(store, if indexed { home::History::Index } else { home::History::Full })?
+        };
+        Ok(serde_json::to_vec(&data)?)
+    }).await?;
+    response.headers_mut().append(header::VARY,
+        axum::http::HeaderValue::from_static("X-Yuzuno-History, X-Yuzuno-Home, X-Yuzuno-Home-Since, X-Yuzuno-Home-Pins"));
+    Ok(response)
 }
 
 /// Needs you alone (YN-221 S1).
-async fn needs(State(ws): State<Arc<Workspace>>) -> ApiResult<Response> {
-    let bytes = ws.stored(|store| Ok(serde_json::to_vec(&home::needs(store)?)?)).await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+async fn needs(State(ws): State<Arc<Workspace>>, headers: axum::http::HeaderMap) -> ApiResult<Response> {
+    json_response::read(&ws, &headers, |store| Ok(serde_json::to_vec(&home::needs(store)?)?)).await
 }
 
 #[derive(Deserialize)]
@@ -84,10 +110,26 @@ struct EntriesQuery {
     entries: Option<String>,
 }
 
+/// A project or section identity is meaningful only in the workspace that
+/// supplied its index. Older clients read the detail response as before.
+async fn history_read(ws: &Workspace, headers: &axum::http::HeaderMap,
+    read: impl FnOnce(&crate::store::Store, &str) -> anyhow::Result<Value> + Send + 'static) -> ApiResult<Response> {
+    let expected = headers.get("x-yuzuno-home-workspace").map(|h| h.to_str().unwrap_or("").to_owned());
+    let mut response = json_response::read(ws, headers, move |store| {
+        let workspace = store.workspace_id()?;
+        anyhow::ensure!(expected.as_ref().is_none_or(|id| id == &workspace), "workspace_changed: history belongs to another workspace");
+        let mut data = read(store, &workspace)?;
+        if expected.is_some() { data["workspaceId"] = json!(workspace); }
+        Ok(serde_json::to_vec(&data)?)
+    }).await?;
+    response.headers_mut().append(header::VARY, axum::http::HeaderValue::from_static("X-Yuzuno-Home-Workspace"));
+    Ok(response)
+}
+
 /// History entries whole (YN-221 S1): `?entries=<id>:<version>,…`, the
 /// `id` and `version` of entries of Home's history index, at most
 /// home::ENTRIES_AT_ONCE at once.
-async fn history_entries(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Query(query): Query<EntriesQuery>) -> ApiResult<Response> {
+async fn history_entries(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Query(query): Query<EntriesQuery>, headers: axum::http::HeaderMap) -> ApiResult<Response> {
     let Some(entries) = query.entries else { return Ok(invalid("entries is required: <id>:<version>,…")) };
     let mut wanted = vec![];
     for entry in entries.split(',').filter(|entry| !entry.is_empty()) {
@@ -100,8 +142,12 @@ async fn history_entries(State(ws): State<Arc<Workspace>>, Path(id): Path<String
     if wanted.len() > home::ENTRIES_AT_ONCE {
         return Ok(invalid(&format!("At most {} entries at once", home::ENTRIES_AT_ONCE)));
     }
-    let bytes = ws.stored(move |store| Ok(serde_json::to_vec(&home::history_entries(store, &id, &wanted)?)?)).await?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+    history_read(&ws, &headers, move |store, _| home::history_entries(store, &id, &wanted)).await
+}
+
+async fn history_page(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Query(query): Query<compact::Page>,
+    headers: axum::http::HeaderMap) -> ApiResult<Response> {
+    history_read(&ws, &headers, move |store, workspace| compact::page(store, workspace, &id, &query)).await
 }
 
 async fn content_editors(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
