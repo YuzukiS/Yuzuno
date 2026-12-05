@@ -284,6 +284,25 @@ async function check(run) {
     await list.screenshot({ path: join(output, file) });
     if (tall) await page.setViewportSize(run.viewport);
     result.shots.push(file);
+    if (run.phone) await onScreen(name);
+  };
+  // What a phone's screen shows of atlas-app: its card in view, its title and its last line under nothing else.
+  const onScreen = async (name) => {
+    const card = glance("p-atlas");
+    await card.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const seen = await card.evaluate((el) => {
+      const shown = (target) => {
+        if (!target) return true;
+        const r = target.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + Math.min(8, r.width / 2), r.top + r.height / 2);
+        return !!hit && target.contains(hit);
+      };
+      return { title: shown(el.querySelector("h3")), last: shown([...el.querySelectorAll(".project-glance-recent li")].at(-1) ?? null) };
+    });
+    assert.deepEqual(seen, { title: true, last: true }, `atlas-app's title and last line are on the screen, under nothing (${name})`);
+    const file = `${run.name}-${name}-screen.png`;
+    await page.screenshot({ path: join(output, file) });
+    result.shots.push(file);
   };
   // Nothing of a glance is wider than Home, and each line it puts first is there to read.
   const fits = () => page.evaluate(() => {
