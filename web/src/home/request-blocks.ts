@@ -295,6 +295,15 @@ export type FollowUpItem = {
   | { state: "waiting" }
 );
 
+/**
+ * The lines a jump to follow-up `item` marks with it (R-45 §3.4): the note that answers it, or the later note and the
+ * follow-ups it came after alike; none while it waits.
+ */
+export const followMarks = (item: FollowUpItem): string[] =>
+  item.state === "answered" ? [`note:${item.note.n}`]
+    : item.state === "later" ? [`note:${item.note.n}`, ...item.together.filter((n) => n !== item.n).map((n) => `reply:${n}`)]
+      : [];
+
 /** A request's follow-ups (R-45 §3.1): each, oldest first; the newest; how many are answered and how many wait. */
 export type BlockFollowUp = { latest: FollowUpItem; items: FollowUpItem[]; answered: number; waiting: number };
 

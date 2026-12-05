@@ -285,71 +285,6 @@
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--home-soft) 45%, transparent);
 }
-/* R-45 §3.4: its two views, one at a time, under a tab list; the fold at the end of what is shown. */
-.request-block-tabs {
-  display: inline-flex;
-  justify-self: start;
-  gap: 2px;
-  max-width: 100%;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-.request-block-tabs button {
-  min-width: 0;
-  min-height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--home-ink-2);
-  font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.request-block-tabs button:hover {
-  color: var(--ink);
-}
-.request-block-tabs button[aria-selected="true"] {
-  background: var(--home-surface);
-  color: var(--ink);
-  font-weight: 600;
-}
-.request-block-tabs button:focus-visible {
-  outline: 2px solid var(--home-focus);
-  outline-offset: 1px;
-}
-.app.phone .request-block-tabs button {
-  min-height: 36px;
-}
-.request-block-view {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-.request-block-fold {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 5px;
-  padding: 4px 0;
-  border: 0;
-  background: none;
-  color: var(--home-ink-2);
-  font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-  cursor: pointer;
-}
-.request-block-fold svg {
-  transform: rotate(180deg);
-}
-.request-block-fold:hover {
-  color: var(--ink);
-}
-
 /* One task: who answers for it, then its one card. */
 .request-task {
   display: grid;
@@ -1100,16 +1035,16 @@
   border-style: dashed;
 }
 
-/* YN-237 ②: folded, a request is its head and four lines (now, needs you, result, follow-up), each with its one step
-   on the right; unfolded, those lines give way to its body (the sketch's `.req.open .req-sum{display:none}`). The
-   action and the foot keep their places under them. */
+/* YN-237 ②, R-55 design A: a request is its head and its first look (now, needs you, result, follow-up), each line with
+   its one step on the right, folded and unfolded alike; then its action, its one row of ways in, and under that row
+   what the way chosen opens, so the way stays where it was pressed. */
 .request-block {
   grid-template-areas:
     "head head"
     "look look"
     "act act"
-    "body body"
-    "foot foot";
+    "foot foot"
+    "body body";
 }
 .request-block .request-block-act {
   justify-self: end;
@@ -1223,50 +1158,27 @@
 .request-look-tag[data-state="undelivered"] {
   color: var(--home-ink-2);
 }
-/* Unfolded: the now, the Asks, the result's card and the follow-ups, one under another. The parts that were the folded
-   block's own grid areas (asks, fact, now, follow, delivered) are plain rows here: a name the grid does not have would
-   make an implicit track and lay one part over another. */
-.request-block-body :is(.request-block-view, .request-opened, .request-block-details) > * {
+/* Unfolded: its progress, its Asks, then its Details, one under another. The parts that were the folded block's own
+   grid areas (asks, now, delivered) are plain rows here: a name the grid does not have would make an implicit track
+   and lay one part over another. */
+.request-block-body > *,
+.request-block-details > * {
   grid-area: auto;
   min-width: 0;
 }
-.request-opened {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-.request-opened > .request-block-fact,
-.request-opened > .request-block-asks {
+.request-block-body > .request-block-now,
+.request-block-body > .request-block-asks {
   padding: 0;
-}
-.request-opened > .request-follow {
-  margin: 0;
-}
-.request-block-view > .request-block-now {
-  padding: 0;
-}
-.request-block-view > .request-details-toggle {
-  width: auto;
-  justify-self: start;
-  padding: 4px 0;
-  border-top: 0;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-}
-.request-block-view {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
 }
 /* Details (YN-237 ②): one level, each thing one line. */
 .request-block-details {
   display: grid;
   gap: 8px;
   min-width: 0;
+}
+.request-block-details:not(:first-child) {
   padding-top: 4px;
   border-top: 1px dashed var(--line);
-}
-.request-block-details[hidden] {
-  display: none;
 }
 .request-task-line {
   display: flex;
