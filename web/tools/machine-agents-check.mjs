@@ -132,7 +132,7 @@ try {
       // Current Agents only, and only they are in the page.
       assert.equal(await tiles(section).count(), 3, `${label}: the current three`);
       assert.equal(await section.locator("li").count(), 3);
-      assert.equal(await section.locator(".machine-agents-search").count(), 0, `${label}: no search for three`);
+      assert.equal(await section.locator(".machine-agents-search").count(), 1, `${label}: a search, the machine has 364`);
       await section.scrollIntoViewIfNeeded();
       await noOverflow(page, `${label} current`);
       await section.screenshot({ path: resolve(output, `${language}-${width}-current.png`) });
@@ -160,13 +160,33 @@ try {
       assert.equal(await section.locator(".machine-note").textContent(), t.none);
       await noOverflow(page, `${label} no match`);
       await section.screenshot({ path: resolve(output, `${language}-${width}-no-match.png`) });
+      // Typed in Current, cleared to the last letter, then typed on: the box
+      // stays focused and filters (YN-253 review).
+      await section.locator(".choice-chip", { hasText: t.current }).click();
+      const input = section.locator(".machine-agents-search input");
+      await input.fill("zzz");
+      await section.locator(".machine-note").waitFor();
+      await input.press("End");
+      for (let i = 0; i < 3; i++) await input.press("Backspace");
+      await page.waitForFunction(() => document.querySelectorAll(".machine-agents .machine-agent").length === 3);
+      assert.ok(await page.evaluate(() => document.activeElement?.matches(".machine-agents-search input")), `${label}: focus stays in the search`);
+      await page.keyboard.type("lead 2");
+      await page.waitForFunction(() => document.querySelectorAll(".machine-agents .machine-agent").length === 1);
+      assert.equal(await input.inputValue(), "lead 2");
+      assert.match(await tiles(section).first().textContent(), /Dev Lead 2/);
+      await input.fill("");
+      await page.waitForFunction(() => document.querySelectorAll(".machine-agents .machine-agent").length === 3);
+      await section.screenshot({ path: resolve(output, `${language}-${width}-current-cleared.png`) });
+      await section.locator(".choice-chip", { hasText: t.closed }).click();
+      await section.locator(".machine-agents-more").waitFor();
+      assert.equal(await tiles(section).count(), 8, `${label}: at most 8 again`);
       // A closed Agent opens as any other.
       await section.locator(".machine-agents-search input").fill("YN-361");
       await page.waitForFunction(() => document.querySelectorAll(".machine-agents .machine-agent").length === 1);
       await tiles(section).first().click();
       await dialog(page).waitFor({ state: "detached", timeout: 10_000 });
       await context.close();
-      check(`${label}: current by default, closed newest first in batches of 8, search and no match lay out; a closed Agent opens`);
+      check(`${label}: current by default, closed newest first in batches of 8, search and no match lay out; clearing keeps focus; a closed Agent opens`);
     }
   }
   assert.deepEqual(report.writes, [], "display only: nothing written to Core");

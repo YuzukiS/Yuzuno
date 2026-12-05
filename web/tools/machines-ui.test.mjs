@@ -1125,13 +1125,14 @@ test("a machine with hundreds of closed agents shows its current ones, and finds
     assert.match(row(page, "mini").textContent, /1 Agent$/, "no closed count where none is closed");
     const host = await show(page, "local");
     const section = host.querySelector(".machine-agents");
-    // By default: the current ones only, rendered (not hidden by CSS); no search for three.
+    // By default: the current ones only, rendered (not hidden by CSS); a
+    // search, since the machine has more than 8 Agents.
     assert.deepEqual(names(section), ["Dev Lead", "Dev Lead 2", "elasticLM"]);
     assert.equal(section.querySelectorAll("li").length, 3, "closed Agents are not in the page at all");
     assert.equal(chip(section, "Current").textContent, "Current3");
     assert.equal(chip(section, "Closed").textContent, "Closed361");
     assert.ok(chip(section, "Current").querySelector("input").checked);
-    assert.equal(searchBox(section), null);
+    assert.ok(searchBox(section), "a search in Current too");
     assert.equal(button(section, "more"), undefined);
     // Closed: the latest closed first, 8 at a time.
     await pick(page, section, "Closed");
@@ -1164,10 +1165,20 @@ test("a machine with hundreds of closed agents shows its current ones, and finds
     search(page, section, "YN-12");
     await until(() => !tiles(section).length, "no current match");
     assert.equal(section.querySelector(".machine-note").textContent, "No current agents match “YN-12”.");
-    // Cleared, three current need no search.
+    // Cleared in a group of three, the box stays where the user is typing
+    // (YN-253 review): the same element, still focused, and typing goes on.
+    const box = searchBox(section);
+    box.focus();
     search(page, section, "");
     await until(() => tiles(section).length === 3, "the current three");
-    assert.equal(searchBox(section), null);
+    assert.equal(searchBox(section), box, "the same search box, not a new one");
+    assert.equal(page.document.activeElement, box, "focus stays in the search");
+    search(page, section, "Dev");
+    await until(() => tiles(section).length === 2, "typing goes on filtering");
+    assert.deepEqual(names(section), ["Dev Lead", "Dev Lead 2"]);
+    assert.equal(page.document.activeElement, box);
+    search(page, section, "");
+    await until(() => tiles(section).length === 3, "the current three again");
     // A closed Agent opens as any other.
     await pick(page, section, "Closed");
     tiles(section)[0].click();

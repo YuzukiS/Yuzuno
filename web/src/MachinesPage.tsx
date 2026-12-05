@@ -329,6 +329,10 @@ function MachineAgents({
     : group;
   const shown = matches.slice(0, limit);
   const left = matches.length - shown.length;
+  // The search depends on the machine, not the chosen group, so it never
+  // goes away under a user typing in it when the group or query changes
+  // (YN-253 review); a query set while Agents close keeps it too.
+  const searchable = agents.length > AGENT_BATCH || query !== "";
   useEffect(() => {
     if (reveal.current === null) return;
     listRef.current?.querySelectorAll<HTMLButtonElement>(".machine-agent")[reveal.current]?.focus();
@@ -341,7 +345,7 @@ function MachineAgents({
         {/* The group chips carry the counts once there is a closed one. */}
         {!closed.length && <> <span>{current.length}</span></>}
       </h4>
-      {(closed.length > 0 || group.length > AGENT_BATCH || query !== "") && (
+      {(closed.length > 0 || searchable) && (
         <div className="machine-agents-tools">
           {closed.length > 0 && (
             <ChoiceChips
@@ -357,7 +361,7 @@ function MachineAgents({
               }}
             />
           )}
-          {(group.length > AGENT_BATCH || query !== "") && (
+          {searchable && (
             <div className="machine-agents-search">
               <Search size={14} aria-hidden="true" />
               <input
