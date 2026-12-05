@@ -16,6 +16,8 @@ import { unfoldBlocks } from "./request-blocks-driver.mjs";
 // project", the request's other cards, and the card's handoffs, never the
 // user's words. Reassign gives the card to another open Agent of the
 // Project or a new executor, the same reassignment again when sent again.
+// R-55 (design A §5.4): in its request's own block a card says none of it, the block does; a card no request on the
+// page holds (here, R-3's record lists only its copy card and R-4's none) stands under Other and says it there.
 // The real Home on a Project's page, with a stand-in Core; synthetic data only.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cache = path.join(root, "node_modules/.cache");
@@ -112,14 +114,16 @@ const homeData = () => ({
   }],
 });
 const card = (sectionId, key, title, task, responsible) => ({ sectionId, key, title, live: true, task: { id: task.id, status: task.status, archived: false }, responsible });
-const requests = () => [
+// `away`: R-3's record lists only YN-8's card, R-4's none: YN-7's cards stand under Other.
+const requests = (away = false) => [
   { id: "r4", n: 4, text: "Export also as CSV, as said before", textBlocks: null, title: "Export CSV", createdAt: at.r4, frontAgentId: "a",
     messageId: "m4", delivery: "accepted", replies: [], notes: [{ note: "Joined it to the layout card.", by: desk, at: at.r4 }],
-    routes: [handoffs.events[1]], cards: [card(21, "yn-7", "Settings layout", buildTask, builder)], state: "doing", progress: { cards: 1, ended: 0 }, lines: [] },
+    routes: [handoffs.events[1]], cards: away ? [] : [card(21, "yn-7", "Settings layout", buildTask, builder)], state: "doing", progress: { cards: 1, ended: 0 }, lines: [] },
   { id: "r3", n: 3, text: "Rework the settings page and make the copy casual", textBlocks: null, title: "Settings page layout", createdAt: at.r3,
     frontAgentId: "a", messageId: "m3", delivery: "accepted", replies: [], notes: [{ note: "Two cards.", by: desk, at: at.r3 }],
     routes: [handoffs.events[0], sections[2].card.handoffs.events[0]],
-    cards: [card(21, "yn-7", "Settings layout", buildTask, builder), card(22, "yn-8", "Casual copy", copyTask, { agentId: "a", name: "Mori", kind: "lead", state: "idle" })],
+    cards: [...(away ? [] : [card(21, "yn-7", "Settings layout", buildTask, builder)]),
+      card(22, "yn-8", "Casual copy", copyTask, { agentId: "a", name: "Mori", kind: "lead", state: "idle" })],
     state: "doing", progress: { cards: 2, ended: 0 }, lines: [] },
   // Its card archived longer ago than Home keeps it: no longer on the page.
   { id: "r2", n: 2, text: "Compare the export formats", textBlocks: null, title: "Export formats", createdAt: at.gone, frontAgentId: "a",
@@ -130,7 +134,7 @@ const requests = () => [
     state: "done", progress: { cards: 1, ended: 1 }, lines: [] },
 ];
 
-function mount({ language, refuse = 0, unread = null } = {}) {
+function mount({ language, refuse = 0, unread = null, away = false } = {}) {
   const errors = [];
   const calls = [];
   const opened = [];
@@ -159,7 +163,7 @@ function mount({ language, refuse = 0, unread = null } = {}) {
     // `unread`: a request not on the first page, whose older page Core cannot give.
     if (method === "GET" && /\/requests\?before=/.test(call.url) && unread) return answer({ error: "connection lost" }, 503);
     if (method === "GET" && /\/requests(\?|$)/.test(call.url))
-      return answer({ requests: requests().filter((r) => r.n !== unread), hasMore: !!unread });
+      return answer({ requests: requests(away).filter((r) => r.n !== unread), hasMore: !!unread });
     if (call.url === "/api/executor-templates")
       return answer({ available: [{ template: { id: "design", label: "Design", whenToChoose: "A design with an end" }, source: "workspace" }] });
     if (/\/cards\/\d+\/reassign$/.test(call.url)) {
@@ -193,12 +197,19 @@ async function openPage(options) {
 }
 
 test("a card says which request it came from, above who answers for it; its details list the requests, the request's other card and the handoffs", async (t) => {
-  const p = await openPage();
+  // In its request's block, the block says it: no source line (R-55 §5.4).
+  const inBlock = await openPage();
+  t.after(inBlock.close);
+  assert.ok(inBlock.document.querySelector('[data-request-block="3"]').contains(inBlock.cardOf("yn-7")));
+  assert.equal(inBlock.document.querySelectorAll(".request-block .card-source").length, 0);
+  assert.deepEqual(inBlock.errors, []);
+  const p = await openPage({ away: true });
   t.after(p.close);
+  assert.ok(p.document.querySelector(".project-cards").contains(p.cardOf("yn-7")), "under Other");
   const source = p.source("yn-7");
   assert.ok(source, "the card has its source line");
   const line = source.querySelector(".card-source-line");
-  assert.equal(p.words(line.querySelector(".card-source-text")), "Request: Settings page layout (2 cards) · 1 more request joined");
+  assert.equal(p.words(line.querySelector(".card-source-text")), "Request: Settings page layout · 1 more request joined");
   assert.equal(line.querySelector(".card-source-more").textContent, "Details");
   assert.equal(line.getAttribute("aria-expanded"), "false");
   // Above who answers for the card, in its foot.
@@ -206,7 +217,8 @@ test("a card says which request it came from, above who answers for it; its deta
   // A sub-section bound to the same task has no line of its own; a card with no request none.
   assert.equal(p.cardOf("yn-7/findings").querySelector(".card-source"), null);
   assert.equal(p.cardOf("plain").querySelector(".card-source"), null);
-  assert.equal(p.words(p.source("yn-8").querySelector(".card-source-text")), "Request: Settings page layout (2 cards)");
+  assert.ok(p.document.querySelector('[data-request-block="3"]').contains(p.cardOf("yn-8")));
+  assert.equal(p.source("yn-8"), null, "in R-3's block: the block says it");
 
   line.click();
   await tick();
@@ -232,7 +244,7 @@ test("a card says which request it came from, above who answers for it; its deta
 
 // YN-212: the page reads by request; a request's words are in the project's conversation, which See words shows.
 test("See words → goes back to the words in the project's conversation: shown, with the focus", async (t) => {
-  const p = await openPage();
+  const p = await openPage({ away: true });
   t.after(p.close);
   p.source("yn-7").querySelector(".card-source-line").click();
   await tick();
@@ -292,9 +304,9 @@ test("Reassign gives the card to another open Agent or a new executor; sent agai
 });
 
 test("the source line and the dialog in Chinese", async (t) => {
-  const p = await openPage({ language: "zh-Hans" });
+  const p = await openPage({ language: "zh-Hans", away: true });
   t.after(p.close);
-  assert.equal(p.source("yn-7").querySelector(".card-source-text").textContent, "需求：Settings page layout（共 2 张卡） · 另有 1 条补充需求并入");
+  assert.equal(p.source("yn-7").querySelector(".card-source-text").textContent, "需求：Settings page layout · 另有 1 条补充需求并入");
   assert.equal(p.source("yn-7").querySelector(".card-source-more").textContent, "详情");
   p.source("yn-7").querySelector(".card-source-line").click();
   await tick();
@@ -323,7 +335,7 @@ test("a card no longer on the page opens its task instead, from its request's bl
 });
 
 test("See words for a request not read yet reads the page before it once; a page that fails is said and not asked again (#924 R1 7db7e3a9)", async (t) => {
-  const p = mount({ unread: 4 });
+  const p = mount({ unread: 4, away: true });
   t.after(p.close);
   p.window.renderHome({ agents, projects });
   await until(() => p.cardOf("yn-7") && p.document.querySelector('[data-request-block="3"]'), "the page without R-4");

@@ -772,10 +772,11 @@ test("on Home, Open on Home lands under a request's Details: an answered Ask, a 
   assert.equal(block().querySelector('[data-answered="yn-91/copy"] > .request-task-answered').getAttribute("aria-expanded"), "true");
   assert.equal(earlierFold().open, false, "no other fold of the block opens for it");
 
-  // The user folds Details again; a second Open on Home into the same request lands on its second task's card.
-  block().querySelector(".request-details-toggle").click();
+  // The user folds Details again, from its way in (R-55: Details is what it opens); a second Open on Home into the same
+  // request lands on its second task's card.
+  block().querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
   await tick(40);
-  assert.equal(details().hidden, true, "folded by the user");
+  assert.equal(details(), null, "folded by the user");
   page.window.renderHome({ origin: origin("yn-93", 42, "status"), back, n: 2 });
   await focused(page, () => at("yn-93"), "lands on the second task's card");
   assert.equal(details().hidden, false);

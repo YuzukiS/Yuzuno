@@ -285,71 +285,6 @@
   border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--home-soft) 45%, transparent);
 }
-/* R-45 §3.4: its two views, one at a time, under a tab list; the fold at the end of what is shown. */
-.request-block-tabs {
-  display: inline-flex;
-  justify-self: start;
-  gap: 2px;
-  max-width: 100%;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-}
-.request-block-tabs button {
-  min-width: 0;
-  min-height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--home-ink-2);
-  font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-.request-block-tabs button:hover {
-  color: var(--ink);
-}
-.request-block-tabs button[aria-selected="true"] {
-  background: var(--home-surface);
-  color: var(--ink);
-  font-weight: 600;
-}
-.request-block-tabs button:focus-visible {
-  outline: 2px solid var(--home-focus);
-  outline-offset: 1px;
-}
-.app.phone .request-block-tabs button {
-  min-height: 36px;
-}
-.request-block-view {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-.request-block-fold {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 5px;
-  padding: 4px 0;
-  border: 0;
-  background: none;
-  color: var(--home-ink-2);
-  font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-  cursor: pointer;
-}
-.request-block-fold svg {
-  transform: rotate(180deg);
-}
-.request-block-fold:hover {
-  color: var(--ink);
-}
-
 /* One task: who answers for it, then its one card. */
 .request-task {
   display: grid;
@@ -682,8 +617,7 @@
   align-items: start;
   gap: 2px 10px;
 }
-.request-bar[data-dim],
-.request-progress[data-dim] {
+.request-bar[data-dim] {
   opacity: 0.75;
 }
 .request-bar-label {
@@ -763,10 +697,7 @@
 .request-bar-detail:empty {
   display: none;
 }
-.request-progress,
-.request-next,
-.request-reply,
-.request-stats {
+.request-next {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -776,29 +707,6 @@
 }
 .request-next-label {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-stats {
-  color: var(--home-ink-2);
-}
-/* The front desk's newest reply (R-43): at most three lines; the whole of it is in the conversation. */
-.request-reply-text {
-  display: -webkit-box;
-  flex: 1 1 12em;
-  min-width: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-}
-.request-reply-at {
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.request-stats-note {
-  width: 100%;
   font-size: calc(9px + var(--font-adjust, 3px));
 }
 .request-stale {
@@ -953,94 +861,6 @@
   color: var(--home-ink-2);
 }
 
-/* R-45 §3.2: the user's newest follow-up and what came of it, under the progress and before the foot (on a phone,
-   before the action too). Its whole edge is tinted by its state, never a side bar (R-38 §2.7): waiting, the
-   attention colour; answered, done's. */
-.request-follow {
-  grid-area: follow;
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  margin: 2px 14px 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--home-soft) 60%, transparent);
-}
-.request-follow:is([data-state="waiting"], [data-state="unsent"]) {
-  border-color: color-mix(in srgb, var(--home-attention) 55%, var(--line));
-}
-.request-follow[data-state="answered"] {
-  border-color: color-mix(in srgb, var(--state-done, var(--green)) 50%, var(--line));
-}
-.request-follow-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 2px 8px;
-  margin: 0;
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-follow-head b {
-  color: var(--ink);
-  font-weight: 600;
-}
-.request-follow-count {
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: calc(8px + var(--font-adjust, 3px));
-}
-.request-follow-said {
-  display: -webkit-box;
-  margin: 0;
-  overflow: hidden;
-  color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-.request-follow-status {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 2px 8px;
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-.request-follow-icon {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
-  border-radius: 5px;
-  background: var(--home-soft);
-  color: var(--home-ink-2);
-}
-.request-follow-status:is([data-kind="waiting"], [data-kind="unsent"]) .request-follow-icon {
-  background: color-mix(in srgb, var(--home-attention) 22%, transparent);
-  color: var(--home-attention-ink);
-}
-.request-follow-status[data-kind="answered"] .request-follow-icon {
-  background: color-mix(in srgb, var(--state-done, var(--green)) 24%, transparent);
-  color: var(--state-done, var(--green));
-}
-.request-follow-lines {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-.request-follow-who {
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.request-follow-who b {
-  color: var(--ink);
-  font-weight: 600;
-}
 /* "The project" (R-45 §3.2): who it is, the front desk or whom a follow-up went to, is in its tip; the dotted line says
    there is one. */
 .request-follow-project {
@@ -1050,29 +870,6 @@
   text-underline-offset: 3px;
   cursor: help;
 }
-.request-follow-answer {
-  display: -webkit-box;
-  margin-top: 1px;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-}
-.request-follow-caveat,
-.request-follow-more {
-  display: block;
-  color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
-}
-.request-follow-caveat {
-  font-style: italic;
-}
-.request-follow-foot {
-  display: flex;
-  justify-content: flex-end;
-  margin: 0;
-}
-
 /* R-45 §3.4: what each line of the conversation is, as to the follow-ups, on a row under its words. */
 .request-thread-tags {
   grid-column: 2 / -1;
@@ -1100,16 +897,16 @@
   border-style: dashed;
 }
 
-/* YN-237 ②: folded, a request is its head and four lines (now, needs you, result, follow-up), each with its one step
-   on the right; unfolded, those lines give way to its body (the sketch's `.req.open .req-sum{display:none}`). The
-   action and the foot keep their places under them. */
+/* YN-237 ②, R-55 design A: a request is its head and its first look (now, needs you, result, follow-up), each line with
+   its one step on the right, folded and unfolded alike; then its action, its one row of ways in, and under that row
+   what the way chosen opens, so the way stays where it was pressed. */
 .request-block {
   grid-template-areas:
     "head head"
     "look look"
     "act act"
-    "body body"
-    "foot foot";
+    "foot foot"
+    "body body";
 }
 .request-block .request-block-act {
   justify-self: end;
@@ -1141,17 +938,59 @@
   gap: 0 8px;
   min-width: 0;
 }
-.request-look-said {
+.request-look-said,
+.request-look-reply {
   min-width: 0;
   color: var(--ink);
   font-size: calc(10px + var(--font-adjust, 3px));
   line-height: 1.45;
-  /* One line folded: the whole is a step away. */
+  /* R-55, design A §4 rule 1: a lead written into the request as it is, up to three lines; the whole a step away. */
   display: -webkit-box;
-  -webkit-line-clamp: 1;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
   overflow-wrap: anywhere;
+}
+/* The user's own follow-up: two lines; what the project said to it, under it, three. */
+.request-look-line[data-look="follow"] > .request-look-text > .request-look-said {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+/* A quiet row under a line: its task once (key, who answers for it, its state), or its PRs. */
+.request-look-sub {
+  display: inline-flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.request-look-task {
+  font-variant-numeric: tabular-nums;
+}
+/* What came of a follow-up (design A "有答复"): the project's reply in its words, then replied and not delivered yet. */
+.request-look-answer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 8px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+.request-look-answer > .request-follow-project {
+  color: var(--home-ink-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.request-look-before {
+  color: var(--home-attention-ink);
+}
+/* An Ask answered in the first look (design A "等待选择"): the Ask card itself, beside its label. */
+.request-look-card {
+  grid-column: 2 / -1;
+  min-width: 0;
 }
 .request-look-text .request-block-fact-text {
   min-width: 0;
@@ -1223,50 +1062,27 @@
 .request-look-tag[data-state="undelivered"] {
   color: var(--home-ink-2);
 }
-/* Unfolded: the now, the Asks, the result's card and the follow-ups, one under another. The parts that were the folded
-   block's own grid areas (asks, fact, now, follow, delivered) are plain rows here: a name the grid does not have would
-   make an implicit track and lay one part over another. */
-.request-block-body :is(.request-block-view, .request-opened, .request-block-details) > * {
+/* Unfolded: its progress, its Asks, then its Details, one under another. The parts that were the folded block's own
+   grid areas (asks, now, delivered) are plain rows here: a name the grid does not have would make an implicit track
+   and lay one part over another. */
+.request-block-body > *,
+.request-block-details > * {
   grid-area: auto;
   min-width: 0;
 }
-.request-opened {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
-}
-.request-opened > .request-block-fact,
-.request-opened > .request-block-asks {
+.request-block-body > .request-block-now,
+.request-block-body > .request-block-asks {
   padding: 0;
-}
-.request-opened > .request-follow {
-  margin: 0;
-}
-.request-block-view > .request-block-now {
-  padding: 0;
-}
-.request-block-view > .request-details-toggle {
-  width: auto;
-  justify-self: start;
-  padding: 4px 0;
-  border-top: 0;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-}
-.request-block-view {
-  display: grid;
-  gap: 10px;
-  min-width: 0;
 }
 /* Details (YN-237 ②): one level, each thing one line. */
 .request-block-details {
   display: grid;
   gap: 8px;
   min-width: 0;
+}
+.request-block-details:not(:first-child) {
   padding-top: 4px;
   border-top: 1px dashed var(--line);
-}
-.request-block-details[hidden] {
-  display: none;
 }
 .request-task-line {
   display: flex;
@@ -1322,6 +1138,10 @@
   }
   .request-look-line > .request-look-step {
     grid-area: step;
+  }
+  .request-look-card {
+    grid-area: text;
+    grid-column: auto;
   }
   .request-block .request-block-act {
     justify-self: stretch;
