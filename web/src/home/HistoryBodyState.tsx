@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useLanguage } from "../i18n";
 import { retryBody, useHistoryBody } from "./history-bodies";
@@ -12,10 +13,11 @@ import type { Section } from "./types";
  */
 export function HistoryBodyState({ projectId, section, title = false }: { projectId: string; section: Section; title?: boolean }) {
   const t = homeText(useLanguage()).historyBody;
-  const state = useHistoryBody(projectId, section);
+  const location = useRef<HTMLDivElement>(null);
+  const state = useHistoryBody(projectId, section, location);
   if (state === "whole") return null;
   return (
-    <div className={`history-body-state history-body-${state}`} data-history-body={state} role={state === "failed" ? "alert" : "status"}>
+    <div ref={location} className={`history-body-state history-body-${state}`} data-history-body={state} role={state === "failed" ? "alert" : "status"}>
       {title && <strong>{section.title}</strong>}
       {state === "reading" ? (
         <span>

@@ -68,6 +68,15 @@ export function readWidgetLayout(workspaceId: string): WidgetLayout {
   }
 }
 
+/** Only visible pin references go on the wire. Validate locally saved keys against Core's section
+ * key grammar so a damaged widget does not prevent loading Home. */
+export function visiblePinKeys(layout: WidgetLayout | null) {
+  const key = /^[a-z0-9][a-z0-9-]{0,47}(?:\/[a-z0-9][a-z0-9-]{0,47})?$/;
+  return JSON.stringify((layout?.pins ?? []).filter((p) =>
+    !layout!.hidden.includes(pinWidgetId(p)) && /^[\x21-\x7e]{1,128}$/.test(p.projectId) && key.test(p.key)
+  ).map((p) => [p.projectId, p.key]));
+}
+
 function saveWidgetLayout(workspaceId: string, layout: WidgetLayout) {
   // Never under no workspace: it would be lost once the workspace is read.
   if (!workspaceId) return;

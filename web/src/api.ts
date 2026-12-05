@@ -104,7 +104,10 @@ export function post<T>(path: string, body: unknown = {}): Promise<T> {
  * the first one settling.
  */
 let requestWorkspace = "";
+let scopeVersion = 0;
+export const requestScopeVersion = () => scopeVersion;
 export function scopeRequests(workspaceId: string) {
+  if (requestWorkspace !== workspaceId) scopeVersion++;
   requestWorkspace = workspaceId;
 }
 /** The Workspace requests are scoped to now: its id, as Core answered

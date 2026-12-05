@@ -11,6 +11,7 @@ import { homeText } from "./home-text";
 import type { HomeTarget } from "./home-navigation";
 import { RepoActivity } from "./RepoActivity";
 import { SectionBody } from "./SectionBody";
+import type { useHistoryPages } from "./history-pages";
 import { HistoryBodyState } from "./HistoryBodyState";
 import type { BriefOutcome, ProjectPanel, Section } from "./types";
 import "./home-editors.css";
@@ -236,10 +237,16 @@ function HistoryAnswer({ ask }: { ask: NonNullable<Section["ask"]> }) {
 
 export function History30({
   sections,
+  total = sections.length,
+  onToggle,
+  pages,
   projectId,
   reply,
 }: {
   sections: Section[];
+  total?: number;
+  onToggle?: (open: boolean) => void;
+  pages?: ReturnType<typeof useHistoryPages>;
   projectId: string;
   /** Not in the design preview: who can be replied to, and which entries a reply may refer to. */
   reply?: { workspaceId: string; agents: Agent[]; referable: Section[] };
@@ -248,11 +255,11 @@ export function History30({
   const language = useLanguage();
   const t = homeText(language);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  if (!sections.length) return null;
+  if (!total) return null;
   return (
-    <details className="home-history">
+    <details className="home-history" onToggle={(event) => onToggle?.(event.currentTarget.open)}>
       <summary>
-        <History size={13} /> {t.history} · {sections.length}
+        <History size={13} /> {t.history} · {total}
       </summary>
       <ul>
         {sections.map((section) => {
@@ -299,6 +306,10 @@ export function History30({
           );
         })}
       </ul>
+      {pages?.reading && <p role="status">{t.reading}</p>}
+      {pages?.failed
+        ? <p role="alert">{t.historyPageFailed} <button type="button" className="quiet-button" onClick={pages.retry}>{t.historyBody.retry}</button></p>
+        : pages?.nextCursor && <button type="button" className="quiet-button" disabled={pages.reading} onClick={pages.more}>{t.olderHistory}</button>}
     </details>
   );
 }

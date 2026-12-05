@@ -35,6 +35,9 @@ pub(crate) use attachments::{hold as hold_attachment, hold_all as hold_attachmen
 pub(crate) use attachments::{collect_garbage as collect_attachment_garbage, held as attachment_held};
 mod editors;
 mod home;
+mod compact;
+mod json_response;
+pub(crate) use compact::HomeSnapshots;
 /// The Needs you item of an executor the user dispatched (T-36 S3), for web push too (T-43 S4a).
 pub(crate) use home::executor_need;
 /// What a message to a Project shares with a reply from Home (YN-86 S3a,

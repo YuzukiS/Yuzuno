@@ -290,6 +290,9 @@ export type ProjectPanel = {
     history: Section[];
     /** Its history is an index (YN-221 S1): each entry with bodyOmitted. Absent from older Cores. */
     historyIndex?: true;
+    /** Compact Home keeps only requested pin references; the rest is paged on demand. */
+    historyCount?: number;
+    historyRevision?: string;
   };
   /** Live sections changed since the user last read them: marked seen, or a
    * report opened whole (YN-86). */

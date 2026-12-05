@@ -117,6 +117,8 @@ export const homeText = strings({
   manageRepositories: "Manage in Settings",
   from: (agent: string) => `From ${agent}`,
   history: "History (30 days)",
+  olderHistory: "Load older entries",
+  historyPageFailed: "Could not read the history page.",
   historyKind: { ask: "ask", report: "report", status: "status" } as Record<Kind, string>,
   yourReply: "Your reply: ",
   // A history entry read whole where it is shown (YN-221 S2).
@@ -573,6 +575,8 @@ export const homeText = strings({
   manageRepositories: "在设置中管理",
   from: (agent) => `来自 ${agent}`,
   history: "历史（30 天）",
+  olderHistory: "加载更早的记录",
+  historyPageFailed: "未能读取这页历史记录。",
   historyKind: { ask: "Ask", report: "报告", status: "状态" },
   yourReply: "你的回复：",
   historyBody: {

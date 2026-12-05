@@ -173,13 +173,15 @@ pub(crate) fn executor_need(agent: &Agent) -> Option<Value> {
 /// How Home's history comes (YN-221 S1): whole, as always, or as an index a
 /// newer page asks for (`GET /api/home?history=index`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum History {
+pub(super) enum History<'a> {
     Full,
     /// Every entry of the same history, in the same order, without its
     /// body, attachments and refs: `bodyOmitted: true` and
     /// `attachmentCount` instead. The page reads the entries it shows whole
     /// with `history_entries`.
     Index,
+    /// Only the newest history entry under each visible pin's key.
+    Compact(&'a [(String, String)]),
 }
 
 /// The Agents and the requests and questions that wait on them, as Home and
@@ -322,7 +324,7 @@ struct Shown<'a> {
 
 impl<'a> Shown<'a> {
     fn read(db: &'a Connection, waiting: &'a Waiting<'a>, project: &'a str, name: &'a str, kept: sections::KeptRows,
-        at: DateTime<Utc>) -> Result<Self> {
+        seen_keys: Option<&[&str]>, at: DateTime<Utc>) -> Result<Self> {
         let agent_name = |agent: &str| waiting.by_id.get(agent).map(|a| a.name.clone());
         Ok(Self {
             db,
@@ -331,7 +333,7 @@ impl<'a> Shown<'a> {
             name,
             kept: sections::kept_replies(db, project, kept)?,
             policy: editors::policy(db, project)?,
-            seen: sections::seen(db, project)?,
+            seen: sections::seen_keys(db, project, seen_keys)?,
             opened: sections::opened(db, project)?,
             // The user's notes on each ask (YN-213), apart from its reply.
             notes: super::ask_notes::of_project(db, project)?,
@@ -415,7 +417,7 @@ pub(super) fn build(store: &Store) -> Result<Value> {
 }
 
 /// The HomeData, its history whole or as an index.
-pub(super) fn build_with(store: &Store, history: History) -> Result<Value> {
+pub(super) fn build_with(store: &Store, history: History<'_>) -> Result<Value> {
     let at = Utc::now();
     // Each of these takes its own reader; the Briefs are read on one after.
     let agents = store.agents()?;
@@ -447,9 +449,19 @@ pub(super) fn build_with(store: &Store, history: History) -> Result<Value> {
         // The index reads the replies kept for the live sections only: History's come with its entries (YN-223).
         let kept = match history {
             History::Full => sections::KeptRows::Every,
-            History::Index => sections::KeptRows::Live,
+            History::Index | History::Compact(_) => sections::KeptRows::Live,
         };
-        let view = Shown::read(&db, &waiting, id, &project.name, kept, at)?;
+        let cutoff = sections::history_cutoff();
+        let history_rows = match history {
+            History::Full => sections::history(&db, id)?,
+            History::Index => sections::history_index(&db, id)?,
+            History::Compact(pins) => {
+                let keys: Vec<_> = pins.iter().filter(|(project, _)| project == id).map(|(_, key)| key.as_str()).collect();
+                sections::pinned_history(&db, id, &keys, &cutoff)?
+            }
+        };
+        let keys = matches!(history, History::Compact(_)).then(|| live.iter().chain(&history_rows).map(|row| row.key.as_str()).collect::<Vec<_>>());
+        let view = Shown::read(&db, &waiting, id, &project.name, kept, keys.as_deref(), at)?;
         let mut visible = vec![];
         for row in &live {
             if view.current(row)? {
@@ -457,21 +469,23 @@ pub(super) fn build_with(store: &Store, history: History) -> Result<Value> {
             }
         }
         let team: Vec<_> = live.iter().filter(|row| !visible.iter().any(|shown| shown.key == row.key)).cloned().collect();
-        let history_rows = match history {
-            History::Full => sections::history(&db, id)?,
-            History::Index => sections::history_index(&db, id)?,
-        };
         let mut refreshed = std::collections::HashSet::new();
         let mut shown = |rows: &[sections::Row], index: bool| -> Result<Vec<Value>> {
             rows.iter().map(|row| {
-                let refresh = view.refreshes.contains_key(&row.identity) && refreshed.insert(row.identity);
+                let refresh = view.refreshes.contains_key(&row.identity) && refreshed.insert(row.identity)
+                    && (row.live || !matches!(history, History::Compact(_)) || sections::shows_history_refresh(&db, row)?);
                 view.section(row, &mut refs, &mut cards, refresh, index)
             }).collect()
         };
         let mut brief = json!({"version":sections::brief_version(&db, id)?,"sections":shown(&visible, false)?,
-            "teamSections":shown(&team, false)?,"history":shown(&history_rows, history == History::Index)?});
-        if history == History::Index {
+            "teamSections":shown(&team, false)?,"history":shown(&history_rows, history != History::Full)?});
+        if history != History::Full {
             brief["historyIndex"] = json!(true);
+        }
+        if matches!(history, History::Compact(_)) {
+            let (count, revision) = sections::history_summary(&db, id, &cutoff)?;
+            brief["historyCount"] = json!(count);
+            brief["historyRevision"] = json!(revision);
         }
         panels.push(json!({
             "project":{"id":project.id,"name":project.name},
@@ -498,39 +512,41 @@ pub(super) const ENTRIES_AT_ONCE: usize = 50;
 /// card's past issue or earlier version, or another Project's (YN-221 S1).
 pub(super) fn history_entries(store: &Store, project: &str, wanted: &[(i64, i64)]) -> Result<Value> {
     ensure!(wanted.len() <= ENTRIES_AT_ONCE, "invalid_input: at most {ENTRIES_AT_ONCE} entries at once");
+    let entries = read_history(store, project, false, |db| sections::history_entries(db, project, wanted))?;
+    let missing: Vec<Value> = wanted.iter()
+        .filter(|(id, version)| !entries.iter().any(|entry| entry["id"] == *id && entry["version"] == *version))
+        .map(|(id, version)| json!({"id":id,"version":version}))
+        .collect();
+    Ok(json!({"entries":entries,"missing":missing}))
+}
+
+/// Both the paged index and exact entries share Home's rendering, including
+/// ownership, task bindings, refreshes and the user's marks.
+pub(super) fn read_history(store: &Store, project: &str, index: bool,
+    rows: impl FnOnce(&Connection) -> Result<Vec<sections::Row>>) -> Result<Vec<Value>> {
     let at = Utc::now();
     let agents = store.agents()?;
     let by_id: HashMap<String, Agent> = agents.iter().map(|a| (a.id.clone(), a.clone())).collect();
     // Home's history shows no requests or questions: none are read.
     let waiting = Waiting { agents: &agents, by_id: &by_id, pending: HashMap::new(), questions: HashMap::new() };
-    let db = store.db.read()?;
     let projects = store.projects()?;
-    let shown_project = projects.iter().find(|p| p.id == project && p.archived_at.is_none());
-    let rows = if shown_project.is_some() { sections::history_entries(&db, project, wanted)? } else { vec![] };
+    let Some(shown_project) = projects.iter().find(|p| p.id == project && p.archived_at.is_none()) else { return Ok(vec![]) };
+    let db = store.db.read()?;
+    let rows = rows(&db)?;
     let mut entries = vec![];
-    if let Some(shown_project) = shown_project.filter(|_| !rows.is_empty()) {
+    if !rows.is_empty() {
         // The replies kept for these entries only (YN-223).
-        let seqs: Vec<i64> = rows.iter().map(|row| row.seq).collect();
-        let view = Shown::read(&db, &waiting, project, &shown_project.name, sections::KeptRows::Rows(&seqs), at)?;
+        let seqs: Vec<i64> = rows.iter().filter(|_| !index).map(|row| row.seq).collect();
+        let keys: Vec<_> = rows.iter().map(|row| row.key.as_str()).collect();
+        let view = Shown::read(&db, &waiting, project, &shown_project.name, sections::KeptRows::Rows(&seqs), Some(&keys), at)?;
         let mut refs = super::refs::Refs::new(store, &db);
         let mut cards = cards::Cards::new(&db);
-        // A card's refresh is on its live section, else on its identity's
-        // first entry in history's order, as `build` puts it.
-        let live = sections::live_identities(&db, project)?;
-        let mut first = HashMap::new();
-        for (seq, identity) in sections::history_order(&db, project)? {
-            first.entry(identity).or_insert(seq);
-        }
         for row in &rows {
-            let refresh = !live.contains(&row.identity) && first.get(&row.identity) == Some(&row.seq);
-            entries.push(view.section(row, &mut refs, &mut cards, refresh, false)?);
+            let refresh = view.refreshes.contains_key(&row.identity) && sections::shows_history_refresh(&db, row)?;
+            entries.push(view.section(row, &mut refs, &mut cards, refresh, index)?);
         }
     }
-    let missing: Vec<Value> = wanted.iter()
-        .filter(|(id, version)| !rows.iter().any(|row| row.identity == *id && row.version == *version))
-        .map(|(id, version)| json!({"id":id,"version":version}))
-        .collect();
-    Ok(json!({"entries":entries,"missing":missing}))
+    Ok(entries)
 }
 
 /// Needs you alone (`GET /api/home/needs`, YN-221 S1): the same items as

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API_BASE } from "./api";
+import { signalHomeRecovery } from "./home/read-recovery";
 import { watchBrowserNetwork } from "./browser-offline";
 import { parseWorkspaceEvent, type WorkspaceEvent } from "./workspace-events.ts";
 
@@ -64,6 +65,7 @@ export function useWorkspaceEvents(
     // trusted until it is heard from again, and the next `online` reconnects.
     let doubted = false;
     let wentOffline = false;
+    let interrupted = false;
     let starting: ReturnType<typeof setTimeout> | undefined;
     let silence: ReturnType<typeof setTimeout> | undefined;
     let reopen: ReturnType<typeof setTimeout> | undefined;
@@ -86,6 +88,7 @@ export function useWorkspaceEvents(
       clearTimeout(reopen);
       starting = silence = reopen = undefined;
       if (source) {
+        interrupted = true;
         source.onopen = source.onmessage = source.onerror = null;
         source.close();
       }
@@ -109,6 +112,8 @@ export function useWorkspaceEvents(
         resumedHere = false;
         setConnection("open");
         heard();
+        if (interrupted) signalHomeRecovery();
+        interrupted = false;
         clearTimeout(starting);
         starting = setTimeout(() => {
           starting = undefined;
@@ -126,12 +131,14 @@ export function useWorkspaceEvents(
           resumedHere = event.type === "resumed";
           if (resumedHere) replay.current?.("resumed");
         }
+        if (event.type === "heartbeat") signalHomeRecovery();
         if (event.type === "resumed" || event.type === "heartbeat") return;
         emit(event);
       };
       events.addEventListener?.("heartbeat", () => {
         if (disposed || source !== events) return;
         heard();
+        signalHomeRecovery();
         if (open && resumedHere) {
           resumedHere = false;
           replay.current?.("drained");
@@ -139,6 +146,7 @@ export function useWorkspaceEvents(
       });
       events.onerror = () => {
         if (disposed || source !== events) return;
+        interrupted = true;
         open = false;
         resumedHere = false;
         clearTimeout(starting);

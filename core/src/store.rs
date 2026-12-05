@@ -550,6 +550,7 @@ enum Load<'a> {
 ///    while waiting for anything else.
 pub struct Store {
     pub(crate) db: crate::db::Db,
+    pub(crate) home_snapshots: crate::project_brief::HomeSnapshots,
     memory: Mutex<Memory>,
     records: Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
     // Keep the OS lock alive until SQLite is closed. A second Core must not mark
@@ -1261,6 +1262,7 @@ impl Store {
             [uuid::Uuid::new_v4().to_string()])?;
         let store = Self {
             db: crate::db::Db::new(path, db)?,
+            home_snapshots: Default::default(),
             memory: Mutex::new(Memory {
                 hot: HashMap::new(),
                 briefs: HashMap::new(),
