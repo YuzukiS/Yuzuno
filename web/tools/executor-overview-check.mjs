@@ -392,7 +392,7 @@ async function run({ width, height, theme, lang = "en", glance = true }) {
     if (phone && await page.locator(".phone-back").isVisible()) await press(page.locator(".phone-back"));
     // An archived one opened shows the closed Agents: back to the open ones for an open one.
     if (!agents.find((a) => a.id === id).closedAt && !(await page.locator(`.agent-list article[data-agent-id="${id}"]`).count()))
-      await press(page.locator(".agent-scope button").first());
+      await press(page.locator(".rail-back"));
     await press(page.locator(`.agent-list article[data-agent-id="${id}"] .agent-select`));
     await page.locator("#executor-overview .executor-overview-head").waitFor({ timeout: 10_000 });
     // At a glance closed, as a user may: the pane is wider by its width.

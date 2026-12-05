@@ -282,11 +282,8 @@ try {
     .getByRole("textbox", { name: "Message Mori" })
     .fill("Keep this unfinished draft 保留草稿");
   assert.equal(await page.locator(".agent-row").count(), 2);
-  // The rail's Active / Closed pill counts them; the bottom bar no longer does.
-  await page
-    .getByRole("group", { name: "Show agents" })
-    .getByRole("button", { name: "Active 2", exact: true })
-    .waitFor();
+  // Nothing closed yet: no Closed entry at the list's end (R-58).
+  assert.equal(await page.locator(".closed-entry").count(), 0);
   await page.getByRole("button", { name: "Close agent", exact: true }).click();
   let dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Interrupt & close" }).waitFor();

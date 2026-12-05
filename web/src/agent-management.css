@@ -1,39 +1,3 @@
-/* Which agents the rail lists: a small pill on the rail's title line. */
-.agent-scope {
-  display: inline-flex;
-  flex: none;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--surface-soft);
-}
-.agent-scope button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 9px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: calc(7px + var(--font-adjust, 3px));
-  line-height: 1.5;
-  white-space: nowrap;
-}
-.agent-scope button:hover:not([aria-pressed="true"]) {
-  color: var(--ink);
-}
-.agent-scope button[aria-pressed="true"] {
-  background: var(--input);
-  color: var(--ink);
-  box-shadow: 0 1px 2px #0000000f;
-}
-.agent-scope button span {
-  font-size: 0.92em;
-  font-variant-numeric: tabular-nums;
-  opacity: 0.65;
-}
 .agent-action-list {
   display: grid;
   gap: 9px;
@@ -182,18 +146,6 @@
   }
 }
 @media (max-width: 520px) {
-  .agent-scope {
-    flex-direction: column;
-    border-radius: 12px;
-  }
-  .agent-scope button {
-    justify-content: center;
-    padding: 1px 6px;
-    font-size: calc(6px + var(--font-adjust, 3px));
-  }
-  .agent-scope button span {
-    display: none;
-  }
   .agent-action-explanation {
     padding: 15px;
     gap: 10px;
@@ -201,7 +153,6 @@
 }
 
 /* Hover and selection colours ease rather than snap (T-19). */
-.agent-scope button,
 .agent-action-card {
   transition:
     background-color var(--motion-micro) var(--ease-standard),

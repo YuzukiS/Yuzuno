@@ -388,16 +388,19 @@
   text-decoration: underline;
 }
 
-/* The list's way to the next thing that needs you while something does (T-42). */
+/* The list's way to the next thing that needs you while something does (T-42).
+   In the heading's box, which is the list's (R-58): its edges are the project
+   cards' edges, its corners theirs, its icon and words on their rows' line. */
 .next-needs-you {
   display: flex;
   align-items: center;
-  gap: 7px;
-  width: calc(100% - 30px);
-  margin: 6px 15px 2px;
-  padding: 6px 10px;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  margin: 8px 0 0;
+  padding: 0 15px;
   border: 1px solid #e8d9a8;
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--accent-wash);
   color: var(--accent-ink);
   font-size: calc(10px + var(--font-adjust, 3px));

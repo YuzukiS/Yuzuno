@@ -25,10 +25,12 @@ try {
 import {GroupedAgents} from ${JSON.stringify(path.join(root, "src/ProjectGroups.tsx"))};
 const root=createRoot(document.getElementById('root'));
 // grouped: false shows the plain list App shows when not grouping.
-window.show=({groups,selectedId,grouped=true,workspaceId='w1',searching=false})=>flushSync(()=>root.render(grouped
-  ?<GroupedAgents groups={groups} style="headers" workspaceId={workspaceId} selectedId={selectedId} searching={searching}
-     currentProjectId={null} onOpenProject={()=>{}}
-     renderAgent={(a)=><div key={a.id} data-agent={a.id}>{a.name}</div>} onCreate={()=>{}}/>
+// style "cards" is the rail's Project Home cards (R-58); calls records what the heading's buttons asked for.
+window.calls=[];
+window.show=({groups,selectedId,grouped=true,workspaceId='w1',searching=false,style='headers',currentProjectId=null})=>flushSync(()=>root.render(grouped
+  ?<GroupedAgents groups={groups} style={style} workspaceId={workspaceId} selectedId={selectedId} searching={searching}
+     currentProjectId={currentProjectId} onOpenProject={(id)=>window.calls.push(['open',id])}
+     renderAgent={(a)=><div key={a.id} data-agent={a.id}>{a.name}</div>} onCreate={(id)=>window.calls.push(['create',id])}/>
   :<div>{groups.flatMap((g)=>g.agents).map((a)=><div key={a.id} data-agent={a.id}>{a.name}</div>)}</div>));`,
   );
   const result = await build({
@@ -249,6 +251,72 @@ test("a search opens every group, and its end folds them back, without their tra
     await settle();
     assert.equal(p.folded("B"), false);
     assert.equal(instant("B"), false, "opened by hand, with its transition");
+  } finally {
+    p.close();
+  }
+});
+
+// R-58: a card is its Project Home's entry. The name and the row around it
+// open the page; the arrow after it folds and nothing else; + is last and
+// creates. The card says "Project Home" under the name, the count sits on the
+// arrow, and a folded group's marks go under the name, never beside it.
+test("a Project card: the name opens its Home, the arrow only folds, + creates; the marks go under the name (R-58)", async () => {
+  const p = page();
+  const doc = p.w.document;
+  const head = (key) => doc.querySelector(`[data-group="${key}"] .project-group-head`);
+  // What the buttons asked for, as plain arrays: the page's own come from its realm.
+  const calls = () => JSON.parse(JSON.stringify(p.w.calls));
+  const groups = () => {
+    const list = twoProjects();
+    list[0].agents[0].pendingCount = 1;
+    return [...list, { key: "none", projectId: null, name: "No project", agents: [agent("n1", null)], colour: null, creatable: true }];
+  };
+  try {
+    p.w.show({ groups: groups(), selectedId: "b1", style: "cards", currentProjectId: "A" });
+    await settle();
+    assert.deepEqual(
+      [...head("A").children].map((el) => el.className.split(" ")[0]),
+      ["project-group-toggle", "project-group-fold", "project-group-add"],
+      "tab order: the name, the arrow, then +",
+    );
+    const name = head("A").querySelector(".project-group-toggle");
+    assert.equal(name.getAttribute("aria-current"), "page", "the open Project Home is marked");
+    assert.equal(head("B").querySelector(".project-group-toggle").hasAttribute("aria-current"), false);
+    assert.equal(name.querySelector(".project-group-tile svg") !== null, true, "a house tile");
+    assert.equal(name.querySelector(".project-group-name").textContent, "Project A");
+    assert.equal(name.querySelector(".project-group-home").textContent, "Project Home");
+    assert.match(name.getAttribute("aria-label"), /^Open Project A's project page · 2 agents$/);
+    // The count is on the arrow, hidden from the arrow's name, which says what it does.
+    const fold = head("A").querySelector(".project-group-fold");
+    assert.equal(fold.querySelector(".project-group-count").textContent, "2");
+    assert.equal(fold.querySelector(".project-group-count").getAttribute("aria-hidden"), "true");
+    assert.equal(fold.getAttribute("aria-label"), "Collapse Project A");
+    assert.equal(name.querySelector(".project-group-count"), null, "no second count in the name");
+
+    name.click();
+    head("A").querySelector(".project-group-add").click();
+    assert.deepEqual(calls(), [["open", "A"], ["create", "A"]], "the name opens, + creates");
+    assert.equal(p.folded("A"), false, "neither folds the group");
+
+    p.fold("A");
+    await settle();
+    assert.equal(p.folded("A"), true, "the arrow folds");
+    assert.deepEqual(calls(), [["open", "A"], ["create", "A"]], "and asks for nothing else");
+    // Folded with an Agent waiting: the mark is under the name, on the "Project Home" line.
+    p.w.show({ groups: groups(), selectedId: "b1", style: "cards", currentProjectId: "A" });
+    const sub = head("A").querySelector(".project-group-sub");
+    assert.ok(sub.querySelector(".project-group-summary"), "the marks are on the line under the name");
+    assert.equal(head("A").hasAttribute("data-stacked"), false, "a card never stacks its heading");
+    assert.match(name.getAttribute("aria-label"), /^Open Project A's project page · 2 agents · 1 needs you$/);
+
+    // The group with no Project: a title, no page to open; + still creates there.
+    const none = head("none");
+    const title = none.querySelector(".project-group-toggle");
+    assert.equal(title.disabled, true);
+    assert.equal(title.querySelector(".project-group-home"), null, "no Project Home under it");
+    assert.equal(title.getAttribute("aria-label"), "No project · 1 agent");
+    none.querySelector(".project-group-add").click();
+    assert.deepEqual(calls().at(-1), ["create", null]);
   } finally {
     p.close();
   }
