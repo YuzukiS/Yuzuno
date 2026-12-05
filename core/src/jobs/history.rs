@@ -257,9 +257,13 @@ fn plan(db: &Connection, keep: &Keep) -> Result<Plan> {
     }
     let mut jobs: HashMap<String, Job> = HashMap::new();
     {
+        // Each column a bool must be 0 or 1, never NULL: `IS`, not `=`, for the
+        // checkpoint's state, which an ordinary cancel does not have (YN-249:
+        // `'cancelled' AND NULL` is NULL and refused every submission at the limit).
+        // The same test as runs.rs `checkpointed`.
         let mut q = db.prepare(&format!(
             "SELECT id, seq, task_id, status NOT IN ({FINISHED}) OR reserved<>0 OR COALESCE(json_extract(data,'$.reserved'),0)<>0,
-                status='cancelled' AND json_extract(data,'$.checkpointStop.state')='checkpointed'
+                status='cancelled' AND json_extract(data,'$.checkpointStop.state') IS 'checkpointed'
                     AND json_extract(data,'$.checkpointStop.resumedAs') IS NULL,
                 COALESCE(json_extract(data,'$.finishedAt'), json_extract(data,'$.createdAt'))
              FROM local_jobs"
