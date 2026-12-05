@@ -494,7 +494,7 @@ function PinAndCopy({ section, projectId, readOnly, anchor }: { section: Section
   const time = useTimeDisplay();
   return (
     <>
-      {!readOnly && <PinButton section={section} projectId={projectId} anchor={anchor} />}
+      {!readOnly && <PinButton section={section} projectId={projectId} anchor={anchor} labelled />}
       {section.kind === "report" && <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={homeText(language).copyReport} />}
     </>
   );

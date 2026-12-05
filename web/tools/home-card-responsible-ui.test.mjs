@@ -238,9 +238,10 @@ test("a card bound to a task says who answers for it at its foot, in the rail's 
   assert.equal(more.getAttribute("aria-label"), "More actions for “Page spec”");
   assert.equal(more.getAttribute("aria-controls"), menu.id);
   assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true]);
-  // The card's one More actions (Lead 13004): its task's actions, then its own Pin and Copy report, which leave its head.
+  // The card's one More actions (Lead 13004): its task's actions, then its own Pin and Copy report, which leave its head;
+  // Pin in words, as the others are.
   assert.deepEqual([...menu.querySelectorAll("button")].map(p.named),
-    ["Reply", "Open session", "Reassign", "Pin “Page spec” to My widgets", "Copy report"]);
+    ["Reply", "Open session", "Reassign", "Pin to My widgets", "Copy report"]);
   assert.deepEqual([...strip.querySelectorAll("button")].filter((b) => !menu.contains(b)), [more], "nothing else in its foot");
   assert.equal(spec.querySelectorAll(".home-summary-more").length, 1, "one More actions on the card");
   assert.equal(spec.querySelector(".home-summary-head .home-summary-more, .home-summary-head .home-pin"), null);
@@ -431,7 +432,7 @@ test("the responsible line and Done's archived cards in Chinese (YN-86 S2b)", as
   const strip = p.strip("spec");
   assert.equal(strip.getAttribute("aria-label"), "“Page spec”的负责人");
   assert.deepEqual([...strip.querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.named),
-    ["回复", "打开会话", "改派", "将“Page spec”固定到我的组件", "复制报告"]);
+    ["回复", "打开会话", "改派", "固定到我的组件", "复制报告"]);
   assert.equal(strip.querySelector(".home-card-more-open").getAttribute("aria-label"), "「Page spec」的更多操作");
   assert.equal(strip.querySelector(".home-card-author").textContent, "Mori 写");
   assert.equal(p.words(p.document.querySelector('[data-request-block="2"] .request-task[data-task="YN-5"] .request-task-meta')), "Design page · 已完成");

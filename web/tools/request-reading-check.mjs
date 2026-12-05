@@ -489,7 +489,7 @@ async function check(run) {
     const title54 = "R-54 · 全局 Home 的卡片方向：调研中";
     assert.deepEqual(unfolded54.visible, [w(`More actions for “${title54}”`, `「${title54}」的更多操作`)], "one button in its foot (§6.4)");
     assert.deepEqual(unfolded54.actions, [w("Reply", "回复"), w("Open session", "打开会话"), w("Reassign", "改派"),
-      w(`Pin “${title54}” to My widgets`, `将“${title54}”固定到我的组件`)], "all its actions, its own Pin too, in its one menu");
+      w("Pin to My widgets", "固定到我的组件")], "all its actions, its own Pin too, in words, in its one menu");
     assert.ok(unfolded54.menus.length > 0 && unfolded54.menus.every((count) => count === 1), `one More actions on each card: ${unfolded54.menus}`);
     assert.equal(unfolded54.headMenus, 0, "none in its head");
     assert.deepEqual(unfolded54.looksStay, ["now"], "the first look stays unfolded");
