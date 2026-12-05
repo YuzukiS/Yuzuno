@@ -95,6 +95,39 @@ impl Lab {
             "expectedVersion":version,"patch":{"archived":true}})).unwrap();
     }
 
+    /// R-n routed to one new card of the lead's: its task.
+    async fn routed(&self, n: i64, title: &str) -> String {
+        self.route("desk", n, title, "好。", vec![to_agent(title, "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+            .as_str().unwrap().to_owned()
+    }
+
+    /// R-n's tasks as older records have them: no change of their status on record.
+    fn forget_status(&self, n: i64) {
+        self.ws.store.db.write().unwrap().execute(
+            "DELETE FROM collaboration_task_activity WHERE json_type(data,'$.changes.status') IS NOT NULL AND task_id IN
+               (SELECT r.task_id FROM project_routes r JOIN project_requests q ON q.id=r.request_id WHERE q.project_id=?1 AND q.n=?2)",
+            params![self.project, n]).unwrap();
+    }
+
+    /// Whether R-n was settled when the user wrote its follow-up #m, as Core kept it.
+    fn kept_settled(&self, n: i64, m: i64) -> Option<bool> {
+        self.ws.store.db.read().unwrap().query_row(
+            "SELECT settled FROM project_request_replies WHERE n=?3 AND request_id=(SELECT id FROM project_requests WHERE project_id=?1 AND n=?2)",
+            params![self.project, n, m], |r| r.get(0)).unwrap()
+    }
+
+    /// R-n's follow-ups as a Core before R-61 kept them: whether the request was settled then is not recorded.
+    fn unrecorded(&self, n: i64) {
+        self.ws.store.db.write().unwrap().execute(
+            "UPDATE project_request_replies SET settled=NULL WHERE request_id=(SELECT id FROM project_requests WHERE project_id=?1 AND n=?2)",
+            params![self.project, n]).unwrap();
+    }
+
+    fn archive_project(&self, archived: bool) {
+        self.ws.store.update_project(&self.project, crate::projects::ProjectChange {
+            name: None, key: None, default_dirs: std::collections::BTreeMap::new(), archived: Some(archived) }).unwrap();
+    }
+
     fn reopen(&self, key: &str, status: &str) {
         let version = self.task(key)["version"].clone();
         self.ws.store.collaboration_call(None, "task_update", json!({"requestId":format!("{status} again {key}"),"taskId":key,
@@ -308,6 +341,122 @@ async fn a_page_that_showed_no_delivery_confirms_none_delivered_after() {
     lab.archive(&cache);
     let (status, confirmed) = lab.confirm_with(other, none).await;
     assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
+}
+
+// Review 5af882c8 (the Lead, 13205): a follow-up takes back only what was
+// delivered while the request was settled. One written while its work went
+// on takes nothing back: once its task ends, however it ends (archived
+// alone, or done with no status change on record), the request is the
+// user's to accept. One written after it settled takes it back, and neither
+// archiving that long-ended task, joining an old card nor a reply brings it
+// back, its task's status change on record or not. A follow-up kept before
+// Core recorded which it was is read from the records of its time. A page
+// that showed no delivery confirms with null only while none came since.
+// Needs you and a push read agree at every step (`needs`), and a request of
+// an archived Project is in neither, however its task ends meanwhile.
+#[tokio::test]
+async fn a_follow_up_while_the_work_goes_on_takes_nothing_back() {
+    let lab = lab();
+    let none = json!({"workspaceId":lab.workspace,"deliveredAt":null});
+    let reply = |n: i64, m: i64| {
+        lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{n}"),"note":"一起做。","replyTo":[m]}))
+    };
+
+    // Followed up while its task goes on, then the task archived alone: nothing delivered, the user's to accept.
+    let n = lab.say("清理旧导出", "m1").await;
+    lab.words_reached();
+    let code = lab.routed(n, "清理").await;
+    follow_up(&lab.ws, &lab.project, n, lab.words("顺便清 tmp", "f1")).await.unwrap();
+    assert_eq!(lab.kept_settled(n, 1), Some(false), "written while its work went on");
+    reply(n, 1).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its work goes on");
+    lab.archive(&code);
+    assert_eq!(lab.accepting().await, vec![n], "settled after the follow-up: the user's to accept");
+    assert_eq!((lab.request(n)["deliveredAt"].clone(), lab.request(n)["reopenedBy"].clone()), (Value::Null, Value::Null));
+    // The page showed no delivery: its null is refused once something is delivered, and the newest confirms.
+    lab.end(&code, "done");
+    let delivered = lab.request(n)["deliveredAt"].clone();
+    assert!(delivered.is_string(), "{delivered}");
+    let (status, refused) = lab.confirm_with(n, none.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"].as_str().unwrap().starts_with("request_changed: R-1 was delivered again"), "{refused}");
+    let (status, confirmed) = lab.confirm_with(n, json!({"workspaceId":lab.workspace,"deliveredAt":delivered})).await;
+    assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
+    // Followed up once settled: taken back, and a reply brings nothing back.
+    follow_up(&lab.ws, &lab.project, n, lab.words("tmp 还在", "f2")).await.unwrap();
+    assert_eq!(lab.kept_settled(n, 2), Some(true), "written once settled");
+    reply(n, 2).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "taken back");
+    assert_eq!(lab.request(n)["reopenedBy"], json!(2));
+
+    // Followed up while its task goes on, then the task done with no status change on record: the user's to accept,
+    // and a page that showed null confirms, none delivered since.
+    let pdf = lab.say("导出 PDF", "m2").await;
+    lab.words_reached();
+    let pdf_task = lab.routed(pdf, "导出 PDF").await;
+    follow_up(&lab.ws, &lab.project, pdf, lab.words("要 A4", "f3")).await.unwrap();
+    lab.end(&pdf_task, "done");
+    lab.forget_status(pdf);
+    assert_eq!(lab.accepting().await, vec![pdf], "settled after the follow-up, however its record reads");
+    assert_eq!((lab.request(pdf)["deliveredAt"].clone(), lab.request(pdf)["reopenedBy"].clone()), (Value::Null, Value::Null));
+    let (status, confirmed) = lab.confirm_with(pdf, none.clone()).await;
+    assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
+
+    // Delivered with no status change on record, then followed up: taken back. Archiving that long-ended task,
+    // joining an old card or a reply brings nothing back.
+    let xls = lab.say("导出 XLS", "m3").await;
+    lab.words_reached();
+    let xls_task = lab.routed(xls, "导出 XLS").await;
+    lab.end(&xls_task, "done");
+    lab.forget_status(xls);
+    assert_eq!(lab.accepting().await, vec![xls]);
+    follow_up(&lab.ws, &lab.project, xls, lab.words("要冻结首行", "f4")).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "taken back");
+    lab.archive(&xls_task);
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a long-ended task archived: nothing new");
+    let joined = vec![to_agent("导出 XLS", "lead", "开发"), join(&pdf_task.to_lowercase(), "PDF 已做过")];
+    lab.route("desk", xls, "导出 XLS", "并到旧卡。", joined).await.unwrap();
+    assert_eq!(lab.request(xls)["state"], json!("ended"));
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "an old card joined: nothing new");
+    reply(xls, 1).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a reply: nothing new");
+    let (status, refused) = lab.confirm_with(xls, none.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(refused["error"].as_str().unwrap().starts_with(&format!("request_followed_up: you followed R-{xls} up (#1)")), "{refused}");
+
+    // Follow-ups kept before Core recorded whether the request was settled: one while its task went on, the task
+    // archived after, takes nothing back; one after its task ended, with no status change on record since, takes
+    // it back, and that task archived after brings nothing back.
+    let tsv = lab.say("导出 TSV", "m4").await;
+    lab.words_reached();
+    let tsv_task = lab.routed(tsv, "导出 TSV").await;
+    follow_up(&lab.ws, &lab.project, tsv, lab.words("用制表符", "f5")).await.unwrap();
+    lab.unrecorded(tsv);
+    lab.archive(&tsv_task);
+    assert_eq!(lab.kept_settled(tsv, 1), None);
+    assert_eq!(lab.accepting().await, vec![tsv], "followed up before it settled");
+    lab.confirm_done(tsv).await;
+    let xml = lab.say("导出 XML", "m5").await;
+    lab.words_reached();
+    let xml_task = lab.routed(xml, "导出 XML").await;
+    lab.end(&xml_task, "done");
+    lab.forget_status(xml);
+    follow_up(&lab.ws, &lab.project, xml, lab.words("要带 schema", "f6")).await.unwrap();
+    lab.unrecorded(xml);
+    lab.archive(&xml_task);
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "followed up once settled");
+    assert_eq!(lab.request(xml)["reopenedBy"], json!(1));
+
+    // A request of an archived Project: in neither Needs you nor a push read, though its task ends meanwhile.
+    let ods = lab.say("导出 ODS", "m6").await;
+    lab.words_reached();
+    let ods_task = lab.routed(ods, "导出 ODS").await;
+    lab.archive_project(true);
+    lab.end(&ods_task, "done");
+    assert_eq!(lab.request(ods)["state"], json!("ended"));
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its Project archived");
+    lab.archive_project(false);
+    assert_eq!(lab.accepting().await, vec![ods], "its Project active again");
 }
 
 // An open Ask of the request's own task, outliving it, is the user's to

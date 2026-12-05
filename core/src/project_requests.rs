@@ -103,6 +103,17 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     if !has {
         db.execute_batch("ALTER TABLE project_requests ADD COLUMN confirmed_at TEXT")?;
     }
+    // settled: whether the request was settled (every card's task ended, or
+    // answered with no card; confirmed or not) when the user wrote the
+    // follow-up (YN-241, R-61): only such a follow-up takes back what was
+    // delivered before it (progress.rs `round`). Written once, as the
+    // follow-up is kept; NULL for one kept before, read from the records
+    // then. Older Cores ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_replies') WHERE name='settled')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_replies ADD COLUMN settled INTEGER")?;
+    }
     // from_*: the proposal a request was opened from (YN-237 ④), on the
     // user's "new": the request it was proposed under, the Ask by its
     // identity on Home, the version the user answered and its key. NULL for
@@ -233,7 +244,7 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
     format!(
         "Follow-up #{m} to request R-{n} from the user, in the project {project} (Workspace {workspace}, Project {project_id}). You reply \
          for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
-         or routes needed); a card, result or report is no reply. The follow-up takes back what R-{n} delivered: Core makes it the \
+         or routes needed); a card, result or report is no reply. A follow-up after R-{n}'s work ended takes back what it delivered: Core makes it the \
          user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), \
          never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer.{tasks} The user's words travel as they are:"
     )
@@ -914,13 +925,15 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
         refuse_images(&tx, &to, &said.images)?;
         refuse_files(&tx, &to, &said.files)?;
         let m: i64 = tx.query_row("SELECT COALESCE(MAX(n),0)+1 FROM project_request_replies WHERE request_id=?1", [&request.id], |r| r.get(0))?;
+        // Written while the request was settled, it takes back what was delivered before it (R-61); while its work went on, nothing.
+        let settled = progress::settled(&tx, &request.id, request.confirmed_at.as_deref())?;
         let reply = Reply { n: m, text: said.text, text_blocks: said.text_blocks, at: crate::model::now(), message_id: said.client_message_id,
             delivered_to: to, images: said.images, files: said.files };
         tx.execute(
-            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files,settled)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             params![request.id, reply.n, reply.text, kept_blocks(&reply.text_blocks)?, reply.at, reply.message_id,
-                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?],
+                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?, settled],
         )?;
         let (tasks, desk) = (request_tasks(&tx, &request.id)?, front_desk::in_project(&tx, &id)?.effective_agent_id);
         tx.commit()?;

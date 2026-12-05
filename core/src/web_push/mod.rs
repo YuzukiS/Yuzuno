@@ -390,13 +390,14 @@ fn read_now(store: &Store) -> Result<Read> {
 }
 
 /// Requests that wait for the user to accept them (YN-241), as Home's Needs
-/// you lists them; a Project whose requests can't be read is left out of
-/// this read, as Needs you leaves it.
+/// you lists them: of active Projects only, as Home reads them (an archived
+/// one's requests wait for no one); a Project whose requests can't be read
+/// is left out of this read, as Needs you leaves it.
 fn requests_now(store: &Store) -> Result<Vec<notices::RequestState>> {
     let projects = store.projects()?;
     let db = store.db.read()?;
     let mut requests = vec![];
-    for project in &projects {
+    for project in projects.iter().filter(|project| project.archived_at.is_none()) {
         match crate::project_requests::awaiting(&db, &project.id) {
             Ok(found) => requests.extend(found.into_iter().map(|request| notices::RequestState {
                 project: project.id.clone(), project_name: project.name.clone(), n: request.n, since: request.since,

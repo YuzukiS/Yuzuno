@@ -50,7 +50,12 @@ fn clip(text: &str, most: usize) -> String {
 }
 
 /// The requests of `project` that wait for the user to accept them, by number.
+/// None for an archived Project: Home's Needs you reads active Projects
+/// alone, and Web Push reads what Needs you lists (the Lead on YN-241, 13205).
 pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> {
+    if crate::projects::is_archived(db, project)? {
+        return Ok(vec![]);
+    }
     let mut found = vec![];
     for (request, standing, own) in waiting(db, project)? {
         let result = match standing.state {
