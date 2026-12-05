@@ -268,3 +268,102 @@ async fn a_refresh_reads_each_needed_machines_own_logins_there_and_keeps_only_th
     assert_eq!(machines_view(&ws.store.quotas().unwrap(), Utc::now()), json!([]));
     STAND_INS.lock().unwrap().retain(|(id, _)| !id.starts_with("yn175-"));
 }
+
+#[test]
+fn a_page_wakes_the_reader_once_for_what_no_pass_reads_and_keeps_it_reading_while_it_looks() {
+    let state = State::default();
+    assert_eq!(state.take(true), Wanted::default(), "no page has looked: a timed pass reads no allowance");
+    let due = Wanted { cswap: true, codex: true, balances: false, op_balances: false };
+    let (reading, _) = state.asked(due);
+    assert!(reading, "a read is waiting");
+    assert_eq!(state.pages().wanted, due);
+    // Another window asking the same before the pass takes it adds nothing.
+    state.asked(due);
+    assert_eq!(state.pages().wanted, due);
+    // A woken pass reads only what pages found missing.
+    assert_eq!(state.take(false), due);
+    assert_eq!(state.pages().wanted, Wanted::default());
+    // While a pass reads claude-swap, a page finding it stale does not queue a second read of it.
+    state.reading(Some(Wanted { cswap: true, ..Wanted::default() }));
+    let (reading, _) = state.asked(Wanted { cswap: true, op_balances: true, ..Wanted::default() });
+    assert!(reading);
+    assert_eq!(state.pages().wanted, Wanted { op_balances: true, ..Wanted::default() }, "only the 1Password balance a page opened for");
+    // A page that finds nothing due is not told to wait for a pass reading something else.
+    assert!(!state.asked(Wanted::default()).0);
+    state.reading(None);
+    // While a page looks, each timed pass reads every allowance but the 1Password balances.
+    assert_eq!(state.take(true), Wanted { cswap: true, codex: true, balances: true, op_balances: true });
+    assert_eq!(state.take(true), Wanted { cswap: true, codex: true, balances: true, op_balances: false });
+    state.pages().viewed = Some(Instant::now() - VIEWED_FOR - Duration::from_secs(1));
+    assert_eq!(state.take(true), Wanted::default(), "no page has looked for ten minutes: reading stops");
+}
+
+#[tokio::test]
+async fn the_allowances_show_every_account_and_key_and_never_a_key_email_or_other_machine() {
+    use crate::routing_keys::{Provider, Secret, Store as KeyStore};
+    use crate::updates::public_github::stand_in::{self, Answer};
+    const KEY: &str = "sk-synthetic-allowances-0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path().join("data"), "/tmp".into(), dir.path().join("no-codex").display().to_string()).unwrap();
+    fs::write(dir.path().join("list.json"), r#"{"schemaVersion":1,"activeAccountNumber":1,"accounts":[
+ {"number":1,"email":"person@example.com","organizationUuid":null,"active":true,"usageStatus":"ok","alias":"Main",
+  "usage":{"sevenDay":{"pct":0.0,"resetsAt":"2026-12-12T02:00:00Z"}}},
+ {"number":2,"email":"other@example.com","organizationUuid":"org-1","active":false,"usageStatus":"ok",
+  "usage":{"sevenDay":{"pct":59.0,"resetsAt":"2026-12-08T00:00:00Z"}}},
+ {"number":3,"email":"third@example.com","organizationUuid":null,"active":false,"usageStatus":"ok",
+  "usage":{"sevenDay":{"pct":100.0,"resetsAt":"2026-12-06T08:00:00Z"}}},
+ {"number":4,"email":"fourth@example.com","organizationUuid":null,"active":false,"usageStatus":"token_expired","usage":null}]}"#).unwrap();
+    let cswap = dir.path().join("cswap");
+    script(&cswap, &format!("#!/bin/sh\ncat '{}'\n", dir.path().join("list.json").display()));
+    ws.store.save_cswap_settings(&crate::routing_accounts::CswapSettings { command: cswap.display().to_string() }).unwrap();
+    let keys = KeyStore::of(&ws.data_dir);
+    keys.put_local("deepseek", Provider::Deepseek, Secret::new(KEY.into())).unwrap();
+    keys.put_reference("deepseek-op", Provider::Deepseek, "op://Vault/deepseek/credential").unwrap();
+    keys.put_local("anthropic", Provider::Anthropic, Secret::new("sk-ant-synthetic".into())).unwrap();
+    let deepseek = stand_in::serve(|_, _| Answer::ok(r#"{"is_available":true,"balance_infos":[
+        {"currency":"CNY","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"}]}"#));
+    *ws.routing_quotas.balance_reader.lock().unwrap() = Some(balance::Reader { test: Some(balance::TestHost {
+        base: format!("https://127.0.0.1:{}", deepseek.port), root: deepseek.root(), env: Vec::new() }) });
+    // Another machine's login, which only the policy reads: an allowance read never drops it.
+    ws.store.put_quota("machine:m-1", &json!({"name": "devbox", "claude": {"week": {"leftPct": 9.0}}}), Utc::now()).unwrap();
+
+    ws.refresh_allowances(Wanted { cswap: true, codex: false, balances: true, op_balances: false }).await.unwrap();
+    assert_eq!(deepseek.requests().len(), 1, "the local key's balance only: a 1Password key waits for the list to open");
+    assert_eq!(machines_view(&ws.store.quotas().unwrap(), Utc::now()).as_array().unwrap().len(), 1, "the machine's reading stays");
+
+    // The loop stays unstarted, so no pass takes what a page asks for while this looks.
+    ws.routing_quotas.started.set(()).unwrap();
+    let app = crate::server::router(ws.clone(), dir.path().join("assets"));
+    let get = |uri: &str, auth: bool| {
+        let mut request = Request::builder().uri(uri).header("host", "127.0.0.1:4317").header("x-yuzuno-client", "desktop");
+        if auth {
+            request = request.header("authorization", "Bearer an-agents-token");
+        }
+        request.body(Body::empty()).unwrap()
+    };
+    let response = app.clone().oneshot(get("/api/routing/allowances", false)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = String::from_utf8(to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+    for absent in ["@", KEY, "sk-ant", "op://", "Main", "devbox", "/tmp", "no-codex"] {
+        assert!(!body.contains(absent), "{absent} is not in it: {body}");
+    }
+    let read: Value = serde_json::from_str(&body).unwrap();
+    let accounts = read["claude"]["accounts"].as_array().unwrap();
+    let left: Vec<Value> = accounts.iter().map(|a| a["week"]["leftPct"].clone()).collect();
+    assert_eq!(left, [json!(100.0), json!(41.0), json!(0.0), Value::Null], "what is left, not what is used: {read}");
+    assert_eq!((accounts[0]["active"].clone(), accounts[3]["unknown"]["code"].clone()), (json!(true), json!("usage:token_expired")));
+    assert_eq!(read["deepseek"][0]["balances"], json!([{"currency": "CNY", "total": "110.00", "granted": "10.00", "toppedUp": "100.00"}]));
+    assert_eq!((read["deepseek"][1]["keyId"].clone(), read["deepseek"][1].get("observedAt")), (json!("deepseek-op"), None));
+    assert_eq!(read["noAllowance"], json!([{"keyId": "anthropic", "provider": "anthropic"}]));
+    assert_eq!((read["codex"][0]["id"].clone(), read["staleAfterSeconds"].clone()), (json!("login"), json!(STALE_AFTER_SECONDS)));
+    assert_eq!(read["reading"], true, "the host's Codex login was never read: the page woke the reader for it");
+    assert_eq!(ws.routing_quotas.pages().wanted, Wanted { codex: true, ..Wanted::default() }, "and only for it");
+
+    // The list opened: its 1Password key's balance is read for it too.
+    app.clone().oneshot(get("/api/routing/allowances?opened=true", false)).await.unwrap();
+    assert_eq!(ws.routing_quotas.pages().wanted, Wanted { codex: true, op_balances: true, ..Wanted::default() });
+
+    // An Agent's credential is not the user.
+    let response = app.oneshot(get("/api/routing/allowances", true)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}

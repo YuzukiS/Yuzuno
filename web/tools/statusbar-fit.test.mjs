@@ -4,8 +4,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { fitForms, giveWaySteps, importance } from "../src/statusbar-fit.ts";
 
-// The items as StatusBar.tsx gives them for statusbar-check's 940 px step
-// (a review, a failed CI run's notice, Codex, Claude, machines, RAM).
+// The items as StatusBar.tsx gave them for statusbar-check's 940 px step
+// before YN-244 (a review, a failed CI run's notice, Codex, Claude, machines,
+// RAM), measured then. The rule they check is the same for any items.
 const items = [
   { id: "reviews", side: "start", tier: "work", rank: 2, forms: ["icon"] },
   { id: "notice", side: "start", tier: "news", rank: 7, forms: ["compact", "icon"] },

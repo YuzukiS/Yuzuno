@@ -5383,11 +5383,10 @@ export function App() {
         agents={workspace?.agents || []}
         revision={String(jobsRevision)}
         machinesRevision={String(machinesRevision)}
-        claudeRuntime={isClaude ? currentDetail?.claudeRuntime : undefined}
-        codexAgent={agent?.harness === "codex" ? agent : null}
         coreLabel={core.label}
         coreHealthy={core.healthy}
         onMachines={() => openSettingsPage("machines")}
+        onAccounts={() => openSettingsPage("accounts")}
       />
       <WorkspaceUpdatesHost
         enabled={!previewMode}

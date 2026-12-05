@@ -1,24 +1,24 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Bot, Check, ChevronDown, Ellipsis, GitPullRequest, Server, ServerOff, Sparkles, Unplug, Workflow, X } from "lucide-react";
+import { Check, ChevronDown, Ellipsis, Gauge, GitPullRequest, Server, ServerOff, Unplug, Workflow, X } from "lucide-react";
 import { api } from "./api";
 import { CoreBacklog, backlogWords } from "./CoreBacklog";
-import { limitWindows } from "./ClaudeControls";
-import { duration, usageWindows, useCodexUsage } from "./CodexPlanUsage";
+import { allowanceForms, useAllowances } from "./account-allowances";
+import { AllowanceBits, AllowancesButton } from "./AccountAllowances";
 import { openJobs } from "./Jobs";
 import { runActive, type Run } from "./CiJobs";
 import type { ReviewRow } from "./ReviewJobs";
 import { reviewPassed } from "./review-outcome";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
-import type { Agent, ClaudeRuntime } from "./types";
+import type { Agent } from "./types";
 import { strings, useLanguage, type Language } from "./i18n";
 import { Tip, TipLines, TipText } from "./Tip";
 import { useStatusbarFit, type FitItem, type Form } from "./statusbar-fit";
 import "./statusbar.css";
 
-// The bottom bar's own words (T-189). Names of jobs, runs and machines, Core's
-// status values, and the plan windows' names and details (as the Agent
-// panels show them) are shown as they came.
+// The bottom bar's own words (T-189). Names of jobs, runs and machines and
+// Core's status values are shown as they came. The account allowances have
+// their own (account-allowances.ts, AccountAllowances.tsx).
 const words = strings({
   specimen: "Visual specimen",
   reconnecting: "Live updates reconnecting",
@@ -51,19 +51,6 @@ const words = strings({
   ramLabel: "Job RAM reserved",
   reserved: (value: string) => `${value} reserved`,
   free: (value: string) => ` · ${value} free`,
-  planFor: (account: string) => `Claude plan usage for ${account}, as Claude Code last reported it`,
-  plan: "Claude plan usage, as Claude Code last reported it",
-  windowReset: (name: string) => `${name} reset`,
-  windowResetSince: (name: string) => `${name}: reset since`,
-  windowUsed: (name: string, percent: number | null, resets: string | null) => `${name}: ${percent}% used${resets ? `, resets ${resets}` : ""}`,
-  reported: (when: string) => `Reported ${when}.`,
-  limited: "The limit is reached.",
-  codexWaiting: "waiting",
-  codexUnknown: "unknown",
-  lastReport: " · last report",
-  codexTitle: (who: string, source: string) => `Codex plan usage${who ? ` for ${who}` : ""}, from ${source}`,
-  codexStale: "This is the last report; refresh it from the Agent's details.",
-  codexNotAllowed: "Ordinary usage is not allowed (reported).",
   machines: (count: number, down: number, off: number) =>
     [
       `${count} ${count === 1 ? "machine" : "machines"}`,
@@ -117,19 +104,6 @@ const words = strings({
   ramLabel: "Job 预留的内存",
   reserved: (value) => `已预留 ${value}`,
   free: (value) => ` · 空闲 ${value}`,
-  planFor: (account) => `${account} 的 Claude 套餐用量，按 Claude Code 上次的报告`,
-  plan: "Claude 套餐用量，按 Claude Code 上次的报告",
-  windowReset: (name) => `${name} 已重置`,
-  windowResetSince: (name) => `${name}：此后已重置`,
-  windowUsed: (name, percent, resets) => `${name}：已用 ${percent}%${resets ? `，${resets} 重置` : ""}`,
-  reported: (when) => `报告于 ${when}。`,
-  limited: "已达到限额。",
-  codexWaiting: "等待中",
-  codexUnknown: "未知",
-  lastReport: " · 上次报告",
-  codexTitle: (who, source) => `Codex 套餐用量${who ? `（${who}）` : ""}，来自 ${source}`,
-  codexStale: "这是上次的报告；请在 Agent 的详情中刷新。",
-  codexNotAllowed: "不允许普通用量（据报告）。",
   machines: (count, down, off) =>
     [`${count} 台机器`, down ? `${down} 台无法连接` : "", off ? `${off} 个 Agent 未连接` : ""].filter(Boolean).join(" · "),
   checked: (reachable, when) => `上次检查时${reachable ? "可以连接" : "无法连接"}，${when}`,
@@ -169,7 +143,7 @@ const count = (value: number | string) => <span className="statusbar-count">{val
 
 /**
  * The bottom bar: what runs in the background, and what the machine, the
- * Claude and Codex plans and the remote machines have left. Core's health shows here
+ * accounts in Accounts & keys and the remote machines have left. Core's health shows here
  * only when something is wrong. Nothing in it repeats the toolbar (Core
  * connected, pending), the rail (active agents) or the conversation (model,
  * context).
@@ -181,11 +155,10 @@ export function StatusBar({
   agents,
   revision,
   machinesRevision,
-  claudeRuntime,
-  codexAgent,
   coreLabel,
   coreHealthy,
   onMachines,
+  onAccounts,
 }: {
   previewMode: boolean;
   eventConnection: string;
@@ -195,20 +168,19 @@ export function StatusBar({
   /** Changes with every job, review or CI event and reconnect. */
   revision: string;
   machinesRevision: string;
-  /** The selected Agent's Claude runtime, which carries plan usage. */
-  claudeRuntime?: ClaudeRuntime | null;
-  /** The selected Agent when it is a Codex one: its plan usage shows. */
-  codexAgent?: Agent | null;
   /** How Core is, in the words the toolbar says it in (coreConnection). */
   coreLabel: string;
   coreHealthy: boolean;
   onMachines: () => void;
+  /** Opens Settings → Accounts & keys, where the accounts are managed. */
+  onAccounts: () => void;
 }) {
   const language = useLanguage();
   const t = words(language);
   const background = useBackground(revision, !previewMode, language);
-  const plan = usePlan(claudeRuntime, language);
-  const codex = useCodex(previewMode ? null : codexAgent ?? null, eventConnection === "open", language);
+  // The Workspace's accounts, the same whichever Agent is open (YN-244).
+  const allowances = useAllowances(!previewMode);
+  const allowance = allowances?.view ? allowanceForms(allowances.view, language) : null;
   const machines = useMachines(machinesRevision, !previewMode, agents, language);
   // On a middle-sized workbench this bar costs 27px of a 669px-tall screen to
   // hold what is quiet most of the time, so there it stops being a bar and
@@ -259,8 +231,7 @@ export function StatusBar({
   const needsLook =
     (background.notice && !background.notice.ok ? 1 : 0) +
     (machines?.unreachable || 0) +
-    (plan?.limited ? 1 : 0) +
-    (codex?.limited ? 1 : 0) +
+    (allowance?.usedUp || 0) +
     (stream ? 1 : 0);
   // "Simply connected" is Core answering *and* its updates open: either one
   // short of that is written out, not left to the dot's colour (row 6).
@@ -273,7 +244,8 @@ export function StatusBar({
   // important gives way first, to a shorter form and then behind "⋯"
   // (statusbar-fit.ts); a shorter form keeps the full words as its name, and
   // its tip says everything. Ranks: within a tier, a lower rank gives way
-  // first. A plan at its limit or a machine not reached is news.
+  // first. A provider used up on every account, or a machine not reached, is
+  // news.
   const [backlogShown, setBacklogShown] = useState(false);
   const backlogSays = backlogWords(language);
   const entries: Entry[] = [];
@@ -390,60 +362,39 @@ export function StatusBar({
       ),
     });
   }
-  if (codex) {
-    const text = `Codex ${codex.text}`;
+  if (allowances?.view && allowance) {
+    const view = allowances.view;
+    const { full, compact, plain } = allowance;
     entries.push({
-      id: "codex",
+      id: "allowances",
       side: "end",
-      tier: codex.limited ? "news" : "metric",
-      rank: 2,
-      forms: ["compact", "icon"],
+      tier: allowance.usedUp ? "news" : "metric",
+      // The last metric to give way: it is what the user reads the bar for.
+      rank: 5,
+      // Wide, each account by its number or name; narrower, each provider's
+      // range; then the icon alone. Every form keeps the full words as its name.
+      forms: allowance.shorter ? ["compact", "icon"] : ["icon"],
       say: (form) =>
         form === "full" ? (
           <>
-            <Sparkles size={12} aria-hidden="true" />
-            {text}
+            <Gauge size={12} aria-hidden="true" />
+            <AllowanceBits bits={full} />
           </>
         ) : (
-          short(text, <Sparkles size={12} />, form === "compact" ? `Codex ${codex.top}` : codex.topValue)
+          short(plain, <Gauge size={12} />, form === "compact" ? <AllowanceBits bits={compact} /> : null)
         ),
       wrap: (words, form) => (
-        <Tip size="wide" content={<TipLines text={codex.title} />}>
-          <span
-            className={`statusbar-item statusbar-codex${codex.limited ? " is-failed" : ""}${codex.stale ? " is-stale" : ""}`}
-            data-item="codex"
-            data-form={form}
-          >
-            {words}
-          </span>
-        </Tip>
-      ),
-    });
-  }
-  if (plan) {
-    const text = `Claude ${plan.text}`;
-    entries.push({
-      id: "claude",
-      side: "end",
-      tier: plan.limited ? "news" : "metric",
-      rank: 3,
-      // Only a window still going has a share to show alone.
-      forms: plan.top ? ["compact", "icon"] : [],
-      say: (form) =>
-        form === "full" ? (
-          <>
-            <Bot size={12} aria-hidden="true" />
-            {text}
-          </>
-        ) : (
-          short(text, <Bot size={12} />, form === "compact" ? `Claude ${plan.top}` : plan.topValue)
-        ),
-      wrap: (words, form) => (
-        <Tip size="wide" content={<TipLines text={plan.title} />}>
-          <span className={`statusbar-item${plan.limited ? " is-failed" : ""}`} data-item="claude" data-form={form}>
-            {words}
-          </span>
-        </Tip>
+        <AllowancesButton
+          view={view}
+          failed={allowances.failed}
+          form={form}
+          title={plain}
+          attention={allowance.usedUp > 0}
+          stale={allowance.stale}
+          onAccounts={onAccounts}
+        >
+          {words}
+        </AllowancesButton>
       ),
     });
   }
@@ -619,8 +570,7 @@ export function StatusBar({
         </span>
       </div>
       <div className="statusbar-end">
-        {shown("codex")}
-        {shown("claude")}
+        {shown("allowances")}
         {shown("machines")}
         {shown("ram")}
         {hidden.length > 0 && (
@@ -1052,122 +1002,6 @@ export function useBackground(revision: string, enabled: boolean, language: Lang
   const first = notices[0];
   const notice = first ? { ...first, text: endedText(first.what, words(language)), short: endedText(first.what, words(language), true) } : null;
   return { reviews, ci, ciPartial, budget, notice, more: Math.max(0, notices.length - 1) };
-}
-
-const PLAN_KEY = "yuzuno.claude-plan";
-type Plan = {
-  rateLimits: ClaudeRuntime["rateLimits"];
-  rateLimitsAt: string;
-  /** Whose plan: kept with the report, since another Agent may sign in as
-   * someone else. */
-  account?: string;
-};
-
-/**
- * Claude plan usage as Claude Code last reported it. The plan belongs to the
- * account, so the latest report from any Claude Agent stays shown while other
- * Agents are open, with whose account it is and when it came.
- */
-function usePlan(runtime?: ClaudeRuntime | null, language: Language = "en") {
-  const [plan, setPlan] = useState<Plan | null>(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(PLAN_KEY) || "null");
-      return saved?.rateLimits && saved.rateLimitsAt ? saved : null;
-    } catch {
-      return null;
-    }
-  });
-  const reported = runtime?.rateLimits && runtime.rateLimitsAt ? runtime : null;
-  useEffect(() => {
-    if (!reported) return;
-    setPlan((old) => {
-      if (old && Date.parse(old.rateLimitsAt) >= Date.parse(reported.rateLimitsAt!)) return old;
-      const who = reported.account;
-      const account = [who?.email || who?.organization, who?.subscriptionType].filter(Boolean).join(" · ") || undefined;
-      const next = { rateLimits: reported.rateLimits, rateLimitsAt: reported.rateLimitsAt!, account };
-      try {
-        localStorage.setItem(PLAN_KEY, JSON.stringify(next));
-      } catch {
-        // Shown for this visit even without storage.
-      }
-      return next;
-    });
-  }, [reported?.rateLimitsAt]);
-  if (!plan) return null;
-  const now = Date.now();
-  const windows = limitWindows(plan.rateLimits, now);
-  if (!windows.length) return null;
-  const info = plan.rateLimits || {};
-  const live = typeof info.resetsAt !== "number" || info.resetsAt * 1000 > now;
-  const limited = live && info.status === "rejected";
-  const t = words(language);
-  // The window nearest its limit, for a bar without room for all (YN-75).
-  const going = windows.filter((w) => !w.expired);
-  const top = going.length ? going.reduce((a, b) => (b.percent > a.percent ? b : a)) : null;
-  return {
-    limited,
-    top: top ? `${top.name} ${top.percent}%` : null,
-    topValue: top ? `${top.percent}%` : null,
-    text: windows.map((w) => (w.expired ? t.windowReset(w.name) : `${w.name} ${w.percent}%`)).join(" · "),
-    title: [
-      plan.account ? t.planFor(plan.account) : t.plan,
-      ...windows.map((w) => (w.expired ? t.windowResetSince(w.name) : t.windowUsed(w.name, w.percent, w.resets || null))),
-      t.reported(new Date(plan.rateLimitsAt).toLocaleString()),
-      limited ? t.limited : "",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  };
-}
-
-/**
- * The selected Codex Agent's plan usage, from that Agent's own native
- * connection: never another Agent's report, never kept on the device, never
- * mixed with Claude's. A report older than five minutes says so; once a
- * reset time passes, the window waits for a new report; an unknown share is
- * not 0. Nothing shows until a report has windows.
- */
-export function useCodex(agent: Agent | null, streamConnected: boolean, language: Language = "en") {
-  const { usage, clock, connected } = useCodexUsage(agent, streamConnected, 15_000);
-  if (!usage || !connected || !streamConnected) return null;
-  const windows = usageWindows(usage, clock);
-  if (!windows.length) return null;
-  // Several limits need their names; one needs only its window lengths.
-  const named = usage.buckets.length > 1;
-  const labels = usage.buckets.flatMap((bucket) =>
-    [bucket.primary, bucket.secondary].flatMap((w) =>
-      w ? [`${named ? `${bucket.limitName || bucket.limitId} ` : ""}${duration(w.windowDurationMins)}`] : [],
-    ),
-  );
-  const stale = windows.some((w) => w.stale && !w.expired);
-  const limited =
-    !stale &&
-    (usage.ordinaryUsageAllowed === false || windows.some((w) => !w.expired && w.percent !== null && w.percent >= 100));
-  const who = [usage.account?.label || usage.account?.type, usage.account?.planType].filter(Boolean).join(" · ");
-  const t = words(language);
-  const value = (w: (typeof windows)[number]) => (w.expired ? t.codexWaiting : w.percent === null ? t.codexUnknown : `${w.percent}%`);
-  // The window nearest its limit, for a bar without room for all (YN-75):
-  // one with a known share, else the first.
-  const known = windows.map((w, i) => ({ w, i })).filter(({ w }) => !w.expired && w.percent !== null);
-  const top = known.length ? known.reduce((a, b) => ((b.w.percent ?? 0) > (a.w.percent ?? 0) ? b : a)) : { w: windows[0], i: 0 };
-  return {
-    stale,
-    limited,
-    top: `${labels[top.i]} ${value(top.w)}`,
-    topValue: value(top.w),
-    text:
-      windows
-        .map((w, i) => `${labels[i]} ${w.expired ? t.codexWaiting : w.percent === null ? t.codexUnknown : `${w.percent}%`}`)
-        .join(" · ") + (stale ? t.lastReport : ""),
-    title: [
-      t.codexTitle(who, usage.source.label),
-      ...windows.map((w) => w.detail.replace(/\s+/g, " ").trim()),
-      stale ? t.codexStale : "",
-      usage.ordinaryUsageAllowed === false ? t.codexNotAllowed : "",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-  };
 }
 
 /**

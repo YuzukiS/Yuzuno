@@ -3,10 +3,12 @@
 // - Reviews and CI runs in progress open Jobs at their source.
 // - A job, review or run that ends while the page is open is told once.
 // - Job RAM reserved against its budget, and what the host has free.
-// - Claude plan usage as last reported, kept while another Agent is open.
-// - The open Codex Agent's plan usage from its own connection: newer reports
-//   only, "last report" after five minutes, a passed reset waits, unknown is
-//   not 0, a stream reset reads again; gone with another Agent open.
+// - Every account's allowance from Accounts & keys (YN-244): the same text
+//   on Home and with a Codex or a Claude Agent open, read from Core's one
+//   route and not again per Agent; one press opens the list of every account
+//   in the window, Escape closes it and gives focus back, and it opens
+//   Settings › Accounts & keys; on a middle-sized screen it opens in place in
+//   the panel.
 // - Remote machines, with those unreachable at their last check apart from
 //   a reachable one's disconnected Agents, which are named (YN-61); opens
 //   Machines.
@@ -55,22 +57,11 @@ const agents = [
 ];
 const now = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
-const plan = {
-  status: "allowed",
-  unifiedWindows: {
-    five_hour: { utilization: 0.42, resetsAt: Math.round(now / 1000) + 3600 },
-    seven_day: { utilization: 0.18, resetsAt: Math.round(now / 1000) + 3 * 86400 },
-  },
-};
 const detail = (agent) => ({
   agent,
   pending: [],
   messageReceipts: [],
   artifacts: [],
-  claudeRuntime:
-    agent.harness === "claude"
-      ? { account: { email: "me@example.com", subscriptionType: "max" }, rateLimits: plan, rateLimitsAt: iso(now - 60_000) }
-      : null,
   turns: [
     {
       id: `${agent.id}-t1`,
@@ -82,31 +73,62 @@ const detail = (agent) => ({
     },
   ],
 });
-// A Codex account report as Core gives it: a 5 h and a 7 d window.
-const codexUsage = (revision, primary, secondary) => {
+// The account allowances as Core gives them (YN-244): three claude-swap
+// accounts and one not read, this host's Codex login and a stale home, one
+// local DeepSeek key read and one in 1Password not read yet. Synthetic.
+const allowances = () => {
   const at = iso(Date.now());
-  const window = (mins, resetsIn, extra) => ({ windowDurationMins: mins, resetsAt: Math.round(Date.now() / 1000) + resetsIn, observedAt: at, ...extra });
+  const ago = iso(Date.now() - 120_000);
+  const day = 86_400_000;
   return {
-    revision,
+    at,
+    staleAfterSeconds: 600,
+    reading: false,
+    nextAt: iso(Date.now() + 300_000),
+    claude: {
+      observedAt: ago,
+      stale: false,
+      accounts: [
+        { number: 1, fingerprint: "3f2a9c1e77d0aa11", active: true, week: { leftPct: 100, resetsAt: iso(now + 6 * day) } },
+        { number: 2, fingerprint: "8b04d7aa1c55bb22", active: false, week: { leftPct: 41, resetsAt: iso(now + 2 * day) } },
+        { number: 3, fingerprint: "c91e5502b0e4cc33", active: false, week: { leftPct: 0, resetsAt: iso(now + day) } },
+        { number: 4, fingerprint: "5d7713bf9a20dd44", active: false, unknown: { code: "usage:expired", message: "The login has expired", messageZh: "登录已过期" } },
+      ],
+    },
+    codex: [
+      { id: "login", observedAt: ago, stale: false, week: { leftPct: 64, resetsAt: iso(now + 4 * day) } },
+      { id: "work", label: "Work", observedAt: iso(Date.now() - 25 * 60_000), stale: true, week: { leftPct: 30, resetsAt: iso(now + 3 * day) } },
+    ],
+    deepseek: [
+      { keyId: "deepseek", source: "local", observedAt: ago, stale: false, available: true, balances: [{ currency: "CNY", total: "110.00", granted: "10.00", toppedUp: "100.00" }] },
+      { keyId: "deepseek-op", source: "1password" },
+    ],
+    noAllowance: [{ keyId: "anthropic", provider: "anthropic" }],
+  };
+};
+const allowanceReads = [];
+// A Codex account report as Core gives it, for the open Codex Agent's own
+// details panel (CodexPlanUsage), which still reads it; the bar does not.
+const codexUsage = () => {
+  const at = iso(Date.now());
+  const window = (mins, resetsIn, usedPercent) => ({ windowDurationMins: mins, resetsAt: Math.round(Date.now() / 1000) + resetsIn, observedAt: at, usedPercent });
+  return {
+    revision: 1,
     status: "ready",
-    account: { type: "chatgpt", label: "me@work.example", planType: "pro" },
+    account: { type: "chatgpt", label: "Work", planType: "pro" },
     accountId: "acct-1",
     source: { generation: "1", label: "Core host", machineId: null, runtimeId: null },
     checkedAt: at,
     observedAt: at,
     ordinaryUsageAllowed: true,
     error: null,
-    buckets: [
-      { limitId: "codex", limitName: null, planType: "pro", observedAt: at, credits: null, primary: window(300, 7200, primary), secondary: window(10080, 3 * 86400, secondary) },
-    ],
+    buckets: [{ limitId: "codex", limitName: null, planType: "pro", observedAt: at, credits: null, primary: window(300, 7200, 23), secondary: window(10080, 3 * 86400, 41) }],
   };
 };
-const codexReads = [];
 // What Core reports, changed step by step below.
 const f = {
   // Core's backlog per Agent: none until the backlog step.
   backlog: {},
-  codex: codexUsage(5, { usedPercent: 23 }, { usedPercent: 41 }),
   budget: {
     machine: { name: "Core host", memoryAvailableMiB: 26000, scope: "fixture" },
     budget: { cpuMillis: 8000, memoryMiB: 16384, swapMiB: 0 },
@@ -187,10 +209,10 @@ try {
       return route.fulfill({
         json: { run, details: { jobs: [], page: 1, nextPage: null, hasMore: false, pageLimitReached: false, observedAt: run.observedAt }, error: null },
       });
-    const usageOf = url.pathname.match(/^\/api\/agents\/([^/]+)\/codex\/usage$/);
-    if (usageOf) {
-      codexReads.push(usageOf[1]);
-      return route.fulfill({ json: f.codex });
+    if (/^\/api\/agents\/[^/]+\/codex\/usage$/.test(url.pathname)) return route.fulfill({ json: codexUsage() });
+    if (url.pathname === "/api/routing/allowances") {
+      allowanceReads.push(url.search);
+      return route.fulfill({ json: allowances() });
     }
     const agent = agents.find((a) => url.pathname === `/api/agents/${a.id}`);
     const json = agent
@@ -206,6 +228,7 @@ try {
           "/api/machines": { machines: f.machines },
           "/api/backlog": { observedAt: iso(Date.now()), agents: f.backlog },
           "/api/catchup": { items: [], generatedAt: "", source: "records", coverage: { fromSeq: 0, toSeq: 0 } },
+          "/api/home": { generatedAt: iso(Date.now()), order: [], needsYou: [], projects: [] },
         }[url.pathname];
     if (json) return route.fulfill({ json });
     if (url.pathname.startsWith("/api/")) {
@@ -269,63 +292,64 @@ try {
   assert.match(await bar.locator(".statusbar-memory").innerText(), /RAM\s*3\.0 GiB \/ 16\.0 GiB · 25\.4 GiB free/);
   check("job RAM reserved of its budget and the host's free memory");
 
-  // Claude plan usage from Kumo's last report, kept with Mori open.
-  const claude = bar.locator(".statusbar-item", { hasText: "Claude" });
-  assert.equal((await claude.innerText()).trim(), "Claude 5h 42% · 7d 18%");
-  // Whose plan it is stays with the report.
-  assert.match(await tipText(claude), /for me@example\.com · max[\s\S]*Reported /);
+  // Every account's allowance, the Workspace's: the same on Kumo (a Claude
+  // Agent), Mori (a Codex Agent) and Home, read once and not per Agent.
+  const item = bar.locator('[data-item="allowances"]');
+  const wide = "7d left Claude #1 100% #2 41% #3 0% · Codex host 64% Work 30% │ DeepSeek balance 110.00 CNY";
+  await page.waitForFunction((t) => document.querySelector('[data-item="allowances"]')?.textContent === t, wide);
+  const seen = {};
+  for (const [name, open] of [
+    ["Kumo", () => page.getByRole("textbox", { name: "Message Kumo" }).waitFor()],
+    ["Mori", async () => {
+      await page.getByRole("button", { name: "Open Mori", exact: true }).click();
+      await page.getByRole("textbox", { name: "Message Mori" }).waitFor();
+    }],
+    ["Home", async () => {
+      // The toolbar's Home, its name with what waits there ("Home 1").
+      await page.locator(".toolbar-nav .catchup-nav").first().click();
+      await page.locator('.toolbar-nav .catchup-nav[aria-current="page"]').waitFor();
+      await page.waitForTimeout(300);
+    }],
+  ]) {
+    await open();
+    seen[name] = await item.textContent();
+    assert.equal(seen[name], wide, `${name}: ${seen[name]}`);
+  }
+  assert.ok(allowanceReads.length <= 2 && allowanceReads.every((q) => q === ""), `read once, not per Agent: ${JSON.stringify(allowanceReads)}`);
+  assert.match(await item.getAttribute("class"), /statusbar-item/);
+  assert.doesNotMatch(await item.getAttribute("class"), /is-failed/, "one account used up is not news");
+  assert.match(await tipText(item), /^7d left Claude #1 100%[\s\S]*Open the list of every account/);
+  report.allowances = { seen, reads: [...allowanceReads] };
+  check("account allowances: the same on a Claude Agent, a Codex Agent and Home, read once");
+
+  // One press opens every account, in the window; Escape gives focus back.
+  const accounts = page.getByRole("region", { name: "Account allowances" });
+  await item.click();
+  await accounts.waitFor();
+  const opened = await accounts.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, text: el.innerText };
+  });
+  assert.ok(opened.inside, JSON.stringify(opened));
+  for (const part of ["Account #1", "3f2a9c1e", "host login", "Account #4", "The login has expired", "This host's Codex login", "Work", "last reading · 25 min ago", "110.00 CNY", "granted 10.00 · topped up 100.00", "deepseek-op", "Read when this list is open", "anthropic (Anthropic)", "Open Accounts & keys"])
+    assert.ok(opened.text.includes(part), `${part}: ${opened.text}`);
+  for (const absent of ["@", "3f2a9c1e77", "/fixture"]) assert.ok(!opened.text.includes(absent), `${absent}: ${opened.text}`);
+  assert.ok(allowanceReads.includes("?opened=true"), JSON.stringify(allowanceReads));
+  await accounts.screenshot({ path: resolve(output, "allowances-list-1440.png") });
+  await page.screenshot({ path: resolve(output, "allowances-open-1440.png") });
+  report.screenshots.push("allowances-list-1440.png", "allowances-open-1440.png");
+  await page.keyboard.press("Escape");
+  await accounts.waitFor({ state: "detached" });
+  assert.ok(await item.evaluate((b) => b === document.activeElement), "focus back on the item");
+  await item.click();
+  await accounts.getByRole("button", { name: "Open Accounts & keys" }).click();
+  const settings = page.locator(".modal.settings-modal");
+  await settings.locator("#settings-editor-routing-keys:not([hidden])").waitFor();
+  await page.keyboard.press("Escape");
+  await settings.waitFor({ state: "detached" });
+  check("one press lists every account in the window; Escape gives focus back; it opens Settings › Accounts & keys");
   await page.getByRole("button", { name: "Open Mori", exact: true }).click();
   await page.getByRole("textbox", { name: "Message Mori" }).waitFor();
-  assert.equal((await claude.innerText()).trim(), "Claude 5h 42% · 7d 18%");
-  assert.match(await tipText(claude), /for me@example\.com · max/);
-  check("Claude plan usage as last reported, with its account, kept while a Codex Agent is open");
-
-  // Codex plan usage: Mori's own report, from Mori's native connection.
-  const codex = bar.locator(".statusbar-codex");
-  const codexText = async () => (await codex.innerText()).trim();
-  const codexEvent = (detail) => page.evaluate((d) => window.dispatchEvent(new CustomEvent("yuzuno:codex-usage", { detail: d })), detail);
-  const codexShows = (text) => page.waitForFunction((t) => document.querySelector(".statusbar-codex")?.textContent.trim() === t, text);
-  await codexShows("Codex 5h 23% · 7d 41%");
-  assert.match(await tipText(codex), /^Codex plan usage for me@work\.example · pro, from Core host\n/);
-  assert.equal((await claude.innerText()).trim(), "Claude 5h 42% · 7d 18%", "Claude's report stays its own");
-  // A newer report shows; another Agent's, or an older one, does not.
-  await codexEvent({ agentId: "a", usage: codexUsage(6, { usedPercent: 100 }, { usedPercent: 44 }) });
-  await codexShows("Codex 5h 100% · 7d 44%");
-  assert.match(await codex.getAttribute("class"), /is-failed/);
-  await codexEvent({ agentId: "r", usage: codexUsage(9, { usedPercent: 1 }, { usedPercent: 1 }) });
-  await codexEvent({ agentId: "a", usage: codexUsage(4, { usedPercent: 2 }, { usedPercent: 2 }) });
-  await page.waitForTimeout(150);
-  assert.equal(await codexText(), "Codex 5h 100% · 7d 44%");
-  // Older than five minutes: the last report, and said so.
-  const old = iso(Date.now() - 10 * 60_000);
-  await codexEvent({ agentId: "a", usage: codexUsage(7, { usedPercent: 30, observedAt: old }, { usedPercent: 50, observedAt: old }) });
-  await codexShows("Codex 5h 30% · 7d 50% · last report");
-  assert.match(await codex.getAttribute("class"), /is-stale/);
-  assert.doesNotMatch(await codex.getAttribute("class"), /is-failed/);
-  // A passed reset waits for news; an unknown share is not 0.
-  await codexEvent({ agentId: "a", usage: codexUsage(8, { usedPercent: 90, resetsAt: Math.round(Date.now() / 1000) - 60 }, { usedPercent: null }) });
-  await codexShows("Codex 5h waiting · 7d unknown");
-  // A stream reset clears it and reads again, once, even with the details
-  // panel reading too; a restarted Core's lower revision is accepted.
-  const before = codexReads.length;
-  f.codex = codexUsage(1, { usedPercent: 12 }, { usedPercent: 41 });
-  await codexEvent(null);
-  await codexShows("Codex 5h 12% · 7d 41%");
-  assert.equal(codexReads.length - before, 1, JSON.stringify(codexReads));
-  // Another Agent open: no Codex usage, and none read for a Claude or a
-  // disconnected Codex Agent; Mori again reads Mori's.
-  await page.getByRole("button", { name: "Open Kumo", exact: true }).click();
-  await page.getByRole("textbox", { name: "Message Kumo" }).waitFor();
-  await codex.waitFor({ state: "detached" });
-  assert.equal((await claude.innerText()).trim(), "Claude 5h 42% · 7d 18%");
-  await page.getByRole("button", { name: "Open Tora", exact: true }).click();
-  await page.waitForTimeout(600);
-  assert.equal(await codex.count(), 0);
-  await page.getByRole("button", { name: "Open Mori", exact: true }).click();
-  await codexShows("Codex 5h 12% · 7d 41%");
-  assert.ok(codexReads.every((id) => id === "a"), JSON.stringify(codexReads));
-  report.codexReads = codexReads;
-  check("Codex plan usage from the open Agent's own reports: newer only, last report, waiting, unknown not 0; gone for other Agents");
 
   // Remote machines: devbox was reachable at its check, but Tora is
   // disconnected there; that is not an unreachable machine (YN-61).
@@ -400,7 +424,7 @@ try {
   // no longer drops plan usage and machines because the window is narrow.
   const narrow = sizes[390].items.filter((i) => i.visible).map((i) => i.text);
   assert.ok(narrow.some((t) => t.includes("review running")) && narrow.some((t) => t.startsWith("RAM")), JSON.stringify(narrow));
-  assert.ok(sizes[940].items.some((i) => i.visible && i.text.startsWith("Codex")), JSON.stringify(sizes[940]));
+  assert.ok(sizes[940].items.some((i) => i.visible && i.text.includes("Claude #1")), JSON.stringify(sizes[940]));
   report.sizes = sizes;
   check("dark at 1440, 940 and 390 px: one line, nothing outside");
 
@@ -411,8 +435,8 @@ try {
   // its limit or not reached is news. Every item in this fixture has a
   // shorter form, so an item that gave way means every less important one
   // did too, and one behind "⋯" means every less important one is.
-  const ORDER = { machines: 101, codex: 102, claude: 103, ram: 104, ci: 201, reviews: 202, backlog: 304, stream: 305, notice: 307 };
-  const RAISED = { machines: 301, codex: 302, claude: 303 };
+  const ORDER = { machines: 101, ram: 104, allowances: 105, ci: 201, reviews: 202, backlog: 304, stream: 305, notice: 307 };
+  const RAISED = { machines: 301, allowances: 305 };
   const read = () =>
     bar.evaluate((el) => {
       const start = el.querySelector(".statusbar-start").getBoundingClientRect();
@@ -494,7 +518,7 @@ try {
   const all = (await read()).items;
   assert.ok(all.every((i) => i.form === "full"), `1440: everything in full: ${JSON.stringify(all)}`);
   const present = all.filter((i) => i.id !== "notice");
-  assert.deepEqual(present.map((i) => i.id).sort(), ["claude", "codex", "machines", "ram", "reviews"], JSON.stringify(all));
+  assert.deepEqual(present.map((i) => i.id).sort(), ["allowances", "machines", "ram", "reviews"], JSON.stringify(all));
   report.fit = {};
   for (const lang of ["en", "zh-Hans"]) {
     await language(lang);
@@ -573,6 +597,51 @@ try {
   report.behind = { forms: tightForms, listed: listed.items };
   await appearance({ fontSize: 16 });
   check('320 px at 20 px text: the least important behind "⋯", listed in full in the window, opening Settings › Machines; Escape gives focus back');
+
+  // A middle-sized screen: the bar is a panel under the toolbar (T-15 V5),
+  // and the list of every account opens in place inside it, in the window.
+  // Escape closes the list and leaves the panel open.
+  report.panel = {};
+  for (const lang of ["en", "zh-Hans"]) {
+    await language(lang);
+    await page.setViewportSize({ width: 1180, height: 700 });
+    await page.waitForTimeout(250);
+    const entry = page.locator(".core-status-entry");
+    if ((await entry.getAttribute("aria-expanded")) !== "true") await entry.click();
+    await page.locator(".statusbar[data-open]").waitFor();
+    const row = page.locator('.statusbar[data-open] [data-item="allowances"]');
+    const rowFits = await row.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const panel = el.closest(".statusbar").getBoundingClientRect();
+      return { form: el.dataset.form, inPanel: r.right <= panel.right + 0.5, cut: el.scrollWidth > el.clientWidth + 1 };
+    });
+    assert.ok(rowFits.inPanel && !rowFits.cut, `${lang} panel row: ${JSON.stringify(rowFits)}`);
+    await row.click();
+    const inPanel = page.locator(".statusbar[data-open] .allowance-details");
+    await inPanel.waitFor();
+    const placed = await inPanel.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const panel = el.closest(".statusbar").getBoundingClientRect();
+      return {
+        position: getComputedStyle(el).position,
+        inPanel: r.left >= panel.left - 0.5 && r.right <= panel.right + 0.5,
+        inside: r.left >= 0 && r.right <= innerWidth,
+        cut: el.scrollWidth > el.clientWidth + 1,
+      };
+    });
+    report.panel[lang] = { row: rowFits, list: placed };
+    assert.ok(placed.position === "static" && placed.inPanel && placed.inside && !placed.cut, `${lang} panel: ${JSON.stringify(placed)}`);
+    await page.screenshot({ path: resolve(output, `allowances-panel-${lang}.png`) });
+    report.screenshots.push(`allowances-panel-${lang}.png`);
+    await page.keyboard.press("Escape");
+    await inPanel.waitFor({ state: "detached" });
+    assert.ok(await page.locator(".statusbar[data-open]").count(), "the panel stays open");
+    await page.keyboard.press("Escape");
+    await page.locator(".statusbar[data-open]").waitFor({ state: "detached" });
+  }
+  await language("en");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  check("middle-sized screen, en and zh: the list opens in place in the panel, whole; Escape closes it and leaves the panel");
 
   // Core's backlog: its details open above the bar, whole and in the window
   // at 1440, 940 and 390 px. The bar's clip used to hide all of them
