@@ -224,12 +224,15 @@ pub(super) fn may_write_card(db: &Connection, row: &Row, agent: &str) -> Result<
 /// first; `you.cardsMore` counts the tasks left out.
 pub(super) const YOURS: usize = 20;
 
-/// The tasks of `project`, not archived, whose cards `agent` writes
-/// (`writer`): the one it is the current executor of, then those given to
-/// it while it is no executor and they have none, newest first.
+/// The tasks of `project`, not yet ended (`ended`: done, cancelled or
+/// archived), whose cards `agent` writes (`writer`): the one it is the
+/// current executor of, then those given to it while it is no executor and
+/// they have none, newest first. An ended task's card left with it
+/// (`task_closed`), so it is no card to write (review 23f991e2).
 fn answered(db: &Connection, project: &str, agent: &str) -> Result<Vec<(String, Writer)>> {
     let open = "SELECT t.id FROM project_tasks p JOIN collaboration_tasks t ON t.id=p.task_id
-        WHERE p.project_id=?1 AND json_extract(t.data,'$.archivedAt') IS NULL";
+        WHERE p.project_id=?1 AND json_extract(t.data,'$.archivedAt') IS NULL
+          AND COALESCE(json_extract(t.data,'$.status'),'') NOT IN ('done','cancelled')";
     let mut tasks = vec![];
     if let Some(task) = executor_task(db, agent)? {
         let here: Option<String> = db.query_row(&format!("{open} AND t.id=?2"), params![project, task], |r| r.get(0)).optional()?;

@@ -956,7 +956,7 @@ async fn an_older_cores_edit_reads_as_its_owners_not_the_earlier_writers() {
 /// written or not yet, and each other card a lead bound to its task. An
 /// assignee with no executor: its task's key alone, unless another section
 /// holds that key. Released: none. Past 20 tasks, the newest are listed and
-/// cardsMore counts the rest.
+/// cardsMore counts the rest. A task done or cancelled is no longer counted.
 #[tokio::test]
 async fn you_cards_are_exactly_the_task_cards_you_write() {
     let (_dir, ws, project) = lab();
@@ -1018,4 +1018,14 @@ async fn you_cards_are_exactly_the_task_cards_you_write() {
     let listed: Vec<&Value> = cards.as_array().unwrap().iter().map(|card| &card["task"]).collect();
     let newest: Vec<Value> = chores.iter().rev().take(20).map(|chore| json!(chore)).collect();
     assert_eq!((listed, more), (newest.iter().collect::<Vec<_>>(), json!(3)));
+
+    // The newest two end, one done and one cancelled: their cards are no longer b's to write, nor counted
+    // (review 23f991e2). Of the 21 left, the newest 20 are the other 19 chores and the held task, which
+    // shows nothing (the lead's section holds its key); the given task is the one cardsMore counts.
+    task_set(&ws, &chores[20], json!({"status":"done"}));
+    task_set(&ws, &chores[19], json!({"status":"cancelled"}));
+    let (cards, more) = yours("b");
+    let listed: Vec<Value> = cards.as_array().unwrap().iter().map(|card| card["task"].clone()).collect();
+    let open: Vec<Value> = chores[..19].iter().rev().map(|chore| json!(chore)).collect();
+    assert_eq!((listed, more), (open, json!(1)), "{cards}");
 }
