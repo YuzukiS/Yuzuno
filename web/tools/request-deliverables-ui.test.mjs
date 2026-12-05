@@ -99,12 +99,13 @@ const requests = () => [
       report(2, "replaced", 3, { key: "export-formats", sectionId: 505, title: "Export formats" }),
       report(1, "gone", null, { key: "old-notes", sectionId: 470, title: "Old notes" }),
     ]) }),
+    // Delivered before YN-81's: R-8's result is YN-81's report, in History with a newer version current.
     card(502, "YN-82", "done", { result: result(80, "review"), deliverables: delivered([
       { kind: "pr", title: "[YN-82] Export Markdown", note: "Tables kept", url: "https://github.com/example/atlas/pull/81", repository: "example/atlas",
         number: 81, state: "merged", observedAt: ago(120) },
       { kind: "release", title: "Atlas 0.9.0", note: null, url: "https://github.com/example/atlas/releases/tag/v0.9.0", repository: "example/atlas", tag: "v0.9.0" },
       { kind: "answer", title: null, text: ANSWER },
-    ]) }),
+    ], 95) }),
     card(503, "YN-83", "cancelled", { result: null, deliverables: null }),
     card(504, "YN-84", "done", { result: result(85), deliverables: null }),
     card(505, "YN-85", "done", { result: null, deliverables: null }),
@@ -207,6 +208,12 @@ test("R-18's shape: the review's report opens from its request at the version na
 test("each report as it stands, PRs with when GitHub was read, releases unchecked, an answer whole", async (t) => {
   const page = await talk();
   t.after(page.close);
+  // R-8's result, said in its first look: a report in History with a newer version current. Its Full text opens the
+  // version delivered, as its line under Details does, never the current one (Lead 13004); that line stays, saying where
+  // it stands.
+  const line = page.cardOf(8).querySelector('.request-look-line[data-look="result"]');
+  assert.equal(line.querySelector(".request-look-said").textContent, "Backup time");
+  line.querySelector('[data-step="deliverable"]').click();
   const items = page.delivered(8, "YN-81");
   // In History with a newer version: still the version named.
   items[0].click();
@@ -220,8 +227,9 @@ test("each report as it stands, PRs with when GitHub was read, releases unchecke
   items[2].click();
   assert.deepEqual(plain(page.window.reports).map((r) => r.link), [
     { workspaceId: "ws", projectId: "p1", key: "backup-time", version: 1, sectionId: 480 },
+    { workspaceId: "ws", projectId: "p1", key: "backup-time", version: 1, sectionId: 480 },
     { workspaceId: "ws", projectId: "p1", key: "export-formats", version: 3, sectionId: 505 },
-  ]);
+  ], "the result and its line under Details, the same version");
   assert.deepEqual(plain(page.window.tasks), ["YN-81"]);
 
   const [pr, release, answer] = page.delivered(8, "YN-82");

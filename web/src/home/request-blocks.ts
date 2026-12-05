@@ -903,12 +903,25 @@ const reportLine = (section: Section) => lineOf(sectionSummary(section)) || sect
 /** A card's lead whole, as plain text, else its title (R-55, design A §4 rule 1). */
 const leadOf = (section: Section) => plainOf(sectionSummary(section)) || section.title;
 
-/** The section a delivered report is, as Home has it: by its identity and version, else by its key and version. */
+/**
+ * The version a delivered report opens at (YN-208), wherever it is opened from: the version its result named while
+ * Home keeps it (live, or in History with a newer one current), the current one once that version was replaced, none
+ * once the report is gone (its task opens instead).
+ */
+export const reportOpens = (item: Deliverable & { kind: "report" }): number | null =>
+  item.state === "replaced" ? item.currentVersion : item.state === "gone" ? null : item.version;
+
+/**
+ * The section a delivered report is, as Home has it: by its identity and version, else by its key and version; the
+ * current one only once the version named was replaced. While that version is still read (in History), never another
+ * (R-55): the result says and opens the version delivered.
+ */
 function deliveredSection(item: Deliverable & { kind: "report" }, sections: readonly Section[]): Section | null {
-  return sections.find((s) => s.id === item.sectionId && s.version === item.version)
-    ?? sections.find((s) => s.key === item.key && s.version === item.version)
-    ?? sections.find((s) => s.id === item.sectionId && !s.history)
-    ?? null;
+  const version = reportOpens(item);
+  return version === null ? null
+    : sections.find((s) => s.id === item.sectionId && s.version === version)
+      ?? sections.find((s) => s.key === item.key && s.version === version)
+      ?? null;
 }
 
 /**

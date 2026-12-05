@@ -6,7 +6,7 @@ import { useTimeDisplay } from "../time-preferences";
 import { absolute, relative } from "./format";
 import { useReportOpen } from "./report/report-open";
 import { CardAgents } from "./card-responsible";
-import { withoutTask, type BlockFollowUp, type FollowUpItem, type LookResult, type RequestBlock, type StaleFact } from "./request-blocks";
+import { reportOpens, withoutTask, type BlockFollowUp, type FollowUpItem, type LookResult, type RequestBlock, type StaleFact } from "./request-blocks";
 import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
 
 /**
@@ -281,7 +281,7 @@ export function LookLines({
           action={
             result.section && openReport ? (
               <Step label={t.whole} aria={t.wholeLabel(result.title)} data="report" onClick={(from) => openReport(projectId, result.section!, from)} />
-            ) : result.item && result.item.kind !== "answer" ? (
+            ) : result.item && result.item.kind !== "answer" && !(result.item.kind === "report" && reportOpens(result.item) === null) ? (
               <Step label={t.whole} aria={t.wholeLabel(result.title)} data="deliverable" onClick={(from) => onResult(result, from)} />
             ) : undefined
           }
