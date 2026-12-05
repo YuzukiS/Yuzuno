@@ -150,3 +150,66 @@ fn a_renewal_without_notify_keeps_the_subscriptions_choice() {
         .unwrap_err().to_string();
     assert!(refused.starts_with("invalid_input: notify is each_run or head_settled"), "{refused}");
 }
+
+fn data_of(s: &Store, subscription: &Value) -> Value {
+    let raw: String = s.db.read().unwrap()
+        .query_row("SELECT data FROM ci_subscriptions WHERE id=?1", [subscription["id"].as_str().unwrap()], |r| r.get(0)).unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+/// Lead 13363: an active subscription per head renewed with a new requestId
+/// (Core's delivery renews without notify; an Agent may send the same
+/// notify) keeps the notices it gave. Told once that its PR's head moved on,
+/// renewed, read again: still once.
+#[test]
+fn a_renewal_after_the_head_notice_is_not_told_it_again() {
+    let (_dir, s) = setup();
+    let head = subscribe_as(&s, "a", "head", Some(HEAD_SETTLED), 7);
+    let w = head["watchId"].as_str().unwrap().to_owned();
+    let moved = || { s.ci_observe(&w, Ok(seen(vec![named(1, "CI", 1, "in_progress", Value::Null)], Some("b".repeat(40))))).unwrap(); };
+    moved();
+    assert_eq!(ci(&s, "a").len(), 1);
+    let noticed = data_of(&s, &head);
+    assert!(noticed["headNoticeId"].is_string(), "{noticed}");
+    for (request, notify) in [("renew", None), ("renew-same", Some(HEAD_SETTLED))] {
+        let renewed = subscribe_as(&s, "a", request, notify, 7);
+        assert_eq!(renewed["id"], head["id"], "{request}: the same subscription");
+        let kept = data_of(&s, &renewed);
+        assert_eq!((kept["headNoticeId"].clone(), kept["createdAt"].clone()), (noticed["headNoticeId"].clone(), noticed["createdAt"].clone()),
+            "{request}: {kept}");
+        moved();
+        s.ci_flush_notifications().unwrap();
+        assert_eq!(ci(&s, "a").len(), 1, "{request}: still once");
+    }
+}
+
+/// Lead 13363: renewed within the ten minutes, the no-run notice still comes
+/// ten minutes after the subscription began, and once; an explicit change
+/// of notify starts that choice afresh, as before.
+#[test]
+fn a_renewal_within_ten_minutes_does_not_put_off_the_no_run_notice() {
+    let (_dir, s) = setup();
+    let head = subscribe_as(&s, "a", "head", Some(HEAD_SETTLED), 7);
+    let w = head["watchId"].as_str().unwrap().to_owned();
+    let observe = || { s.ci_observe(&w, Ok(seen(vec![], Some("a".repeat(40))))).unwrap(); };
+    // It began eleven minutes ago, unread since; renewed now, before any read.
+    let began = (chrono::Utc::now() - chrono::Duration::seconds(NO_RUN_SECONDS + 60)).to_rfc3339();
+    s.db.write().unwrap().execute("UPDATE ci_subscriptions SET data=json_set(data,'$.createdAt',?1)", [&began]).unwrap();
+    let renewed = subscribe_as(&s, "a", "renew", None, 7);
+    assert_eq!(data_of(&s, &renewed)["createdAt"], json!(began), "the renewal keeps when it began");
+    observe();
+    let told = ci(&s, "a");
+    assert_eq!(told.len(), 1, "told ten minutes after it began, not after the renewal: {told:?}");
+    assert_eq!(told[0]["metadata"]["status"], "no_run_yet");
+    subscribe_as(&s, "a", "renew-again", None, 7);
+    observe();
+    assert_eq!(ci(&s, "a").len(), 1, "still once");
+
+    // An explicit change of notify starts it afresh: back per head, its ten minutes start again.
+    subscribe_as(&s, "a", "per-run", Some(EACH_RUN), 7);
+    let again = subscribe_as(&s, "a", "per-head", Some(HEAD_SETTLED), 7);
+    let fresh = data_of(&s, &again);
+    assert!(fresh["noRunYetNoticeId"].is_null() && fresh["createdAt"] != json!(began), "{fresh}");
+    observe();
+    assert_eq!(ci(&s, "a").len(), 1, "not ten minutes since the new choice");
+}

@@ -429,11 +429,29 @@ impl Store {
         }
         tx.execute("INSERT INTO ci_watches(id,next_poll,data) VALUES(?1,0,?2) ON CONFLICT(id) DO UPDATE SET next_poll=MIN(next_poll,?3),failures=0",params![wid,w.to_string(),epoch+30])?;
         super::admission::admitted(&tx, &task, &wid, agent_id)?;
-        let id = mine.map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.0);
+        let id = mine.as_ref().map_or_else(|| uuid::Uuid::new_v4().to_string(), |m| m.0.clone());
         let expires = chrono::Utc::now() + chrono::Duration::seconds(MONITOR_SECONDS);
         let mut sub = json!({"id":id,"watchId":wid,"agentId":agent_id,"agent":recipient,"taskId":task,"taskRef":reference,"source":source,"createdAt":now(),"expiresAt":expires.to_rfc3339(),"active":true});
         if let Some(notify) = &input.notify {
             sub["notify"] = json!(notify);
+        }
+        // A renewal of a subscription still active, in the notify it has,
+        // keeps when it began and the notices it gave (headNoticeId,
+        // noRunYetNoticeId): a new head is told once, and no_run_yet ten
+        // minutes after it began, however often it is renewed (Lead 13363).
+        // One that changes notify starts that choice afresh, as before, and
+        // so does one ended or expired.
+        if let Some((sid, true)) = &mine {
+            let raw: String = tx.query_row("SELECT data FROM ci_subscriptions WHERE id=?1", [sid], |r| r.get(0))?;
+            let old: Value = serde_json::from_str(&raw)?;
+            let had = old["notify"].as_str().unwrap_or(super::head::EACH_RUN);
+            if input.notify.as_deref().is_none_or(|notify| notify == had) {
+                for field in ["createdAt", "headNoticeId", "noRunYetNoticeId"] {
+                    if !old[field].is_null() {
+                        sub[field] = old[field].clone();
+                    }
+                }
+            }
         }
         // A renewal without notify (Core's delivery sends none) keeps the
         // subscription's choice (YN-248 ⑤).
