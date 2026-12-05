@@ -166,6 +166,67 @@ fn what_still_reads_a_job_keeps_it_and_a_closed_tasks_citations_do_not() {
     assert_eq!(count(&s, "SELECT COUNT(*) FROM local_jobs"), TARGET + 1);
 }
 
+/// YN-249: the Jobs a full history holds, as a Workspace that ran for a while
+/// has them: ordinary cancels (no `checkpointStop` at all), a stop at a
+/// checkpoint not resumed yet, one resumed, one that could not checkpoint, and
+/// a failed Job; first finished, so the removal reaches them. The resumable
+/// one stays; the others are removable.
+fn cancels(s: &Store) -> (String, Vec<String>) {
+    let t1 = task(s, "T-1");
+    let db = s.db.write().unwrap();
+    let mut gone: Vec<String> = (1..=3).map(|i| row(&db, &t1, "cancelled", i, json!({}))).collect();
+    let resumable = row(&db, &t1, "cancelled", 4, json!({"checkpointStop":{"state":"checkpointed"}}));
+    gone.push(row(&db, &t1, "cancelled", 5, json!({"checkpointStop":{"state":"checkpointed","resumedAs":"next"}})));
+    gone.push(row(&db, &t1, "cancelled", 6, json!({"checkpointStop":{"state":"notResumable"}})));
+    gone.push(row(&db, &t1, "failed", 7, json!({})));
+    (resumable, gone)
+}
+
+#[test]
+fn a_full_history_with_ordinary_cancels_takes_the_new_job_and_keeps_a_resumable_checkpoint() {
+    // YN-249: a cancelled Job with no checkpointStop made the removal's
+    // checkpoint test SQL NULL (TRUE AND NULL), which a bool cannot read: every
+    // submission at the limit was refused with "Invalid column type Null".
+    let (_dir, s) = setup();
+    let (resumable, gone) = cancels(&s);
+    let rest = fill(&s, &task(&s, "T-1"), 100, LIMIT - count(&s, "SELECT COUNT(*) FROM local_jobs"));
+    let job = submit(&s, "new");
+    assert!(job.is_ok(), "a full history with ordinary cancels takes the new Job: {job:?}");
+    assert!(exists(&s, job.unwrap()["id"].as_str().unwrap()));
+    assert!(exists(&s, &resumable), "a stop at a checkpoint not resumed yet stays for the user to resume");
+    for id in &gone {
+        assert!(!exists(&s, id), "removable {id}");
+    }
+    let removed = (LIMIT - TARGET) as usize - gone.len();
+    assert!(rest[..removed].iter().all(|id| !exists(&s, id)), "room from the next oldest");
+    assert!(rest[removed..].iter().all(|id| exists(&s, id)));
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM local_jobs"), TARGET + 1);
+    assert_eq!(count(&s, "SELECT jobs FROM local_job_history_pruned"), LIMIT - TARGET);
+}
+
+#[test]
+fn a_full_history_with_ordinary_cancels_refused_after_the_removal_undoes_it() {
+    // YN-249: the same history, its queue full: the removal is made, then the
+    // submission is refused for the queue, and the removal goes with it.
+    let (_dir, s) = setup();
+    let (resumable, gone) = cancels(&s);
+    let t1 = task(&s, "T-1");
+    {
+        let db = s.db.write().unwrap();
+        for i in 0..200 {
+            row(&db, &t1, "queued", 10 + i, json!({"finishedAt":null}));
+        }
+    }
+    fill(&s, &t1, 1000, LIMIT - count(&s, "SELECT COUNT(*) FROM local_jobs"));
+    let error = submit(&s, "new").unwrap_err().to_string();
+    assert!(error.contains("Local job queue is full (200)"), "refused for its queue, not by the removal: {error}");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM local_jobs"), LIMIT);
+    assert!(exists(&s, &resumable) && gone.iter().all(|id| exists(&s, id)), "nothing removed");
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM local_job_history_pruned"), 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM local_job_pruned_folders"), 0);
+    assert_eq!(count(&s, "SELECT COUNT(*) FROM collaboration_requests WHERE request_id='new'"), 0);
+}
+
 #[test]
 fn a_run_goes_whole_once_settled_and_stays_whole_while_anything_holds_it() {
     let (_dir, s) = setup();
