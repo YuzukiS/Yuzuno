@@ -5,6 +5,7 @@ import { useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { openTask } from "./CardResponsible";
 import type { Deliverable } from "./project-talk-api";
+import { reportOpens } from "./request-blocks";
 import { talkText } from "./talk-text";
 
 /** Opens a report a card's task delivered (YN-208): the exact version its result named, by its identity on Home. */
@@ -34,7 +35,7 @@ export function DeliverableLine({ item, task, onReport, time, ago }: {
   const tip = (title: string, meta: string, extra?: string) => <TipText title={title} body={[item.note, extra].filter(Boolean).join("\n") || undefined} meta={meta} />;
   switch (item.kind) {
     case "report": {
-      const open = item.state === "replaced" ? item.currentVersion : item.state === "gone" ? null : item.version;
+      const open = reportOpens(item);
       const newer = item.currentVersion !== null && item.currentVersion > item.version ? item.currentVersion : null;
       const meta = item.state === "history" ? t.reportInHistory(item.version, newer)
         : item.state === "replaced" ? t.reportReplaced(item.version, item.currentVersion ?? item.version)

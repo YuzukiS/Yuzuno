@@ -6,7 +6,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   askUpFront, authorOf, barCells, blockCounts, blockOfSection, commonTasks, followUpsOf, forYouTodo, headChanges, isPlaceholder, pageBlocks,
-  projectLine, relatedRequests, splitLead,
+  projectLine, relatedRequests, reportOpens, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
 
@@ -459,6 +459,31 @@ test("YN-237 the first look: now from the newest status or progress, the open As
     [{ kind: "answer", title: null, note: null, text: "不用改：已在 core.40 里。" }], 2)]);
   assert.deepEqual([block(pageBlocks([answered], []).blocks, 51).look.result.text, block(pageBlocks([answered], []).blocks, 51).look.result.item.kind],
     ["不用改：已在 core.40 里。", "answer"]);
+});
+
+// R-55 (Lead 13004): the first look's result is the version delivered. While Home still reads that version (in
+// History, a newer one current), it, never the current; once it was replaced, the current one stands in; gone, none.
+test("R-55 the result is the version delivered: one in History, not the newer current; a replaced one, the current", () => {
+  ids = 2450;
+  const live = section("yn-70", "report", "R-70 · 第三版结论", 3, 20, lead, { card: binding("YN-70", "done", null) });
+  const first = section("yn-70", "report", "R-70 · 初版结论", 1, 200, lead,
+    { id: live.id, history: true, historyReason: "replaced", card: binding("YN-70", "done", null) });
+  const named = (version, state) => ({ ...report("yn-70", version, live.id, state), currentVersion: state === "gone" ? null : 3 });
+  const look = (item, sections) =>
+    block(pageBlocks([request(70, 300, "ended", [routed(live, "YN-70", "done", null, [item], 2)])], sections).blocks, 70).look.result;
+  // In History, a newer version current on Home: the version delivered, said by its title and opened as it is
+  // (reportOpens), never in the current one's words; Home's History entry of it changes nothing.
+  for (const sections of [[live], [live, first]]) {
+    const result = look(named(1, "history"), sections);
+    assert.deepEqual([result.section, result.item?.version, result.text], [null, 1, "报告 yn-70"]);
+  }
+  // Current: the version on Home.
+  assert.equal(look(named(3, "live"), [live, first]).section?.version, 3);
+  // Replaced, no longer kept: the current one stands in.
+  assert.equal(look(named(2, "replaced"), [live]).section?.version, 3);
+  // Gone: no section, and nothing opens it.
+  assert.equal(look(named(1, "gone"), [live]).section, null);
+  assert.deepEqual(["history", "replaced", "live", "gone"].map((state) => reportOpens(named(state === "live" ? 3 : 1, state))), [1, 3, 3, null]);
 });
 
 test("YN-237 the now line: a task's own progress when newer than its status, and Core's later facts after it", () => {

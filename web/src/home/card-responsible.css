@@ -66,6 +66,26 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* In a request's own block (R-55): its actions, and its writer when that is someone else; its task's line above says who
+   answers for it, in what state, and the task. No rule of its own: it is the card's last row. */
+.home-card-responsible.is-compact {
+  margin-top: 4px;
+  padding-top: 0;
+  border-top: 0;
+}
+.home-card-responsible.is-compact > .home-card-responsible-who:empty {
+  display: none;
+}
+/* Compact, its actions under one "More actions" button at the end of the card's last row (R-55 §6.4): the list opens
+   upward, over the card, not past the block's edge; the button keeps a touch target of its own. */
+.home-card-more .home-summary-more-list {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.home-card-more-open {
+  min-width: 32px;
+  min-height: 32px;
+}
 .home-card-responsible-actions {
   display: inline-flex;
   flex-wrap: wrap;

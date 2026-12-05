@@ -15,7 +15,10 @@ import { unfoldBlocks } from "./request-blocks-driver.mjs";
 // conversation, the task's key and Reassign open the task; a card archived
 // with its task is in Done, with who did it. The real Home on a Project's
 // page, with a stand-in Core. Synthetic data only; no Core, browser or
-// web/dist writes.
+// web/dist writes. R-55 (design A §4 rule 2): in its request's own block, its
+// task's line says the task and who answers for it, so a card's foot keeps its
+// actions and who wrote it when that is someone else; the whole line stands on
+// a card of no request, under Other.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cache = path.join(root, "node_modules/.cache");
 await mkdir(cache, { recursive: true });
@@ -63,7 +66,7 @@ const body = (text) => ({ root: "body", elements: {
   body: { type: "BriefBody", props: {}, children: ["text"] },
   text: { type: "Markdown", props: { text } },
 } });
-const ids = { spec: 11, question: 12, plain: 13, late: 14, design: 15, old: 16, loose: 17, steady: 18 };
+const ids = { spec: 11, question: 12, plain: 13, late: 14, design: 15, old: 16, loose: 17, steady: 18, side: 19 };
 const section = (key, kind, title, version, by, extra = {}) => ({ id: ids[key], key, kind, title, version, owner: by,
   updatedAt: ago(20), updatedTurnId: null, body: body(`${title}: what it says.`), attachments: [], refs: {}, seen: null,
   history: false, ...extra });
@@ -74,6 +77,8 @@ const realm = (value) => JSON.parse(JSON.stringify(value));
 // Two tasks: YN-7 goes on with its executor x; YN-5 is done, its executor z released since.
 const buildTask = { id: "YN-7", title: "Build the page", shortName: "Build page", status: "doing", archived: false };
 const designTask = { id: "YN-5", title: "Design the page", shortName: "Design page", status: "done", archived: false };
+// A task no request on the page was routed to: its card stands under Other.
+const sideTask = { id: "YN-9", title: "Tidy the icons", shortName: "Icons", status: "doing", archived: false };
 const builder = { agentId: "x", name: "YN-7 · Build page", kind: "executor", state: "running" };
 
 const base = { model: "m", color: "sage", cwd: "/w/atlas", goal: "", createdAt: "2026-11-12T00:00:00Z", updatedAt: "",
@@ -109,6 +114,8 @@ function homeData(answered = false, loose = false) {
             card: { task: buildTask, responsible: builder } }),
           // No task: as before.
           section("plain", "report", "Plain notes", 1, mori, read(1)),
+          // Its task in no request on the page: under Other, with the whole line.
+          section("side", "report", "Icon notes", 2, mori, { ...read(2), card: { task: sideTask, responsible: builder } }),
           // R-27: a lead's status of no task, read: the card the page leads with (its banner); "plain" is a Project card.
           section("steady", "status", "Standing note", 1, mori, { ...read(1), status: { asOf: ago(20), validFor: 31_536_000, stale: false } }),
           // `loose`: an Ask of no task, the Project's own; answered with the rest.
@@ -175,7 +182,9 @@ function mount({ language, loose = false } = {}) {
   const card = (key) => (unfoldBlocks(document), document.querySelector(`.project-home [data-section-key="${key}"]`));
   const strip = (key) => card(key)?.querySelector(".home-card-responsible") ?? null;
   const words = (element) => element.textContent.replace(/\s+/g, " ").trim();
-  return { window, document, errors, requests, opened, state, card, strip, words, close: () => window.close() };
+  // A menu item by what it says, an icon's by its name.
+  const named = (element) => words(element) || element.getAttribute("aria-label");
+  return { window, document, errors, requests, opened, state, card, strip, words, named, close: () => window.close() };
 }
 
 async function openPage(options) {
@@ -189,32 +198,93 @@ async function openPage(options) {
 test("a card bound to a task says who answers for it at its foot, in the rail's words; its key opens the task, Reassign its dialog (which can open the task too), Open session the conversation (YN-86 S2b, S3b)", async (t) => {
   const p = await openPage();
   t.after(p.close);
+  // Under Other, a card of no request: the whole line.
+  const side = p.card("side");
+  const full = p.strip("side");
+  assert.ok(side.closest("[data-project-block]"), "under Other");
+  assert.equal(full.getAttribute("aria-label"), "Who answers for “Icon notes”");
+  assert.equal(full.querySelector(".home-card-responsible-label").textContent, "Responsible");
+  assert.equal(full.querySelector(".home-card-responsible-name strong").textContent, "YN-7 · Build page");
+  // The executor's state as its row on the rail says it (executorView, ExecutorRowState.tsx): running and working.
+  assert.equal(full.querySelector(".home-card-responsible-state").textContent, "Working");
+  assert.ok(full.querySelector(".status-dot").classList.contains("working"));
+  // It takes the author's byline: who wrote this version follows the task's key (YN-212 W4), here its owner, as an
+  // older Core says it; a version another wrote names them, its owner in its tip.
+  assert.equal(side.querySelector(".home-summary-byline .home-owner"), null, "no byline with the author");
+  assert.equal(full.querySelector(".home-card-author").textContent, "Written by Mori");
+  assert.ok(await noTipOf(full.querySelector(".home-card-author")), "its owner wrote it: no tip");
+  const key = full.querySelector(".home-card-task");
+  assert.equal(key.textContent, "YN-9");
+  assert.equal(key.getAttribute("aria-label"), "Open task YN-9");
+  key.click();
+  assert.deepEqual(realm(p.opened), [{ taskId: "YN-9" }]);
+  // In R-1's block: its task's line says the task and who answers for it; the foot keeps its actions, and who wrote
+  // it, someone else (R-55 §4 rule 2).
   const spec = p.card("spec");
   const strip = p.strip("spec");
   assert.ok(strip, "the card has its responsible line");
+  assert.ok(strip.classList.contains("is-compact"));
   assert.equal(strip.getAttribute("aria-label"), "Who answers for “Page spec”");
-  assert.equal(strip.querySelector(".home-card-responsible-label").textContent, "Responsible");
-  assert.equal(strip.querySelector(".home-card-responsible-name strong").textContent, "YN-7 · Build page");
-  // The executor's state as its row on the rail says it (executorView, ExecutorRowState.tsx): running and working.
-  assert.equal(strip.querySelector(".home-card-responsible-state").textContent, "Working");
-  assert.ok(strip.querySelector(".status-dot").classList.contains("working"));
-  // It takes the author's byline: who wrote this version follows the task's key (YN-212 W4), here its owner, as an
-  // older Core says it; a version another wrote names them, its owner in its tip.
-  assert.equal(spec.querySelector(".home-summary-byline .home-owner"), null, "no byline with the author");
+  assert.equal(strip.querySelector(".home-card-responsible-label, .home-card-responsible-name, .home-card-responsible-state, .home-card-task"), null,
+    "said by its task's line");
+  assert.equal(p.words(p.document.querySelector('[data-request-block="1"] .request-task[data-task="YN-7"] .request-task-meta')), "Build page · in progress");
   assert.equal(strip.querySelector(".home-card-author").textContent, "Written by Mori");
-  assert.ok(await noTipOf(strip.querySelector(".home-card-author")), "its owner wrote it: no tip");
   // Reply moved into the line: not also in the card's head.
   assert.equal(spec.querySelector(".home-summary-head .home-reply-open"), null);
-  assert.deepEqual([...strip.querySelectorAll(".home-card-responsible-actions button")].map(p.words), ["Reply", "Open session", "Reassign"]);
-  // The key opens its task; Reassign its dialog (S3b, §4.3), from which the task opens too.
-  const key = strip.querySelector(".home-card-task");
-  assert.equal(key.textContent, "YN-7");
-  assert.equal(key.getAttribute("aria-label"), "Open task YN-7");
-  key.click();
+  // Its actions under one "More actions" button (R-55 §6.4); the whole line's are its own buttons.
+  assert.deepEqual([...full.querySelectorAll(".home-card-responsible-actions button")].map(p.words), ["Reply", "Open session", "Reassign"]);
+  assert.equal(full.querySelector(".home-card-more-open"), null);
+  const more = strip.querySelector(".home-card-more-open");
+  const menu = strip.querySelector(".home-card-more .home-summary-more-list");
+  assert.equal(more.getAttribute("aria-label"), "More actions for “Page spec”");
+  assert.equal(more.getAttribute("aria-controls"), menu.id);
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true]);
+  // The card's one More actions (Lead 13004): its task's actions, then its own Pin and Copy report, which leave its head;
+  // Pin in words, as the others are.
+  assert.deepEqual([...menu.querySelectorAll("button")].map(p.named),
+    ["Reply", "Open session", "Reassign", "Pin to My widgets", "Copy report"]);
+  assert.deepEqual([...strip.querySelectorAll("button")].filter((b) => !menu.contains(b)), [more], "nothing else in its foot");
+  assert.equal(spec.querySelectorAll(".home-summary-more").length, 1, "one More actions on the card");
+  assert.equal(spec.querySelector(".home-summary-head .home-summary-more, .home-summary-head .home-pin"), null);
+  assert.ok(side.querySelector(".home-summary-head .home-summary-more"), "under Other, its head keeps its own, as before");
+  more.click();
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["true", false]);
+  menu.querySelector("button").focus();
+  menu.dispatchEvent(new p.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true], "Escape closes it");
+  assert.equal(p.document.activeElement, more, "the focus back on its button");
+  // Moving within it keeps it open; tabbed past it, it closes where the focus went, which stays there (review
+  // b021789d, P3).
+  more.click();
+  await tick();
+  const items = [...menu.querySelectorAll("button")];
+  items[0].focus();
+  items.at(-1).focus();
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["true", false], "the focus within it");
+  const away = p.document.querySelector('[data-request-block="1"] .request-block-foot button');
+  away.focus();
+  await tick();
+  assert.deepEqual([more.getAttribute("aria-expanded"), menu.hidden], ["false", true], "closed once the focus left it");
+  assert.equal(p.document.activeElement, away, "the focus where it went");
+  // Reassign its dialog (S3b, §4.3); cancelled, the focus is back on More actions.
+  more.click();
+  await tick();
   strip.querySelector(".home-card-reassign").click();
-  const dialog = await until(() => p.document.querySelector('[role="dialog"]'), "the reassign dialog");
+  let dialog = await until(() => p.document.querySelector('[role="dialog"]'), "the reassign dialog");
+  assert.equal(menu.hidden, true, "the menu closed for it");
+  dialog.dispatchEvent(new p.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => !p.document.querySelector('[role="dialog"]'), "the dialog cancelled");
+  await until(() => p.document.activeElement === more, "the focus back on More actions after the dialog");
+  // From the dialog, the task opens too.
+  more.click();
+  await tick();
+  strip.querySelector(".home-card-reassign").click();
+  dialog = await until(() => p.document.querySelector('[role="dialog"]'), "the reassign dialog again");
   [...dialog.querySelectorAll("button")].find((b) => b.textContent.trim() === "Open YN-7 in Tasks instead").click();
-  assert.deepEqual(realm(p.opened), [{ taskId: "YN-7" }, { taskId: "YN-7" }]);
+  assert.deepEqual(realm(p.opened), [{ taskId: "YN-9" }, { taskId: "YN-7" }]);
   await until(() => !p.document.querySelector('[role="dialog"]'), "the dialog closed");
   // Open session: the executor's conversation (App opens an executor on its Overview first).
   strip.querySelector(".home-card-session").click();
@@ -233,23 +303,32 @@ test("Reply on a bound card and an Ask on it go to whoever answers for the card 
   const p = await openPage();
   t.after(p.close);
   const reply = p.strip("spec").querySelector(".home-reply-open");
+  const more = p.strip("spec").querySelector(".home-card-more-open");
   assert.equal(reply.getAttribute("aria-expanded"), "false");
+  more.click();
+  await tick();
   reply.click();
   const box = await until(() => p.card("spec").querySelector(".home-card-reply"), "the card's reply");
   assert.equal(reply.getAttribute("aria-expanded"), "true");
+  assert.equal(more.getAttribute("aria-expanded"), "false", "the menu closed for it");
   const to = box.querySelector(".home-reply-target select");
   assert.equal(to.value, "x", "to the card's executor, not its author");
   assert.equal(to.selectedOptions[0].textContent, "YN-7 · Build page");
   assert.equal(box.querySelector(".home-note"), null, "nothing to choose: its responsible Agent is open here");
+  // Closed, the focus is back on More actions, where it was opened from (R-55 §6.4).
+  box.querySelector(".home-card-reply-head .icon-button").click();
+  await until(() => !p.card("spec").querySelector(".home-card-reply"), "the reply closed");
+  assert.equal(p.document.activeElement, more);
   // The ask on the same card: its reply goes to the card's executor too, until the user picks another.
   const ask = p.card("question");
   assert.equal(ask.querySelector(".home-ask-reply .home-reply-target select").value, "x");
   // An ask has its own reply in place: its line has no Reply, nor its author in the head.
-  assert.deepEqual([...p.strip("question").querySelectorAll(".home-card-responsible-actions button")].map(p.words), ["Open session", "Reassign"]);
+  assert.deepEqual([...p.strip("question").querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.words), ["Open session", "Reassign"]);
   assert.equal(ask.querySelector(".home-section-meta .home-owner"), null);
   // A card whose task is over has no responsible Agent from Core: its reply goes to its author, and its Reply's tip
   // says so, not the released executor its foot names (S2b review 3e7b4dec, P3).
-  assert.equal(p.strip("late").querySelector(".home-card-responsible-name strong").textContent, "YN-5 · Design page");
+  assert.equal(p.words(p.document.querySelector('[data-request-block="2"] .request-task[data-task="YN-5"] .request-task-meta')), "Design page · done",
+    "its task's line says who did it");
   assert.deepEqual(await tipOf(p.strip("late").querySelector(".home-reply-open")), ["Reply to Mori"]);
   assert.deepEqual(await tipOf(p.strip("spec").querySelector(".home-reply-open")), ["Reply to YN-7 · Build page"]);
   p.strip("late").querySelector(".home-reply-open").click();
@@ -282,17 +361,19 @@ test("a card whose task is done is in its request's block in Done: a report not 
   const design = p.card("design");
   assert.equal(design.querySelector(".home-task-ended").textContent, "Task done, archived");
   assert.equal(design.querySelector(".home-changed"), null, "nothing left to read on it: never New");
+  // Who did it, once, on its task's line; the foot keeps its actions.
+  assert.equal(p.words(block(2).querySelector('.request-task[data-task="YN-5"] .request-task-meta')), "Design page · done");
   for (const key of ["late", "design"]) {
     const strip = p.strip(key);
-    assert.equal(strip.querySelector(".home-card-responsible-name strong").textContent, "YN-5 · Design page", `${key}: its executor`);
-    assert.equal(strip.querySelector(".home-card-responsible-state").textContent, "Done · Archived", `${key}: as the rail says it`);
+    assert.equal(strip.querySelector(".home-card-responsible-name, .home-card-task"), null, `${key}: said by its task's line`);
     assert.equal(strip.querySelector(".home-card-reassign"), null, `${key}: nothing to reassign`);
-    assert.equal(strip.querySelector(".home-card-task").textContent, "YN-5");
   }
-  assert.deepEqual([...p.strip("design").querySelectorAll(".home-card-responsible-actions button")].map(p.words), ["Open session"], "no reply to an archived card");
+  assert.deepEqual([...p.strip("design").querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.named), ["Open session", "Copy report"],
+    "no reply to an archived card, nothing to pin; its copy, as its head offered it");
   assert.equal(design.querySelector(".home-seen"), null, "nothing to mark seen");
   p.strip("design").querySelector(".home-card-session").click();
   assert.deepEqual(realm(p.window.navigated), [{ kind: "agent", agentId: "z" }], "the released executor's session");
+  assert.equal(p.strip("design").querySelector(".home-card-session").getAttribute("aria-label"), "Open YN-5 · Design page's session");
   assert.deepEqual(p.errors, []);
 });
 
@@ -395,16 +476,20 @@ test("the Project's own Ask stands in Needs you on its own and, answered, stays 
 test("the responsible line and Done's archived cards in Chinese (YN-86 S2b)", async (t) => {
   const p = await openPage({ language: "zh-Hans" });
   t.after(p.close);
+  const full = p.strip("side");
+  assert.equal(full.getAttribute("aria-label"), "“Icon notes”的负责人");
+  assert.equal(full.querySelector(".home-card-responsible-label").textContent, "负责人");
+  assert.equal(full.querySelector(".home-card-responsible-state").textContent, "在做");
+  assert.equal(full.querySelector(".home-card-task").getAttribute("aria-label"), "打开任务 YN-9");
   const strip = p.strip("spec");
   assert.equal(strip.getAttribute("aria-label"), "“Page spec”的负责人");
-  assert.equal(strip.querySelector(".home-card-responsible-label").textContent, "负责人");
-  assert.equal(strip.querySelector(".home-card-responsible-state").textContent, "在做");
-  assert.deepEqual([...strip.querySelectorAll(".home-card-responsible-actions button")].map(p.words), ["回复", "打开会话", "改派"]);
-  assert.equal(strip.querySelector(".home-card-task").getAttribute("aria-label"), "打开任务 YN-7");
+  assert.deepEqual([...strip.querySelectorAll(".home-card-more .home-summary-more-list button")].map(p.named),
+    ["回复", "打开会话", "改派", "固定到我的组件", "复制报告"]);
+  assert.equal(strip.querySelector(".home-card-more-open").getAttribute("aria-label"), "「Page spec」的更多操作");
   assert.equal(strip.querySelector(".home-card-author").textContent, "Mori 写");
+  assert.equal(p.words(p.document.querySelector('[data-request-block="2"] .request-task[data-task="YN-5"] .request-task-meta')), "Design page · 已完成");
   assert.equal(p.card("late").querySelector(".home-task-ended").textContent, "任务已完成");
   assert.equal(p.card("design").querySelector(".home-task-ended").textContent, "任务完成，已归档");
-  assert.equal(p.strip("design").querySelector(".home-card-responsible-state").textContent, "完成 · 已归档");
   assert.match(p.document.querySelector(".request-done summary").textContent, /^已完成/);
   assert.deepEqual(p.errors, []);
 });

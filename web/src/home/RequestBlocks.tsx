@@ -1,5 +1,5 @@
-import { useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MutableRefObject, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, CircleCheck, CircleDot, Hourglass, LoaderCircle, MessageSquare, PackageCheck, Reply, Send, TriangleAlert } from "lucide-react";
+import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
 import { Tip, TipText } from "../Tip";
@@ -8,27 +8,27 @@ import { useTimeDisplay } from "../time-preferences";
 import type { Agent } from "../types";
 import { changedSinceSeen, requestDomId } from "./brief-layout";
 import { openTask } from "./CardResponsible";
-import { CardAgents } from "./card-responsible";
+import { CardAgents, shownResponsible } from "./card-responsible";
 import { DeckSizes } from "./card-sizes";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
 import { scrollWithinHome } from "./HomeJumps";
 import { conversation, untitledHint } from "./project-talk";
-import type { ProjectRequest } from "./project-talk-api";
+import type { Deliverable, ProjectRequest } from "./project-talk-api";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  authorOf, openAsk, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup, type LookResult, type ProjectBlock, type RequestBlock, type TaskRow,
-  type Who,
+  authorOf, followMarks, openAsk, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
+  type LookResult, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
 import { withoutFormIds } from "./AskReply";
 import { HistoryBodyState } from "./HistoryBodyState";
 import { SummaryCard } from "./SummaryCard";
 import {
-  DetailLists, EvidenceList, FollowUpZone, NextLine, NowLine, ProgressBar, ProjectWord, StaleLine, StateMark, progressText, useFollowUpName,
+  DetailLists, EvidenceList, NextLine, ProgressBar, ProjectWord, StaleLine, StateMark, progressText, useFollowUpName,
 } from "./RequestProgress";
 import { LookLines, RelatedLine, lookText } from "./RequestLook";
 import type { Section } from "./types";
@@ -53,15 +53,16 @@ export const blockText = strings(
     nowCards: (n: number) => `Project cards ${n}`,
     untitled: (hint: string) => `Waiting for a title · ${hint}`,
     newMark: "New",
+    /** The head's time (R-55, design A §4 rule 5): when it last changed; when it was made, in its tip. */
+    updatedAgo: (ago: string) => `updated ${ago}`,
+    updatedAt: (time: string) => `Updated ${time}`,
+    createdAt: (time: string) => `Created ${time}`,
     actions: { answer: "Answer", resend: "Send again", confirm: "Confirm done", follow: "Follow up" } as Record<BlockAction, string>,
     /** Beside Confirm done (R-30): not done enough, add to the same request. */
     followOn: "Follow up",
     actionLabel: (action: string, n: number) => `${action}: R-${n}`,
-    /** The foot's way to the block's cards view (R-45 §3.4), and its tab. */
-    tasks: (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`,
-    cardsTab: "Cards and deliverables",
-    /** YN-237 ②: the unfolded block's first view, and what it holds under one Details. */
-    progressTab: "Progress and results",
+    /** The foot's way to the block's details (R-55): how many things it lists. */
+    detailsCount: (n: number) => (n ? `Details ${n}` : "Details"),
     proposal: "On “new”, Core opens this request:",
     opened: (title: string) => `What goes on in “${title}”`,
     details: "Details",
@@ -71,8 +72,7 @@ export const blockText = strings(
     taskState: (status: string, archived: boolean) =>
       archived ? "archived" : ({ todo: "not started", doing: "in progress", blocked: "blocked", review: "in review", done: "done", cancelled: "cancelled" } as
         Record<string, string>)[status] ?? status,
-    blockViews: (title: string) => `What “${title}” shows`,
-    less: "Fold",
+    blockViews: (title: string) => `Details of “${title}”`,
     fact: {
       unconfirmed: "Not confirmed delivered",
       ask: (title: string, n: number) => `Waiting for you: ${title}${n > 1 ? ` (+${n - 1} more)` : ""}`,
@@ -84,7 +84,7 @@ export const blockText = strings(
       replied: (reply: string) => `You replied “${reply}”`,
       repliedNext: (who: string) => `${who} acts on it next`,
       taken: (who: string) => `${who} has taken your reply`,
-      working: (who: string) => `With ${who}`,
+      working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
       stale: "Card past its validity",
       by: (name: string) => `by ${name}`,
@@ -140,12 +140,13 @@ export const blockText = strings(
     nowCards: (n) => `项目卡 ${n}`,
     untitled: (hint) => `等待标题 · ${hint}`,
     newMark: "新",
+    updatedAgo: (ago) => `${ago}更新`,
+    updatedAt: (time) => `更新于 ${time}`,
+    createdAt: (time) => `创建于 ${time}`,
     actions: { answer: "回答", resend: "再发一次", confirm: "确认完成", follow: "追问" },
     followOn: "继续跟进",
     actionLabel: (action, n) => `${action}：R-${n}`,
-    tasks: (n) => `${n} 个任务`,
-    cardsTab: "卡片与交付",
-    progressTab: "进展与结果",
+    detailsCount: (n) => (n ? `详情 ${n}` : "详情"),
     proposal: "选「新建」时，Core 会新建这个请求：",
     opened: (title) => `「${title}」的进展`,
     details: "详情",
@@ -155,8 +156,7 @@ export const blockText = strings(
     taskState: (status, archived) =>
       archived ? "已归档" : ({ todo: "未开始", doing: "进行中", blocked: "受阻", review: "待审", done: "已完成", cancelled: "已取消" } as Record<string, string>)[status]
         ?? status,
-    blockViews: (title) => `「${title}」显示的内容`,
-    less: "收起",
+    blockViews: (title) => `「${title}」的详情`,
     fact: {
       unconfirmed: "没确认送达",
       ask: (title, n) => `等你决定：${title}${n > 1 ? `（另 ${n - 1} 项）` : ""}`,
@@ -168,7 +168,7 @@ export const blockText = strings(
       replied: (reply) => `你已答复「${reply}」`,
       repliedNext: (who) => `等 ${who} 接着做`,
       taken: (who) => `${who} 已接手你的答复`,
-      working: (who) => `交给 ${who}`,
+      working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
       stale: "卡片已过有效期",
       by: (name) => `${name} 写`,
@@ -237,18 +237,6 @@ export type BlockCommon = {
   onShowNow?: () => void;
 };
 
-const FACT_ICON: Record<BlockFact["kind"], ReactNode> = {
-  unconfirmed: <TriangleAlert size={14} aria-hidden="true" />,
-  ask: <MessageSquare size={14} aria-hidden="true" />,
-  result: <PackageCheck size={14} aria-hidden="true" />,
-  ended: <CircleCheck size={14} aria-hidden="true" />,
-  answered: <CircleCheck size={14} aria-hidden="true" />,
-  replied: <Reply size={14} aria-hidden="true" />,
-  card: <CircleDot size={14} aria-hidden="true" />,
-  working: <LoaderCircle size={14} aria-hidden="true" />,
-  waiting: <Hourglass size={14} aria-hidden="true" />,
-};
-
 /**
  * What a request's block shows unfolded (R-45 §3.4), one view at a time: its cards and what they delivered (R-38's
  * unfolded part, as it was), or its own conversation, unfolded. A request with no task has only its conversation.
@@ -279,6 +267,24 @@ export const requestTitle = (request: ProjectRequest, untitled: (hint: string) =
  * reply, and is not the user's to accept. */
 const redone = (block: RequestBlock) =>
   block.state === "followUp" && (block.follow?.latest.state === "answered" || block.follow?.latest.state === "later");
+
+/**
+ * The states a block's head says (R-55, design A §4 rule 6): what the user needs to know. Its group says the rest (In
+ * progress, Done), so its team being on it, going on or with the front desk is no mark of its own.
+ */
+const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "followUp", "accept", "condition"]);
+
+/** When a request last changed, as its head says it; when that was exactly, and when it was made, in its tip. */
+function Updated({ at, created }: { at: string; created: string }) {
+  const language = useLanguage();
+  const time = useTimeDisplay();
+  const t = blockText(language);
+  return (
+    <Tip content={<TipText title={t.updatedAt(absolute(at, time))} meta={t.createdAt(absolute(created, time))} />} describe={false}>
+      <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>
+    </Tip>
+  );
+}
 
 /** A time as the page says it, the exact one in its tip. */
 
@@ -425,6 +431,7 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
               onSeen={common.onSeen}
               onChanged={common.onChanged}
               notice={common.notice?.(section)}
+              inRequest
             />
           )}
         </div>
@@ -433,8 +440,18 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
   );
 }
 
-/** An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to). */
-function AskCard({ section, common }: { section: Section; common: BlockCommon }) {
+/**
+ * Whether an Ask is answered in its request's first look (R-55, design A "等待选择": the options are the Ask card itself):
+ * read whole, no form, three options at most (a choice of two too). Otherwise its question and Decide stand there.
+ */
+const answerableHere = (section: Section) =>
+  !section.bodyOmitted && !section.ask?.reply?.form && (section.ask?.reply?.options?.length ?? 0) <= 3;
+
+/**
+ * An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to); `inRequest` in
+ * a request's own block, whose task's line says who answers for it (R-55).
+ */
+function AskCard({ section, common, inRequest = false }: { section: Section; common: BlockCommon; inRequest?: boolean }) {
   if (section.bodyOmitted) return <HistoryBodyState projectId={common.projectId} section={section} title />;
   return (
     <SectionCard
@@ -446,6 +463,7 @@ function AskCard({ section, common }: { section: Section; common: BlockCommon })
       onSeen={common.onSeen}
       onChanged={common.onChanged}
       notice={common.notice?.(section)}
+      inRequest={inRequest}
     />
   );
 }
@@ -469,7 +487,7 @@ function ProposalAsk({ section, request, common, onShowBlock }: {
         <b>{proposal.title}</b>
         <span className="request-proposal-text">{proposal.text}</span>
       </p>
-      <AskCard section={section} common={common} />
+      <AskCard section={section} common={common} inRequest />
       {opened && (
         <p className="request-proposal-opened">
           <button type="button" className="talk-link" data-related={opened.n} onClick={() => onShowBlock(opened.n)}>{l.openedHere(opened.n)}</button>
@@ -543,15 +561,26 @@ export function RequestBlockView({
   // request with neither has its conversation only.
   const cards = tasks > 0 || block.asks.length > 0;
   const shown: BlockView = cards ? view : "thread";
-  const viewsId = useId();
-  const detailsId = useId();
-  const [details, setDetails] = useState(false);
+  const bodyId = useId();
   // The jump its conversation landed last: once each, however often the view is shown again.
   const landed = useRef(0);
-  // Its foot's two ways in: each unfolds the block at its view; the one shown folds it again.
+  // Its foot's ways in: each unfolds the block at its view; the one shown folds it again.
   const toView = (to: BlockView) => (open && shown === to ? onToggle() : onView(to));
+  // The conversation lands on the newest follow-up and marks what came of it (R-45 §3.4), its one way there: the
+  // follow-up line in the first look has no link of its own (R-55, design A §4 rule 3).
+  const toThread = () => {
+    const latest = block.follow?.latest;
+    if ((open && shown === "thread") || !latest || !onShowThread) return toView("thread");
+    onShowThread(request.n, { reply: latest.n, with: followMarks(latest) });
+  };
   const label = action ? t.actions[action] : "";
-  const asks = block.asks.filter(common.upFront);
+  // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
+  // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
+  // are under its way in, Decide landing there.
+  const upFront = block.asks.filter(common.upFront);
+  const inline = upFront[0] && answerableHere(upFront[0]) ? upFront[0] : null;
+  const asks = upFront.filter((ask) => ask !== inline);
+  const more = asks.filter(openAsk);
   const { look } = block;
   // Followed up (R-45 §3.3, R-61): not the user's to confirm now, its action Follow up, so nothing says it waits for them.
   // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
@@ -560,29 +589,45 @@ export function RequestBlockView({
   // The now line from Core's fact (no status or progress of its tasks says it), unless another line says the same: its
   // own Ask, or its result. Where Core's fact is only whom it went to or a card's title, the front desk's newest reply is
   // what the project said (R-43).
+  // Waiting for the user's confirmation is said by its state and its Confirm done; with a result line the fact line
+  // would only say it again (R-55, design A "R-54 今天"). Confirmed by them, when, is said.
+  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.result);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.result && (fact.kind === "result" || fact.kind === "card"));
-  const replyNow = block.reply && (fact.kind === "card" || fact.kind === "working");
-  const factLine = replyNow ? <ReplyNow reply={block.reply!} /> : factSaid || settle ? <FactLines fact={fact} settle={settle} confirmedAt={request.confirmedAt} /> : null;
+  const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
+  const factLine = factSaid || settleSaid ? <FactLines fact={fact} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
-  const openResult = (result: LookResult) => {
+  const openResult = (result: LookResult, from: HTMLElement) => {
     const item = result.item;
     if (!item) return;
-    if (item.kind === "report") common.onReport({ key: item.key, version: item.currentVersion ?? item.version, sectionId: item.sectionId });
-    else if ((item.kind === "pr" || item.kind === "release") && item.url) window.open(item.url, "_blank", "noopener");
+    if (item.kind === "report") {
+      // The version the line says, as its line under Details opens it (reportOpens): one in History is that one, never
+      // the current. Focus first, as that line's button does (DeliverableLine): Back from the report returns here.
+      const version = reportOpens(item);
+      if (version === null) return;
+      from.focus({ preventScroll: true });
+      common.onReport({ key: item.key, version, sectionId: item.sectionId });
+    } else if ((item.kind === "pr" || item.kind === "release") && item.url) window.open(item.url, "_blank", "noopener");
   };
-  // Unfolded, the result's card, unless it is what goes on now.
-  const resultCard = look.result?.section && !(look.now.kind === "status" && look.now.section.key === look.result.section.key) ? look.result.section : null;
-  const nowSection = look.now.kind === "status" ? look.now.section : null;
-  const nowRow = look.now.kind === "status" ? [...block.tasks, ...block.joined].find((row) => row.task.id === (look.now as { task: string }).task) : undefined;
-  const progressRow = look.now.kind === "progress" ? [...block.tasks, ...block.joined].find((row) => row.task.id === (look.now as { task: string }).task) : undefined;
   // Answered Asks under Details, once each: its tasks', then a lead's proposals bound to no task (YN-237 ④, review
   // 4d93b1ad), which no task row holds.
   const ofTasks = block.tasks.flatMap((row) => row.asks);
   const rowAsks = new Set(ofTasks);
   const answered = [...ofTasks, ...block.asks.filter((a) => !rowAsks.has(a))].filter((a) => a.ask?.state !== "open" && !common.upFront(a));
-  // The cards drawn whole above Details: their Details lines take no id of theirs, which is the card's.
-  const drawn = new Set([nowSection?.key, resultCard?.key].filter((key): key is string => !!key));
+  // What its Details lists, as its way in counts it: its tasks, its PRs, what was delivered besides the first look's
+  // result (the same report at the same version, current, or its PR or release), and the decisions the user made. A
+  // report no longer current (in History, replaced, gone), whose line there says where it stands, and an answer, which
+  // the result cuts to three lines, stay.
+  const first = look.result;
+  const opened = (item: Deliverable) =>
+    item.kind === "report"
+      ? item.state === "live" && (first?.section ? item.key === first.section.key && item.version === first.section.version : item === first?.item)
+      : item === first?.item && item.kind !== "answer";
+  const delivered = block.delivered
+    .map((group) => ({ ...group, items: group.items.filter((item) => !opened(item)) }))
+    .filter((group) => group.items.length > 0);
+  const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
+  const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
   return (
     <article
       className="request-block"
@@ -600,24 +645,28 @@ export function RequestBlockView({
           {title}
         </button>
         {block.unread && <span className="request-updated">{p.updated}</span>}
-        <StateMark state={block.state} redo={redone(block)} />
-        <span className="request-block-time"><When at={request.createdAt} /></span>
+        {SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />}
+        <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
       </header>
-      {!open && (
-        <LookLines
-          block={block}
-          projectId={common.projectId}
-          fact={factLine}
-          onDecide={decide}
-          onElsewhere={(home, key) => onAction("answer", home, key)}
-          onThread={(m, marked) => onShowThread?.(request.n, { reply: m, with: marked })}
-          onResult={openResult}
-          onShowBlock={onShowBlock}
-          onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
-          resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
-          readOnly={common.readOnly}
-        />
-      )}
+      <LookLines
+        block={block}
+        projectId={common.projectId}
+        fact={factLine}
+        reply={replyNow}
+        askCard={inline && (inline.ask?.proposal ? (
+          <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
+        ) : (
+          <AskCard section={inline} common={common} inRequest />
+        ))}
+        askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
+        onDecide={decide}
+        onElsewhere={(home, key) => onAction("answer", home, key)}
+        onResult={openResult}
+        onShowBlock={onShowBlock}
+        onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
+        resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
+        readOnly={common.readOnly}
+      />
       {action && action !== "follow" && !common.readOnly && (
         <div className="request-block-act">
           <span className="request-block-actions">
@@ -655,150 +704,8 @@ export function RequestBlockView({
           )}
         </div>
       )}
-      {open && (
-        <div className="request-block-body" data-view={shown}>
-          {cards && <ViewTabs id={viewsId} label={t.blockViews(title)} shown={shown} said={said} onView={onView} />}
-          <div
-            className="request-block-view"
-            {...(cards ? { role: "tabpanel", id: `${viewsId}-${shown}`, "aria-labelledby": `${viewsId}-${shown}-tab` } : {})}
-          >
-            {shown === "cards" ? (
-              <>
-                {block.now?.kind === "bar" ? (
-                  <div className="request-block-now">
-                    {block.stale && <StaleLine stale={block.stale} />}
-                    <NowLine block={block} />
-                    {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
-                  </div>
-                ) : block.track ? (
-                  // No Plan names its outcomes: the bar Core draws from its tasks and PRs (YN-237 ③).
-                  <div className="request-block-now" data-track="">
-                    <ProgressBar now={block.track} dim={false} />
-                    {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
-                  </div>
-                ) : null}
-                <div className="request-opened" role="group" aria-label={t.opened(title)}>
-                  {nowSection ? (
-                    <div className="request-task-card" data-task={nowRow?.task.id}>
-                      {nowRow?.cardBeforeReply && nowRow.card?.key === nowSection.key && <p className="request-task-before">{t.beforeReply}</p>}
-                      <SummaryCard
-                        section={nowSection}
-                        projectId={common.projectId}
-                        workspaceId={common.workspaceId}
-                        agents={common.agents}
-                        readOnly={common.readOnly || nowSection.history}
-                        onSeen={common.onSeen}
-                        notice={common.notice?.(nowSection)}
-                      />
-                      {nowSection.revisions && nowSection.revisions.length > 0 && <CardVersions section={nowSection} onReport={common.onReport} />}
-                    </div>
-                  ) : progressRow?.task.progress ? (
-                    <p className="request-progress">
-                      <span className="request-bar-label">{p.progress}</span>
-                      <span>{progressRow.task.progress}</span>
-                    </p>
-                  ) : factLine ? (
-                    <div className="request-block-fact">
-                      <span className="request-block-fact-icon" data-kind={fact.kind}>{FACT_ICON[fact.kind]}</span>
-                      {factLine}
-                    </div>
-                  ) : null}
-                  {asks.length > 0 && (
-                    <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
-                      {asks.map((ask) => ask.ask?.proposal ? (
-                        <ProposalAsk key={ask.key} section={ask} request={request} common={common} onShowBlock={onShowBlock} />
-                      ) : (
-                        <AskCard key={ask.key} section={ask} common={common} />
-                      ))}
-                    </div>
-                  )}
-                  {block.askedElsewhere && (
-                    <p className="request-block-joined">
-                      <span>{t.fact.askElsewhere(block.askedElsewhere.title, block.askedElsewhere.count, block.askedElsewhere.home)}</span>
-                      <button type="button" className="talk-link" onClick={() => onAction("answer", block.askedElsewhere!.home, block.askedElsewhere!.key)}>
-                        {t.show}
-                      </button>
-                    </p>
-                  )}
-                  {resultCard?.bodyOmitted ? (
-                    // In Home's history index (YN-221 S2): read whole where it is shown.
-                    <HistoryBodyState projectId={common.projectId} section={resultCard} title />
-                  ) : resultCard && (
-                    <SummaryCard
-                      section={resultCard}
-                      projectId={common.projectId}
-                      workspaceId={common.workspaceId}
-                      agents={common.agents}
-                      readOnly={common.readOnly || resultCard.history}
-                      onSeen={common.onSeen}
-                      notice={common.notice?.(resultCard)}
-                    />
-                  )}
-                  {block.follow && (
-                    <FollowUpZone
-                      follow={block.follow}
-                      front={request.frontAgentId}
-                      readOnly={common.readOnly}
-                      onShow={(m, marked) => onShowThread?.(request.n, { reply: m, with: marked })}
-                      onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
-                      resending={!!resendingFollowUps?.has(block.follow.latest.n)}
-                    />
-                  )}
-                </div>
-                <button type="button" className="request-block-more request-details-toggle" data-details="" aria-expanded={details} aria-controls={detailsId}
-                  onClick={() => setDetails((was) => !was)}>
-                  <ChevronDown size={13} aria-hidden="true" />
-                  {t.details}
-                </button>
-                <div id={detailsId} className="request-block-details" hidden={!details}>
-                  <DetailLists block={block} />
-                  {block.tasks.map((row) => (
-                    <TaskLine key={row.task.id} row={row} common={common} drawn={drawn} />
-                  ))}
-                  {block.joined.map((row) => (
-                    <p key={row.task.id} className="request-block-joined">
-                      <span>{t.joined(row.task.id, row.title, row.home)}</span>
-                      <button type="button" className="talk-link" onClick={() => onShowBlock(row.home)}>
-                        {t.show}
-                      </button>
-                    </p>
-                  ))}
-                  <EvidenceList block={block} />
-                  {block.delivered.length > 0 && (
-                    <ul className="request-block-delivered" aria-label={t.delivered(title)}>
-                      {block.delivered.flatMap((group) =>
-                        group.items.map((item, index) => (
-                          <li key={`${group.task}:${index}`} data-task={group.task}>
-                            <DeliverableLine
-                              item={item}
-                              task={group.task}
-                              onReport={common.onReport}
-                              time={(at) => absolute(at, timeDisplay)}
-                              ago={(at) => relative(at, language)}
-                            />
-                          </li>
-                        )),
-                      )}
-                    </ul>
-                  )}
-                  <RelatedLine block={block} onShowBlock={onShowBlock} />
-                  {answered.length > 0 && (
-                    <div className="request-details-decisions" role="group" aria-label={t.decisions}>
-                      {answered.map((ask) => <AnsweredAsk key={ask.key} section={ask} common={common} />)}
-                    </div>
-                  )}
-                </div>
-              </>
-            ) : (
-              <RequestThread request={request} follow={block.follow} focus={focus} landed={landed} />
-            )}
-          </div>
-          <button type="button" className="request-block-fold" aria-expanded="true" onClick={onToggle}>
-            <ChevronDown size={13} aria-hidden="true" />
-            {t.less}
-          </button>
-        </div>
-      )}
+      {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
+          same row folded and unfolded; the one shown folds it again. What it opens comes under the row. */}
       <div className="request-block-foot">
         {follow && (
           <button
@@ -812,18 +719,110 @@ export function RequestBlockView({
             {p.followUp}
           </button>
         )}
-        {/* R-45 §3.4: its progress and results, and its conversation, each its own way in. */}
-        {cards && (
-          <button type="button" className="request-block-more" data-view="cards" aria-expanded={open && shown === "cards"} onClick={() => toView("cards")}>
-            <ChevronDown size={13} aria-hidden="true" />
-            {t.progressTab}
-          </button>
-        )}
-        <button type="button" className="request-block-more" data-view="thread" aria-expanded={open && shown === "thread"} onClick={() => toView("thread")}>
+        <button
+          type="button"
+          className="request-block-more"
+          data-view="thread"
+          aria-expanded={open && shown === "thread"}
+          aria-controls={open && shown === "thread" ? bodyId : undefined}
+          onClick={toThread}
+        >
           <ChevronDown size={13} aria-hidden="true" />
           {t.thread(said)}
         </button>
+        {cards && (
+          <button
+            type="button"
+            className="request-block-more"
+            data-view="cards"
+            aria-expanded={open && shown === "cards"}
+            aria-controls={open && shown === "cards" ? bodyId : undefined}
+            onClick={() => toView("cards")}
+          >
+            <ChevronDown size={13} aria-hidden="true" />
+            {t.detailsCount(detailsCount)}
+          </button>
+        )}
       </div>
+      {open && (
+        <div className="request-block-body" id={bodyId} data-view={shown}>
+          {shown === "cards" ? (
+            <>
+              {block.now?.kind === "bar" ? (
+                <div className="request-block-now">
+                  {block.stale && <StaleLine stale={block.stale} />}
+                  <ProgressBar now={block.now} dim={!!block.stale} />
+                  {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
+                </div>
+              ) : block.track ? (
+                // No Plan names its outcomes: the bar Core draws from its tasks and PRs (YN-237 ③).
+                <div className="request-block-now" data-track="">
+                  <ProgressBar now={block.track} dim={false} />
+                  {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
+                </div>
+              ) : null}
+              {asks.length > 0 && (
+                <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
+                  {asks.map((ask) => ask.ask?.proposal ? (
+                    <ProposalAsk key={ask.key} section={ask} request={request} common={common} onShowBlock={onShowBlock} />
+                  ) : (
+                    <AskCard key={ask.key} section={ask} common={common} inRequest />
+                  ))}
+                </div>
+              )}
+              {block.askedElsewhere && (
+                <p className="request-block-joined">
+                  <span>{t.fact.askElsewhere(block.askedElsewhere.title, block.askedElsewhere.count, block.askedElsewhere.home)}</span>
+                  <button type="button" className="talk-link" onClick={() => onAction("answer", block.askedElsewhere!.home, block.askedElsewhere!.key)}>
+                    {t.show}
+                  </button>
+                </p>
+              )}
+              {/* Details (YN-237 ②), one level: what it has and lacks, its tasks each with its one card, its PRs and
+                  deliverables, the decisions the user made and its earlier cards. */}
+              <div className="request-block-details" role="group" aria-label={t.blockViews(title)}>
+                <DetailLists block={block} />
+                {block.tasks.map((row) => (
+                  <TaskLine key={row.task.id} row={row} common={common} />
+                ))}
+                {block.joined.map((row) => (
+                  <p key={row.task.id} className="request-block-joined">
+                    <span>{t.joined(row.task.id, row.title, row.home)}</span>
+                    <button type="button" className="talk-link" onClick={() => onShowBlock(row.home)}>
+                      {t.show}
+                    </button>
+                  </p>
+                ))}
+                <EvidenceList block={block} />
+                {delivered.length > 0 && (
+                  <ul className="request-block-delivered" aria-label={t.delivered(title)}>
+                    {delivered.flatMap((group) =>
+                      group.items.map((item, index) => (
+                        <li key={`${group.task}:${index}`} data-task={group.task}>
+                          <DeliverableLine
+                            item={item}
+                            task={group.task}
+                            onReport={common.onReport}
+                            time={(at) => absolute(at, timeDisplay)}
+                            ago={(at) => relative(at, language)}
+                          />
+                        </li>
+                      )),
+                    )}
+                  </ul>
+                )}
+                {answered.length > 0 && (
+                  <div className="request-details-decisions" role="group" aria-label={t.decisions}>
+                    {answered.map((ask) => <AnsweredAsk key={ask.key} section={ask} common={common} />)}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <RequestThread request={request} follow={block.follow} focus={focus} landed={landed} />
+          )}
+        </div>
+      )}
       {follow && error && (
         <p className="inline-error request-block-error" role="alert">
           {error}
@@ -833,75 +832,26 @@ export function RequestBlockView({
   );
 }
 
-/** The front desk's newest reply as the now line (R-43): with no word of a task yet, the last the project said. */
-function ReplyNow({ reply }: { reply: NonNullable<RequestBlock["reply"]> }) {
-  const p = progressText(useLanguage());
-  return (
-    <p className="request-block-fact-text request-reply">
-      <span className="request-block-fact-line request-reply-text">{reply.text}</span>
-      <span className="request-block-fact-meta">
-        <ProjectWord tip={p.follow.deskTip(reply.by.name)}>{p.follow.projectFirst}</ProjectWord> · <When at={reply.at} />
-      </span>
-    </p>
-  );
-}
-
-/**
- * The two views of an unfolded block (R-45 §3.4) as tabs: its progress and results, and its conversation; the arrow
- * keys, Home and End move between them, as a tab list's do.
- */
-function ViewTabs({ id, label, shown, said, onView }: {
-  id: string; label: string; shown: BlockView; said: number; onView: (view: BlockView) => void;
-}) {
-  const t = blockText(useLanguage());
-  const list = useRef<HTMLDivElement>(null);
-  const views: BlockView[] = ["cards", "thread"];
-  const move = (event: KeyboardEvent<HTMLDivElement>) => {
-    const at = views.indexOf(shown);
-    const to = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: views.length - 1 }[event.key];
-    if (to === undefined) return;
-    event.preventDefault();
-    const next = views[(to + views.length) % views.length];
-    onView(next);
-    list.current?.querySelector<HTMLElement>(`[data-view="${next}"]`)?.focus();
-  };
-  return (
-    <div ref={list} className="request-block-tabs" role="tablist" aria-label={label} onKeyDown={move}>
-      {views.map((view) => (
-        <button
-          key={view}
-          type="button"
-          role="tab"
-          id={`${id}-${view}-tab`}
-          data-view={view}
-          aria-selected={shown === view}
-          aria-controls={shown === view ? `${id}-${view}` : undefined}
-          tabIndex={shown === view ? 0 : -1}
-          onClick={() => onView(view)}
-        >
-          {view === "cards" ? t.progressTab : t.thread(said)}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 /**
  * One task of a request, under Details (YN-237 ②): one line of its key, its title, who answers for it and its state,
- * with its task; under it its one card whole (who answers for it, Reply, Reassign), unless that card is drawn above
- * Details already (what goes on now, or the result), then an open Ask not shown above, why it delivered nothing, and
- * its earlier cards, folded. A card in Home's history index is read whole where it shows (YN-221 S2).
+ * with its task; under it its one card whole (who answers for it, Reply, Reassign), then an open Ask not shown above,
+ * why it delivered nothing, and its earlier cards, folded. A card in Home's history index is read whole where it shows (YN-221 S2).
  */
-function TaskLine({ row, common, drawn }: { row: TaskRow; common: BlockCommon; drawn: ReadonlySet<string> }) {
+function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
   const language = useLanguage();
   const t = blockText(language);
   const tt = talkText(language);
   const agents = useContext(CardAgents);
-  const who = row.responsible ? agents.get(row.responsible.agentId)?.name || row.responsible.name : null;
+  // Its key is said first on its line: who answers for it without the key an executor is named by (R-55 §4 rule 2).
+  // Its task over, Core names no one: who did it, as its card's foot would (shownResponsible), which no longer says it.
+  const named = row.responsible
+    ? agents.get(row.responsible.agentId)?.name || row.responsible.name
+    : row.card?.card ? shownResponsible(row.card.card, agents, language)?.name ?? null : null;
+  const who = named ? withoutTask(named, row.task.id) : null;
   const over = row.task.archived || row.task.status === "done" || row.task.status === "cancelled";
   const open = row.asks.filter((a) => a.ask?.state === "open" && !common.upFront(a));
-  const card = row.card && !drawn.has(row.card.key) ? row.card : null;
-  const earlier = row.earlier.filter((section) => !drawn.has(section.key));
+  const card = row.card;
+  const earlier = row.earlier;
   const whole = (section: Section) =>
     section.bodyOmitted ? (
       <HistoryBodyState key={section.key} projectId={common.projectId} section={section} title />
@@ -915,6 +865,7 @@ function TaskLine({ row, common, drawn }: { row: TaskRow; common: BlockCommon; d
         readOnly={common.readOnly || section.history}
         onSeen={common.onSeen}
         notice={common.notice?.(section)}
+        inRequest
       />
     );
   return (
@@ -930,7 +881,7 @@ function TaskLine({ row, common, drawn }: { row: TaskRow; common: BlockCommon; d
           {tt.openTask}
         </button>
       </p>
-      {open.map((ask) => <AskCard key={ask.key} section={ask} common={common} />)}
+      {open.map((ask) => <AskCard key={ask.key} section={ask} common={common} inRequest />)}
       {card && (
         <div className="request-task-card">
           {/* Older than the user's newest reply on the task while it goes on: what it says may be past (§3.3). */}
@@ -943,8 +894,7 @@ function TaskLine({ row, common, drawn }: { row: TaskRow; common: BlockCommon; d
       {!row.card && over && !row.nothing && <p className="request-task-none">{t.cardGone}</p>}
       {/* Ended with nothing delivered: why (YN-208). */}
       {row.nothing && <p className="request-deliverables-none"><span>{tt[row.nothing === "cancelled" ? "cancelledNone" : row.nothing]}</span></p>}
-      {/* The task's other statuses and reports from before one task had one card (YN-212 §3.3), folded; one drawn above
-          Details (its result) is not again, nor counted. */}
+      {/* The task's other statuses and reports from before one task had one card (YN-212 §3.3), folded. */}
       {earlier.length > 0 && (
         <details className="request-task-earlier">
           <summary>{t.earlier(earlier.length)}</summary>

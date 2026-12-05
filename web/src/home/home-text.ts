@@ -190,6 +190,8 @@ export const homeText = strings({
   openSessionLabel: (agent: string) => `Open ${agent}'s session`,
   openTask: (task: string) => `Open task ${task}`,
   reassign: "Reassign",
+  moreActions: "More actions",
+  moreActionsLabel: (title: string) => `More actions for “${title}”`,
   reassignTitle: (task: string) => `Opens ${task} in Tasks, where you assign or dispatch it again`,
   // Its task is over: a report not read yet waits in Done; a card that left the live Brief with it is archived.
   taskEnded: "Task done",
@@ -625,6 +627,8 @@ export const homeText = strings({
   openSessionLabel: (agent) => `打开 ${agent} 的会话`,
   openTask: (task) => `打开任务 ${task}`,
   reassign: "改派",
+  moreActions: "更多操作",
+  moreActionsLabel: (title) => `「${title}」的更多操作`,
   reassignTitle: (task) => `在任务窗口打开 ${task}，在那里重新指派或派发`,
   taskEnded: "任务已完成",
   taskEndedTitle: "它的任务已完成；你打开或标为已看后，卡片归档",
