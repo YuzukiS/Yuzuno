@@ -202,12 +202,18 @@ async function check(run) {
       const agentId = deskOf[1] === "p-dev" ? "l" : "n";
       return route.fulfill({ json: { version: 1, agentId, effectiveAgentId: agentId } });
     }
+    // An Agent's own panels are not this check's: not in the fixture, as home-card-chart-check answers them.
+    if (/^\/api\/agents\/\w+\/(codex\/usage|codex\/mcp|conversation\/inputs)$/.test(path))
+      return route.fulfill({ status: 404, json: { error: "not in the fixture" } });
     const detail = path.match(/^\/api\/agents\/(\w+)$/);
     if (detail) return route.fulfill({ json: { agent: agents.find((a) => a.id === detail[1]), pending: [], messageReceipts: [], artifacts: [], turns: [] } });
     const json = {
       "/api/machines": { machines: [] }, "/api/updates": unmanagedUpdates, "/api/jobs/budget": idleJobsBudget,
       "/api/jobs": noJobs, "/api/jobs/live": noLiveJobs, "/api/ci": noCiRuns, "/api/ci/live": noCiRuns, "/api/reviews": noReviews,
       "/api/machine-live": { machines: [] },
+      // Read while this device notifies (T-196, YN-113 R4): no refreshes, no backup run.
+      "/api/brief-refreshes": { total: { cards: 0, active: 0, weeklyRuns: 0 }, items: [] },
+      "/api/workspace/backup/last-run": { lastRun: null },
     }[path];
     if (json) return route.fulfill({ json });
     if (path.startsWith("/api/")) return route.fulfill({ json: {} });
@@ -221,7 +227,8 @@ async function check(run) {
   });
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(`${run.name}: ${error.message}`));
-  page.on("console", (message) => message.type() === "error" && result.console.push(message.text().slice(0, 300)));
+  const answered404 = (message) => /\/api\/agents\/\w+\/(codex\/usage|codex\/mcp|conversation\/inputs)\b/.test(message.location()?.url ?? "");
+  page.on("console", (message) => message.type() === "error" && !answered404(message) && result.console.push(message.text().slice(0, 300)));
   const shot = async (name) => {
     const file = `${run.name}-${name}.png`;
     await page.screenshot({ path: join(output, file), animations: "disabled" });
