@@ -502,10 +502,10 @@ function ProposalAsk({ section, request, common, onShowBlock }: {
 /**
  * One request (YN-212 §3.2, YN-237 ②): its number and title, then, folded, four lines that say what goes on now and
  * since when, what needs the user, its newest result and its newest follow-up, each one step from the whole of it
- * (LookLines), and its one action. Unfolded, in place of those lines: its progress bar and next step, what goes on
- * now in full, its Asks (answerable there), its newest result's card and the follow-ups; under one Details, everything
- * else, one level deep: what it has and lacks, its tasks one line each, its PRs and deliverables, the decisions the
- * user made and its earlier cards. Its own conversation is the other view (R-45 §3.4).
+ * (LookLines), under them its progress bar and next step whenever it has a bar (R-68), and its one action. Unfolded:
+ * its Asks (answerable there) and, under one Details, everything else, one level deep: what it has and lacks, its
+ * tasks one line each, its PRs and deliverables, the decisions the user made and its earlier cards. Its own
+ * conversation is the other view (R-45 §3.4).
  */
 export function RequestBlockView({
   block,
@@ -630,6 +630,12 @@ export function RequestBlockView({
     .filter((group) => group.items.length > 0);
   const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
   const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
+  // Its progress, right under the first look, folded or not (R-68): the bar of its own Plan, else the one Core draws
+  // from its tasks and PRs (YN-237 ③), with its next step. A next step the first look already says has no line here:
+  // a joined task's Ask is its Needs you line, and a confirmation its state and its Confirm done.
+  const plan = block.now?.kind === "bar" ? block.now : null;
+  const bar = plan ?? block.track;
+  const next = block.next && block.next.kind !== "elsewhere" && block.next.kind !== "accept" ? block.next : null;
   return (
     <article
       className="request-block"
@@ -669,6 +675,12 @@ export function RequestBlockView({
         resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
         readOnly={common.readOnly}
       />
+      {bar && (
+        <div className="request-block-now" data-track={plan ? undefined : ""}>
+          <ProgressBar now={bar} dim={!!plan && !!block.stale} />
+          {next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
+        </div>
+      )}
       {action && action !== "follow" && !common.readOnly && (
         <div className="request-block-act">
           <span className="request-block-actions">
@@ -750,18 +762,6 @@ export function RequestBlockView({
         <div className="request-block-body" id={bodyId} data-view={shown}>
           {shown === "cards" ? (
             <>
-              {block.now?.kind === "bar" ? (
-                <div className="request-block-now">
-                  <ProgressBar now={block.now} dim={!!block.stale} />
-                  {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
-                </div>
-              ) : block.track ? (
-                // No Plan names its outcomes: the bar Core draws from its tasks and PRs (YN-237 ③).
-                <div className="request-block-now" data-track="">
-                  <ProgressBar now={block.track} dim={false} />
-                  {block.next && <NextLine next={block.next} onShowBlock={onShowBlock} common={common} />}
-                </div>
-              ) : null}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
                   {asks.map((ask) => ask.ask?.proposal ? (

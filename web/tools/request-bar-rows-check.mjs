@@ -188,7 +188,7 @@ async function check(run) {
     await press(open);
     await block(70).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(300);
-    // Each request unfolded at its details, where its bar is.
+    // Each request unfolded; its bar shows under its first look either way (R-68).
     for (const { n } of cases) {
       const title = block(n).locator(".request-block-title");
       if ((await title.getAttribute("aria-expanded")) !== "true") await press(title);
