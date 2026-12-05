@@ -969,7 +969,7 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     assert.equal(page.text(b.querySelector(".request-state")), t("Waiting for a reply", "等回复"));
     assert.equal(b.dataset.group, "doing");
     assert.equal(b.querySelector('[data-action="confirm"]'), null, "nothing to confirm while it waits (R-61)");
-    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("Follow up", "追问"));
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
     assert.equal(b.querySelector(".request-block-settle"), null, "nothing says it waits for the user to confirm");
     assert.equal(page.text(b.querySelector('.request-block-foot [data-view="thread"]')), t("Conversation 5", "对话 5"));
     // Unfolded, its line stays where it was; nothing says it a second time.
@@ -1032,7 +1032,7 @@ test("R-61 replied with nothing delivered since: waiting for a new delivery, no 
     assert.equal(b.dataset.group, "doing");
     assert.equal(b.querySelector('[data-action="confirm"]'), null);
     assert.equal(b.querySelector(".request-block-settle"), null);
-    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("Follow up", "追问"));
+    assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
     assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text),
       [t("Replied", "已回复"), t("Nothing new delivered yet", "还没有新交付")]);
     // Something new delivered: Core says no follow-up came after it.
