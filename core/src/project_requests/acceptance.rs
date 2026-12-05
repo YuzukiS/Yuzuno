@@ -25,7 +25,9 @@ pub(crate) struct Awaiting {
     pub hint: String,
     /// Its front desk when it was sent, who answers its follow-ups.
     pub front_agent_id: String,
-    /// Since when it waits: its newest delivery, else its newest change.
+    /// Since when it waits: its newest delivery, or when it was sent for a
+    /// task that ended before it (a delivery older than the request); with
+    /// none, its newest change.
     pub since: String,
     /// Its newest delivery (progress.rs `round`), which a confirmation names:
     /// one from a page that showed an older one is refused.
@@ -61,7 +63,10 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
             title: request.title.clone().filter(|title| !title.trim().is_empty()),
             hint: clip(&request.text, HINT_CHARS),
             front_agent_id: request.front_agent_id.clone(),
-            since: delivered_at.clone().or(standing.changed).unwrap_or_else(|| request.created_at.clone()),
+            since: match &delivered_at {
+                Some(at) => at.clone().max(request.created_at.clone()),
+                None => standing.changed.unwrap_or_else(|| request.created_at.clone()),
+            },
             delivered_at,
             result,
         });

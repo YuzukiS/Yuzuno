@@ -114,21 +114,24 @@ fn progress_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>>
 }
 
 fn ended_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
-    if matches!(task.status.as_str(), "done" | "cancelled") {
-        let at: Option<String> = db
-            .query_row(
-                "SELECT json_extract(data,'$.at') FROM collaboration_task_activity
-                 WHERE task_id=?1 AND json_extract(data,'$.changes.status') IN ('done','cancelled') ORDER BY seq DESC LIMIT 1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .flatten();
-        if at.is_some() {
-            return Ok(at);
-        }
+    Ok(set_ended(db, id, task)?.or_else(|| task.archived_at.clone()))
+}
+
+/// When a task done or cancelled now was last set so, or None (it ended by
+/// archiving alone, or its record does not say).
+fn set_ended(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
+    if !matches!(task.status.as_str(), "done" | "cancelled") {
+        return Ok(None);
     }
-    Ok(task.archived_at.clone())
+    Ok(db
+        .query_row(
+            "SELECT json_extract(data,'$.at') FROM collaboration_task_activity
+             WHERE task_id=?1 AND json_extract(data,'$.changes.status') IN ('done','cancelled') ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// The lowest request number routed to the task's card: the request whose
@@ -331,11 +334,14 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
 /// whatever the front desk then replies or a card says, until something new
 /// is delivered for it; no Agent has to change a task, deliver or reply for
 /// that. With no card the front desk's note is the request's answer (the
-/// direct answer, `answered`): its newest note. With cards, the newest of an
-/// answer route and, of each card whose task ended, its end, a route to it,
-/// and a result submitted as done. A note, a reply to a follow-up, a report,
-/// a result in the meantime, a message delivered again, or the user's page
-/// read again delivers nothing.
+/// direct answer, `answered`, YN-136): its newest note; work to do goes to a
+/// card, and the request is then one with cards. With cards, delivered is
+/// only what Core records as done: an answer route, and, of each card whose
+/// task ended, the newest setting of it done or cancelled and a result
+/// submitted as done. A note or a reply to a follow-up (an "I'll redo it" as
+/// much as any), a report, a result in the meantime, a route joining a task
+/// that ended before, archiving a task, a message delivered again, or the
+/// user's page read again delivers nothing (the Lead on YN-241, 13108).
 pub(super) struct Round {
     pub delivered: Option<String>,
     /// The newest follow-up, by number, when it came after `delivered`.
@@ -349,13 +355,13 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             delivered = at;
         }
     };
-    let done = || rows.iter().filter(|row| row.state == routes::DONE);
+    let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER);
     if count == 0 {
-        if done().any(|row| row.kind == routes::ANSWER) {
+        if answers.next().is_some() {
             deliver(db.query_row("SELECT MAX(at) FROM project_request_notes WHERE request_id=?1", [request], |r| r.get(0))?);
         }
     } else {
-        for row in done().filter(|row| row.kind == routes::ANSWER) {
+        for row in answers {
             deliver(Some(row.at.clone()));
         }
         for id in tasks(rows) {
@@ -363,10 +369,7 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             if !task.ended() {
                 continue;
             }
-            deliver(ended_at(db, &id, &task)?);
-            for row in done().filter(|row| row.task_id.as_deref() == Some(id.as_str())) {
-                deliver(Some(row.at.clone()));
-            }
+            deliver(set_ended(db, &id, &task)?);
             if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
                 deliver(result["reportedAt"].as_str().map(str::to_owned));
             }

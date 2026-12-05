@@ -170,6 +170,13 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     let first = lab.request(n)["deliveredAt"].clone();
     assert!(first.is_string() && lab.request(n)["reopenedBy"].is_null(), "{first}");
     let seen = |delivered: &Value| json!({"workspaceId":lab.workspace,"deliveredAt":delivered});
+    // Another request's task, ended before R-1 is followed up (confirmed, out of the way).
+    let other = lab.say("旧的导出", "m0").await;
+    lab.words_reached();
+    let old = lab.route("desk", other, "旧导出", "好。", vec![to_agent("旧导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.end(&old, "done");
+    lab.confirm_done(other).await;
 
     follow_up(&lab.ws, &lab.project, n, lab.words("要按项目分十种，不要让我挑 CSS", "f1")).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its follow-up, not sent yet");
@@ -180,10 +187,21 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a reply delivers nothing");
     lab.route("desk", n, "导出", "收到。", routes.clone()).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "nor does a note naming no follow-up, or a route sent again");
+    // The Lead on YN-241 (13108): joined to a task that ended before, or that task archived, delivers nothing new.
+    let mut joined = routes.clone();
+    joined.push(join(&old.to_lowercase(), "旧导出已做过"));
+    lab.route("desk", n, "导出", "并到旧卡。", joined.clone()).await.unwrap();
+    assert_eq!(lab.request(n)["state"], json!("ended"));
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "a task that ended before, joined: nothing new");
+    let version = lab.task(&old)["version"].clone();
+    lab.ws.store.collaboration_call(None, "task_update", json!({"requestId":"archive old","taskId":old,"expectedVersion":version,
+        "patch":{"archived":true}})).unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "that task archived: nothing new");
+    assert_eq!(lab.request(n)["deliveredAt"], first, "still the delivery before the follow-up");
     for body in [json!({"workspaceId":lab.workspace}), seen(&first)] {
-        let (status, answer) = lab.confirm_with(n, body).await;
+        let (status, refused) = lab.confirm_with(n, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(answer["error"].as_str().unwrap().starts_with("request_followed_up: you followed R-1 up (#1)"), "{answer}");
+        assert!(refused["error"].as_str().unwrap().starts_with("request_followed_up: you followed R-1 up (#1)"), "{refused}");
     }
     assert_eq!(lab.request(n)["confirmedAt"], Value::Null, "nothing confirmed");
 
@@ -194,26 +212,27 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     assert_eq!(lab.accepting().await, vec![n], "delivered after the follow-up");
     let second = lab.request(n)["deliveredAt"].clone();
     assert!(second.as_str() > first.as_str() && lab.request(n)["reopenedBy"].is_null(), "{first} {second}");
-    let (status, answer) = lab.confirm_with(n, seen(&first)).await;
+    let (status, refused) = lab.confirm_with(n, seen(&first)).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "a page left on the delivery before");
-    assert!(answer["error"].as_str().unwrap().starts_with("request_changed: R-1 was delivered again"), "{answer}");
+    assert!(refused["error"].as_str().unwrap().starts_with("request_changed: R-1 was delivered again"), "{refused}");
     assert_eq!(lab.request(n)["confirmedAt"], Value::Null);
 
     // Followed up again, then answered directly: an answer route is a delivery too.
     follow_up(&lab.ws, &lab.project, n, lab.words("表头要中文吗？", "f2")).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new());
-    let mut answered = routes.clone();
+    let mut answered = joined.clone();
     answered.push(answer("一句话能答"));
     lab.route("desk", n, "导出", "表头已是中文。", answered).await.unwrap();
     assert_eq!(lab.accepting().await, vec![n], "answered directly");
     let third = lab.request(n)["deliveredAt"].clone();
-    let (status, answer) = lab.confirm_with(n, seen(&third)).await;
-    assert_eq!((status, answer["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{answer}");
+    let (status, confirmed) = lab.confirm_with(n, seen(&third)).await;
+    assert_eq!((status, confirmed["request"]["state"].clone()), (StatusCode::OK, json!("done")), "{confirmed}");
 
-    // With no card the front desk's note is the answer: a follow-up takes it out, the next note brings it back.
+    // With no card the front desk's note is the answer (YN-136): a follow-up takes it out, its next note brings it back.
     let asked = lab.say("CSV 支持 Excel 吗？", "m2").await;
     lab.words_reached();
-    lab.route("desk", asked, "Excel 兼容", "支持，带 BOM。", vec![answer("只问一句")]).await.unwrap();
+    let once = vec![answer("只问一句")];
+    lab.route("desk", asked, "Excel 兼容", "支持，带 BOM。", once.clone()).await.unwrap();
     let needs = lab.needs().await;
     let item = needs.iter().find(|item| item["kind"] == "request" && item["n"] == asked).unwrap();
     assert_eq!(item["result"], json!({"kind":"note","text":"支持，带 BOM。"}), "answered with no card: the front desk's answer");
@@ -222,6 +241,15 @@ async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     assert_eq!(lab.accepting().await, Vec::<i64>::new());
     lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"note":"WPS 也行。","replyTo":[1]})).await.unwrap();
     assert_eq!(lab.accepting().await, vec![asked], "its answer");
+    // Work to do instead: routed to a card with an "I'll do it", nothing is delivered until the card's task ends.
+    follow_up(&lab.ws, &lab.project, asked, lab.words("Numbers 也要支持", "f4")).await.unwrap();
+    let mut work = once.clone();
+    work.push(to_agent("Numbers 兼容", "lead", "要做"));
+    let made = lab.ws.collaboration_call(Some("desk"), TOOL, json!({"request":format!("R-{asked}"),"title":"Excel 兼容",
+        "note":"我来做 Numbers 兼容。","routes":work,"replyTo":[2]})).await.unwrap();
+    assert_eq!(lab.accepting().await, Vec::<i64>::new(), "an \"I'll do it\" is no delivery");
+    lab.end(made["routes"][1]["task"].as_str().unwrap(), "done");
+    assert_eq!(lab.accepting().await, vec![asked], "delivered by its card");
 }
 
 // An open Ask of the request's own task, outliving it, is the user's to
