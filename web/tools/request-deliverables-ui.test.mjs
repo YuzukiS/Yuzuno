@@ -188,14 +188,16 @@ async function talk(options) {
 test("R-18's shape: the review's report opens from its request at the version named while the release goes on", async (t) => {
   const page = await talk();
   t.after(page.close);
-  const [open] = page.delivered(9, "YN-96");
-  assert.equal(open.dataset.kind, "report");
+  // R-55 §4: the request's result, said in its first look, opens from there; Details doesn't list it a second time.
+  const line = page.cardOf(9).querySelector('.request-look-line[data-look="result"]');
+  assert.match(line.querySelector(".request-look-said").textContent, /^Atlas review$/);
+  const open = line.querySelector('[data-step="deliverable"]');
   assert.equal(open.tagName, "BUTTON");
-  assert.equal(open.getAttribute("aria-label"), "Open the report “Atlas review”, version 2");
-  assert.match(open.textContent, /Atlas review.*Open report.*Report · version 2 · Six improvements, in order/);
+  assert.equal(open.getAttribute("aria-label"), "Open the full text of “Atlas review”");
   open.click();
   assert.deepEqual(plain(page.window.reports), [{ link: { workspaceId: "ws", projectId: "p1", key: "audit-review", version: 2, sectionId: 518 },
-    focused: "request-deliverable" }], "the very version, by its identity; the button holds focus for Back");
+    focused: "request-look-step" }], "the very version, by its identity; the button holds focus for Back");
+  assert.deepEqual(page.delivered(9, "YN-96"), [], "listed once, as the result");
   assert.deepEqual(page.delivered(9, "YN-97"), []);
   assert.equal(page.lines(9, "YN-97").querySelector(".request-deliverables-none"), null, "going on, nothing named: nothing said");
   assert.deepEqual(page.posts(), [], "opening confirms nothing");

@@ -907,7 +907,7 @@ test("R-55: the follow-up above an older status, a planned step, not delivered y
     assert.equal([...page.block(60).querySelectorAll(".request-bar-seg")].at(-1).getAttribute("aria-label"),
       t("Windows check: planned", "Windows check：计划"));
     const planned = page.block(60).querySelector('.request-details li[data-plan][data-state="todo"]');
-    assert.match(page.text(planned), t(/^Windows check — planned/, /^Windows check：计划/));
+    assert.match(page.text(planned), t(/^Windows check — planned/, /^Windows check — 计划/));
     // Its status's page, and folding again: nothing is sent (§5.9).
     lineOf(page, 60, "now").querySelector('[data-step="status"]').click();
     page.block(60).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
