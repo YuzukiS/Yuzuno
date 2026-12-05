@@ -351,7 +351,7 @@ test("a request waiting only for acceptance, taken on again in the same visit, g
   const chip = () => p.document.querySelector(".project-home-head .home-chip.is-attention")?.textContent ?? null;
   const tab = () => p.document.querySelector('.project-view-tabs [data-tab="requests"]').textContent;
   assert.equal(where(), "needs", "it waits for the user to accept it");
-  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 need you", "Requests 1"]);
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 needs you", "Requests 1"]);
   assert.match(p.words(group("needs")), /Confirm done/);
 
   // The same visit: its task goes on again, no Ask open. In progress at once, counted there.
@@ -364,7 +364,7 @@ test("a request waiting only for acceptance, taken on again in the same visit, g
   // Delivered again: it waits for the user once more, back in Needs you.
   await read(true);
   assert.equal(where(), "needs");
-  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 need you", "Requests 1"]);
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 needs you", "Requests 1"]);
   assert.deepEqual(p.errors, []);
 });
 

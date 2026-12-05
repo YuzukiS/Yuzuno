@@ -121,7 +121,7 @@ const machineLoad = () => ({
 });
 
 // open: a Project's page to show once Home has read, where that project's cards are (YN-86).
-async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [] } = {}) {
+async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [], needsRoute = false } = {}) {
   // holdWorkspace: /api/workspace answers only on releaseWorkspace(), so Home opens first.
   let releaseWorkspace = () => {};
   const workspaceRead = holdWorkspace ? new Promise((resolve) => (releaseWorkspace = resolve)) : null;
@@ -165,6 +165,8 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
       return respond({ workspace: { id: workspace }, projects, agents: workspaceAgents, runtime: { connected: true }, defaultCwd: "/w" });
     }
     if (url.endsWith("/api/home")) return respond(state.home);
+    // Needs you alone (YN-221 S1), where a test answers it; otherwise the page reads it from Home, as from an older Core.
+    if (needsRoute && url.endsWith("/api/home/needs")) return respond({ generatedAt: at(0), needsYou: state.home.needsYou });
     if (url.endsWith("/api/machine-load")) return respond(load());
     // Home's other machines (YN-83 S1): none registered here, so the card only says so.
     if (url.endsWith("/api/machine-live")) return respond({ machines: [] });
@@ -2751,8 +2753,9 @@ test("an Ask's draft belongs to its Workspace, shows once the Workspace is read,
 });
 
 test("T-9 a task change Core announces reads Home again, once for a burst; other collaboration changes don't", async () => {
-  const p = await mount();
+  const p = await mount({ needsRoute: true });
   const reads = () => p.calls.filter((c) => c.url.endsWith("/api/home")).length;
+  const needsReads = () => p.calls.filter((c) => c.url.endsWith("/api/home/needs")).length;
   try {
     await waitFor(() => reads() > 0, "Home's first read");
     // With the stream open the page does not poll, and Home's safety net is
@@ -2774,9 +2777,13 @@ test("T-9 a task change Core announces reads Home again, once for a burst; other
     p.setVisibility("hidden");
     await pause(500);
     const hidden = reads();
+    const needsHidden = needsReads();
     for (let i = 0; i < 5; i++) p.event({ type: "workspace.changed", scope: "collaboration", collaboration: true, tasks: true });
     await pause(2_500);
     assert.equal(reads(), hidden, "hidden, a task change waits");
+    // A task that ends may settle a request to accept (YN-241): Needs you alone is read for the count, at most every 2 s.
+    const needsBurst = needsReads() - needsHidden;
+    assert.ok(needsBurst >= 1 && needsBurst <= 2, `hidden, Needs you alone is read for the burst: ${needsBurst}`);
     p.setVisibility("visible");
     await waitFor(() => reads() > hidden, "shown again, Home reads");
     await pause(1_000);
