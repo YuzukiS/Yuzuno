@@ -9,12 +9,14 @@ import {
   LoaderCircle,
   Monitor,
   Plus,
+  Search,
   Server,
   Trash2,
   Wifi,
 } from "lucide-react";
 import { api, errorText, remove } from "./api";
 import { Avatar, CopyButton } from "./components";
+import { ChoiceChips } from "./ChoiceChips";
 import {
   checkAge,
   harnessLabel,
@@ -183,7 +185,9 @@ const text = strings({
   // Settings › Machines (YN-8 S3): the list, then a page for each.
   backTo: "Back to Machines",
   count: (machines: number, down: number) => (down ? `${machines} · ${down} unreachable` : String(machines)),
-  agentCount: (count: number) => `${count} ${count === 1 ? "Agent" : "Agents"}`,
+  // R-69: Agents not closed, and closed ones only when there are any.
+  agentCount: (current: number, closed: number) =>
+    `${current} ${current === 1 ? "Agent" : "Agents"}${closed ? ` · ${closed} closed` : ""}`,
   thisPc: "This PC",
   coreHost: "Core host",
   localIntro: "The computer that runs your Workspace Core. It can’t be removed; its Job budget is the Core host’s.",
@@ -214,19 +218,26 @@ const text = strings({
   codex: "Codex executable",
   atLastCheck: "At last check",
   agentsOn: (name: string) => `Agents on ${name}`,
-  agentsHere: "Agents here now",
+  agentsHere: "Agents on this machine",
+  agentScope: "Which agents to show",
+  current: "Current",
+  closed: "Closed",
+  search: "Search by name or project",
   noProject: "No project",
   connected: "Connected",
   connecting: "Connecting",
   notConnected: "Not connected",
   noAgents: "No agents on this machine yet.",
+  noCurrent: "No agents are open here now; closed ones are under Closed.",
+  noMatch: (closed: boolean, query: string) => `No ${closed ? "closed" : "current"} agents match “${query}”.`,
+  showMore: (next: number, left: number) => `Show ${next} more (${left} not shown)`,
   footnote: "Agent states come from their own sessions, not from these checks. An old check does not mean a machine is offline, and a found CLI does not mean it is signed in.",
 }, {
   title: "机器",
   description: "你的 Agent 运行的地方。一次检查只说明 Core 在那一刻能访问到什么；后台不会自动检查。",
   backTo: "返回机器列表",
   count: (machines, down) => (down ? `${machines} 台 · ${down} 台连不上` : `${machines} 台`),
-  agentCount: (count) => `${count} 个 Agent`,
+  agentCount: (current, closed) => `${current} 个 Agent${closed ? ` · ${closed} 个已关闭` : ""}`,
   thisPc: "本机",
   coreHost: "Core 主机",
   localIntro: "运行你的 Workspace Core 的这台电脑。它不能移除；它的 Job 预算就是 Core 主机的预算。",
@@ -254,14 +265,176 @@ const text = strings({
   codex: "Codex 可执行文件",
   atLastCheck: "上次检查时",
   agentsOn: (name) => `${name} 上的 Agent`,
-  agentsHere: "当前在此的 Agent",
+  agentsHere: "此机器上的 Agent",
+  agentScope: "显示哪些 Agent",
+  current: "当前",
+  closed: "已关闭",
+  search: "按名称或项目搜索",
   noProject: "无项目",
   connected: "已连接",
   connecting: "正在连接",
   notConnected: "未连接",
   noAgents: "此机器上还没有 Agent。",
+  noCurrent: "此机器上现在没有未关闭的 Agent；已关闭的在「已关闭」里。",
+  noMatch: (closed, query) => `没有与「${query}」匹配的${closed ? "已关闭" : "当前"} Agent。`,
+  showMore: (next, left) => `再显示 ${next} 个（还有 ${left} 个未显示）`,
   footnote: "Agent 的状态来自它们自己的会话，而非这些检查。较早的检查不代表机器已离线，找到 CLI 也不代表已登录。",
 });
+
+/** How many Agents a machine's page shows at first, and adds per "Show more"
+ * (R-69 acceptance: at most 8 at first). */
+const AGENT_BATCH = 8;
+
+/** A machine's Agents (R-69): those not closed by default, the closed ones on
+ * request, newest closed first. A search covers the whole chosen group, by
+ * name or project; only the shown batch is rendered. This changes what the
+ * page shows, never the Agents themselves. */
+function MachineAgents({
+  name,
+  agents,
+  projects,
+  language,
+  onOpenAgent,
+}: {
+  name: string;
+  agents: Agent[];
+  projects: Project[];
+  language: Language;
+  onOpenAgent: (id: string) => void;
+}) {
+  const t = text(language);
+  const shell = shellText(language);
+  const [scope, setScope] = useState<"current" | "closed">("current");
+  const [query, setQuery] = useState("");
+  const [limit, setLimit] = useState(AGENT_BATCH);
+  const listRef = useRef<HTMLUListElement>(null);
+  // Where focus goes once the last batch is shown and "Show more" is gone.
+  const reveal = useRef<number | null>(null);
+  const current = agents.filter((a) => !a.closedAt);
+  // ISO times from Core sort as text: the latest closed first.
+  const closed = agents
+    .filter((a) => a.closedAt)
+    .sort((a, b) => (b.closedAt ?? "").localeCompare(a.closedAt ?? ""));
+  // With nothing closed there is nothing to switch to, whatever was chosen.
+  const showing = closed.length && scope === "closed" ? "closed" : "current";
+  const group = showing === "closed" ? closed : current;
+  const needle = query.trim().toLocaleLowerCase();
+  const project = (a: Agent) => (a.projectId ? projectName(a.projectId, projects) : "");
+  const matches = needle
+    ? group.filter(
+        (a) =>
+          a.name.toLocaleLowerCase().includes(needle) ||
+          project(a).toLocaleLowerCase().includes(needle),
+      )
+    : group;
+  const shown = matches.slice(0, limit);
+  const left = matches.length - shown.length;
+  // The search depends on the machine, not the chosen group, so it never
+  // goes away under a user typing in it when the group or query changes
+  // (YN-253 review); a query set while Agents close keeps it too.
+  const searchable = agents.length > AGENT_BATCH || query !== "";
+  useEffect(() => {
+    if (reveal.current === null) return;
+    listRef.current?.querySelectorAll<HTMLButtonElement>(".machine-agent")[reveal.current]?.focus();
+    reveal.current = null;
+  }, [limit]);
+  return (
+    <section className="machine-agents" aria-label={t.agentsOn(name)}>
+      <h4>
+        {t.agentsHere}
+        {/* The group chips carry the counts once there is a closed one. */}
+        {!closed.length && <> <span>{current.length}</span></>}
+      </h4>
+      {(closed.length > 0 || searchable) && (
+        <div className="machine-agents-tools">
+          {closed.length > 0 && (
+            <ChoiceChips
+              label={t.agentScope}
+              value={showing}
+              choices={[
+                { value: "current", label: t.current, note: String(current.length) },
+                { value: "closed", label: t.closed, note: String(closed.length) },
+              ]}
+              onChange={(next) => {
+                setScope(next === "closed" ? "closed" : "current");
+                setLimit(AGENT_BATCH);
+              }}
+            />
+          )}
+          {searchable && (
+            <div className="machine-agents-search">
+              <Search size={14} aria-hidden="true" />
+              <input
+                type="search"
+                value={query}
+                placeholder={t.search}
+                aria-label={t.search}
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setLimit(AGENT_BATCH);
+                }}
+                // Enter only searches; it never submits a form around the page.
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") e.preventDefault();
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+      {shown.length ? (
+        <ul ref={listRef}>
+          {shown.map((agent) => (
+            <li key={agent.id}>
+              {/* A small tile, several to a row; the folder is in its tip. */}
+              <Tip content={<TipText title={agent.name} value={agent.cwd} />} size="wide">
+                <button
+                  type="button"
+                  className="machine-agent"
+                  onClick={() => onOpenAgent(agent.id)}
+                >
+                  <Avatar agent={agent} small />
+                  <span className="machine-agent-name">
+                    <strong>{agent.name}</strong>
+                    <small>{project(agent) || t.noProject}</small>
+                  </span>
+                  <span className="machine-agent-state">
+                    {agent.closedAt ? shell.closed : shell.status[agent.status]}
+                    {agent.remote && !agent.closedAt
+                      ? ` · ${agent.connectionState === "connected" ? t.connected : agent.connectionState === "connecting" ? t.connecting : t.notConnected}`
+                      : ""}
+                  </span>
+                </button>
+              </Tip>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="machine-note" role="status">
+          {!agents.length
+            ? t.noAgents
+            : needle
+              ? t.noMatch(showing === "closed", query.trim())
+              : t.noCurrent}
+        </p>
+      )}
+      {left > 0 && (
+        <button
+          type="button"
+          className="quiet-button machine-agents-more"
+          onClick={() => {
+            if (left <= AGENT_BATCH) reveal.current = shown.length;
+            setLimit(limit + AGENT_BATCH);
+          }}
+        >
+          {t.showMore(Math.min(AGENT_BATCH, left), left)}
+        </button>
+      )}
+    </section>
+  );
+}
 
 /** The list with this machine as Core saved it: replaced, or added once. */
 const withMachine = (list: WorkspaceMachine[] | null, saved: WorkspaceMachine) =>
@@ -297,7 +470,6 @@ export function MachinesPage({
 }) {
   const language = useLanguage();
   const t = text(language);
-  const shell = shellText(language);
   const [machines, setMachines] = useState<WorkspaceMachine[] | null>(null);
   const [loadError, setLoadError] = useState("");
   const [checking, setChecking] = useState<Record<string, boolean>>({});
@@ -533,48 +705,15 @@ export function MachinesPage({
               </dl>
               {/* The Core host has no editor: its own executor limit is set here (T-35 S3). */}
               {machine.kind === "local" && <MachineExecutorLimit machineId="local" language={language} />}
-              <section
-                className="machine-agents"
-                aria-label={t.agentsOn(machine.name)}
-              >
-                <h4>
-                  {t.agentsHere} <span>{here.length}</span>
-                </h4>
-                {here.length ? (
-                  <ul>
-                    {here.map((agent) => (
-                      <li key={agent.id}>
-                        {/* A small tile, several to a row; the folder is in its tip. */}
-                        <Tip content={<TipText title={agent.name} value={agent.cwd} />} size="wide">
-                          <button
-                            type="button"
-                            className="machine-agent"
-                            onClick={() => onOpenAgent(agent.id)}
-                          >
-                            <Avatar agent={agent} small />
-                            <span className="machine-agent-name">
-                              <strong>{agent.name}</strong>
-                              <small>
-                                {agent.projectId
-                                  ? projectName(agent.projectId, projects)
-                                  : t.noProject}
-                              </small>
-                            </span>
-                            <span className="machine-agent-state">
-                              {agent.closedAt ? shell.closed : shell.status[agent.status]}
-                              {agent.remote && !agent.closedAt
-                                ? ` · ${agent.connectionState === "connected" ? t.connected : agent.connectionState === "connecting" ? t.connecting : t.notConnected}`
-                                : ""}
-                            </span>
-                          </button>
-                        </Tip>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="machine-note">{t.noAgents}</p>
-                )}
-              </section>
+              {/* Its own scope, search and batches start over on another machine. */}
+              <MachineAgents
+                key={machine.id}
+                name={machine.name}
+                agents={here}
+                projects={projects}
+                language={language}
+                onOpenAgent={onOpenAgent}
+              />
             </article>
           );
         };
@@ -631,7 +770,8 @@ export function MachinesPage({
               <legend>{t.title}</legend>
               <ul className="settings-list">
                 {list.map((m) => {
-                  const here = agents.filter((a) => machineIdOf(a) === m.id).length;
+                  const here = agents.filter((a) => machineIdOf(a) === m.id);
+                  const closed = here.filter((a) => a.closedAt).length;
                   return (
                     <li key={m.id}>
                       <button type="button" className="settings-list-row is-open" data-machine-row={m.id} onClick={() => go({ kind: "machine", id: m.id })}>
@@ -647,7 +787,7 @@ export function MachinesPage({
                         <span className={`settings-tag machine-state ${!m.lastCheck ? "is-unknown" : m.lastCheck.reachable ? "is-ok" : "is-bad"}`}>
                           {status(m)}
                         </span>
-                        <span className="settings-list-meta">{t.agentCount(here)}</span>
+                        <span className="settings-list-meta">{t.agentCount(here.length - closed, closed)}</span>
                         <ChevronRight size={15} className="settings-list-chev" aria-hidden="true" />
                       </button>
                     </li>
