@@ -173,11 +173,13 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const state = { phase: "ask", order: [...ORDER], reads: [] };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
+// The daily look, dark Yuzu, on a desktop and a phone; the light default in English beside it.
+const DARK_YUZU = { theme: "dark", palette: "yuzu", fontSize: 16 };
 const runs = [
-  { name: "zh-1440", viewport: { width: 1440, height: 1000 }, phone: false, language: "zh-Hans" },
-  { name: "en-1440", viewport: { width: 1440, height: 1000 }, phone: false, language: "en" },
-  { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
-  { name: "en-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "en" },
+  { name: "zh-1440-dark-yuzu", viewport: { width: 1440, height: 1000 }, phone: false, language: "zh-Hans", appearance: DARK_YUZU },
+  { name: "en-1440-light", viewport: { width: 1440, height: 1000 }, phone: false, language: "en", appearance: null },
+  { name: "zh-phone-390-dark-yuzu", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans", appearance: DARK_YUZU },
+  { name: "en-phone-390-light", viewport: { width: 390, height: 844 }, phone: true, language: "en", appearance: null },
 ];
 let passed = 0;
 try {
@@ -208,11 +210,12 @@ async function check(run) {
     viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1,
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
-  await context.addInitScript((language) => {
+  await context.addInitScript(({ language, appearance }) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
-  }, run.language);
+    if (appearance) localStorage.setItem("yuzuno.appearance", JSON.stringify(appearance));
+  }, { language: run.language, appearance: run.appearance });
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
     if (url.host !== HOST) {
@@ -274,7 +277,12 @@ async function check(run) {
   const listed = (id) => glance(id).locator(".project-glance-recent .project-glance-card").evaluateAll((els) => els.map((el) => el.textContent));
   const shot = async (name) => {
     const file = `${run.name}-${name}.png`;
-    await page.locator(".project-glance-list").screenshot({ path: join(output, file) });
+    const list = page.locator(".project-glance-list");
+    // A phone's list is taller than its screen, and the part past it is not drawn: the screen grows for the picture.
+    const tall = run.phone && (await list.evaluate((el) => el.scrollHeight)) + 200 > run.viewport.height;
+    if (tall) await page.setViewportSize({ width: run.viewport.width, height: (await list.evaluate((el) => el.scrollHeight)) + 400 });
+    await list.screenshot({ path: join(output, file) });
+    if (tall) await page.setViewportSize(run.viewport);
     result.shots.push(file);
   };
   // Nothing of a glance is wider than Home, and each line it puts first is there to read.
@@ -356,10 +364,12 @@ async function check(run) {
     state.phase = "run";
     await refresh("working");
     assert.equal((await order()).indexOf("p-atlas"), 0, "atlas-app keeps its place");
-    assert.equal(await text(atlas.locator(".project-glance-line")), "Export page v2 builds the table layout.");
+    // Said once, by the task's card, named as its source; not listed again under it.
+    assert.equal(await text(atlas.locator(".project-glance-line strong")), "Export page v2 builds the table layout.");
+    assert.equal(await text(atlas.locator(".project-glance-source")), "YN-12 · Build · YN-12 · Export page");
     assert.match(await text(atlas.locator(".project-glance-facts")), zh ? /执行者 运行 1.*Job 运行中 1/ : /Executors: 1 running.*1 Job running/);
     assert.match(await text(atlas.locator(".project-glance-more")), zh ? /^卡片预计 .+ 完成$/ : /^Expected by .+, as its card says$/);
-    assert.deepEqual(await listed("p-atlas"), ["Export page v2 builds the table layout.", "The import page shipped with core.41."]);
+    assert.deepEqual(await listed("p-atlas"), ["The import page shipped with core.41."]);
     await tap(atlas.locator(".project-glance-work > summary"));
     assert.match(await text(atlas.locator(".project-glance-work")), zh
       ? /查看运行中的工作 YN-12 · Export page 运行中 web build · YN-12 · Build 运行中/
@@ -373,15 +383,16 @@ async function check(run) {
     assert.equal(await lab.getAttribute("data-glance-focus"), "working");
     assert.equal(await text(lab.locator(".project-glance-line")), "LR-31 · Policy round 38", "what runs says what goes on");
     assert.equal(await lab.locator(".project-glance-more").count(), 0, "the old status gives no expected time");
-    assert.deepEqual(await listed("p-lab"), ["Two questions wait for your decision.", "Spike memory beats GRU and ALIF in round 37."]);
-    const basisTime = await text(lab.locator(".project-glance-recent li").first().locator("time"));
-    assert.match(basisTime, zh ? /小时前$/ : /h ago$/, "the old status is a basis with its time");
-    result.facts.conflict = { line: await text(lab.locator(".project-glance-line")), basisTime };
-    pass(run, "the screenshot's conflict: Needs you 0, lab-runs headed by what runs, its old status only a dated basis", result.facts.conflict);
-    // A card a glance names: its project's page, at that card.
-    await tap(atlas.locator(".project-glance-recent button").first());
+    const [oldBasis, newest] = await listed("p-lab");
+    assert.equal(oldBasis, `${zh ? "5 小时前" : "5 h ago"} · Two questions wait for your decision.`, "the old status says first when it was true");
+    assert.equal(newest, "Spike memory beats GRU and ALIF in round 37.");
+    assert.equal(await lab.locator(".project-glance-recent li.is-stale").count(), 1, "only the old status is set apart as then");
+    result.facts.conflict = { line: await text(lab.locator(".project-glance-line")), basis: oldBasis };
+    pass(run, "the screenshot's conflict: Needs you 0, lab-runs headed by what runs, its old status a basis dated as then", result.facts.conflict);
+    // The card a line comes from: its project's page, at that card.
+    await tap(atlas.locator(".project-glance-source"));
     await marked("#home-section-p-atlas-yn-12");
-    pass(run, "the basis opens atlas-app's page at that card");
+    pass(run, "the line's source opens atlas-app's page at that card");
     await home_();
 
     // Settled three days later: its last word, dated, in the same place, and the way to that card.
