@@ -74,7 +74,7 @@ impl Lab {
 
     /// Every message so far reached its Agent, as a running one's receipt
     /// says: the lab's Agents run nothing, so their messages stay sending.
-    fn delivered(&self) {
+    fn words_reached(&self) {
         self.ws.store.db.write().unwrap().execute("UPDATE agent_receipts SET data=json_set(data,'$.status','accepted')", []).unwrap();
     }
 
@@ -100,7 +100,7 @@ fn ask_body(text: &str) -> Value {
 async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it() {
     let lab = lab();
     let n = lab.say("导出 CSV 和 JSON", "m1").await;
-    lab.delivered();
+    lab.words_reached();
     let made = lab.route("desk", n, "导出两种格式", "好。", vec![to_agent("导出 CSV", "lead", "开发"), to_agent("导出 JSON", "member", "开发")])
         .await.unwrap();
     let (csv, json_task) = (made["routes"][0]["task"].as_str().unwrap().to_owned(), made["routes"][1]["task"].as_str().unwrap().to_owned());
@@ -145,7 +145,7 @@ async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it()
 async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_brings_it_back() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
-    lab.delivered();
+    lab.words_reached();
     let routes = vec![to_agent("导出代码", "lead", "开发")];
     let code = lab.route("desk", n, "导出", "好。", routes.clone()).await.unwrap()["routes"][0]["task"].as_str().unwrap().to_owned();
     lab.end(&code, "done");
@@ -156,13 +156,13 @@ async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_bring
     assert_eq!(lab.accepting().await, vec![n], "answered");
     follow_up(&lab.ws, &lab.project, n, lab.words("好的", "f2")).await.unwrap();
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "not sent yet");
-    lab.delivered();
+    lab.words_reached();
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "delivered, it waits for the front desk all the same");
     lab.route("desk", n, "导出", "收到。", routes).await.unwrap();
     assert_eq!(lab.accepting().await, vec![n], "a note after it naming none answers it, as the page reads it");
 
     let asked = lab.say("CSV 支持 Excel 吗？", "m2").await;
-    lab.delivered();
+    lab.words_reached();
     lab.route("desk", asked, "Excel 兼容", "支持，带 BOM。", vec![answer("只问一句")]).await.unwrap();
     let needs = lab.needs().await;
     let item = needs.iter().find(|item| item["kind"] == "request" && item["n"] == asked).unwrap();
@@ -176,7 +176,7 @@ async fn a_follow_up_waiting_for_the_front_desk_takes_it_out_and_an_answer_bring
 async fn an_open_ask_of_its_own_or_a_proposal_under_it_stands_in_needs_you_instead() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
-    lab.delivered();
+    lab.words_reached();
     let code = lab.route("desk", n, "导出", "好。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
         .as_str().unwrap().to_owned();
     let pick = format!("{}/pick", code.to_lowercase());
@@ -207,7 +207,7 @@ async fn a_request_settled_before_confirmations_is_not_listed_and_an_untitled_on
         .as_str().unwrap().to_owned();
     lab.end(&code, "done");
     assert_eq!(lab.accepting().await, Vec::<i64>::new(), "its words not known to have reached the front desk: the page offers to send them again");
-    lab.delivered();
+    lab.words_reached();
     // As one routed before titles were kept.
     lab.ws.store.db.write().unwrap().execute("UPDATE project_requests SET title=NULL WHERE n=?1", [n]).unwrap();
     let needs = lab.needs().await;
@@ -226,7 +226,7 @@ async fn a_request_settled_before_confirmations_is_not_listed_and_an_untitled_on
 async fn the_first_page_keeps_an_older_request_that_waits_for_acceptance() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
-    lab.delivered();
+    lab.words_reached();
     let code = lab.route("desk", n, "导出", "好。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
         .as_str().unwrap().to_owned();
     lab.end(&code, "done");
