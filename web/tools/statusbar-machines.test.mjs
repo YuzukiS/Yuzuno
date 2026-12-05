@@ -27,7 +27,7 @@ import {useLanguage} from ${JSON.stringify(path.join(root, "src/i18n.ts"))};
 window.opened=0;
 function Probe({agents}){const m=useMachines('1',true,agents,useLanguage());window.machines=m&&{text:m.text,title:m.title};return null}
 const root=createRoot(document.getElementById('root'));
-window.show=(agents)=>root.render(<><Probe agents={agents}/><StatusBar previewMode={false} eventConnection="open" live={true} agents={agents} revision="1" machinesRevision="1" claudeRuntime={null} codexAgent={null} coreLabel="Connected" coreHealthy={true} onMachines={()=>{window.opened++}}/></>);`,
+window.show=(agents)=>root.render(<><Probe agents={agents}/><StatusBar previewMode={false} eventConnection="open" live={true} agents={agents} revision="1" machinesRevision="1" coreLabel="Connected" coreHealthy={true} onMachines={()=>{window.opened++}}/></>);`,
   );
   const result = await build({
     root,

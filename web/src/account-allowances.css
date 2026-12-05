@@ -1,0 +1,199 @@
+/* The status bar's account allowances (YN-244, AccountAllowances.tsx): the
+   item's words, and the list of every account it opens above it. */
+.account-allowances {
+  position: relative;
+  display: inline-flex;
+}
+/* One run of text, so the spaces between its coloured pieces stay. */
+.allowance-text {
+  white-space: nowrap;
+}
+.allowance-quiet {
+  opacity: 0.75;
+}
+.allowance-low {
+  color: var(--attention-ink, #a77b4f);
+}
+.allowance-stale {
+  opacity: 0.65;
+}
+.statusbar-item[data-item="allowances"][aria-expanded="true"] {
+  color: var(--ink);
+}
+
+/* The list, hung above the item from the bar's right side, as "⋯"'s is. */
+.allowance-details {
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 8px);
+  z-index: 30;
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper, #fff);
+  box-shadow: 0 8px 24px rgb(50 54 44 / 16%);
+  color: var(--ink);
+  font-size: 0.75rem;
+  line-height: 1.45;
+  white-space: normal;
+  text-align: left;
+  user-select: text;
+}
+.allowance-details h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+.allowance-details h3 small,
+.allowance-why,
+.allowance-note,
+.allowance-group-head,
+.allowance-details footer {
+  color: var(--text-secondary, #646f59);
+  font-weight: normal;
+}
+.allowance-why {
+  margin: 2px 0 0;
+  font-size: 0.7rem;
+}
+.allowance-group {
+  margin-top: 10px;
+}
+.allowance-group-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.7rem;
+}
+.allowance-details table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.allowance-details th,
+.allowance-details td {
+  padding: 3px 0;
+  vertical-align: top;
+}
+.allowance-details th {
+  font-weight: normal;
+  text-align: left;
+  white-space: nowrap;
+}
+.allowance-value {
+  padding-left: 10px !important;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.allowance-note {
+  padding-left: 10px !important;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.allowance-line {
+  display: block;
+}
+.allowance-details code {
+  color: var(--text-secondary, #646f59);
+  font-size: 0.7rem;
+}
+.allowance-details code.allowance-key {
+  color: inherit;
+}
+.allowance-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--input);
+  color: var(--text-secondary, #646f59);
+  font-size: 0.7rem;
+}
+.allowance-meter {
+  position: relative;
+  display: inline-block;
+  width: 46px;
+  height: 4px;
+  margin-left: 6px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+  vertical-align: middle;
+}
+.allowance-meter > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--text-secondary, #8f9a82);
+}
+.allowance-meter > i.is-low {
+  background: var(--attention-ink, #a77b4f);
+}
+.allowance-details footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  font-size: 0.7rem;
+}
+.allowance-details footer .inline-link {
+  margin-left: auto;
+  color: var(--ink);
+}
+
+/* Inside "⋯", or the bar as a panel under the toolbar on a middle-sized
+   screen (statusbar.css, T-15 V5): the list opens in place, as part of what
+   holds it, so it stays inside the window. */
+.statusbar-overflow-list .account-allowances {
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+}
+/* Narrower than the list's own width: an account's name may wrap. */
+.statusbar-overflow-list .allowance-details th {
+  white-space: normal;
+}
+.statusbar-overflow-list .allowance-details {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin: 0 0 6px;
+  padding: 6px 0 4px;
+  border: 0;
+  box-shadow: none;
+}
+@media (max-height: 820px), (hover: none) and (pointer: coarse) {
+  .app:not(.phone) > .statusbar .account-allowances {
+    flex-direction: column;
+    align-items: flex-start;
+    align-self: stretch;
+  }
+  .app:not(.phone) > .statusbar .allowance-details {
+    position: static;
+    width: auto;
+    max-height: none;
+    margin: 0 0 6px;
+    box-shadow: none;
+  }
+  .app:not(.phone) > .statusbar .allowance-details th {
+    white-space: normal;
+  }
+  /* In the panel every item is said in full, and the full allowances are
+     wider than it: they wrap as a row of text instead. */
+  .app:not(.phone) > .statusbar [data-item="allowances"],
+  .app:not(.phone) > .statusbar .allowance-text {
+    white-space: normal;
+    text-align: left;
+  }
+}
