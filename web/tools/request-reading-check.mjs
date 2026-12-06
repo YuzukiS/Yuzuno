@@ -565,7 +565,7 @@ async function check(run) {
     assert.equal(await exchange.locator(".request-look-reply").isVisible(), true);
     const facts60 = {
       looks: await looks(60),
-      follow: await text(line(60, "follow").locator(":scope > .request-look-text > .request-look-said")),
+      follow: await question.textContent(),
       answer: await text(exchange.locator(".request-look-reply")),
       nowMeta: await text(line(60, "now").locator(".request-look-meta")),
       talkSteps: await block(60).locator('.request-look [data-step="talk"]').count(),
