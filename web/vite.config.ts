@@ -134,6 +134,14 @@ export default defineConfig({
     strictPort: true,
     proxy: { "/api": { target: "http://127.0.0.1:4317", changeOrigin: true } },
   },
+  // The standalone browser preview serves only the built branch UI. Core checks the
+  // original loopback Host, Origin and client headers on every API request.
+  preview: {
+    host: "127.0.0.1",
+    strictPort: true,
+    cors: false,
+    proxy: { "/api": { target: "http://127.0.0.1:4317", changeOrigin: false } },
+  },
   clearScreen: false,
   build: { target: "es2022" },
 });

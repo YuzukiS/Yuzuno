@@ -636,6 +636,43 @@ export function RequestBlockView({
   const plan = block.now?.kind === "bar" ? block.now : null;
   const bar = plan ?? block.track;
   const next = block.next && block.next.kind !== "elsewhere" && block.next.kind !== "accept" ? block.next : null;
+  const actionRow = action && action !== "follow" && !common.readOnly && (
+    <div className="request-block-act">
+      <span className="request-block-actions">
+        <button
+          type="button"
+          className={`request-block-action${block.state === "followUp" ? "" : " is-primary"}`}
+          data-action={action}
+          aria-label={t.actionLabel(label, request.n)}
+          disabled={busy}
+          onClick={() => onAction(action, request.n, fact.kind === "ask" ? fact.key : undefined)}
+        >
+          {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
+          {label}
+        </button>
+        {/* Not done enough (R-30): the same request's follow-up in the composer; it confirms nothing, and the
+            request keeps what it delivered and keeps waiting for the confirmation. */}
+        {action === "confirm" && (
+          <button
+            type="button"
+            className="request-block-action"
+            data-action="follow"
+            aria-label={t.actionLabel(t.followOn, request.n)}
+            disabled={busy}
+            onClick={() => onAction("follow", request.n)}
+          >
+            <Send size={12} aria-hidden="true" />
+            {t.followOn}
+          </button>
+        )}
+      </span>
+      {error && (
+        <p className="inline-error request-block-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
   return (
     <article
       className="request-block"
@@ -660,6 +697,7 @@ export function RequestBlockView({
         block={block}
         projectId={common.projectId}
         fact={factLine}
+        acceptActions={action === "confirm" ? actionRow : null}
         reply={replyNow}
         askCard={inline && (inline.ask?.proposal ? (
           <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
@@ -681,43 +719,7 @@ export function RequestBlockView({
           {next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
         </div>
       )}
-      {action && action !== "follow" && !common.readOnly && (
-        <div className="request-block-act">
-          <span className="request-block-actions">
-            <button
-              type="button"
-              className={`request-block-action${block.state === "followUp" ? "" : " is-primary"}`}
-              data-action={action}
-              aria-label={t.actionLabel(label, request.n)}
-              disabled={busy}
-              onClick={() => onAction(action, request.n, fact.kind === "ask" ? fact.key : undefined)}
-            >
-              {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
-              {label}
-            </button>
-            {/* Not done enough (R-30): the same request's follow-up in the composer; it confirms nothing, and the
-                request keeps what it delivered and keeps waiting for the confirmation. */}
-            {action === "confirm" && (
-              <button
-                type="button"
-                className="request-block-action"
-                data-action="follow"
-                aria-label={t.actionLabel(t.followOn, request.n)}
-                disabled={busy}
-                onClick={() => onAction("follow", request.n)}
-              >
-                <Send size={12} aria-hidden="true" />
-                {t.followOn}
-              </button>
-            )}
-          </span>
-          {error && (
-            <p className="inline-error request-block-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      )}
+      {action !== "confirm" && actionRow}
       {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
           same row folded and unfolded; the one shown folds it again. What it opens comes under the row. */}
       <div className="request-block-foot">

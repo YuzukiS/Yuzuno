@@ -554,6 +554,10 @@ async function check(run) {
     // R-60, replied (§5.7, §5.8): the follow-up and its reply above the now line, which is said to be older; the reply
     // and its delivery said apart; Conversation is its one way in, landing on follow-up #3 with the focus.
     await scrollTo(60);
+    const exchange = block(60).locator('details[data-look="follow"]');
+    assert.equal(await exchange.locator(".request-look-reply").isVisible(), false);
+    await exchange.locator("summary").click();
+    assert.equal(await exchange.locator(".request-look-reply").isVisible(), true);
     const facts60 = {
       looks: await looks(60),
       follow: await text(line(60, "follow").locator(":scope > .request-look-text > .request-look-said")),
@@ -561,9 +565,9 @@ async function check(run) {
       nowMeta: await text(line(60, "now").locator(".request-look-meta")),
       talkSteps: await block(60).locator('.request-look [data-step="talk"]').count(),
     };
-    assert.deepEqual(facts60.looks, ["follow", "now"], "the follow-up first: the status was written before it (§5.7)");
+    assert.deepEqual(facts60.looks, ["now", "follow"], "an answered follow-up follows the working status");
     assert.equal(facts60.follow, R60_FOLLOW);
-    assert.equal(facts60.answer, `${w("The project replied", "项目回复")}${R60_REPLY}${w("Replied", "已回复")}${w("Not delivered yet", "未交付")}`);
+    assert.equal(facts60.answer, `${w("The project replied", "项目回复")}${R60_REPLY}`);
     assert.match(facts60.nowMeta, zh ? /写于你追问之前/ : /Written before your follow-up/);
     assert.equal(facts60.talkSteps, 0, "no second way to the conversation in the lines");
     await shot("r60-replied-folded", block(60));
@@ -601,7 +605,7 @@ async function check(run) {
     result.facts.r60 = facts60;
     await shot("r60-replied-unfolded", block(60));
     await fold(60);
-    pass(run, "R-60, replied: the follow-up above the older status, Conversation its one way in, the plan said planned", facts60);
+    pass(run, "R-60, replied: the answered follow-up after the status, Conversation its one way in, the plan said planned", facts60);
 
     // R-61, to decide (§5.9): the proposal answered in the first look, folded; unfolding, Full text and Seen send no
     // reply; choosing an option and sending it sends that choice alone.

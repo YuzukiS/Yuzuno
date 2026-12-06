@@ -1142,7 +1142,7 @@ test("R-55: the follow-up above an older status, a planned step, not delivered y
     page.window.renderPage({ requests: [r60], sections: [card] });
     await tick();
     const kinds = () => [...look(page, 60).querySelectorAll(":scope > .request-look-line")].map((el) => el.dataset.look);
-    assert.deepEqual(kinds(), ["follow", "now"], "the status was written before #3");
+    assert.deepEqual(kinds(), ["now", "follow"], "working status before an answered exchange");
     assert.equal(page.text(lineOf(page, 60, "now").querySelector(".request-look-before")), t("Written before your follow-up", "写于你追问之前"));
     assert.equal(page.text(lineOf(page, 60, "now").querySelector(".request-look-said")), "Dedupe in one round passed review, waiting to queue.");
     assert.equal(page.text(lineOf(page, 60, "follow").querySelector(".request-look-reply")), "I'll build it: one list by number.");
@@ -1209,6 +1209,7 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     await tick();
     const b = page.block(44);
     const follow = lineOf(page, 44, "follow");
+    assert.equal(look(page, 44).firstElementChild, follow);
     assert.equal(page.text(follow.querySelector(".request-look-label")), t("Follow-up #2", "追问 #2"));
     assert.equal(page.text(follow.querySelector(".request-look-said")), "Will this request not answer me?");
     assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), [t("Waiting for the project's reply", "等项目回复")]);
@@ -1234,11 +1235,15 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
   page.window.renderPage(data);
   await tick();
   const answered = lineOf(page, 44, "follow");
+  assert.equal(answered.open, false);
+  assert.match(page.text(answered.querySelector("summary")), /Follow-up #2 · Replied/);
+  answered.querySelector("summary").click();
+  assert.equal(answered.open, true);
   assert.equal(page.text(answered.querySelector(":scope > .request-look-text > .request-look-said")), "Will this request not answer me?",
     "the user's words, then what came of them");
   assert.equal(page.text(answered.querySelector(".request-look-answer .request-look-reply")), "Yes: until you look at the turn, the row says Between turns.");
   assert.match(page.text(answered.querySelector(".request-look-answer")), /^The project replied/);
-  assert.deepEqual([...answered.querySelectorAll(".request-look-tag")].map(page.text), ["Replied", "Not delivered yet"]);
+  assert.deepEqual([...answered.querySelectorAll(".request-look-tag")].map(page.text), ["Not delivered yet"]);
   assert.deepEqual(page.errors, []);
 });
 
@@ -1247,7 +1252,9 @@ test("R-45 answered and an unmarked note: what came of it said in the line; the 
   page.window.renderPage(r44("answered"));
   await tick();
   let follow = lineOf(page, 44, "follow");
-  assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), ["Replied"], "ended: replied, and nothing says it is not delivered");
+  assert.equal(look(page, 44).firstElementChild.dataset.look, "result");
+  assert.ok(look(page, 44).children[1].querySelector('[data-action="confirm"]'));
+  assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), [], "ended: delivery needs no further tag");
   assert.equal(page.text(page.block(44).querySelector(".request-state")), "For you to accept");
   assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
   page.window.renderPage(r44("later"));
@@ -1281,13 +1288,13 @@ test("R-61 replied with nothing delivered since: waiting for a new delivery, no 
     assert.equal(b.querySelector(".request-block-settle"), null);
     assert.equal(page.text(b.querySelector('.request-block-foot [data-action="follow"]')), t("↩ Follow up", "↩ 追问"));
     assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text),
-      [t("Replied", "已回复"), t("Nothing new delivered yet", "还没有新交付")]);
+      [t("Nothing new delivered yet", "还没有新交付")]);
     // Something new delivered: Core says no follow-up came after it.
     page.window.renderPage({ ...data, requests: [{ ...data.requests[0], deliveredAt: ago(1), reopenedBy: null }] });
     await tick();
     assert.equal(page.text(page.block(44).querySelector(".request-state")), t("For you to accept", "等你验收"));
     assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
-    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), [t("Replied", "已回复")]);
+    assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), []);
     assert.deepEqual(page.errors, []);
   }
 });
