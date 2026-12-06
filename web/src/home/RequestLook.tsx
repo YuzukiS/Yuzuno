@@ -250,7 +250,7 @@ export function LookLines({
     </Line>
   );
   return (
-    <div className="request-look">
+    <div className="request-look" data-accepting={accepting ? "" : undefined}>
       {followFirst && followLine}
       {accepting && resultLine}
       {acceptActions}

@@ -1113,6 +1113,11 @@
   gap: 4px;
 }
 @media (max-width: 640px) {
+  /* Allow room for the conclusion at the reader’s chosen conversation size. */
+  .request-look[data-accepting] [data-look="result"] .request-look-said {
+    -webkit-line-clamp: 5;
+    line-clamp: 5;
+  }
   /* A phone: the label above what it says, the step on the same line as the label. */
   .request-look-line {
     grid-template-columns: minmax(0, 1fr) auto;

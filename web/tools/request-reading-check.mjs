@@ -551,7 +551,7 @@ async function check(run) {
     await fold(53);
     pass(run, "R-54 today: the result in the promise's place, whole; the promise its earlier version under Details", facts53);
 
-    // R-60, replied (§5.7, §5.8): the follow-up and its reply above the now line, which is said to be older; the reply
+    // R-60, replied: the working status before the answered exchange; the reply
     // and its delivery said apart; Conversation is its one way in, landing on follow-up #3 with the focus.
     await scrollTo(60);
     const exchange = block(60).locator('details[data-look="follow"]');
