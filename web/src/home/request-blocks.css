@@ -62,6 +62,7 @@
 }
 
 .request-block {
+  font-size: var(--reading-size);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   /* Its open Asks right under its title (W5): a fact that comes after an answer goes below them, so an Ask answered
@@ -110,6 +111,7 @@
 .request-block-head {
   grid-area: head;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
@@ -118,17 +120,17 @@
 .request-block-n {
   flex: none;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   font-variant-numeric: tabular-nums;
 }
 .request-block-title {
+  flex: 0 1 auto;
+  max-width: 100%;
   min-width: 0;
   padding: 0;
   border: 0;
   background: none;
   color: var(--ink);
   font: inherit;
-  font-size: calc(11px + var(--font-adjust, 3px));
   font-weight: 600;
   text-align: left;
   overflow: hidden;
@@ -144,7 +146,6 @@
   flex: none;
   margin-left: auto;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 
 /* The one latest fact and the one action. */
@@ -184,13 +185,11 @@
 }
 .request-block-fact-line {
   color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .request-block-fact-meta {
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-block-stale,
 .request-block-settle[data-confirmation="waiting"] {
@@ -219,7 +218,6 @@
   background: transparent;
   color: var(--ink);
   font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -267,7 +265,6 @@
   background: transparent;
   color: var(--home-ink-2);
   font: inherit;
-  font-size: calc(8.5px + var(--font-adjust, 3px));
   text-align: left;
   cursor: pointer;
 }
@@ -296,7 +293,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
-  font-size: calc(9px + var(--font-adjust, 3px));
 }
 .request-task-id {
   font-weight: 600;
@@ -322,7 +318,6 @@
 .request-task-none {
   margin: 0;
   color: var(--home-attention-ink);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-task-none {
   color: var(--home-ink-2);
@@ -341,7 +336,6 @@
   background: none;
   color: var(--home-ink-2);
   font: inherit;
-  font-size: calc(9px + var(--font-adjust, 3px));
   text-align: left;
   cursor: pointer;
 }
@@ -384,12 +378,10 @@
   gap: 2px 8px;
   margin: 0;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
 }
 /* A task's card's earlier versions (YN-212 C2), folded under it. */
 .request-task-versions > summary {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   cursor: pointer;
 }
 .request-task-versions ol {
@@ -405,11 +397,9 @@
   align-items: baseline;
   gap: 2px 8px;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
 }
 .request-task-earlier > summary {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   cursor: pointer;
 }
 .request-task-earlier[open] {
@@ -422,7 +412,6 @@
   gap: 2px 8px;
   margin: 0;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
 }
 
 /* A request's own conversation, its block's other view (R-45 §3.4), unfolded. */
@@ -440,7 +429,6 @@
   align-items: baseline;
   padding: 6px 8px;
   border-radius: 8px;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-thread > li[data-who="core"] {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -452,7 +440,6 @@
 }
 .request-thread > li > time {
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-thread .message-content,
 .request-thread .prose {
@@ -544,7 +531,6 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--ink);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
 .request-state[data-state="team"]::before,
@@ -595,7 +581,6 @@
   align-items: center;
   gap: 4px;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-updated::before {
   content: "";
@@ -622,7 +607,6 @@
 }
 .request-bar-label {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
 /* R-64: at most five cells a row (--bar-columns, barColumns); the rest go on below, each as wide as a cell above. */
@@ -672,19 +656,21 @@
   outline: 2px solid var(--home-focus, var(--ink));
   outline-offset: 2px;
 }
+.request-bar-seg:has(.request-bar-count) {
+  height: max(12px, 1.25em);
+  font-size: inherit;
+}
 .request-bar-count {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
   color: var(--ink);
-  font-size: 9px;
   line-height: 1;
 }
 .request-bar-name {
   overflow: hidden;
   color: var(--home-ink-2);
-  font-size: calc(8px + var(--font-adjust, 3px));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -693,7 +679,6 @@
   display: grid;
   margin: 0;
   color: var(--ink);
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-bar-detail:empty {
   display: none;
@@ -704,11 +689,9 @@
   align-items: baseline;
   gap: 2px 10px;
   margin: 0;
-  font-size: calc(10px + var(--font-adjust, 3px));
 }
 .request-next-label {
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
 }
 .request-block-foot {
   grid-area: foot;
@@ -728,7 +711,6 @@
   width: auto;
   padding: 4px 0;
   border-top: 0;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-block-evidence .request-block-delivered {
   margin: 0;
@@ -740,7 +722,6 @@
   background: none;
   color: var(--home-ink-2);
   font: inherit;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
   cursor: pointer;
 }
 .request-block-follow:hover {
@@ -749,7 +730,6 @@
 .request-block-by {
   margin-left: auto;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-block-evidence {
   grid-area: evidence;
@@ -766,14 +746,12 @@
 .request-details h4 {
   margin: 0;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   font-weight: 600;
 }
 .request-evidence ul,
 .request-details ul {
   margin: 2px 0 0;
   padding-left: 16px;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-evidence-at {
   color: var(--home-ink-2);
@@ -786,7 +764,6 @@
   margin: 2px 0 0;
   padding: 0;
   list-style: none;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
   overflow-wrap: anywhere;
 }
 .request-relay li + li::before {
@@ -838,8 +815,8 @@
   font-size: calc(9px + var(--font-adjust, 3px));
   cursor: pointer;
 }
-.request-next-common {
-  font-size: calc(9px + var(--font-adjust, 3px));
+.request-block .talk-link {
+  font-size: inherit;
 }
 .request-group-none {
   margin: 0 0 12px;
@@ -874,7 +851,6 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--home-ink-2);
-  font-size: calc(8px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
 .request-thread-tag[data-tag="ok"] {
@@ -925,7 +901,6 @@
 }
 .request-look-label {
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
 .request-look-text {
@@ -939,7 +914,6 @@
 .request-look-reply {
   min-width: 0;
   color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
   line-height: 1.45;
   /* R-55, design A §4 rule 1: a lead written into the request as it is, up to three lines; the whole a step away. */
   display: -webkit-box;
@@ -961,7 +935,6 @@
   flex-wrap: wrap;
   gap: 0 10px;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-look-task {
   font-variant-numeric: tabular-nums;
@@ -998,7 +971,6 @@
   align-items: baseline;
   gap: 0 6px;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 /* Past its validity, or a later fact after it: what it says may be out of date, said by its tone, not a card. */
 .request-look-line[data-dim] .request-look-said {
@@ -1031,7 +1003,6 @@
   background: none;
   color: var(--home-ink-2);
   font: inherit;
-  font-size: calc(9px + var(--font-adjust, 3px));
   white-space: nowrap;
   cursor: pointer;
 }
@@ -1087,7 +1058,6 @@
   gap: 2px 8px;
   min-width: 0;
   margin: 0;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-task-line:focus {
   outline: none;
@@ -1103,7 +1073,6 @@
 }
 .request-task-meta {
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-task-earlier {
   display: grid;
@@ -1112,7 +1081,6 @@
   padding: 0 0 0 14px;
   list-style: none;
   color: var(--home-ink-2);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-details-decisions {
   display: grid;
@@ -1156,11 +1124,9 @@
   padding: 6px 10px;
   border: 1px dashed color-mix(in srgb, var(--home-attention) 55%, var(--line));
   border-radius: 8px;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-proposal-label {
   color: var(--home-attention-ink);
-  font-size: calc(8.5px + var(--font-adjust, 3px));
 }
 .request-proposal-text {
   color: var(--home-ink-2);
@@ -1168,7 +1134,6 @@
 }
 .request-proposal-opened {
   margin: 0;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
 }
 .request-look-related + .request-look-related {
   margin-left: 8px;

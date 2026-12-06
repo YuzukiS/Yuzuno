@@ -547,6 +547,7 @@
 /* A request that waits for the user to accept it (YN-241): drawn as its block on its project's page is, folded: its
    number and title, its state, what it delivered in a line, and Confirm done with Follow up beside it. */
 .home-request-accept {
+  font-size: var(--reading-size);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-areas:
@@ -564,6 +565,7 @@
 .home-request-accept-head {
   grid-area: head;
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   min-width: 0;
@@ -575,7 +577,6 @@
   background: none;
   color: var(--ink);
   font: inherit;
-  font-size: calc(11px + var(--font-adjust, 3px));
   font-weight: 600;
   text-align: left;
   overflow: hidden;
@@ -594,7 +595,6 @@
   margin-left: auto;
   flex: none;
   color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
   white-space: nowrap;
 }
 .home-request-accept-result {
@@ -605,7 +605,6 @@
   min-width: 0;
   margin: 0;
   color: var(--home-ink-2);
-  font-size: calc(10px + var(--font-adjust, 3px));
 }
 .home-request-accept-kind {
   flex: none;

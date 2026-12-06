@@ -82,6 +82,10 @@ p.request-deliverable:hover {
   color: var(--home-ink-2);
   font-size: calc(9px + var(--font-adjust, 3px));
 }
+.request-block .request-deliverable,
+.request-block .request-deliverable-meta {
+  font-size: inherit;
+}
 /* A report no longer as named: the line says so in the attention colour; its Open goes where it can. */
 .request-deliverable:is([data-state="replaced"], [data-state="gone"]) .request-deliverable-meta {
   color: var(--home-attention-ink, var(--ink));
