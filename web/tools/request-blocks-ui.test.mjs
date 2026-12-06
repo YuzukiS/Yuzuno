@@ -1255,8 +1255,9 @@ test("R-45 answered and an unmarked note: what came of it said in the line; the 
   page.window.renderPage(r44("answered"));
   await tick();
   let follow = lineOf(page, 44, "follow");
-  assert.equal(look(page, 44).firstElementChild.dataset.look, "result");
-  assert.ok(look(page, 44).children[1].querySelector('[data-action="confirm"]'));
+  assert.equal(look(page, 44).firstElementChild, follow);
+  assert.equal(follow.nextElementSibling, lineOf(page, 44, "result"));
+  assert.ok(follow.nextElementSibling.nextElementSibling.querySelector('[data-action="confirm"]'));
   assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), [], "ended: delivery needs no further tag");
   assert.equal(page.text(page.block(44).querySelector(".request-state")), "For you to accept");
   assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
@@ -1299,6 +1300,41 @@ test("R-61 replied with nothing delivered since: waiting for a new delivery, no 
     assert.ok(page.block(44).querySelector('.request-block-action[data-action="confirm"]').classList.contains("is-primary"));
     assert.deepEqual([...lineOf(page, 44, "follow").querySelectorAll(".request-look-tag")].map(page.text), []);
     assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-68 puts the question before delivery and keeps later qualifications available", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const data = r44("answered");
+    const r = data.requests[0];
+    const card = r.cards[0];
+    const note = r.notes.at(-1);
+    const render = async () => {
+      page.window.renderPage({ ...data, requests: [{ ...r, cards: [{ ...card }] }] });
+      await tick();
+    };
+    const question = () => lineOf(page, 44, "follow");
+    const result = () => lineOf(page, 44, "result");
+    const thread = () => page.block(44).querySelector('[data-view="thread"]');
+    r.reopenedBy = 2;
+    await render();
+    assert.equal(page.text(result().querySelector(".request-look-label")), lang === "en" ? "Previous result" : "上次结果");
+    assert.ok(question().compareDocumentPosition(result()) & page.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.ok(question().querySelector("details"), "keep the reply while the new work is pending");
+    r.deliveredAt = ago(6);
+    r.reopenedBy = null;
+    card.deliverables = { ...card.deliverables, reportedAt: r.deliveredAt };
+    await render();
+    assert.equal(question().nextElementSibling, result());
+    assert.equal(page.text(result().querySelector(".request-look-label")), lang === "en" ? "Result" : "结果");
+    assert.equal(question().querySelector("details"), null, "the delivery supersedes the earlier process note");
+    thread().click();
+    await tick();
+    assert.ok(page.text(page.block(44).querySelector(".request-block-body")).includes(note.note), "the full reply stays in Conversation");
+    r.notes = [...r.notes.slice(0, -1), { ...note, at: ago(1), note: "One limitation remains on mobile." }];
+    await render();
+    assert.equal(page.text(question().querySelector(".request-look-reply")), "One limitation remains on mobile.");
   }
 });
 

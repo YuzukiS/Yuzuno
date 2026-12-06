@@ -37,6 +37,7 @@ export const lookText = strings(
     decide: "Decide",
     decideLabel: (title: string) => `Decide: ${title}`,
     result: "Result",
+    previousResult: "Previous result",
     whole: "Full text",
     preview: "Open preview",
     wholeLabel: (title: string) => `Open the full text of “${title}”`,
@@ -78,6 +79,7 @@ export const lookText = strings(
     decide: "去决定",
     decideLabel: (title) => `去决定：${title}`,
     result: "结果",
+    previousResult: "上次结果",
     whole: "全文",
     preview: "打开预览",
     wholeLabel: (title) => `打开「${title}」全文`,
@@ -217,16 +219,28 @@ export function LookLines({
   const row = now.kind !== "fact" ? rows.find((r) => r.task.id === now.task) : undefined;
   const others = row ? rows.filter((r) => r !== row && !r.task.archived && r.task.status !== "done" && r.task.status !== "cancelled").length : 0;
   const who = row?.responsible ? withoutTask(agents.get(row.responsible.agentId)?.name || row.responsible.name, row.task.id) : null;
-  const followLine = follow && <FollowLine key={follow.latest.n} follow={follow} block={block} onResend={onResend} resending={resending} readOnly={readOnly} />;
-  const followFirst = !!follow && follow.latest.state !== "answered";
   const accepting = block.action === "confirm";
+  const latest = follow?.latest;
+  const followFirst = accepting || latest?.state !== "answered";
+  const resultAt = result ? Date.parse(result.at) : NaN;
+  const questionAt = latest ? Date.parse(latest.at) : NaN;
+  // An earlier progress reply is still in Conversation. Keep later notes on the face
+  // as they may qualify the delivery. A shared task alone cannot settle this exchange.
+  const replyInConversation = latest?.state === "answered" && result && resultAt > questionAt &&
+    (accepting || block.state === "done") && block.request.reopenedBy == null &&
+    block.tasks.some((row) => row.task.id === result.task) &&
+    (Date.parse(latest.note.at) <= resultAt || latest.note.note.trim() === result.body.trim());
+  const followLine = follow && (
+    <FollowLine key={follow.latest.n} follow={follow} block={block} replyInConversation={!!replyInConversation}
+      onResend={onResend} resending={resending} readOnly={readOnly} />
+  );
   const covered = accepting && result && now.kind !== "fact" && now.task === result.task &&
     (now.body.trim() === result.body.trim() || (now.kind === "progress" && row?.task.status === "done"));
   const preview = result?.section && cardContent(result.section).figure?.kind === "page";
   const resultLine = result && (
     <Line
       kind="result"
-      label={t.result}
+      label={resultAt < questionAt ? t.previousResult : t.result}
       meta={<Ago at={result.at} />}
       action={
         result.section && openReport ? (
@@ -316,8 +330,8 @@ export function LookLines({
           {askMore.count > 1 ? t.more(askMore.count - 1) : ""}
         </Line>
       )}
-      {!accepting && resultLine}
       {!followFirst && followLine}
+      {!accepting && resultLine}
       <RelatedLine block={block} onShowBlock={onShowBlock} />
     </div>
   );
@@ -375,8 +389,8 @@ export function RelatedLine({ block, onShowBlock }: { block: RequestBlock; onSho
  * again. Only "the project" speaks; who that was, in its tip. The foot's "Conversation" opens it there, at that
  * follow-up, marked as R-45 marks it.
  */
-function FollowLine({ follow, block, onResend, resending, readOnly }: {
-  follow: BlockFollowUp; block: RequestBlock; onResend?: (m: number) => void; resending: boolean; readOnly: boolean;
+function FollowLine({ follow, block, replyInConversation, onResend, resending, readOnly }: {
+  follow: BlockFollowUp; block: RequestBlock; replyInConversation: boolean; onResend?: (m: number) => void; resending: boolean; readOnly: boolean;
 }) {
   const language = useLanguage();
   const t = lookText(language);
@@ -407,7 +421,7 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
           )}
         </>
       }
-      sub={latest.state === "answered" ? (
+      sub={latest.state === "answered" && !replyInConversation ? (
         <details className="request-follow-disclosure">
           <summary title={p.follow.deskTip(nameOf(latest.note.by))}>{t.project.answered}</summary>
           <div className="request-look-reply">{latest.note.note}</div>
