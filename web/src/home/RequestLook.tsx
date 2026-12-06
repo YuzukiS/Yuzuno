@@ -31,7 +31,6 @@ export const lookText = strings(
     alsoGoing: (n: number) => `${n} more in progress`,
     taskState: { todo: "not started", doing: "in progress", blocked: "blocked", review: "in review", done: "done", cancelled: "cancelled",
       archived: "archived" } as Record<string, string>,
-    prs: { installed: (n: number) => `installed ${n}`, pending: (n: number) => `merged · install not verified ${n}`, open: (n: number) => `not merged ${n}` },
     needs: "Needs you",
     more: (n: number) => ` (+${n} more)`,
     elsewhere: (n: number) => `under R-${n}`,
@@ -42,7 +41,7 @@ export const lookText = strings(
     preview: "Open preview",
     wholeLabel: (title: string) => `Open the full text of “${title}”`,
     follow: (m: number) => `Follow-up #${m}`,
-    project: { answered: "The project replied", later: "The project's later note" },
+    project: { answered: "Project reply", later: "The project's later note" },
     state: { answered: "Replied", later: "Later note", waiting: "Waiting for the project's reply", unsent: "Not confirmed delivered" } as Record<
       FollowUpItem["state"], string>,
     failed: "Not delivered",
@@ -73,7 +72,6 @@ export const lookText = strings(
     taskLine: (task, who, state) => `${task}${who ? ` ${who}` : ""} · ${state}`,
     alsoGoing: (n) => `另 ${n} 项进行中`,
     taskState: { todo: "未开始", doing: "进行中", blocked: "受阻", review: "待审", done: "已完成", cancelled: "已取消", archived: "已归档" },
-    prs: { installed: (n) => `已装 ${n}`, pending: (n) => `已合入 · 安装待核实 ${n}`, open: (n) => `未合入 ${n}` },
     needs: "需要你",
     more: (n) => `（另 ${n} 项）`,
     elsewhere: (n) => `在 R-${n} 下`,
@@ -137,11 +135,11 @@ function Line({ kind, label, children, meta, action, dim, sub }: {
   return (
     <div className="request-look-line" data-look={kind} data-dim={dim ? "" : undefined}>
       <span className="request-look-label">{label}</span>
-      <span className="request-look-text">
+      <div className="request-look-text">
         <span className="request-look-said">{children}</span>
         {meta && <span className="request-look-meta">{meta}</span>}
-        {sub && <span className="request-look-sub">{sub}</span>}
-      </span>
+        {sub && <div className="request-look-sub">{sub}</div>}
+      </div>
       {action}
     </div>
   );
@@ -219,7 +217,6 @@ export function LookLines({
   const row = now.kind !== "fact" ? rows.find((r) => r.task.id === now.task) : undefined;
   const others = row ? rows.filter((r) => r !== row && !r.task.archived && r.task.status !== "done" && r.task.status !== "cancelled").length : 0;
   const who = row?.responsible ? withoutTask(agents.get(row.responsible.agentId)?.name || row.responsible.name, row.task.id) : null;
-  const prs = block.evidence;
   const followLine = follow && <FollowLine key={follow.latest.n} follow={follow} block={block} onResend={onResend} resending={resending} readOnly={readOnly} />;
   const followFirst = !!follow && follow.latest.state !== "answered";
   const accepting = block.action === "confirm";
@@ -231,13 +228,6 @@ export function LookLines({
       kind="result"
       label={t.result}
       meta={<Ago at={result.at} />}
-      sub={prs.installed.length + prs.pending.length + prs.open.length > 0 && (
-        <>
-          {prs.installed.length > 0 && <span data-evidence="installed">{t.prs.installed(prs.installed.length)}</span>}
-          {prs.pending.length > 0 && <span data-evidence="pending">{t.prs.pending(prs.pending.length)}</span>}
-          {prs.open.length > 0 && <span data-evidence="open">{t.prs.open(prs.open.length)}</span>}
-        </>
-      )}
       action={
         result.section && openReport ? (
           <Step label={preview ? t.preview : t.whole} aria={preview ? t.preview + " · " + result.title : t.wholeLabel(result.title)} data="report" onClick={(from) => openReport(projectId, result.section!, from)} />
@@ -398,27 +388,9 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
   const redo = block.state === "followUp" && note !== null;
   const settled = block.group === "done" || block.request.state === "done" || block.state === "accept" || (block.state === "followUp" && !redo);
   const state = latest.state === "unsent" && latest.failed ? t.failed : t.state[latest.state];
-  if (latest.state === "answered" && note) {
-    return (
-      <details className="request-look-line request-follow-disclosure" data-look="follow">
-        <summary>
-          <span className="request-look-label">{t.follow(latest.n)}</span>
-          {" · "}{state}
-          {!settled && <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>}
-        </summary>
-        <div className="request-look-text">
-          <span className="request-look-said">{latest.text}</span>
-          <span className="request-look-meta"><Ago at={latest.at} /></span>
-          <span className="request-look-sub">
-            <span className="request-look-answer">
-              <ProjectWord tip={p.follow.deskTip(nameOf(note.by))}>{t.project.answered}</ProjectWord>
-              <span className="request-look-reply">{note.note}</span>
-            </span>
-          </span>
-        </div>
-      </details>
-    );
-  }
+  const delivery = !settled && note && (
+    <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>
+  );
   return (
     <Line
       kind="follow"
@@ -426,6 +398,7 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
       meta={
         <>
           <Ago at={latest.at} />
+          {latest.state === "answered" && delivery}
           {!note && <span className="request-look-tag" data-state={latest.state}>{state}</span>}
           {latest.state === "unsent" && onResend && !readOnly && (
             <button type="button" className="talk-link" disabled={resending} onClick={() => onResend(latest.n)}>
@@ -434,13 +407,18 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
           )}
         </>
       }
-      sub={note && (
-        <span className="request-look-answer" data-state={latest.state}>
-          <ProjectWord tip={p.follow.deskTip(nameOf(note.by))}>{t.project[latest.state as "answered" | "later"]}</ProjectWord>
-          <span className="request-look-reply">{note.note}</span>
+      sub={latest.state === "answered" ? (
+        <details className="request-follow-disclosure">
+          <summary title={p.follow.deskTip(nameOf(latest.note.by))}>{t.project.answered}</summary>
+          <div className="request-look-reply">{latest.note.note}</div>
+        </details>
+      ) : latest.state === "later" && (
+        <span className="request-look-answer" data-state="later">
+          <ProjectWord tip={p.follow.deskTip(nameOf(latest.note.by))}>{t.project.later}</ProjectWord>
+          <span className="request-look-reply">{latest.note.note}</span>
           <span className="request-look-meta">
-            <span className="request-look-tag" data-state={latest.state}>{state}</span>
-            {!settled && <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>}
+            <span className="request-look-tag" data-state="later">{state}</span>
+            {delivery}
           </span>
         </span>
       )}

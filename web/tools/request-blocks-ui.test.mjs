@@ -1235,14 +1235,17 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
   page.window.renderPage(data);
   await tick();
   const answered = lineOf(page, 44, "follow");
-  assert.equal(answered.open, false);
-  assert.match(page.text(answered.querySelector("summary")), /Follow-up #2 · Replied/);
-  answered.querySelector("summary").click();
-  assert.equal(answered.open, true);
+  const exchange = answered.querySelector("details");
+  assert.equal(exchange.open, false);
+  assert.equal(page.text(answered.querySelector(".request-look-label")), "Follow-up #2");
+  assert.equal(page.text(exchange.querySelector("summary")), "Project reply");
+  assert.equal(exchange.querySelector(".request-look-said"), null, "the latest question is outside the disclosure");
+  exchange.querySelector("summary").click();
+  assert.equal(exchange.open, true);
   assert.equal(page.text(answered.querySelector(":scope > .request-look-text > .request-look-said")), "Will this request not answer me?",
     "the user's words, then what came of them");
-  assert.equal(page.text(answered.querySelector(".request-look-answer .request-look-reply")), "Yes: until you look at the turn, the row says Between turns.");
-  assert.match(page.text(answered.querySelector(".request-look-answer")), /^The project replied/);
+  assert.equal(page.text(exchange.querySelector(".request-look-reply")), "Yes: until you look at the turn, the row says Between turns.");
+  assert.doesNotMatch(page.text(answered), /\breplied\b/i, "opening the reply adds no second status");
   assert.deepEqual([...answered.querySelectorAll(".request-look-tag")].map(page.text), ["Not delivered yet"]);
   assert.deepEqual(page.errors, []);
 });

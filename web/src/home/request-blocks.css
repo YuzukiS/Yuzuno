@@ -927,32 +927,26 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-/* The user's own follow-up: two lines; what the project said to it, under it, three. */
-.request-look-line[data-look="follow"] > .request-look-text > .request-look-said {
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
-/* A direct reply stays with its question, behind one native disclosure. */
-.request-look-line.request-follow-disclosure {
+/* The latest question is readable in either state. Only the project's answer folds. */
+.request-look-line[data-look="follow"] .request-look-said,
+.request-follow-disclosure .request-look-reply {
   display: block;
-  color: var(--home-ink-2);
+  overflow: visible;
+  white-space: pre-wrap;
+}
+.request-follow-disclosure {
+  width: 100%;
+  min-width: 0;
 }
 .request-follow-disclosure > summary {
   width: fit-content;
   max-width: 100%;
   cursor: pointer;
 }
-.request-follow-disclosure > summary .request-look-tag {
-  margin-inline-start: 0.6em;
-}
-.request-follow-disclosure[open] > .request-look-text {
-  margin-block-start: 0.4em;
-  padding-inline-start: 1em;
-}
-.request-follow-disclosure[open] .request-look-said,
-.request-follow-disclosure[open] .request-look-reply {
-  display: block;
-  overflow: visible;
+.request-follow-disclosure .request-look-reply {
+  margin-block-start: 0.3em;
+  padding-inline-start: 0.7em;
+  border-inline-start: 2px solid var(--line);
 }
 /* A quiet row under a line: its task once (key, who answers for it, its state), or its PRs. */
 .request-look-sub {
