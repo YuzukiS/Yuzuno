@@ -2,7 +2,7 @@
 // configuration), through the production build:
 //  - a Project page whose right column holds a running Job with a long name,
 //    a long repository name, a long PR title and a long branch name without
-//    spaces: nothing inside "Team & running" may run past the card's border,
+//    spaces: nothing inside the Jobs and GitHub area may run past the card's border,
 //    and the page may not scroll sideways for it;
 //  - the Job line's state stays readable and its button clickable; the PR's
 //    link stays on GitHub and its whole line is still reachable from the row
@@ -224,6 +224,8 @@ async function check(run) {
       await shot("no-repo-row");
       throw error;
     }
+    assert.deepEqual((await panel.locator("h3").allTextContents()).map((name) => name.trim()), ["Jobs", "GitHub"], "only Jobs and GitHub are shown");
+    assert.equal(await panel.locator(".project-team-member, .home-agent-counts, .home-errors, .home-missing").count(), 0);
     await shot("team");
 
     // 1. Nothing inside the card runs past its right border (the screenshot's bug).
@@ -266,7 +268,7 @@ async function check(run) {
     }));
     assert.ok(widths.page <= widths.window + 1, `${run.name}: the page does not scroll sideways: ${JSON.stringify(widths)}`);
     assert.ok(widths.view <= widths.viewBox + 1, `${run.name}: Home does not scroll sideways: ${JSON.stringify(widths)}`);
-    pass(`nothing inside "团队与运行" runs past the card (${boxes.wide ? "beside the cards" : "folded under them"})`, { boxes, widths });
+    pass(`nothing inside the Jobs and GitHub area runs past the card (${boxes.wide ? "beside the cards" : "folded under them"})`, { boxes, widths });
 
     // 2. The Job line: its state readable, its button whole and clickable, its name cut with an ellipsis.
     const jobs = await page.evaluate(() => {

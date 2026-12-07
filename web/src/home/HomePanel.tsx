@@ -1,19 +1,18 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLanguage, useStrings } from "../i18n";
 import { useTimeDisplay } from "../time-preferences";
-import { Check, ChevronRight, CircleAlert, Github, History, MessageSquareReply, Workflow } from "lucide-react";
+import { Check, ChevronRight, Github, History, MessageSquareReply, Workflow } from "lucide-react";
 import { openJobs } from "../Jobs";
 import type { Agent } from "../types";
 import { CardReply, cardReplySlot, hasCardReply } from "./CardReply";
 import { absolute, relative } from "./format";
 import { readLinkedRepositories, type LinkedRepositories } from "./home-api";
 import { homeText } from "./home-text";
-import type { HomeTarget } from "./home-navigation";
 import { RepoActivity } from "./RepoActivity";
 import { SectionBody } from "./SectionBody";
 import type { useHistoryPages } from "./history-pages";
 import { HistoryBodyState } from "./HistoryBodyState";
-import type { BriefOutcome, ProjectPanel, Section } from "./types";
+import type { ProjectPanel, Section } from "./types";
 import "./home-editors.css";
 import { Tip, TipText } from "../Tip";
 import { ReplyAnswer } from "../home-reply/HomeReply";
@@ -25,30 +24,6 @@ import { answerShown, optionsThen } from "./answer-card";
  * §2.2): its Agents and their work, its repositories and its 30-day history.
  * The page's requests are RequestBlocks.tsx's (YN-212).
  */
-
-const missingText = (missing: ReturnType<typeof homeText>["missing"], outcome: BriefOutcome) =>
-  outcome === "missing" || outcome === "reminded" || outcome === "remindFailed" ? missing[outcome] : missing.other;
-
-export function AgentCounts({ agents }: { agents: ProjectPanel["agents"] }) {
-  const t = useStrings(homeText);
-  const counts: ("working" | "idle" | "waiting" | "error" | "offline")[] = [
-    "working",
-    "idle",
-    "waiting",
-    "error",
-    ...(agents.offline ? (["offline"] as const) : []),
-  ];
-  return (
-    <span className="home-agent-counts" aria-label={t.agents(agents.total)}>
-      {counts.map((key) => (
-        <span key={key} className={`home-count${agents[key] ? "" : " is-zero"}`} data-count={key}>
-          <span className={`status-dot ${key}`} aria-hidden />
-          {t.count(key, agents[key])}
-        </span>
-      ))}
-    </span>
-  );
-}
 
 /**
  * Linked repositories (T-18; the design's layout A, YN-8 S7): each one's
@@ -73,89 +48,38 @@ export function RepoBlock({ projectId, readOnly, onManage }: { projectId: string
   }, [projectId, readOnly]);
   if (!page?.repositories.length) return null;
   return (
-    <div className="home-widget home-repos" role="group" aria-label={t.repositories}>
-      <Github size={13} className="home-repos-icon" aria-hidden />
-      <RepoActivity projectId={projectId} linked={page.repositories} line lists={false} groups />
-      <button type="button" className="quiet-button home-repos-manage" onClick={onManage}>
-        {t.manageRepositories}
-        <ChevronRight size={13} aria-hidden />
-      </button>
-    </div>
+    <section className="home-widget" aria-label="GitHub">
+      <h3><Github size={13} aria-hidden /> GitHub</h3>
+      <div className="home-repos">
+        <RepoActivity projectId={projectId} linked={page.repositories} line lists={false} groups />
+        <button type="button" className="quiet-button home-repos-manage" onClick={onManage}>
+          {t.manageRepositories}
+          <ChevronRight size={13} aria-hidden />
+        </button>
+      </div>
+    </section>
   );
 }
 
-/**
- * A project's facts as Core gives them (YN-86 §2.2): how its Agents are doing,
- * their errors, its Jobs and the turns that ended without a Brief update, on
- * its page beside its cards.
- */
-export function ProjectFacts({ panel, onNavigate }: { panel: ProjectPanel; onNavigate: (target: HomeTarget) => void }) {
-  const time = useTimeDisplay();
-  const language = useLanguage();
-  const t = homeText(language);
+export function ProjectJobs({ jobs }: { jobs: ProjectPanel["jobs"] }) {
+  const t = useStrings(homeText);
   return (
-    <>
-      <AgentCounts agents={panel.agents} />
-      <div className="home-widgets">
-        {panel.errors.length > 0 && (
-          <div className="home-widget home-errors" role="list" aria-label={t.agentErrors}>
-            {panel.errors.map((item) => (
-              <div role="listitem" key={`${item.agentId}:${item.at}`} className="home-error">
-                <CircleAlert size={14} />
-                <button
-                  type="button"
-                  className="inline-link"
-                  onClick={() => onNavigate({ kind: "error", agentId: item.agentId })}
-                >
-                  {item.agentName}
-                </button>
-                <span className="home-error-message">{item.message}</span>
-                <Tip content={<TipText title={absolute(item.at, time)} />}><small>{relative(item.at, language)}</small></Tip>
-              </div>
-            ))}
-          </div>
-        )}
-        {panel.jobs.length > 0 && (
-          <div className="home-widget home-jobs">
-            <h4>
-              <Workflow size={13} /> {t.jobs}
-            </h4>
-            <ul>
-              {panel.jobs.map((job) => (
-                <li key={job.id}>
-                  <button
-                    type="button"
-                    className="home-job"
-                    onClick={() => openJobs({ source: "local", jobId: job.id })}
-                  >
-                    <span className={`home-job-status status-${job.status}`}>{job.status}</span>
-                    <strong>{job.name}</strong>
-                    <span>{job.agentName || t.noAgent}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-        {panel.missing.length > 0 && (
-          <ul className="home-widget home-missing" aria-label={t.briefsNotMade}>
-            {panel.missing.map((item) => (
-              <li key={`${item.agentId}:${item.turnId}`}>
-                <button
-                  type="button"
-                  className="inline-link"
-                  onClick={() => onNavigate({ kind: "agent", agentId: item.agentId })}
-                >
-                  {item.agentName}
-                </button>{" "}
-                {missingText(t.missing, item.outcome)}
-                <Tip content={<TipText title={absolute(item.at, time)} />}><small> · {relative(item.at, language)}</small></Tip>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </>
+    <section className="home-widget home-jobs" aria-label={t.jobs}>
+      <h3><Workflow size={13} aria-hidden /> {t.jobs}</h3>
+      {jobs.length ? (
+        <ul>
+          {jobs.map((job) => (
+            <li key={job.id}>
+              <button type="button" className="home-job" onClick={() => openJobs({ source: "local", jobId: job.id })}>
+                <span className={`home-job-status status-${job.status}`}>{job.status}</span>
+                <strong>{job.name}</strong>
+                <span>{job.agentName || t.noAgent}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="home-note">{t.noJobs}</p>}
+    </section>
   );
 }
 

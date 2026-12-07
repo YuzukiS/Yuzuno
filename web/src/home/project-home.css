@@ -258,63 +258,6 @@
   font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 600;
 }
-.project-team-title {
-  margin: 0;
-  font-size: calc(10px + var(--font-adjust, 3px));
-  font-weight: 600;
-}
-.project-team-members {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 1px;
-}
-.project-team-member {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 2px 8px;
-  align-items: center;
-  width: 100%;
-  padding: 6px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.project-team-member:hover {
-  background: var(--home-soft);
-}
-.project-team-member:focus-visible {
-  outline: 2px solid var(--home-focus);
-  outline-offset: 1px;
-}
-.project-team-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.project-team-badge {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--home-ink-2);
-  font-size: calc(8px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.project-team-member small {
-  grid-column: 2 / 4;
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  overflow-wrap: anywhere;
-}
-.project-team .home-widgets {
-  padding-top: 0;
-}
 /* A card narrower than its rows need (R-28): the side column is 300 px, and a
    phone's folded card about 340. Below 380 a Job line puts its name on the
    state's line and its Agent under them, and the repositories' Manage goes
@@ -334,10 +277,10 @@
     font-size: calc(9px + var(--font-adjust, 3px));
   }
   .project-team .home-repos {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
   }
   .project-team .home-repos-manage {
-    grid-column: 2;
+    grid-column: 1;
     justify-self: end;
   }
 }

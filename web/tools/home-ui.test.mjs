@@ -375,8 +375,10 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
     assert.deepEqual(p.posts(/\/respond$/)[0].body, { response: { decision: "accept" } });
     // The project's page has its facts and its cards.
     const app = await openProject(p, "p-app");
-    assert.match(app.querySelector(".home-agent-counts").textContent, /1 working.*1 idle.*0 waiting.*0 errors/);
-    assert.match(app.textContent, /Mori ended a turn without updating the Brief/);
+    const activity = app.querySelector(".project-team");
+    assert.ok(activity.querySelector(".home-jobs .home-job"), "the project Job is available");
+    assert.equal(activity.querySelector(".project-team-members, .home-agent-counts, .home-errors, .home-missing"), null);
+    assert.doesNotMatch(activity.textContent, /Team & running|ended a turn without updating the Brief/);
     // A sub-topic is a card of the Project's own block (YN-212: no request has it), labelled with its own author.
     const sub = card(p, "p-app", "notes/review");
     assert.ok(sub.closest("[data-project-block]"), "notes/review is in the Project's block");

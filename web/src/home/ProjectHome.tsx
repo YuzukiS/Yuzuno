@@ -3,8 +3,7 @@ import { Eye, LoaderCircle, Settings } from "lucide-react";
 import { errorText } from "../api";
 import { PendingCard } from "../components";
 import { useMessageLinks } from "../deep-link";
-import { lifecycleText } from "../executor-lifecycle";
-import { useLanguage, useStrings } from "../i18n";
+import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
 import type { Agent, PendingRequest } from "../types";
 import { changedSinceSeen, requestDomId, sectionDomId } from "./brief-layout";
@@ -20,7 +19,7 @@ import type { HomeTarget } from "./home-navigation";
 import type { SeenMark } from "./home-api";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { RefreshHome } from "./home-tools";
-import { History30, ProjectFacts, RepoBlock } from "./HomePanel";
+import { History30, ProjectJobs, RepoBlock } from "./HomePanel";
 import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkOlder } from "./ProjectTalk";
 import { savedView, saveView, type TalkView } from "./project-talk";
 import type { ProjectRequest } from "./project-talk-api";
@@ -44,8 +43,8 @@ const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The width at which the team's facts stand beside the requests, not below them (YN-86 §2.2): the blocks' 920 px
- * at most and the cards in them, the gap (18) and the team's own 300 px (YN-157). */
+/** The width at which Jobs and GitHub stand beside the requests, not below them (YN-86 §2.2): the blocks' 920 px
+ * at most and the cards in them, the gap (18) and the side column's 300 px (YN-157). */
 const TEAM_BESIDE = 1250;
 
 /**
@@ -111,7 +110,7 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
  * with "Requests | Conversation" beside them in one bar (R-36), then each request once
  * in three groups (needs you, in progress, done), what belongs to no request
  * (its Asks in Needs you, its cards in a group of their own after In progress,
- * R-27), and the team and its running work beside them
+ * R-27), and the project's Jobs and GitHub activity beside them
  * where the page is wide enough; or the conversation with the project. Its
  * composer stays in Home's dock (§4). It shows the same Brief sections as its
  * panel on Home, never a copy; every card is read on its own page and answered
@@ -172,7 +171,6 @@ export function ProjectHome({
   const t = homeText(language);
   const tb = blockText(language);
   const tt = talkText(language);
-  const life = useStrings(lifecycleText);
   const root = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
   const [seeingAll, setSeeingAll] = useState(false);
@@ -548,41 +546,11 @@ export function ProjectHome({
       </div>
     );
   }
-  // The team's members: leads first, then the other Agents, then its executors (YN-86 §2.2).
-  const members = [...agents].sort((a, b) => {
-    const rank = (agent: Agent) =>
-      editorIds?.includes(agent.id) ? 0 : agent.kind === "lead" ? 1 : agent.executor ? 3 : 2;
-    return rank(a) - rank(b) || a.name.localeCompare(b.name);
-  });
   const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
-  const taskLine = (agent: Agent) => {
-    const task = agent.executor?.task;
-    const name = task ? `${task.id} · ${task.shortName || task.title}` : t.noTask;
-    const state = agent.executor?.state ? life.states[agent.executor.state] : "";
-    return [name, state].filter(Boolean).join(" · ");
-  };
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
-  const teamFacts = (
+  const activity = (
     <>
-      <ul className="project-team-members">
-        {members.map((agent) => (
-          <li key={agent.id}>
-            <button type="button" className="project-team-member" onClick={() => onNavigate({ kind: "agent", agentId: agent.id })}>
-              <span className={`status-dot ${agent.status}`} aria-hidden />
-              <span className="project-team-name">{agent.name}</span>
-              <span className="project-team-badge">
-                {editorIds?.includes(agent.id) || agent.kind === "lead"
-                  ? t.leadBadge
-                  : agent.executor
-                    ? t.executorBadge
-                    : null}
-              </span>
-              {agent.executor && <small>{taskLine(agent)}</small>}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <ProjectFacts panel={panel} onNavigate={onNavigate} />
+      <ProjectJobs jobs={panel.jobs} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
     </>
   );
@@ -800,14 +768,13 @@ export function ProjectHome({
           )}
         </div>
         {wide ? (
-          <aside className="project-team" aria-label={t.teamAndRun}>
-            <h3 className="project-team-title">{t.teamAndRun}</h3>
-            {teamFacts}
+          <aside className="project-team" aria-label={t.jobsAndGithub}>
+            {activity}
           </aside>
         ) : (
           <details className="project-team">
-            <summary>{t.teamAndRun}</summary>
-            {teamFacts}
+            <summary>{t.jobsAndGithub}</summary>
+            {activity}
           </details>
         )}
       </div>

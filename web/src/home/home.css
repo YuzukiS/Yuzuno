@@ -1086,22 +1086,6 @@ button.home-remote-check {
   }
 }
 
-.home-agent-counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  font-size: calc(9.5px + var(--font-adjust, 3px));
-  color: var(--home-ink-2);
-}
-.home-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-}
-.home-agent-counts .home-count:not(.is-zero) {
-  color: var(--ink);
-}
 .home-panel-chips {
   display: flex;
   flex-wrap: wrap;
@@ -1138,20 +1122,11 @@ button.home-remote-check {
   opacity: 0.45;
   cursor: default;
 }
-.home-widgets {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 4px;
-}
-.home-widgets:empty {
-  display: none;
-}
-.home-widget h4 {
+.home-widget h3 {
   display: flex;
   align-items: center;
   gap: 5px;
-  margin-bottom: 5px;
+  margin: 0 0 5px;
   font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 600;
 }
@@ -1177,23 +1152,6 @@ ul.home-widget {
 .home-approval .pending-card {
   margin: 0;
 }
-.home-error {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  color: var(--home-error-ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-.home-error svg {
-  align-self: center;
-}
-.home-error-message {
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-.home-error small,
-.home-missing small,
 .home-repos small {
   color: var(--home-ink-2);
 }
@@ -1250,17 +1208,13 @@ ul.home-widget {
    Settings at the end of the first line. */
 .home-repos {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 4px 10px;
   padding: 8px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--home-surface);
-}
-.home-repos-icon {
-  margin-top: 0.3em;
-  color: var(--home-ink-2);
 }
 .quiet-button.home-repos-manage {
   display: inline-flex;
