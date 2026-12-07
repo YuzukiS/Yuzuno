@@ -131,6 +131,17 @@ fn the_overlay_writes_each_row_as_a_literal() {
     assert_eq!((Access::Full.mode(), Access::Full.policy()), ("danger-full-access", "never"));
 }
 
+/// YN-263: dsh's Node makes its report without network lookups, after
+/// whatever NODE_OPTIONS Core itself was given.
+#[test]
+fn dshs_node_options_keep_cores_own_and_end_with_the_report_option() {
+    use std::ffi::OsString;
+    assert_eq!(node_options(None), OsString::from("--report-exclude-network"));
+    assert_eq!(node_options(Some(OsString::new())), OsString::from("--report-exclude-network"));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096"))),
+        OsString::from("--max-old-space-size=4096 --report-exclude-network"));
+}
+
 #[test]
 fn an_agents_dsh_folder_is_one_name_under_data() {
     assert_eq!(folder(Path::new("/data"), "agent-1").unwrap(), PathBuf::from("/data/dsh/agent-1"));
@@ -653,9 +664,10 @@ async fn ends(pid: u64) {
 
 /// §3.1 and §3.3: a start runs `--version`, `--dump-config` with the
 /// overlay and `--dump-config-schema`, then dsh itself; each in the Agent's
-/// folder, with DSH_HOME, the preset and no telemetry, none of Core's own
-/// DSH_*/DEEPSEEK_* variables, and the key only in DEEPSEEK_API_KEY of the
-/// two that talk to DeepSeek, never in an argument.
+/// folder, with DSH_HOME, the preset, no telemetry and Node's report without
+/// its network part (YN-263), none of Core's own DSH_*/DEEPSEEK_* variables,
+/// and the key only in DEEPSEEK_API_KEY of the two that talk to DeepSeek,
+/// never in an argument.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
@@ -671,10 +683,12 @@ async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
     assert_eq!(argv, [json!(["--version"]), json!(["--profile", "acp", "--patch", overlay, "--dump-config"]),
         json!(["--profile", "acp", "--dump-config-schema"]), json!(["--profile", "acp", "--patch", overlay])]);
     let key = format!("{:x}", sha2::Sha256::digest(KEY.as_bytes()));
+    let node_options = node_options(std::env::var_os("NODE_OPTIONS")).into_string().unwrap();
+    assert!(node_options.ends_with(" --report-exclude-network") || node_options == "--report-exclude-network", "{node_options}");
     for (run, with_key) in runs.iter().zip([false, true, false, true]) {
         assert_eq!(run["cwd"], rig.launch.directory.to_str().unwrap());
         assert_eq!(run["env"], json!({"DSH_HOME": rig.launch.folder.join("home"), "DSH_PERMISSION_MODE": "workspace-write",
-            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1"}));
+            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1", "NODE_OPTIONS": node_options}));
         let names: Vec<&str> = run["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
         assert!(!names.iter().any(|name| name.contains("YUZUNO_TEST_OF_CORE")), "{names:?}");
         assert_eq!(names.contains(&"DEEPSEEK_API_KEY"), with_key, "{:?}", run["argv"]);

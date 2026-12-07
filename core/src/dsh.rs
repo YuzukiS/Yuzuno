@@ -539,7 +539,8 @@ impl Drop for Group {
 /// group of its own, with its environment (§3.1). Core's own environment is
 /// passed on without any DSH_* or DEEPSEEK_* of its own (its proxies stay:
 /// dsh reaches DeepSeek through them), then DSH_HOME, DSH_PERMISSION_MODE as
-/// the overlay's, DSH_TELEMETRY_DISABLED=1, and with `key` the Agent's key.
+/// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS with NODE_REPORT,
+/// and with `key` the Agent's key.
 /// No key or token is ever in its arguments.
 fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> Command {
     let mut command = bare(&launch.program, &launch.directory, &prepared.home);
@@ -553,8 +554,31 @@ fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> 
     command
 }
 
+/// What Core adds to dsh's NODE_OPTIONS (YN-263): Node's diagnostic report
+/// without its network part. On its first write of a session's log, dsh's
+/// lock (`@deepseek-ai/node-addon-system/flock`) reads a report to tell
+/// glibc from musl, and a whole report looks up, there and then, the name of
+/// each address an open socket has. With dsh's connection to DeepSeek still
+/// open from its `/models` listing, `session/new` waited there 6 s to over
+/// 120 s (dsh 0.2.2-rc.5, Job c28400ac). dsh needs Node 24.9 or later, and
+/// every Node from 22.0 (and 20.13) has the option.
+pub(crate) const NODE_REPORT: &str = "--report-exclude-network";
+
+/// dsh's NODE_OPTIONS: Core's own, if any, then NODE_REPORT.
+pub(crate) fn node_options(inherited: Option<std::ffi::OsString>) -> std::ffi::OsString {
+    match inherited.filter(|options| !options.is_empty()) {
+        Some(mut options) => {
+            options.push(" ");
+            options.push(NODE_REPORT);
+            options
+        }
+        None => NODE_REPORT.into(),
+    }
+}
+
 /// `program` in `directory`, in a group of its own, with Core's environment
-/// but its DSH_* and DEEPSEEK_*, DSH_HOME `home` and no telemetry.
+/// but its DSH_* and DEEPSEEK_*, DSH_HOME `home`, no telemetry and Node's
+/// report without its network part (`node_options`).
 fn bare(program: &Path, directory: &Path, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(directory);
@@ -565,6 +589,7 @@ fn bare(program: &Path, directory: &Path, home: &Path) -> Command {
         }
     }
     command.env("DSH_HOME", home).env("DSH_TELEMETRY_DISABLED", "1");
+    command.env("NODE_OPTIONS", node_options(std::env::var_os("NODE_OPTIONS")));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
