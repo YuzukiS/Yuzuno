@@ -640,19 +640,21 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
     let said = match &reply_to {
         None => last.as_ref().is_some_and(|(_, note, kept)| *note == call.note && same(kept)),
         Some(reply_to) => {
-            let kept: Option<Option<String>> = tx
+            let matching_note: Option<(i64, Option<String>)> = tx
                 .query_row(
-                    "SELECT suggested FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
+                    "SELECT n,suggested FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
                      ORDER BY n DESC LIMIT 1",
                     params![request.id, actor, call.note, reply_to],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            match kept {
+            match matching_note {
+                // A new answer route reads the latest note at its timestamp. Reuse a match
+                // only if that route would read it; other calls can deduplicate older replies.
+                Some((n, kept)) if same(&kept) => !new_answer || last.as_ref().is_some_and(|(latest, ..)| *latest == n),
                 None => false,
-                Some(kept) if same(&kept) => true,
-                Some(_) if suggested.is_none() => false,
-                Some(kept) => bail!(
+                Some(_) if new_answer => false,
+                Some((_, kept)) => bail!(
                     "suggested_follow_ups_invalid: this answer to R-{} was recorded with {}, and a recorded answer never changes: \
                      send it again as it was, or write a new answer. Nothing was routed",
                     call.n,

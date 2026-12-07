@@ -289,6 +289,29 @@ async fn a_direct_answer_s_suggestions_are_one_set_and_each_round_shows_only_its
     assert_eq!((lab.notes(n), lab.suggested(n).await), (3, shown), "the same answer, kept as it was");
 }
 
+#[tokio::test]
+async fn a_new_answer_route_reusing_an_older_reply_shows_its_own_suggestions() {
+    let lab = lab();
+    let n = lab.say("Where are exports?", "m1").await;
+    lab.all_reached();
+    let initial = answer("Answer the initial request");
+    let suggestions = json!({"items":["Try CSV"]});
+    lab.desk_call(n, json!({"title":"Exports","note":"Open Settings.","routes":[initial],"suggestedFollowUps":suggestions})).await.unwrap();
+    lab.follow(n, "Which format?", "f1").await;
+    lab.desk_call(n, json!({"note":"Use CSV.","replyTo":[1],"suggestedFollowUps":suggestions})).await.unwrap();
+    lab.desk_call(n, json!({"note":"JSON is also supported.","replyTo":[1],"suggestedFollowUps":{"items":["Try JSON"]}})).await.unwrap();
+
+    let delivery = json!({"title":"Exports","note":"Use CSV.","replyTo":[1],
+        "routes":[initial,answer("Deliver the format recommendation")],"suggestedFollowUps":suggestions});
+    lab.desk_call(n, delivery.clone()).await.unwrap();
+    let shown = lab.suggested(n).await;
+    assert_eq!(shown["items"], json!(["Try CSV"]));
+    let count = lab.notes(n);
+    assert_eq!(shown["note"], json!(count), "the new delivery points to its own note");
+    lab.desk_call(n, delivery).await.unwrap();
+    assert_eq!((lab.notes(n), lab.suggested(n).await), (count, shown), "a retry reuses the recorded delivery");
+}
+
 // Suggestions go with a call only where it delivers: an answer route, or the
 // answer to the newest follow-up of a request answered with no card. With
 // card routes alone, for another request, as a split, before any answer, for
