@@ -45,3 +45,13 @@
 .claude-tool .tool-content .claude-plan-text { margin-bottom: 10px; }
 /* A Codex plan Item (/plan) uses the same plan text. */
 .codex-plan .tool-content .claude-plan-text { margin-bottom: 4px; }
+/* Why Claude Code asks (YN-267): its own words, above the action. */
+.claude-permission-why { margin: .5rem 0 .25rem; overflow-wrap: anywhere; }
+.claude-permission-why > p { margin: 0 0 .35rem; }
+.claude-permission-why dl { display: grid; gap: .25rem; margin: 0; }
+.claude-permission-why dl > div { display: grid; grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr); gap: .5rem; }
+.claude-permission-why dt { color: var(--muted); }
+.claude-permission-why dd { margin: 0; min-width: 0; }
+@media (max-width: 520px) {
+  .claude-permission-why dl > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
+}

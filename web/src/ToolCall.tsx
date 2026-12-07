@@ -78,7 +78,7 @@ export function CallName({ name }: { name: string }) {
 
 /** How a call's state is coloured in its tip: bad news, or not settled. */
 const tipTone = (tone: CallFacts["tone"]): TipTone | null =>
-  tone === "failed" || tone === "refused" ? "bad" : tone === "unconfirmed" || tone === "queued" ? "attention" : null;
+  tone === "failed" || tone === "refused" ? "bad" : tone === "unconfirmed" || tone === "queued" || tone === "notRun" ? "attention" : null;
 
 /** The few more facts of a call, below its capsule: its full name, its
  * state, what that state means, and its facts. */

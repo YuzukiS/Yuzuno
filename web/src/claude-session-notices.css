@@ -1,0 +1,38 @@
+/* Claude Code's own warnings for a session (YN-267). */
+.claude-session-notices {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.claude-session-notices > p {
+  margin: 0;
+}
+.claude-session-notices-lead {
+  color: var(--text-secondary);
+}
+.agent-setting .claude-session-notices {
+  margin-top: 6px;
+  font-size: 12px;
+}
+.claude-session-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--accent-ink, #786637) 38%, transparent);
+  border-radius: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.claude-session-notice > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--accent-ink, #786637);
+}
+.claude-session-notice > .claude-session-notices {
+  flex: 1 1 auto;
+}
+.claude-session-notice > .icon-button {
+  flex: none;
+}

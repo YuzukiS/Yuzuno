@@ -2,6 +2,7 @@ import { boardText } from "./collaboration-text";
 import { strings, type Language } from "./i18n";
 import { callState, type CallState } from "./tool-capsules";
 import type { NativeItem } from "./types";
+import { deniedPermission, unrunSource, unrunWords } from "./unrun-calls";
 
 /**
  * What one tool call's capsule says on its single line (T-9): a short result
@@ -17,7 +18,7 @@ import type { NativeItem } from "./types";
  * one longer than ANSWER_LIMIT, or one that doesn't read as Core's answer,
  * is "to expand", never guessed.
  */
-export type CallTone = CallState | "refused" | "queued";
+export type CallTone = CallState | "refused" | "queued" | "notRun";
 
 export type CallDetail = {
   label: string;
@@ -61,6 +62,7 @@ export const callWords = strings({
     refused: "refused",
     queued: "queued",
     returned: "returned",
+    notRun: "not run",
   } as Record<CallTone, string>,
   toExpand: "result to expand",
   toExpandNote: "The result here is cut short or doesn't read as Yuzuno's answer. Show it in full to read it.",
@@ -129,6 +131,7 @@ export const callWords = strings({
     refused: "被拒绝",
     queued: "排队中",
     returned: "已返回",
+    notRun: "未运行",
   },
   toExpand: "结果待展开",
   toExpandNote: "这里的结果被截短，或读不出 Yuzuno 的回执。展开完整内容再看。",
@@ -452,6 +455,20 @@ export function callFacts(item: NativeItem, label: string, language: Language, e
     note: null, noteGiven: false, tone: state, state: state && state !== "returned" ? t.tone[state] : null,
     toExpand: false, details: [], caution: null,
   };
+  // A call Claude Code did not run (YN-267): who decided and why, never
+  // read as a failure or from its answer, which is only what Claude was told.
+  const permission = deniedPermission(item);
+  if (permission) {
+    const u = unrunWords(language);
+    const code = permission.unchecked ?? permission.code;
+    return {
+      ...facts, tone: "notRun", state: t.tone.notRun, note: unrunSource(permission, u), noteGiven: false,
+      details: [
+        ...(permission.reason ? [{ label: u.reason, value: clip(permission.reason), given: true }] : []),
+        ...(code ? [{ label: u.code, value: code, given: true }] : []),
+      ],
+    };
+  }
   // The harness's own error for a call that failed before Core answered.
   const error = record(item.error) ? text(item.error.message) : null;
   if (state === "failed" && error) Object.assign(facts, { note: error.split("\n")[0], noteGiven: true, details: [{ label: t.reason, value: clip(error), given: true }] });
@@ -484,7 +501,7 @@ export function callFacts(item: NativeItem, label: string, language: Language, e
  * did not (T-15): when every call returned, the steps already say so. A call
  * counts as returned by its own tone, never as what the others leave over,
  * and returned is not a claim that the work went well. */
-const notable: readonly CallTone[] = ["failed", "refused", "unconfirmed"];
+const notable: readonly CallTone[] = ["failed", "refused", "notRun", "unconfirmed"];
 const unreturned: readonly CallTone[] = ["running", ...notable];
 export function toolOverview(items: readonly NativeItem[], language: Language, executionUnconfirmed: boolean) {
   const seen = new Set<string>();
