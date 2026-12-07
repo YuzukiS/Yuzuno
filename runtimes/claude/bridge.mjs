@@ -314,6 +314,43 @@ function runtimeFacts(initialized) {
 }
 const validId = value => typeof value === 'string' && value.length > 0 && value.length <= 200;
 
+// Why Claude Code asks, as the SDK's canUseTool options give it (CanUseTool
+// in sdk.d.ts): its reason, the path that made it ask, and its own wording
+// of the prompt. For display only; nothing here answers a request.
+const PERMISSION_FACTS = ['decisionReason', 'blockedPath', 'title', 'displayName', 'description'];
+const MAX_PERMISSION_FACT_BYTES = 2000;
+
+/**
+ * One fact of `permissionFacts` as plain text: control characters (and the
+ * ANSI escapes they start) removed, trimmed, and cut to whole characters of
+ * at most MAX_PERMISSION_FACT_BYTES bytes. Not text, or empty, is none.
+ */
+export function permissionFact(value) {
+  if (typeof value !== 'string') return null;
+  let text = value.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  if (Buffer.byteLength(text) > MAX_PERMISSION_FACT_BYTES) {
+    let bytes = 0;
+    let kept = '';
+    for (const char of text) {
+      bytes += Buffer.byteLength(char);
+      if (bytes > MAX_PERMISSION_FACT_BYTES) break;
+      kept += char;
+    }
+    text = kept.trimEnd();
+  }
+  return text || null;
+}
+
+/** The facts Claude Code gave with a permission request, those it gave only. */
+export function permissionFacts(context) {
+  const facts = {};
+  for (const key of PERMISSION_FACTS) {
+    const value = permissionFact(context?.[key]);
+    if (value) facts[key] = value;
+  }
+  return facts;
+}
+
 /**
  * One saved message's identity for Core (core/src/claude_history.rs): its
  * uuid, the API message and tool ids its blocks carry, how it ended, and the
@@ -1232,6 +1269,7 @@ export class ClaudeBridge {
       toolName, input, toolUseId,
       ...(context.suggestions ? { suggestions: context.suggestions } : {}),
       sessionPermissions: sessionUpdates,
+      ...permissionFacts(context),
     };
     return new Promise(resolve => {
       const onAbort = () => this.cancelPermission(requestId, 'Request cancelled by Claude');
