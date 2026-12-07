@@ -125,7 +125,7 @@ async fn a_routed_dsh_executor_starts_from_the_queue_on_its_key_and_level_and_ru
     assert!(started.agent.remote.is_none(), "on this Core host");
     let turn = started.turns.iter().find(|t| t["status"] == "completed").unwrap();
     let replies: Vec<&str> = turn["items"].as_array().unwrap().iter().filter(|i| i["type"] == "agentMessage").filter_map(|i| i["text"].as_str()).collect();
-    assert!(replies.iter().any(|text| text.starts_with("reply: ") && text.contains("mailbox delivery")), "the stand-in answered the task's mail: {turn:#}");
+    assert!(replies.iter().any(|text| text.starts_with("reply: ") && text.contains("[Yuzuno Core · automatic normal mail]")), "the stand-in answered the task's mail: {turn:#}");
 
     let log = lab.log(&id);
     let runs: Vec<&Value> = log.iter().filter(|r| r["kind"] == "start" && r["argv"].as_array().is_some_and(|a| a.len() == 4)).collect();

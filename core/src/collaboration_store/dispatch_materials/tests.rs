@@ -72,10 +72,14 @@ fn empty_body_retains_goal_and_never_infers_missing_work_details() {
     let message = &sent["message"];
     let body = message["body"].as_str().unwrap();
     assert!(body.contains("修复文件行号定位") && body.contains("path#L42"));
-    assert!(
-        body.contains("Acceptance: Not specified")
-            && body.contains("Worktree (information, not permission): Not specified")
-    );
+    // What is not specified is named, on one line, never inferred (YN-260).
+    let unspecified = body.lines().find(|line| line.starts_with("Not specified (none inferred): ")).expect(body);
+    for name in ["acceptance", "worktree", "base SHA", "head SHA", "references"] {
+        assert!(unspecified.contains(name), "{unspecified}");
+    }
+    assert!(!body.contains("Acceptance:") && !body.contains("Worktree (information, not permission):"), "{body}");
+    assert!(body.contains("Repository: not specified; do not choose by cwd or guess among repositories."));
+    assert!(body.contains("Saved paths and references grant no additional permission."));
     assert!(!body.contains("/private/"));
     assert_eq!(message["materialsRef"]["dispatchId"], message["dispatchId"]);
     assert!(sent["activity"].get("materials").is_none());
@@ -569,4 +573,44 @@ fn a_project_move_keeps_registered_shas_only_where_their_repository_is_linked() 
     // Without registered SHAs a move checks nothing.
     edit(&store, "cleared", json!({"materials":null}));
     move_to("to-bare-now", json!(bare)).unwrap();
+}
+
+/// YN-260: Core's words in its mail, as the production code composes them on
+/// the synthetic values of report yn-260 v7. Each is printed for the
+/// measurement (`cargo test --lib length_tests -- --nocapture`: a `YN260
+/// {json}` line each, counted for every PR by one script) and held within a
+/// budget, so they stay short.
+mod length_tests {
+    use super::*;
+
+    #[test]
+    fn cores_mail_words_stay_short() {
+        let shown = |id: &str, text: &str, user: &str| {
+            println!("YN260 {}", json!({"id":id,"text":text,"user":user}));
+            text.chars().count() - user.chars().count()
+        };
+        // A dispatch with nothing but its title: the skeleton.
+        let (_dir, store) = fixture();
+        let sent = send(&store, "bare", json!({}));
+        let mut snapshot = frozen(&store, &sent["message"]);
+        let title = "修复文件行号定位";
+        snapshot["task"]["description"] = Value::Null;
+        snapshot["dispatchId"] = json!("a79490c2-0a9f-4e49-9b93-613568294645");
+        snapshot["capturedAt"] = json!("2026-12-07T19:36:11.822826078+00:00");
+        snapshot["returnTo"]["id"] = json!("67de711a-4e99-4dd7-83ab-1e322b2c2aaa");
+        snapshot["returnTo"]["name"] = json!("Dev Lead");
+        let digest = ["- T-352: PR #1172 merged 06:23Z".to_owned(), "- Workspace: repository 1426467091 merge queue unpaused 06:47Z".to_owned()];
+        let advice = crate::project_brief::HomeAdvice { hint: crate::project_brief::outcome_hint(), preference: None };
+        for (id, text, user, budget) in [
+            ("wakeNormal", crate::mail_wake::wake_text("normal", 18_697, 18_698, 0, &[]), "", 400),
+            ("wakeUrgent", crate::mail_wake::wake_text("urgent", 18_697, 18_698, 0, &[]), "", 420),
+            ("wakeQuiet", crate::mail_wake::wake_text("normal", 18_697, 18_700, 2, &digest), "", 640),
+            ("dispatchSkeleton", body(&snapshot), title, 880),
+            ("resultHomeHint", advice.lines(), "", 0),
+            ("owedReplyTail", crate::project_requests::pending::REPLY_TAIL.to_owned(), "", 150),
+        ] {
+            let core = shown(id, &text, user);
+            assert!(core <= budget, "{id}: Core adds {core} characters, more than {budget}: {text}");
+        }
+    }
 }

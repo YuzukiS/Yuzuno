@@ -2970,8 +2970,10 @@ async fn editors_get_advice_never_a_duty_and_nothing_is_resolved_or_refreshed_fo
     assert!(ask_only.get("homeHint").is_none());
 }
 
-/// T-154: a task result tells its author, and the Agent it reaches, where an
-/// outcome goes on Home, only while each may edit that task's Project Brief.
+/// T-154: a task result tells its author where an outcome goes on Home, only
+/// while it may edit that task's Project Brief. The mail it sends no longer
+/// repeats the hint (YN-260): its reader has it in the MCP server's
+/// instructions and brief_get's homeHint.
 #[tokio::test]
 async fn a_task_result_carries_home_advice_only_for_editors_of_its_project() {
     let (_dir, ws, project) = lab();
@@ -2986,15 +2988,14 @@ async fn a_task_result_carries_home_advice_only_for_editors_of_its_project() {
     let mail = |submitted: &Value| submitted["message"]["body"].as_str().unwrap().to_owned();
     let both = deliver("both", json!(project));
     assert_eq!(both["homeHint"], outcome_hint());
-    assert!(mail(&both).ends_with(outcome_hint()), "{}", mail(&both));
+    assert!(!mail(&both).contains(outcome_hint()), "{}", mail(&both));
     // A task outside any Project: no Brief to keep, no advice.
     let none = deliver("none", Value::Null);
     assert!(none.get("homeHint").is_none() && !mail(&none).contains(outcome_hint()));
-    // The user made b Ask-only: its result has no advice; a still gets it.
+    // The user made b Ask-only: its result has no advice.
     set_leads(&ws, &project, &["a"]);
     let ask_only = deliver("ask-only", json!(project));
-    assert!(ask_only.get("homeHint").is_none());
-    assert!(mail(&ask_only).ends_with(outcome_hint()));
+    assert!(ask_only.get("homeHint").is_none() && !mail(&ask_only).contains(outcome_hint()));
 }
 
 /// Review a490d813: the Home hint is advice. When its lookup fails, a task
@@ -3030,8 +3031,8 @@ async fn a_failed_home_hint_lookup_never_fails_a_task_result() {
 
 /// T-175: the user's Home presentation preference is kept in the Workspace's
 /// database (another connection to the file reads it), and each editor
-/// gets it, labelled as the user's, wherever the Home hint goes: brief_get,
-/// its own task result and the mail that result sends. Ask-only members get
+/// gets it, labelled as the user's: brief_get, its own task result and the
+/// mail that result sends, which no longer repeats the hint (YN-260). Ask-only members get
 /// neither. The default removes it, and with it every homePreference.
 #[tokio::test]
 async fn the_users_presentation_preference_reaches_editors_until_the_default_removes_it() {
@@ -3077,7 +3078,7 @@ async fn the_users_presentation_preference_reaches_editors_until_the_default_rem
         "expectedVersion":sent["task"]["version"],"dispatchId":sent["message"]["dispatchId"],"summary":"Found it."}));
     assert_eq!(submitted["homePreference"], json!(text));
     let mail = submitted["message"]["body"].as_str().unwrap();
-    assert!(mail.ends_with(&format!("{}\n{text}", outcome_hint())), "{mail}");
+    assert!(mail.ends_with(&format!("\n{text}")) && !mail.contains(outcome_hint()), "{mail}");
 
     // Kept in the Workspace's database, which Core reads each time: another
     // connection to the file, as after a restart, reads the same.
