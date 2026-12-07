@@ -1675,7 +1675,15 @@ impl Store {
             memory.refusals.remove(id);
             memory.changed(id);
         });
-        self.records.lock().unwrap().remove(id);
+        // Its record lock goes only if nobody else holds it, as the tick's
+        // cleanup does: one who was given it while this waited goes on
+        // with the Agent's one lock, and the next to ask waits for them.
+        drop(_record);
+        drop(lock);
+        let mut records = self.records.lock().unwrap();
+        if records.get(id).is_some_and(|lock| Arc::strong_count(lock) == 1) {
+            records.remove(id);
+        }
         Ok(())
     }
 
@@ -3162,6 +3170,14 @@ impl Store {
         let receipts = changed_receipts(&receipts_before, &d.message_receipts);
         let plan = record_rows::plan(&*self.db.read()?, id, &d, &d.turns, &loaded, &dirty, &receipts)?;
         drop(receipts);
+        // Room in memory for an Agent not held there is made before its
+        // write: making it may write another Agent's streamed output, which
+        // must not keep this one's version odd (YN-258). The record lock
+        // held here keeps this Agent out of memory until the change puts it
+        // there.
+        if self.hot(id).is_none() {
+            self.make_room(id, MAX_STREAMS - 1);
+        }
         let rewrite;
         let (journaled, project_id) = {
             let mut db = self.db.write()?;
@@ -3196,7 +3212,6 @@ impl Store {
         // newest Turns where the slice has them. A change that read them
         // leaves the Agent active, as an event does.
         if self.hot(id).is_none() {
-            self.make_room(id, MAX_STREAMS - 1);
             // A change of the metadata alone read no Turn: its slice is read
             // from the rows it just wrote. Nothing after the commit fails the
             // change: if that read does, the Agent is not held, and is read
