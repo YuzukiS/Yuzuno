@@ -7,7 +7,7 @@
 #[allow(unused_imports)]
 use yuzuno_workspace::store::whole::WholeRecord;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use yuzuno_workspace::{model::AgentDetail, workspace::Workspace};
 
 async fn until(ws: &Workspace, id: &str, what: &str, done: impl Fn(&AgentDetail) -> bool) -> AgentDetail {
@@ -31,7 +31,7 @@ fn items<'a>(turn: &'a Value, kind: &str) -> Vec<&'a Value> {
 }
 
 /// Sends `prompt` and waits for its turn's end.
-async fn run(ws: &Workspace, id: &str, prompt: &str) -> (String, AgentDetail) {
+async fn run(ws: &Arc<Workspace>, id: &str, prompt: &str) -> (String, AgentDetail) {
     let turn_id = ws.claude_send(id, prompt.into()).await.unwrap()["turnId"].as_str().unwrap().to_owned();
     let d = until(ws, id, prompt, |d| d.turns.iter().any(|t| t["id"] == turn_id.as_str() && t["status"] != "inProgress")
         && d.agent.status != "working").await;
