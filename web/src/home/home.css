@@ -610,6 +610,51 @@
   flex: none;
   color: var(--home-ink-2);
 }
+/* What it delivered, by name (R-70): the name opens it; its line, when it says more, goes under. */
+.home-request-accept-result:has(.home-request-accept-open, .home-request-accept-name) {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.home-request-accept-open,
+.home-request-accept-name {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  color: var(--ink);
+  font-weight: 600;
+}
+.home-request-accept-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.home-request-accept-open > svg {
+  flex: none;
+  align-self: center;
+  color: var(--home-ink-2);
+}
+.home-request-accept-open > span,
+.home-request-accept-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-request-accept-open:hover > span,
+.home-request-accept-open:focus-visible > span {
+  text-decoration: underline;
+}
+.home-request-accept-open ~ .home-request-accept-line,
+.home-request-accept-name ~ .home-request-accept-line {
+  flex-basis: 100%;
+  color: var(--home-ink-2);
+}
 .home-request-accept-line {
   min-width: 0;
   color: var(--ink);
