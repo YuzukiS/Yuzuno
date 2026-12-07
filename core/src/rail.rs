@@ -24,10 +24,11 @@ fn summary(text: &str, kind: &str, source: &str, turn: Option<&Value>, item: Opt
     })
 }
 
+/// The Turn's first user message, as the user wrote it: a request's
+/// message by the user's words, not Core's head (YN-260).
 pub fn task(turn: &Value) -> Option<WorkSummary> {
     let item = turn["items"].as_array()?.iter().find(|i| i["type"] == "userMessage")?;
-    let text = item["_yuzunoInputText"].as_str().map(str::to_owned)
-        .unwrap_or_else(|| crate::message_content::text(item));
+    let (text, _) = crate::message_content::shown_words(item);
     let mut result = summary(&text, "task", "user", Some(turn), Some(item))?;
     result.request_parts = crate::message_content::summary_parts(item);
     Some(result)

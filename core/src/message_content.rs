@@ -11,6 +11,10 @@ pub const BLOCKS: &str = "_yuzunoTextBlocks";
 /// The files a message attached, as its bubble shows them: each `{id, name,
 /// bytes, path}`, the path being where this Agent reads it (YN-145).
 pub const FILES: &str = "_yuzunoFiles";
+/// Where the user's words begin in a request's message Core sent (R-73,
+/// YN-260), in UTF-16 units of its text: what the rail summarizes of it,
+/// in place of Core's head. Display only, like the fields above.
+pub const WORDS_AT: &str = "_yuzunoWordsAt";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -137,6 +141,9 @@ impl<'a> Restorer<'a> {
                     item["_yuzunoInputText"] = receipt.input.text.clone().into();
                 }
             }
+            if let Some(at) = words_missing(item, receipt) {
+                item[WORDS_AT] = at.into();
+            }
         }
     }
 }
@@ -151,6 +158,30 @@ fn sent_text(receipt: &MessageReceipt) -> String {
 /// `sent_text` for a message sent before YN-260 shortened the notice.
 fn legacy_sent_text(receipt: &MessageReceipt) -> String {
     crate::input_files::with_legacy_notice(&receipt.input.text, &receipt.file_paths, &receipt.files)
+}
+
+/// Where the user's words begin in the message Core sent for a request, a
+/// follow-up or a hand-off (`project_requests::message`), in UTF-16 units:
+/// after the blank line that ends Core's head, a single line ending in ':'
+/// (every head Core has written, before YN-260 and since). None for any
+/// other message, for a hand-off whose words went elsewhere (no blank line),
+/// for a head with a line break (a name in it had one: shown whole), and for
+/// an Item whose text is not the one sent.
+fn words_at(item: &Value, receipt: &MessageReceipt) -> Option<usize> {
+    if receipt.origin.as_ref()?["kind"] != crate::project_requests::ORIGIN {
+        return None;
+    }
+    let shown = text(item);
+    if shown != sent_text(receipt) && shown != legacy_sent_text(receipt) {
+        return None;
+    }
+    let (head, words) = receipt.input.text.split_once("\n\n")?;
+    (!head.contains('\n') && head.ends_with(':') && !words.trim().is_empty()).then(|| head.encode_utf16().count() + 2)
+}
+
+/// `words_at`, when the Item does not have it yet.
+fn words_missing(item: &Value, receipt: &MessageReceipt) -> Option<usize> {
+    item.get(WORDS_AT).is_none().then(|| words_at(item, receipt)).flatten()
 }
 
 /// The files a message attached, each with the path its Agent reads it at.
@@ -176,7 +207,8 @@ pub fn restoring(turns: &[Value], receipts: &[MessageReceipt], full_history: boo
                 item["clientId"] != receipt.input.client_message_id
                     || renames(item, receipt, tid)
                     || (receipt.input.text_blocks.is_some() && item.get(BLOCKS).is_none())
-                    || files_missing(item, receipt)))
+                    || files_missing(item, receipt)
+                    || words_missing(item, receipt).is_some()))
     })
 }
 
@@ -306,16 +338,34 @@ fn long(text: &str) -> bool {
             >= 12
 }
 
-/// A bounded rail projection, with source IDs kept on WorkSummary. It carries
-/// no full message body; opening a block uses the existing item payload route.
-pub fn summary_parts(item: &Value) -> Option<Vec<Value>> {
+/// What the rail shows of a user message, and where that begins in it in
+/// UTF-16 units: the text the user wrote (`_yuzunoInputText`, else the
+/// message's text) or, for a request's message, the user's words after
+/// Core's head (`WORDS_AT`, YN-260; 0 without it, or where it does not
+/// fall just after a blank line of that text).
+pub fn shown_words(item: &Value) -> (String, usize) {
     let text = item["_yuzunoInputText"]
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| text(item));
+    let length = text.encode_utf16().count();
+    match item[WORDS_AT].as_u64().map(|at| at as usize) {
+        Some(at) if at >= 2 && at < length && slice(&text, at - 2, at) == "\n\n" => {
+            (slice(&text, at, length).to_owned(), at)
+        }
+        _ => (text, 0),
+    }
+}
+
+/// A bounded rail projection, with source IDs kept on WorkSummary. It carries
+/// no full message body; opening a block uses the existing item payload route,
+/// which finds it by its ID. Offsets are into `shown_words`.
+pub fn summary_parts(item: &Value) -> Option<Vec<Value>> {
+    let (text, at) = shown_words(item);
     let stored: Option<Vec<TextBlock>> = item
         .get(BLOCKS)
-        .and_then(|v| serde_json::from_value(v.clone()).ok());
+        .and_then(|v| serde_json::from_value::<Vec<TextBlock>>(v.clone()).ok())
+        .map(|blocks| blocks.into_iter().filter(|b| b.start >= at).map(|b| TextBlock { start: b.start - at, end: b.end - at, ..b }).collect());
     let legacy = stored.is_none();
     let blocks = stored.unwrap_or_else(|| {
         if long(&text) {
@@ -535,6 +585,71 @@ mod tests {
         turn["items"][0]["clientId"] = "other-client".into();
         restore(std::slice::from_mut(&mut turn), &d.message_receipts, true);
         assert!(turn["items"][0].get(BLOCKS).is_none());
+    }
+
+    /// YN-260: the rail sums up a request's message by the user's words,
+    /// from where `restore` found them after Core's head, as it is now or as
+    /// it was; anything else, and a record from before, as its whole text.
+    #[test]
+    fn the_rail_sums_up_a_requests_message_by_the_users_words() {
+        let words = "把导出改成按月分组。\nPASTE";
+        let paste = words.find("PASTE").unwrap();
+        let head = "Request R-12 from the user to project demo. Route or answer it with project_route. The user's words, verbatim:";
+        let legacy = "Request R-12 from the user to the project demo (Workspace w, Project p). Route or answer it with project_route; the user's words travel as they are:";
+        let origin = json!({"kind":"project_request","projectId":"p","requestId":"r","request":12});
+        let case = |client: &str, head: &str, origin: Value| {
+            let sent = format!("{head}\n\n{words}");
+            let at = head.encode_utf16().count() + 2;
+            let start = at + words[..paste].encode_utf16().count();
+            let receipt = json!({"input":{"clientMessageId":client,"text":sent,
+                "textBlocks":[{"id":"p1","start":start,"end":start + 5}]},"origin":origin,"status":"accepted","turnId":null,"error":null});
+            let turn = json!({"id":"t","status":"inProgress","items":[{"id":"u","clientId":client,"type":"userMessage",
+                "content":[{"type":"text","text":sent}]}]});
+            (serde_json::from_value::<Vec<MessageReceipt>>(json!([receipt])).unwrap(), vec![turn], at)
+        };
+        for head in [head, legacy] {
+            let (receipts, mut turns, at) = case("c1", head, origin.clone());
+            assert!(restoring(&turns, &receipts, false), "{head}");
+            restore(&mut turns, &receipts, false);
+            assert_eq!(turns[0]["items"][0][WORDS_AT], at, "{head}");
+            assert!(!restoring(&turns, &receipts, false), "found once");
+            let summary = crate::rail::task(&turns[0]).unwrap();
+            assert_eq!(summary.text, "把导出改成按月分组。 PASTE");
+            let parts = summary.request_parts.unwrap();
+            assert_eq!((parts[0]["text"].as_str(), parts[1]["id"].as_str(), parts[1]["start"].as_u64()),
+                (Some("把导出改成按月分组。\n"), Some("p1"), Some(words[..paste].encode_utf16().count() as u64)), "the pasted block, over the words");
+        }
+        // Typed in the composer, the same text is the user's as written.
+        let (receipts, mut turns, _) = case("c2", head, json!({"kind":"client"}));
+        restore(&mut turns, &receipts, false);
+        assert!(turns[0]["items"][0].get(WORDS_AT).is_none());
+        assert!(crate::rail::task(&turns[0]).unwrap().text.starts_with("Request R-12"));
+        // A head with a line break in it (a name had one), and an Item whose
+        // text is not the one sent: shown whole.
+        let (receipts, mut turns, _) = case("c3", "Request R-12 from the user to project de\nmo. The user's words, verbatim:", origin.clone());
+        restore(&mut turns, &receipts, false);
+        assert!(turns[0]["items"][0].get(WORDS_AT).is_none());
+        let (receipts, mut turns, _) = case("c4", head, origin.clone());
+        turns[0]["items"][0]["content"][0]["text"] = format!("{head}\n\n{words}\n[a harness's note]").into();
+        restore(&mut turns, &receipts, false);
+        assert!(turns[0]["items"][0].get(WORDS_AT).is_none());
+        // A hand-off whose words went elsewhere has no blank line.
+        let elsewhere = "The images the user attached to R-12 of project demo on Home; the request's words are in the description of task DEM-3.";
+        let receipts: Vec<MessageReceipt> = serde_json::from_value(json!([{"input":{"clientMessageId":"c5","text":elsewhere},
+            "origin":origin,"status":"accepted","turnId":null,"error":null}])).unwrap();
+        let mut turns = vec![json!({"id":"t","items":[{"id":"u","clientId":"c5","type":"userMessage","content":[{"type":"text","text":elsewhere}]}]})];
+        restore(&mut turns, &receipts, false);
+        assert!(turns[0]["items"][0].get(WORDS_AT).is_none());
+        // A record from before, and a mark that does not fall after a blank line: the whole text.
+        let sent = format!("{head}\n\n{words}");
+        let item = |at: Option<usize>| {
+            let mut item = json!({"id":"u","type":"userMessage","content":[{"type":"text","text":sent}]});
+            if let Some(at) = at { item[WORDS_AT] = at.into(); }
+            json!({"id":"t","items":[item]})
+        };
+        for at in [None, Some(3), Some(sent.encode_utf16().count() + 4)] {
+            assert!(crate::rail::task(&item(at)).unwrap().text.starts_with("Request R-12"), "{at:?}");
+        }
     }
 
     #[test]
