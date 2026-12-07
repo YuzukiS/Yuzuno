@@ -1243,6 +1243,59 @@ ul.home-widget {
 .home-job-status.status-unknown {
   color: var(--home-error-ink);
 }
+/* The project's scheduled tasks under its Jobs and GitHub (YN-264): a row a
+   report that refreshes itself, drawn as a Job's row is; its title, then its
+   schedule and next run, or why it is paused. A long title takes a second
+   line rather than pushing past the column (R-28). */
+.home-schedules ul {
+  display: grid;
+  gap: 6px;
+}
+.home-schedule {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  text-align: start;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.home-schedule:hover {
+  background: var(--home-soft);
+}
+.home-schedule-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.home-schedule-head strong {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.home-schedule-paused {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--home-soft);
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.home-schedule-meta {
+  min-width: 0;
+  color: var(--home-ink-2);
+  overflow-wrap: anywhere;
+}
+.home-schedules .inline-error {
+  margin: 3px 2px 0;
+}
 /* The project's repositories as one card under its head (T-18; layout A,
    YN-8 S7): each repository's line and its PRs by what they need, Manage in
    Settings at the end of the first line. */

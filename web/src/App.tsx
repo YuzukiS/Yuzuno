@@ -426,7 +426,8 @@ export function App() {
   // Core said the daily backup's last run changed: read again for notifications.
   const [backupRevision, setBackupRevision] = useState(0);
   // Core said a Home card's scheduled refresh changed (YN-113 R4): read the
-  // refresh list again for notifications.
+  // refresh list again for notifications, and for a Project's scheduled
+  // tasks on its page (YN-264).
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [updatesNeedReload, setUpdatesNeedReload] = useState(false);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
@@ -4193,6 +4194,7 @@ export function App() {
         {homeOpen ? (
           <Home
             revision={homeRevision}
+            refreshRevision={refreshRevision}
             historyChanges={homeHistoryChanges.current}
             jobsRevision={jobsRevision}
             workspaceId={workspaceId}
