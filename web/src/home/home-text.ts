@@ -114,7 +114,7 @@ export const homeText = strings({
   projectSettings: "Project settings",
   allProjects: "All projects",
   projectMissing: "This project is not on Home any more. Its page cannot be shown.",
-  jobsAndGithub: "Jobs & GitHub",
+  jobsAndGithub: "Jobs, GitHub & schedules",
   openJobPreview: "Open preview",
   previewRunChanged: "This service changed since the Job was shown. Refresh the project and try again.",
   previewNotServing: "This Job is not serving its registered page yet.",
@@ -130,6 +130,10 @@ export const homeText = strings({
   agentErrors: "Agent errors",
   jobs: "Jobs",
   noAgent: "No Agent",
+  // The Project's reports that refresh themselves, after its Jobs and GitHub (YN-264).
+  schedules: "Scheduled tasks",
+  noSchedules: "No scheduled tasks",
+  scheduleNotKept: "This report is no longer kept on Home.",
   briefsNotMade: "Brief updates not made",
   missing: {
     missing: "ended a turn without updating the Brief",
@@ -544,7 +548,7 @@ export const homeText = strings({
   projectSettings: "项目设置",
   allProjects: "全部项目",
   projectMissing: "这个项目已经不在 Home 上了，无法显示它的页面。",
-  jobsAndGithub: "Jobs 与 GitHub",
+  jobsAndGithub: "Jobs、GitHub 与定时任务",
   openJobPreview: "打开预览",
   previewRunChanged: "服务的运行状态已变化，请刷新项目后重试。",
   previewNotServing: "这个 Job 的服务页面尚未就绪。",
@@ -559,6 +563,9 @@ export const homeText = strings({
   agentErrors: "Agent 错误",
   jobs: "Jobs",
   noAgent: "无 Agent",
+  schedules: "定时任务",
+  noSchedules: "没有定时任务",
+  scheduleNotKept: "这份报告已不在主页上保存。",
   briefsNotMade: "未完成的 Brief 更新",
   missing: {
     missing: "结束了一个 Turn，但没有更新 Brief",

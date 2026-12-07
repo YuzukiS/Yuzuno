@@ -20,6 +20,7 @@ import type { SeenMark } from "./home-api";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { RefreshHome } from "./home-tools";
 import { History30, ProjectJobs, RepoBlock } from "./HomePanel";
+import { ProjectSchedules } from "./ProjectSchedules";
 import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkFetch, type TalkOlder } from "./ProjectTalk";
 import { savedView, saveView, type TalkView } from "./project-talk";
 import type { ProjectRequest } from "./project-talk-api";
@@ -108,7 +109,7 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
  * bar (R-36), then each request once in three groups (needs you, in
  * progress, done, folded), what belongs to no request (its Asks in Needs you,
  * its cards and reports under Other after In progress, R-27), and the
- * project's Jobs and GitHub activity (R-68), with the release this Core runs
+ * project's Jobs and GitHub activity (R-68) and its scheduled tasks (YN-264), with the release this Core runs
  * folded under Run details, beside them where the page is wide enough; or the
  * conversation with the project. No summary of the project leads the page
  * (R-70): what needs the user, the requests and what they delivered come
@@ -133,6 +134,7 @@ export function ProjectHome({
   focus = null,
   arrival = null,
   revision = 0,
+  refreshRevision = 0,
   onExit,
   dock,
 }: {
@@ -161,6 +163,8 @@ export function ProjectHome({
   arrival?: { key: string; inCard: boolean; note: ReactNode } | null;
   /** Home's reads: "Talk to the project" reads its requests again with each. */
   revision?: number;
+  /** Bumped when Core says a Home card's scheduled refresh may have changed: its scheduled tasks read again. */
+  refreshRevision?: number;
   /** Back to the whole of Home. */
   onExit: () => void;
   /** Home's dock under its scroller (YN-212 §4.1), where "Talk to the project" keeps its composer; null until it is
@@ -568,6 +572,7 @@ export function ProjectHome({
     <>
       <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && !refreshing && requestsShown && (wide || activityOpen)} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
+      <ProjectSchedules projectId={id} workspaceId={workspaceId} revision={refreshRevision} live={live} readOnly={readOnly} onReport={onReport} />
       {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, opened when wanted, never
           on the page's first view (R-70). */}
       {(release || installed?.mergedAfter) && (

@@ -164,6 +164,13 @@ async function check(run) {
       return route.fulfill({ json: { repositories: [{ id: 1, fullName: repoName, url: github, syncedAt: at(3), error: null }], links: [] } });
     if (path === "/api/projects/p-dev/repo-activity") return route.fulfill({ json: repoActivity() });
     if (path === "/api/projects/p-dev/requests") return route.fulfill({ json: { requests: [], hasMore: false } });
+    // A scheduled task with a long title and no spaces in its key (YN-264): it, too, stays inside the card.
+    if (path === "/api/brief-refreshes") return route.fulfill({ json: { total: { cards: 1, active: 1, weeklyRuns: 1 }, items: [{
+      projectId: "p-dev", projectName: "Yuzuno dev", identity: 201, key: "design", live: true, version: 1,
+      title: "AI / Agent 技术周报 · Yuzuno：本周值得用到 Yuzuno 里的技术更新、来源与试用建议（用于右栏溢出的长标题复现）",
+      cadence: { every: "week", at: "09:00", days: [1] }, zone: "local", utcOffset: "+00:00", instruction: "", enabled: true,
+      pausedReason: null, weeklyRuns: 1, nextAt: at(-3 * 24 * 60), lastSlot: null, run: null, recent: [], failures: 0, waiting: null,
+      versions: 1, createdAt: at(60), createdBy: "l", updatedAt: at(60) }] } });
     if (path === "/api/projects/p-dev/front-desk") return route.fulfill({ json: { version: 0, agentId: null, effectiveAgentId: null } });
     if (method !== "GET") {
       if (/^\/api\/agents\/\w\/review$/.test(path)) return route.fulfill({ json: { ok: true } });
@@ -229,7 +236,8 @@ async function check(run) {
       await shot("no-repo-row");
       throw error;
     }
-    assert.deepEqual((await panel.locator("h3").allTextContents()).map((name) => name.trim()), ["Jobs", "GitHub"], "only Jobs and GitHub are shown");
+    assert.deepEqual((await panel.locator("h3").allTextContents()).map((name) => name.trim()), ["Jobs", "GitHub", "定时任务"],
+      "only Jobs, GitHub and the scheduled tasks (YN-264) are shown");
     assert.equal(await panel.locator(".project-team-member, .home-agent-counts, .home-errors, .home-missing").count(), 0);
     await shot("team");
 

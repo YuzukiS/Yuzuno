@@ -105,6 +105,7 @@ const reducedMotion = () =>
  */
 export function Home({
   revision,
+  refreshRevision = 0,
   historyChanges = 0,
   jobsRevision,
   workspaceId,
@@ -126,6 +127,9 @@ export function Home({
 }: {
   /** Bumped (debounced) on Agent changes and anything else Home shows. */
   revision: number;
+  /** Bumped when Core says a Home card's scheduled refresh may have changed (YN-113 R4): a Project's page reads its
+   * scheduled tasks again (YN-264). */
+  refreshRevision?: number;
   historyChanges?: number;
   jobsRevision: number;
   workspaceId: string;
@@ -1035,6 +1039,7 @@ export function Home({
           onChanged={changed}
           onSeen={seen}
           revision={revision}
+          refreshRevision={refreshRevision}
           focus={report ? null : (pageFocus.current?.focus ?? null)}
           arrival={
             arrival && landed && project === arrival.origin.projectId && arrival.origin.key !== null
