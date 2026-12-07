@@ -47,7 +47,7 @@ import {
   type CiOpen,
   type Run,
 } from "./CiJobs";
-import { WorkDock, WorkDockGroup, WorkDockItem, WorkDockMore, useWorkActivity, type WorkEntry } from "./WorkDock";
+import { StatusMark, WorkDock, WorkDockGroup, WorkDockItem, WorkDockMore, useWorkActivity, type WorkEntry } from "./WorkDock";
 import { jobWork, runWork } from "./work-activity.ts";
 import { useAppearance } from "./appearance";
 import { useDocumentVisible } from "./document-visible";
@@ -57,6 +57,7 @@ import { jobsText, type JobsText } from "./jobs-text";
 import { TASK_KEY } from "./intelligent-ui/task-key";
 import {
   clock,
+  FOLDED,
   JobCard,
   JobDetailHeading,
   JobRow,
@@ -289,6 +290,86 @@ function stateOf(job: Job, t: JobsText = en) {
   const name =
     pause.state === "failed" && pause.intent === "resume" ? t.resumeFailed : t.pause[pause.state];
   return { name, mark: pause.state === "paused" ? "paused" : job.status };
+}
+/** Order of the entry card's rows, the badge's order: holding a slot, queued, then waiting. */
+const unfinishedRank = (job: Job) => (job.reserved ? 0 : job.status === "queued" ? 1 : 2);
+/**
+ * This host's unfinished Jobs from a list answer, as the badge counts them:
+ * Core's live rows first, in its order (holding a reservation, then oldest),
+ * then any only on the history page; a Job on an SSH machine or Windows is
+ * not this host's (job_budget_view). Sorted stably into the badge's order.
+ */
+function hostUnfinished(page: Page): Job[] {
+  return uniqueJobs([...(page.liveJobs || []), ...page.jobs])
+    .filter((job) => active(job) && (!job.executor || job.executor.kind === "mac"))
+    .map((job, index) => ({ job, index }))
+    .sort((a, b) => unfinishedRank(a.job) - unfinishedRank(b.job) || a.index - b.index)
+    .map(({ job }) => job);
+}
+type EntryRows = { state: "reading" } | { state: "failed"; error: string } | { state: "read"; jobs: Job[] };
+/**
+ * The entry card's Jobs, read only while `active` (the entry pointed at,
+ * focused or its card shown) and again on each job change meanwhile; never
+ * in the background. Rows already shown stay while a newer read is on its
+ * way; once inactive the next showing reads afresh.
+ */
+function useEntryRows(active: boolean, revision: string): EntryRows {
+  const [rows, setRows] = useState<EntryRows>({ state: "reading" });
+  useEffect(() => {
+    if (!active) {
+      setRows({ state: "reading" });
+      return;
+    }
+    const controller = new AbortController();
+    void api<Page>("/jobs", { signal: controller.signal })
+      .then((list) => {
+        if (!Array.isArray(list?.jobs)) throw new Error(en.updatedCore);
+        if (!controller.signal.aborted) setRows({ state: "read", jobs: hostUnfinished(list) });
+      })
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted) setRows({ state: "failed", error: errorText(e) });
+      });
+    return () => controller.abort();
+  }, [active, revision]);
+  return rows;
+}
+/**
+ * The Jobs entry's card (R-68): the list behind the badge's numbers, each
+ * unfinished Job of this host by name with its state in the Jobs list's
+ * words and marks, in the badge's order. As many rows show as the Jobs list
+ * shows before folding; the rest scroll, under the pointer or by keys on the
+ * entry. Reading, a failed read and none each say so.
+ */
+function JobsEntryTip({ rows, list, t }: { rows: EntryRows; list: React.RefObject<HTMLDivElement | null>; t: JobsText }) {
+  if (rows.state === "reading") return <span className="tip-body jobs-entry-note">{t.reading}</span>;
+  if (rows.state === "failed") return <span className="tip-body jobs-entry-note is-error">{t.entryFailed(rows.error)}</span>;
+  if (!rows.jobs.length) return <span className="tip-body jobs-entry-note">{t.entryNone}</span>;
+  return (
+    <div className="jobs-entry-scroll" ref={list} style={{ "--jobs-entry-rows": FOLDED } as React.CSSProperties}>
+      <ul className="jobs-entry-list" aria-label={t.entryList}>
+        {rows.jobs.map((job) => {
+          const state = stateOf(job, t);
+          return (
+            <li key={job.id} className="jobs-entry-job" data-state={state.mark}>
+              <StatusMark status={state.mark} />
+              <span className="jobs-entry-name">{job.name}</span>
+              <span className="jobs-entry-state">{state.name}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+/** Keys on the entry that scroll its card's list while it shows: a row, a page, the ends. */
+function scrollEntryList(list: HTMLDivElement | null, key: string) {
+  if (!list || list.scrollHeight <= list.clientHeight) return false;
+  const row = list.querySelector("li")?.getBoundingClientRect().height || 16;
+  const page = Math.max(row, list.clientHeight - row);
+  const by = { ArrowDown: row, ArrowUp: -row, PageDown: page, PageUp: -page, Home: -list.scrollHeight, End: list.scrollHeight }[key];
+  if (by === undefined) return false;
+  list.scrollBy({ top: by });
+  return true;
 }
 /** When the timeout stops it: wall-clock time from its start, pauses included. */
 const deadline = (job: Job) =>
@@ -575,10 +656,7 @@ export function ConversationJobs({
 
 // The toolbar's entry to Jobs follows the interface language (T-189), as the
 // panel does (jobs-text.ts).
-const entryText = strings(
-  { label: "Jobs", title: "Local jobs, GitHub Actions and PR reviews" },
-  { label: "Job", title: "本地 Job、GitHub Actions 与 PR 审查" },
-);
+const entryText = strings({ label: "Jobs" }, { label: "Job" });
 
 export function Jobs({
   workspaceId,
@@ -637,6 +715,12 @@ export function Jobs({
     nextBefore: null,
   });
   const [budget, setBudget] = useState<Budget | null>(null);
+  // The entry's card of unfinished Jobs: shown, and the pointer on the entry.
+  // Its list is read only then (R-68), never in the background.
+  const [entryCard, setEntryCard] = useState(false);
+  const [pointed, setPointed] = useState(false);
+  const entryList = useRef<HTMLDivElement>(null);
+  const entryRows = useEntryRows(!disabled && !open && (entryCard || pointed), revision);
   // Why this Core gave no budget, e.g. its host cannot run local Jobs.
   const [budgetRefusal, setBudgetRefusal] = useState("");
   const [selected, setSelected] = useState("");
@@ -1103,12 +1187,34 @@ export function Jobs({
       }}
     >
       <DialogExitGhost open={open} parts={[overlay, box]} />
-      {/* One tip for the entry and its counts (YN-44): two would stack. */}
-      <Tip side="bottom" content={<TipText title={entry.label} status={budget ? t.countsTitle(budget.activeCount, budget.queuedCount, upstream) : null} body={entry.title} />}>
+      {/* One card for the entry (YN-44): the Jobs behind its numbers, which the
+          pointer can rest on to scroll; the numbers in words for assistive
+          technology only, as the badge shows them. */}
+      <Tip
+        side="bottom"
+        size="wide"
+        hoverable
+        open={entryCard}
+        onOpenChange={setEntryCard}
+        card={{ "data-jobs-entry": "" }}
+        content={
+          disabled ? null : (
+            <>
+              {budget && <span className="sr-only">{t.countsTitle(budget.activeCount, budget.queuedCount, upstream)}</span>}
+              <JobsEntryTip rows={entryRows} list={entryList} t={t} />
+            </>
+          )
+        }
+      >
       <Dialog.Trigger asChild>
         <button
           type="button"
           className={`catchup-nav jobs-nav${open ? " selected" : ""}`}
+          onPointerEnter={() => setPointed(true)}
+          onPointerLeave={() => setPointed(false)}
+          onKeyDown={(event) => {
+            if (entryCard && scrollEntryList(entryList.current, event.key)) event.preventDefault();
+          }}
           onClick={() => {
             setScope({});
             setReviewInitial({});

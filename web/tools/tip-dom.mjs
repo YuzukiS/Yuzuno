@@ -60,23 +60,31 @@ export async function readTip(w, focusable) {
 
 /**
  * Rests a mouse on `target` (a trigger the keyboard cannot focus, such as a
- * chip) until its tip shows, returns the tip's lines, and moves the mouse
- * off it again.
+ * chip) until its tip shows and `ready` holds for it (a card that reads what
+ * it lists), returns the tip's lines, and moves the mouse off it again.
  */
-export async function hoverTip(w, target, { seconds = 3 } = {}) {
+export async function hoverTip(w, target, { seconds = 3, ready = () => true } = {}) {
   target.dispatchEvent(new w.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
   const deadline = Date.now() + seconds * 1000;
   let tip = shownTip(w);
-  while (!tip) {
-    if (Date.now() > deadline) throw new Error("no tip opened on a resting pointer");
+  while (!tip || !ready(tip)) {
+    if (Date.now() > deadline) throw new Error(tip ? "the tip opened but was not ready" : "no tip opened on a resting pointer");
     await pause(20);
     tip = shownTip(w);
   }
   const lines = tipLines(tip);
+  const hoverable = tip.hasAttribute("data-hoverable");
   target.dispatchEvent(new w.PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: w.document.body }));
+  // A card the pointer may move onto (Tip's `hoverable`) stays while the
+  // pointer crosses to it, and closes once the pointer leaves the trigger and
+  // moves on past both. JSDOM sends no pointerleave of its own, so it is sent
+  // here; the move follows until the card is gone (Radix listens for it only
+  // once it has rendered the leave).
+  if (hoverable) target.dispatchEvent(new w.PointerEvent("pointerleave", { pointerType: "mouse", clientX: 0, clientY: 0 }));
   while (shownTip(w)) {
     if (Date.now() > deadline + 3000) throw new Error("the tip did not close on leaving");
     await pause(20);
+    if (hoverable) w.document.body.dispatchEvent(new w.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse", clientX: 10000, clientY: 10000 }));
   }
   return lines;
 }

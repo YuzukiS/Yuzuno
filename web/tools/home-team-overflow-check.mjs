@@ -2,7 +2,7 @@
 // configuration), through the production build:
 //  - a Project page whose right column holds a running Job with a long name,
 //    a long repository name, a long PR title and a long branch name without
-//    spaces: nothing inside "Team & running" may run past the card's border,
+//    spaces: nothing inside the Jobs and GitHub area may run past the card's border,
 //    and the page may not scroll sideways for it;
 //  - the Job line's state stays readable and its button clickable; the PR's
 //    link stays on GitHub and its whole line is still reachable from the row
@@ -93,6 +93,11 @@ const repoActivity = () => ({
       stale: false,
       commits: [
         { sha: "52dde936234c41e12c817bbe05d66b9fea966f23", title: commitTitle, author: "example", at: at(90), url: `${github}/commit/52dde936234c41e12c817bbe05d66b9fea966f23` },
+        ...["Keep the original request reachable from its report", "Improve the wording of the preview action",
+          "Handle a delayed repository update", "Verify navigation on a narrow screen"].map((title, index) => ({
+          sha: String(index + 1).padStart(40, "0"), title, author: "example", at: at(120 + index),
+          url: `${github}/commit/${String(index + 1).padStart(40, "0")}`,
+        })),
       ],
       pulls: [
         { number: 1100, title: longTitle, author: "example", url: `${github}/pull/1100`, draft: true, ci: { state: "pending" }, branch: longBranch, updatedAt: at(2) },
@@ -202,9 +207,9 @@ async function check(run) {
       await page.goto(`http://${HOST}/`);
       await page.locator(".catchup-nav:not(.collab-nav)").first().click();
     }
-    await page.locator('[data-glance-project="p-dev"]').waitFor({ timeout: 15_000 });
-    if (run.phone) await page.locator('[data-glance-project="p-dev"] .project-glance-open').tap();
-    else await page.locator('[data-glance-project="p-dev"] .project-glance-open').click();
+    await page.locator('[data-project-row="p-dev"]').waitFor({ timeout: 15_000 });
+    if (run.phone) await page.locator('[data-project-row="p-dev"] .project-list-open').tap();
+    else await page.locator('[data-project-row="p-dev"] .project-list-open').click();
     await projectPage().waitFor({ timeout: 15_000 });
     // The Team area stands beside the cards only on a wide page; otherwise it arrives folded, and the user opens it.
     if (await page.locator("details.project-team > summary").count()) {
@@ -224,6 +229,8 @@ async function check(run) {
       await shot("no-repo-row");
       throw error;
     }
+    assert.deepEqual((await panel.locator("h3").allTextContents()).map((name) => name.trim()), ["Jobs", "GitHub"], "only Jobs and GitHub are shown");
+    assert.equal(await panel.locator(".project-team-member, .home-agent-counts, .home-errors, .home-missing").count(), 0);
     await shot("team");
 
     // 1. Nothing inside the card runs past its right border (the screenshot's bug).
@@ -257,6 +264,9 @@ async function check(run) {
       const wide = getComputedStyle(panel).display === "grid" && panel.tagName === "ASIDE";
       return { left: Math.round(left), right: Math.round(right), panel: Math.round(rect.width), content: Math.round(right - left), wide, offenders };
     });
+    if (run.name === "1920") {
+      assert.equal(boxes.panel, 300, "GitHub gets more vertical space without taking width from requests");
+    }
     assert.deepEqual(boxes.offenders, [], `${run.name}: nothing inside the Team card runs past its border: ${JSON.stringify(boxes)}`);
     const widths = await page.evaluate(() => ({
       page: document.scrollingElement.scrollWidth,
@@ -266,7 +276,7 @@ async function check(run) {
     }));
     assert.ok(widths.page <= widths.window + 1, `${run.name}: the page does not scroll sideways: ${JSON.stringify(widths)}`);
     assert.ok(widths.view <= widths.viewBox + 1, `${run.name}: Home does not scroll sideways: ${JSON.stringify(widths)}`);
-    pass(`nothing inside "团队与运行" runs past the card (${boxes.wide ? "beside the cards" : "folded under them"})`, { boxes, widths });
+    pass(`nothing inside the Jobs and GitHub area runs past the card (${boxes.wide ? "beside the cards" : "folded under them"})`, { boxes, widths });
 
     // 2. The Job line: its state readable, its button whole and clickable, its name cut with an ellipsis.
     const jobs = await page.evaluate(() => {
@@ -317,7 +327,8 @@ async function check(run) {
         inside: box.right <= listBox.right + 5 && box.left >= listBox.left - 5,
         left: Math.round(box.left - listBox.left),
         right: Math.round(box.right - listBox.right),
-        titleCut: !!title && title.scrollWidth > title.clientWidth + 1,
+        titleHeight: title?.offsetHeight,
+        lineHeight: title && parseFloat(getComputedStyle(title).lineHeight),
         branchCut: !!branch && branch.scrollWidth > branch.clientWidth + 1,
         branchText: branch?.textContent ?? "",
       };
@@ -326,7 +337,7 @@ async function check(run) {
     assert.equal(pull.tag, "a", "the PR row is still a link");
     assert.equal(pull.href, `${github}/pull/1100`, "the link still opens the PR on GitHub");
     assert.ok(pull.inside, `the PR row stays inside its list: ${JSON.stringify(pull)}`);
-    assert.ok(pull.titleCut || !boxes.wide, `the long PR title is cut rather than widening the card: ${JSON.stringify(pull)}`);
+    if (boxes.wide) assert.ok(pull.titleHeight >= 1.9 * pull.lineHeight, "the narrow side column shows two lines of a long PR title");
     if (!run.phone) {
       assert.ok(pull.branchCut, `the long branch name is cut rather than widening the card: ${JSON.stringify(pull)}`);
       // Hovering the row still tells the whole line, title and branch included (the way to read what is cut).
@@ -341,6 +352,22 @@ async function check(run) {
     } else {
       pass("the PR row stays a GitHub link, its long title cut rather than widening the card", { pull });
     }
+    const githubCard = panel.locator(".home-repos");
+    const toggle = githubCard.locator(".repo-commits-toggle");
+    const commits = githubCard.locator(".repo-commits");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(await commits.locator("li").count(), 5);
+    assert.equal(await githubCard.locator(".repo-line-commit").isVisible(), false, "the latest commit appears only once");
+    const expanded = (await githubCard.boundingBox()).height;
+    await toggle.click();
+    assert.equal(await commits.isVisible(), false);
+    assert.equal(await githubCard.locator(".repo-line-commit").isVisible(), true);
+    const collapsed = (await githubCard.boundingBox()).height;
+    assert.ok(expanded > collapsed + 75, "the additional height contains readable commit rows");
+    await toggle.focus();
+    await page.keyboard.press("Enter");
+    await commits.waitFor();
+    pass("recent commits use extra vertical space and remain collapsible", { expanded, collapsed });
     await shot("team-widgets");
   } finally {
     await context.close();

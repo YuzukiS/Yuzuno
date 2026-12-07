@@ -3,8 +3,7 @@ import { Eye, LoaderCircle, Settings } from "lucide-react";
 import { errorText } from "../api";
 import { PendingCard } from "../components";
 import { useMessageLinks } from "../deep-link";
-import { lifecycleText } from "../executor-lifecycle";
-import { useLanguage, useStrings } from "../i18n";
+import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
 import type { Agent, PendingRequest } from "../types";
 import { changedSinceSeen, requestDomId, sectionDomId } from "./brief-layout";
@@ -20,7 +19,7 @@ import type { HomeTarget } from "./home-navigation";
 import type { SeenMark } from "./home-api";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { RefreshHome } from "./home-tools";
-import { History30, ProjectFacts, RepoBlock } from "./HomePanel";
+import { History30, ProjectJobs, RepoBlock } from "./HomePanel";
 import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkFetch, type TalkOlder } from "./ProjectTalk";
 import { savedView, saveView, type TalkView } from "./project-talk";
 import type { ProjectRequest } from "./project-talk-api";
@@ -29,7 +28,7 @@ import { talkText } from "./talk-text";
 import { openTask } from "./CardResponsible";
 import { KeptCardReplies, referableHistory } from "./CardReply";
 import {
-  askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock, commonTasks,
+  askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
 import { ProjectOthers } from "./ProjectOthers";
@@ -43,8 +42,7 @@ const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The width at which the team's facts stand beside the requests, not below them (YN-86 §2.2): the blocks' 920 px
- * at most and the cards in them, the gap (18) and the team's own 300 px (YN-157). */
+/** Keep the activity panel below the requests when the page is narrow. */
 const TEAM_BESIDE = 1250;
 
 /**
@@ -109,13 +107,14 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
  * and tools, its own jumps with "Requests | Conversation" beside them in one
  * bar (R-36), then each request once in three groups (needs you, in
  * progress, done, folded), what belongs to no request (its Asks in Needs you,
- * its cards and reports under Other after In progress, R-27), and the team
- * and its running work, with the release this Core runs, beside them where
- * the page is wide enough; or the conversation with the project. No summary
- * of the project leads the page (R-70): what needs the user, the requests and
- * what they delivered come first. Its composer stays in Home's dock (§4). It
- * shows the same Brief sections as its panel on Home, never a copy; every
- * card is read on its own page and answered in place.
+ * its cards and reports under Other after In progress, R-27), and the
+ * project's Jobs and GitHub activity (R-68), with the release this Core runs
+ * folded under Run details, beside them where the page is wide enough; or the
+ * conversation with the project. No summary of the project leads the page
+ * (R-70): what needs the user, the requests and what they delivered come
+ * first. Its composer stays in Home's dock (§4). It shows the same Brief
+ * sections as its panel on Home, never a copy; every card is read on its own
+ * page and answered in place.
  */
 export function ProjectHome({
   projectId,
@@ -172,9 +171,9 @@ export function ProjectHome({
   const t = homeText(language);
   const tb = blockText(language);
   const tt = talkText(language);
-  const life = useStrings(lifecycleText);
   const root = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [seeingAll, setSeeingAll] = useState(false);
   const [seenError, setSeenError] = useState("");
   const lastAsk = useRef<string | null>(null);
@@ -284,12 +283,7 @@ export function ProjectHome({
   };
   const editorIds = panel?.contentEditors?.editorAgentIds ?? null;
   // "Other" (YN-237 ①, R-70): the Project's cards of no request, its lead's own among them, with its Asks answered
-  // before this visit. The lead's card across requests leads nothing; only its common items are read (R-38 §2.4), of
-  // the leads' own sections: the team's (a member no longer a lead) name none.
-  const line = useMemo(() => {
-    const leads = new Set(sections.map((s) => s.key));
-    return projectBlock ? projectLine(projectBlock.sections.filter((s) => leads.has(s.key)), editorIds) : null;
-  }, [projectBlock, editorIds, sections]);
+  // before this visit. The lead's card across requests leads nothing.
   const others = [...(projectBlock?.sections ?? []), ...projectAsks.filter((ask) => !upFront(ask))];
   const executors = needsYou.filter((item) => item.kind === "executor");
   const pending = panel?.pending ?? [];
@@ -567,45 +561,12 @@ export function ProjectHome({
       </div>
     );
   }
-  // The team's members: leads first, then the other Agents, then its executors (YN-86 §2.2).
-  const members = [...agents].sort((a, b) => {
-    const rank = (agent: Agent) =>
-      editorIds?.includes(agent.id) ? 0 : agent.kind === "lead" ? 1 : agent.executor ? 3 : 2;
-    return rank(a) - rank(b) || a.name.localeCompare(b.name);
-  });
   const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
-  const taskLine = (agent: Agent) => {
-    const task = agent.executor?.task;
-    const name = task ? `${task.id} · ${task.shortName || task.title}` : t.noTask;
-    const state = agent.executor?.state ? life.states[agent.executor.state] : "";
-    return [name, state].filter(Boolean).join(" · ");
-  };
-  // R-38 §2.4: what the lead's card names as common items, by task; a request waiting on one points to that card, under
-  // Other.
-  const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront,
-    commonTasks: new Set(commonTasks(line)), onShowNow: () => { if (line) showSection(line.key); } };
+  const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
   const release = installed?.release ?? null;
-  const teamFacts = (
+  const activity = (
     <>
-      <ul className="project-team-members">
-        {members.map((agent) => (
-          <li key={agent.id}>
-            <button type="button" className="project-team-member" onClick={() => onNavigate({ kind: "agent", agentId: agent.id })}>
-              <span className={`status-dot ${agent.status}`} aria-hidden />
-              <span className="project-team-name">{agent.name}</span>
-              <span className="project-team-badge">
-                {editorIds?.includes(agent.id) || agent.kind === "lead"
-                  ? t.leadBadge
-                  : agent.executor
-                    ? t.executorBadge
-                    : null}
-              </span>
-              {agent.executor && <small>{taskLine(agent)}</small>}
-            </button>
-          </li>
-        ))}
-      </ul>
-      <ProjectFacts panel={panel} onNavigate={onNavigate} />
+      <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && !refreshing && requestsShown && (wide || activityOpen)} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
       {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, opened when wanted, never
           on the page's first view (R-70). */}
@@ -837,14 +798,13 @@ export function ProjectHome({
           )}
         </div>
         {wide ? (
-          <aside className="project-team" aria-label={t.teamAndRun}>
-            <h3 className="project-team-title">{t.teamAndRun}</h3>
-            {teamFacts}
+          <aside className="project-team" aria-label={t.jobsAndGithub}>
+            {activity}
           </aside>
         ) : (
-          <details className="project-team">
-            <summary>{t.teamAndRun}</summary>
-            {teamFacts}
+          <details className="project-team" open={activityOpen} onToggle={(event) => setActivityOpen(event.currentTarget.open)}>
+            <summary>{t.jobsAndGithub}</summary>
+            {activity}
           </details>
         )}
       </div>

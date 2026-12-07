@@ -1,10 +1,7 @@
-// R-68 in Chromium, every API answered here (no Core, no daily configuration), through the production build: a
-// request's bar and its next step show under its first look while it is folded, above its ways in (Follow up,
-// Conversation, Details), and stay the one bar when its Details or its conversation is open. Two requests: R-14 as the
-// user saw it (Core's bar from its task's three installed PRs, the task waiting on a condition) and R-70, a Plan of
-// seven, its bar in two rows (5 + 2, R-64). At 1280 px, on a 390 px phone and in Chinese at 1280; nothing is wider than
-// the window and nothing is sent.
+// In Chromium, a passive request leads with its condition. Its progress is available in Details,
+// while an active request keeps its seven-step plan visible at desktop and phone widths.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-progress-visible-check.mjs
+import { agents, at, BLOCKER, home, projects, projectStatus, requests } from "./request-progress-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
@@ -19,68 +16,10 @@ const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
 const report = { request: "R-68", runs: [], posts: [], unexpected: [], errors: [] };
 const HOST = "localhost:47396";
-const now = Date.now();
-const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
-
-const base = {
-  harness: "claude", model: "opus", color: "sage", createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0,
-  lastSeq: 40, reviewedSeq: 40, goal: "", connectionState: "connected", status: "idle", cwd: "/w/atlas", projectId: "p-dev",
-};
-const agents = [
-  { ...base, id: "l", name: "Dev Lead", kind: "lead" },
-  { ...base, id: "x", name: "YN-300 · 七步实施", kind: "executor", status: "working",
-    executor: { state: "running", task: { id: "YN-300", title: "七步实施", shortName: "七步实施" } } },
-];
-const projects = [{ id: "p-dev", name: "Atlas dev", defaultDirs: {}, createdAt: "", updatedAt: "" }];
-const lead = { agentId: "l", name: "Dev Lead", state: "active" };
-const executor = { agentId: "x", name: "YN-300 · 七步实施", kind: "executor", state: "running" };
-const node = (type, props, children) => (children ? { type, props, children } : { type, props });
-const md = (text) => ({ root: "body", elements: { body: node("BriefBody", {}, ["t"]), t: node("Markdown", { text }) } });
-const BLOCKER = "旧版高 CPU 峰值未复现；出现可比的样本时在本任务续查。";
-const SEVEN = ["第一步：合成报告改版时保留表格", "第二步：写明任务卡计划的步骤名", "第三步：按原话另开关联的新请求", "第四步：让执行者查到所属的请求",
-  "第五步：按提交汇总检查并通知换头", "第六步：对齐资源说明与目录报错", "第七步：拒绝超前时间并标明来源"];
-const status14 = { id: 701, key: "yn-197", kind: "status", title: "CPU 调查", version: 3, owner: lead, author: { agentId: "l", name: "Dev Lead" },
-  updatedAt: at(45), updatedTurnId: "t1", status: { asOf: at(45), validFor: 86_400, stale: false },
-  body: md("十分钟采样完成；旧版高负载现场尚未复现。"), attachments: [], refs: {}, seen: null, history: false,
-  card: { task: { id: "YN-197", title: "YN-197", shortName: "CPU调查", status: "blocked", archived: false }, responsible: { ...lead, kind: "lead" } } };
-const plan70 = { id: 702, key: "yn-300", kind: "status", title: "YN-300 · 实施中", version: 2, owner: lead, author: { agentId: "x", name: executor.name },
-  updatedAt: at(3), updatedTurnId: "t2", status: { asOf: at(3), validFor: 86_400, stale: false },
-  body: { root: "body", elements: {
-    body: node("BriefBody", { summary: { lead: "lead", progress: "plan", size: "wide" } }, ["lead", "plan"]),
-    lead: node("Markdown", { text: "In progress." }),
-    plan: node("Plan", { title: "Steps", steps: SEVEN.map((text, i) => ({ id: `s${i + 1}`, text, state: i === 0 ? "done" : i === 1 ? "doing" : "todo" })) }),
-  } },
-  attachments: [], refs: {}, seen: null, history: false,
-  card: { task: { id: "YN-300", title: "YN-300", shortName: null, status: "doing", archived: false }, responsible: executor } };
-const sections = [status14, plan70];
-const pull = (number, title) => ({ number, title, url: `https://example.test/pull/${number}`, repository: "o/r", state: "merged",
-  mergedAt: at(600), installed: true });
-const request = (n, minutes, title, card) => ({
-  id: `req-${n}`, n, text: `R-${n} 的原话`, textBlocks: null, images: [], files: [], title, createdAt: at(minutes), frontAgentId: "l",
-  messageId: `m${n}`, delivery: "accepted", replies: [], notes: [{ note: "好，交给执行者。", by: { agentId: "l", name: "Dev Lead" }, at: at(minutes - 1) }],
-  routes: [], cards: [card], state: "doing", confirmedAt: null, progress: { cards: 1, ended: 0 }, lines: [],
-});
-const requests = [
-  request(70, 60, "七步的请求", { sectionId: plan70.id, key: plan70.key, title: plan70.title, live: true, responsible: executor,
-    task: { id: "YN-300", status: "doing", archived: false, progress: null, blocker: null }, result: null, deliverables: null, prs: { items: [] } }),
-  request(14, 900, "检查 Core CPU 与优化覆盖", { sectionId: status14.id, key: status14.key, title: status14.title, live: true,
-    responsible: { ...lead, kind: "lead" }, task: { id: "YN-197", status: "blocked", archived: false, progress: null, blocker: BLOCKER },
-    result: null, deliverables: null,
-    prs: { items: [pull(1040, "perf(core): 收件查询只读自己的邮件"), pull(1042, "perf(core): 状态文件整块读，输出按需读"),
-      pull(1047, "perf(core): 自动继续先看列表再读全文")] } }),
-];
-const home = () => ({
-  generatedAt: at(0), order: ["p-dev"], needsYou: [],
-  projects: [{
-    project: { id: "p-dev", name: "Atlas dev" }, agents: { working: 1, idle: 1, waiting: 0, error: 0, offline: 0, total: 2 },
-    contentEditors: { version: 1, editorAgentIds: ["l"] }, errors: [], pending: [], jobs: [], unseen: 0, missing: [],
-    brief: { version: 9, history: [], sections },
-  }],
-});
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 const words = {
-  en: { label14: "Done 3/3 · usable 3", next14: `Next${BLOCKER}`, label70: "Done 1/7", details: "Details 4" },
-  "zh-Hans": { label14: "完成 3/3 · 可用 3", next14: `下一步${BLOCKER}`, label70: "完成 1/7", details: "详情 4" },
+  en: { label14: "Done 3/3 · usable 3", label70: "Done 1/7", details: "Details 4" },
+  "zh-Hans": { label14: "完成 3/3 · 可用 3", label70: "完成 1/7", details: "详情 4" },
 };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
@@ -109,12 +48,13 @@ async function check(run) {
   };
   const w = words[run.language];
   const context = await browser.newContext({
-    viewport: run.viewport, locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC",
+    viewport: run.viewport, colorScheme: run.phone ? "dark" : "light", locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
   await context.addInitScript((language) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
   }, run.language);
   await context.route("**/*", async (route) => {
@@ -199,20 +139,34 @@ async function check(run) {
     await block(14).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(300);
 
-    // Folded: R-14's bar, its names and its next step, between its first look and its ways in.
+    assert.equal(await page.locator("html").getAttribute("data-theme"), run.phone ? "dark" : "light");
+
+    // Folded: the condition is immediately visible.
     const r14 = block(14);
     assert.equal(await r14.locator(".request-block-title").getAttribute("aria-expanded"), "false", "R-14 folded");
     let l = await layout(14);
     assert.equal(l.body, null);
-    between(l, "R-14 folded");
-    assert.equal(l.nexts, 1);
-    assert.equal(await text(r14.locator(".request-bar-label")), w.label14);
-    assert.deepEqual(await r14.locator(".request-bar-name").evaluateAll((els) => els.map((el) => el.textContent.trim())),
-      requests[1].cards[0].prs.items.map((pr) => `#${pr.number} ${pr.title}`));
-    assert.equal(await text(r14.locator(".request-next")), w.next14);
+    assert.equal(l.bars, 0);
+    assert.ok(l.look.seen && l.look.bottom <= l.foot.top);
+    assert.equal(await text(r14.locator("[data-wait-summary] .request-next-text")), BLOCKER);
     assert.equal(await text(r14.locator('.request-block-more[data-view="cards"]')), w.details);
     await shot("r14-folded", r14);
-    pass("R-14 folded: its count, its three outcomes by name and the condition it waits on, under the first look", l);
+    pass("R-14 folded: the wait is visible without its progress history", l);
+
+    assert.equal(await r14.locator("[data-wait-summary] button, [data-wait-summary] a").count(), 0);
+    const age = page.locator(".project-head-lead .home-data-age");
+    const expectedAge = run.language === "en" ? "Data as of 2 months ago" : "数据截至 2 个月前";
+    assert.equal(await text(age), expectedAge);
+    assert.equal(await age.locator("time").getAttribute("datetime"), projectStatus.status.asOf);
+    const staleColor = await age.evaluate((el) => getComputedStyle(el).color);
+    await press(page.locator(".project-head-lead [data-step=lead]"));
+    const heading = page.locator(".report-head h1");
+    await heading.waitFor();
+    assert.equal(await text(heading), projectStatus.title);
+    assert.equal(await text(page.locator(".report-meta .home-data-age.home-stale")), expectedAge);
+    await press(page.locator(".report-back"));
+    await page.locator(".home-report").waitFor({ state: "detached" });
+    pass("Waiting requests omit the project shortcut; the project status and its page show the same relative age");
 
     // R-70 folded: a Plan of seven, five a row.
     l = await layout(70);
@@ -222,24 +176,33 @@ async function check(run) {
     await shot("r70-folded", block(70));
     pass("R-70 folded: its Plan's bar, five a row (5 + 2)", l);
 
-    // Details open: the bar where it was, once; Details below its ways in, with the same count.
+    // Details holds the full progress and its PRs.
     await press(r14.locator('.request-block-more[data-view="cards"]'));
     await r14.locator(".request-block-body").waitFor();
     l = await layout(14);
-    between(l, "R-14 at Details");
+    const currentAge = r14.locator(".request-block-body .home-data-age").first();
+    assert.equal(await text(currentAge), run.language === "en" ? "as of 45 min ago" : "截至 45 分钟前");
+    assert.notEqual(await currentAge.evaluate((el) => getComputedStyle(el).color), staleColor);
+    assert.equal(l.inBody, 1);
+    assert.equal(l.bars, 1);
+    assert.equal(l.nexts, 1);
+    assert.equal(await text(r14.locator(".request-bar-label")), w.label14);
+    assert.deepEqual(await r14.locator(".request-bar-name").evaluateAll((els) => els.map((el) => el.textContent.trim())),
+      requests[1].cards[0].prs.items.map((pr) => `#${pr.number} ${pr.title}`));
     assert.ok(l.foot.bottom <= l.body.top, "Details under its ways in");
     assert.equal(await text(r14.locator('.request-block-more[data-view="cards"]')), w.details);
     assert.equal(await r14.locator('.request-block-details .request-evidence section[data-evidence="installed"] li').count(), 3, "its PRs stay under Details");
     await shot("r14-details", r14);
     pass("R-14 at Details: still the one bar, its PRs under Details, the count as before", l);
 
-    // Its conversation: still the one bar.
+    // Conversation keeps the condition visible and the progress tucked away.
     await press(r14.locator('.request-block-more[data-view="thread"]'));
     await r14.locator('.request-block-body[data-view="thread"]').waitFor();
     l = await layout(14);
-    between(l, "R-14 at its conversation");
+    assert.equal(l.bars, 0);
+    assert.equal(await text(r14.locator("[data-wait-summary] .request-next-text")), BLOCKER);
     await shot("r14-conversation", r14);
-    pass("R-14 at its conversation: still the one bar", l);
+    pass("R-14 at its conversation: just the condition above the thread", l);
 
     const widths = await page.evaluate(() => {
       const edge = document.querySelector(".home-view").getBoundingClientRect().right;

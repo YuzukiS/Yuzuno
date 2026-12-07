@@ -15,7 +15,7 @@ export type FontSize = number;
 export const MIN_FONT_SIZE = 10;
 export const MAX_FONT_SIZE = 24;
 /** Labels and controls stop shrinking at this size so they stay legible;
- * below it only conversation text gets smaller. */
+ * the conversation and request cards use the reading size directly. */
 const SMALLEST_CONTROLS = 14;
 export const palettes = [
   "garden",

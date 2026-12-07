@@ -31,9 +31,7 @@
   align-items: start;
   margin-top: 18px;
 }
-/* The team stands beside the cards only where the cards keep three columns
-   beside it: 932 + 18 (the gap above) + 300 = 1250 (YN-157, ProjectHome.tsx's
-   TEAM_BESIDE). Below that it folds under them. */
+/* Keep the wide activity column at 300px. On narrower pages it folds below the requests. */
 @container home (min-width: 1250px) {
   .project-home-body {
     grid-template-columns: minmax(0, 1fr) 300px;
@@ -246,7 +244,7 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--home-surface);
-  /* Its rows follow the card's own width (R-28): beside the cards it is 300 px,
+  /* Its rows follow the card's own width (R-28): beside the cards it is 300px,
      folded under them it is the page's width. */
   container: team / inline-size;
 }
@@ -258,62 +256,73 @@
   font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 600;
 }
-.project-team-title {
-  margin: 0;
-  font-size: calc(10px + var(--font-adjust, 3px));
-  font-weight: 600;
+.project-team .home-repos {
+  grid-template-columns: minmax(0, 1fr);
 }
-.project-team-members {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 1px;
+.project-team .home-repos-manage {
+  justify-self: end;
 }
-.project-team-member {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 2px 8px;
-  align-items: center;
-  width: 100%;
-  padding: 6px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+.project-team .repo-line-commit {
+  flex-basis: 100%;
 }
-.project-team-member:hover {
-  background: var(--home-soft);
+/* Use the vertical space for readable titles and commit metadata at the
+   existing column width. The expanded commit list already shows its head. */
+.project-team .repo-activity-repo:has(.repo-commits:not([hidden]) .repo-row) .repo-line-commit {
+  display: none;
 }
-.project-team-member:focus-visible {
-  outline: 2px solid var(--home-focus);
-  outline-offset: 1px;
-}
-.project-team-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.project-team-badge {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--home-ink-2);
-  font-size: calc(8px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.project-team-member small {
-  grid-column: 2 / 4;
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
+.project-team .repo-line-commit .repo-row-title,
+.project-team .repo-group .repo-row-title,
+.project-team .repo-commits .repo-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
   overflow-wrap: anywhere;
+  line-height: 1.45;
 }
-.project-team .home-widgets {
-  padding-top: 0;
+.project-team .repo-group .repo-row,
+.project-team .repo-commits .repo-row {
+  height: auto;
+  align-items: baseline;
+  padding-block: 2px;
+}
+.project-team .repo-commits .repo-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+}
+.project-team .repo-commits .repo-row small {
+  grid-column: 2;
+  max-width: 100%;
+}
+.project-team .repo-commits {
+  max-block-size: 16rem;
+  overflow-y: auto;
+  padding-inline: 4px;
+  margin-inline: -4px;
+}
+.home-jobs .has-job-preview {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.has-job-preview .open-choice {
+  position: static;
+}
+.has-job-preview .open-choice-split .primary-button {
+  padding-block: 3px;
+  font-size: inherit;
+}
+.has-job-preview .open-choice-menu {
+  left: auto;
+  right: 0;
+  min-width: min(220px, 100%);
+}
+.has-job-preview .open-choice-note {
+  overflow-wrap: anywhere;
 }
 /* Run details (R-70): the release this Core runs, opened when wanted, last in the team's column. */
 .project-run-details > summary {
@@ -346,13 +355,6 @@
   .project-team .home-job > span:last-child {
     grid-column: 1 / -1;
     font-size: calc(9px + var(--font-adjust, 3px));
-  }
-  .project-team .home-repos {
-    grid-template-columns: auto minmax(0, 1fr);
-  }
-  .project-team .home-repos-manage {
-    grid-column: 2;
-    justify-self: end;
   }
 }
 .project-team-written > summary {

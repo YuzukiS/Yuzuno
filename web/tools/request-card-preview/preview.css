@@ -1,0 +1,13 @@
+.preview-page {
+  width: min(100%, 950px);
+  margin: 0 auto;
+  padding: clamp(10px, 2vw, 24px);
+  overflow: visible;
+}
+.preview-page h2 {
+  margin: 14px 0 6px;
+  font-size: 14px;
+  color: var(--home-ink-2);
+}
+.preview-sample .user-text { margin: 0; }
+.preview-request { container: deck / inline-size; }

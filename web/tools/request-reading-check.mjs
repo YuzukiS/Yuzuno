@@ -70,7 +70,7 @@ const R54_REPLY = "我会用图中四个项目对照 MSN 和智能界面的研�
 const R53_RESULT = "不太符合。截图上的数字都对，问题出在取什么、怎么排：全局卡取最新状态卡的第一段原文，不标时间；负责人指定的图或数字进不了概览。";
 const R55_NOTE = "R-55 和 R-54 是两个界面，我另派一项调研。";
 const R60_NOW = "同轮去重 #1144 审查通过、等入队。";
-const R60_FOLLOW = "统一按编号保留待回复清单，实现吧";
+const R60_FOLLOW = "统一按编号保留待回复清单。\n我还希望换设备时能找到上次追问的原话。请在手机上检查长句能否完整换行，并确认回复展开后问题仍然可见。";
 const R60_REPLY = "我来实现。新请求按 R 编号、追问按各自序号进入待回复清单，答复写回原请求后逐条清除。";
 const R62_RESULT = "主线 macOS Cargo 构建 33′48″ → 12′46″（2 次观测）。满两周复盘。";
 const R63_NOW = "导出页的分页做完，正在补列宽。";
@@ -418,7 +418,7 @@ async function check(run) {
   };
   try {
     await page.goto(`http://${HOST}/#/home?w=ws-240`);
-    const enter = page.locator('[data-glance-project="p-dev"] .project-glance-open');
+    const enter = page.locator('[data-project-row="p-dev"] .project-list-open');
     await enter.waitFor({ timeout: 15_000 });
     await tap(enter);
     await block(54).waitFor({ timeout: 15_000 });
@@ -551,19 +551,28 @@ async function check(run) {
     await fold(53);
     pass(run, "R-54 today: the result in the promise's place, whole; the promise its earlier version under Details", facts53);
 
-    // R-60, replied (§5.7, §5.8): the follow-up and its reply above the now line, which is said to be older; the reply
+    // R-60, replied: the working status before the answered exchange; the reply
     // and its delivery said apart; Conversation is its one way in, landing on follow-up #3 with the focus.
     await scrollTo(60);
+    const question = line(60, "follow").locator(".request-look-said");
+    const exchange = line(60, "follow").locator("details");
+    assert.equal(await question.isVisible(), true);
+    assert.equal(await question.textContent(), R60_FOLLOW);
+    assert.equal(await whole(question), true);
+    assert.equal(await text(exchange.locator("summary")), w("Project reply", "项目回复"));
+    assert.equal(await exchange.locator(".request-look-reply").isVisible(), false);
+    await exchange.locator("summary").click();
+    assert.equal(await exchange.locator(".request-look-reply").isVisible(), true);
     const facts60 = {
       looks: await looks(60),
-      follow: await text(line(60, "follow").locator(":scope > .request-look-text > .request-look-said")),
-      answer: await text(line(60, "follow").locator(".request-look-answer")),
+      follow: await question.textContent(),
+      answer: await text(exchange.locator(".request-look-reply")),
       nowMeta: await text(line(60, "now").locator(".request-look-meta")),
       talkSteps: await block(60).locator('.request-look [data-step="talk"]').count(),
     };
-    assert.deepEqual(facts60.looks, ["follow", "now"], "the follow-up first: the status was written before it (§5.7)");
+    assert.deepEqual(facts60.looks, ["now", "follow"], "an answered follow-up follows the working status");
     assert.equal(facts60.follow, R60_FOLLOW);
-    assert.equal(facts60.answer, `${w("The project replied", "项目回复")}${R60_REPLY}${w("Replied", "已回复")}${w("Not delivered yet", "未交付")}`);
+    assert.equal(facts60.answer, R60_REPLY);
     assert.match(facts60.nowMeta, zh ? /写于你追问之前/ : /Written before your follow-up/);
     assert.equal(facts60.talkSteps, 0, "no second way to the conversation in the lines");
     await shot("r60-replied-folded", block(60));
@@ -601,7 +610,7 @@ async function check(run) {
     result.facts.r60 = facts60;
     await shot("r60-replied-unfolded", block(60));
     await fold(60);
-    pass(run, "R-60, replied: the follow-up above the older status, Conversation its one way in, the plan said planned", facts60);
+    pass(run, "R-60, replied: the answered follow-up after the status, Conversation its one way in, the plan said planned", facts60);
 
     // R-61, to decide (§5.9): the proposal answered in the first look, folded; unfolding, Full text and Seen send no
     // reply; choosing an option and sending it sends that choice alone.
@@ -648,16 +657,21 @@ async function check(run) {
     const facts62 = {
       looks: await looks(62),
       said: await text(line(62, "result").locator(".request-look-said")),
-      prs: await text(line(62, "result").locator(".request-look-sub")),
+      prs: await line(62, "result").locator("[data-evidence]").count(),
       state: await text(block(62).locator(".request-state")),
     };
     assert.deepEqual(facts62.looks, ["result"]);
     assert.equal(facts62.said, R62_RESULT);
-    assert.equal(facts62.prs, w("installed 1merged · install not verified 2", "已装 1已合入 · 安装待核实 2"));
+    assert.equal(facts62.prs, 0);
     assert.equal(facts62.state, w("For you to accept", "等你验收"));
     result.facts.r62 = facts62;
     await shot("r62-delivered-folded", block(62));
-    pass(run, "R-62, delivered: its result whole with its PRs, for the user to accept", facts62);
+    await block(62).locator('.request-block-more[data-view="cards"]').click();
+    const pending = block(62).locator('.request-evidence [data-evidence="pending"]');
+    assert.equal(await pending.locator("li").count(), 2);
+    assert.equal(await pending.isVisible(), true);
+    await fold(62);
+    pass(run, "R-62 shows the conclusion on its face and the individual pull requests under Details", facts62);
 
     // R-63, several tasks and old material: the newer status first, the older result after it, the other task named; old
     // material only under Details, dated.

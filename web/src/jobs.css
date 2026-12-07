@@ -958,6 +958,53 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* The entry's card of Jobs, each on its row as the list draws it: its mark,
+   its name (two lines at most; the panel has it whole) and its state. As
+   many rows as the Jobs list shows before folding (--jobs-entry-rows, from
+   JobParts' FOLDED), never taller than the room below the entry less the
+   card's padding and border (tip.css); the rest scroll inside it, which
+   leaves the page where it is. */
+.jobs-entry-scroll {
+  max-height: min(
+    calc(var(--jobs-entry-rows, 10) * (1.45em + 3px)),
+    calc(var(--radix-tooltip-content-available-height, 100vh) - 2 * (5px + var(--font-adjust, 3px)) - 2px)
+  );
+  margin-inline-end: calc(-1 * (8px + var(--font-adjust, 3px)));
+  padding-inline-end: calc(8px + var(--font-adjust, 3px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jobs-entry-list {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.jobs-entry-note.is-error {
+  color: var(--error-ink, var(--coral));
+}
+.jobs-entry-job {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+.jobs-entry-job > .status-mark {
+  width: 1.45em;
+  height: 1.45em;
+}
+.jobs-entry-name {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.jobs-entry-state {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 /* The panel scrolls as one where scrolling a region inside it is hard or
    there is no room for two of them: a finger cannot flick a pane nested in a
    dialog, and a short window leaves each pane too little to be worth its own

@@ -996,7 +996,7 @@ try {
     await card("p2", "queue").waitFor();
     await expect("stale status", async () => {
       assert.match(await card("p2", "queue").getAttribute("class"), /\bis-stale\b/);
-      assert.match(await card("p2", "queue").locator(".home-stale").innerText(), /older than its 1 h validity/);
+      assert.match(await card("p2", "queue").locator(".home-stale").innerText(), /^Data as of .+ ago$/);
     });
     // Team details (counts, errors, missed updates, history) start folded;
     // opened, everything is there, and opening them tells Core nothing.

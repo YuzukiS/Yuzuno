@@ -1,7 +1,7 @@
 import { Component, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useLanguage, useStrings } from "../i18n";
 import { systemTimeZone, timeZoneName, useTimeDisplay } from "../time-preferences";
-import { BookOpen, CalendarClock, Check, ChevronDown, ClipboardCopy, Clock3, Eye, LoaderCircle, MessageSquareReply, Pin, PinOff } from "lucide-react";
+import { BookOpen, CalendarClock, Check, ChevronDown, ClipboardCopy, Eye, LoaderCircle, MessageSquareReply, Pin, PinOff } from "lucide-react";
 import { errorText } from "../api";
 import { CopyButton } from "../components";
 import type { Agent } from "../types";
@@ -16,8 +16,9 @@ import { DeckSizes } from "./card-sizes";
 import { packDeckOf } from "./deck-packing";
 import { FoldButton, useCardFold } from "./card-fold";
 import { sectionConditions, sectionSummary, unmaintained } from "./card-summary";
-import { absolute, deferChoices, duration, relative } from "./format";
+import { absolute, deferChoices, relative } from "./format";
 import { deferSection, type SeenMark } from "./home-api";
+import { DataAsOf } from "./DataAsOf";
 import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import type { Section } from "./types";
@@ -33,21 +34,6 @@ import { homeFileUrl } from "./home-files";
 import { homeReplyText, useCopy, Words } from "../home-reply/HomeReply";
 import { answerText, unanswered } from "../home-reply/home-reply-model";
 import { answerLine, answerShown, bodyShown, fieldAnswer, otherOptions, questionParts } from "./answer-card";
-
-/** When a status's data is from, and whether it is past its validity. */
-export function DataAsOf({ status, stale }: { status: NonNullable<Section["status"]>; stale: boolean }) {
-  const time = useTimeDisplay();
-  const language = useLanguage();
-  const t = homeText(language);
-  return (
-    // Its time is in its words in full: no tip repeats it.
-    <span className={stale ? "home-stale" : ""}>
-      <Clock3 size={12} />
-      {t.dataAsOf(absolute(status.asOf, time))}
-      {stale && t.pastValidity(duration(status.validFor, language))}
-    </span>
-  );
-}
 
 /** A section's due, expected or next-update time, as its card and its report page say it. */
 export function SectionTime({ label, iso }: { label: string; iso?: string }) {
@@ -799,7 +785,7 @@ export const SectionCard = memo(function SectionCard({
           )}
           {section.status && (
             <p className="home-section-time">
-              <DataAsOf status={section.status} stale={stale} />
+              <DataAsOf at={section.status.asOf} stale={stale} />
             </p>
           )}
         </div>
@@ -812,7 +798,7 @@ export const SectionCard = memo(function SectionCard({
       )}
       {(section.status || section.time) && (
         <div className="home-section-time">
-          {section.status && <DataAsOf status={section.status} stale={stale} />}
+          {section.status && <DataAsOf at={section.status.asOf} stale={stale} />}
           <SectionTime label={t.due} iso={section.time?.due} />
           <SectionTime label={t.expected} iso={section.time?.eta} />
           <SectionTime label={t.nextUpdate} iso={section.time?.nextUpdate} />

@@ -52,7 +52,7 @@ const text = strings({
   theme: "Theme",
   themes: { light: ["Light", "Daylight"], dark: ["Dark", "Low light"], system: ["System", "Follow your device"] } as Record<ThemePreference, [string, string]>,
   textSize: "Text size",
-  textSizeHelp: "Conversation text, controls and file previews grow together. Below 14 px only conversation text gets smaller, so controls stay legible.",
+  textSizeHelp: "Conversation text and request cards use this size. Controls and file previews also grow at larger sizes.",
   agentList: "Agent list",
   agentListHelp: "Each Agent's report or update stays in its conversation either way, and anything that needs you still shows.",
   agentLists: {
@@ -93,7 +93,7 @@ const text = strings({
   theme: "主题",
   themes: { light: ["浅色", "日间"], dark: ["深色", "弱光环境"], system: ["系统", "跟随你的设备"] },
   textSize: "文字大小",
-  textSizeHelp: "会话文字、控件和文件预览一起变大。小于 14 px 时只有会话文字变小，控件保持清晰可读。",
+  textSizeHelp: "会话正文和请求卡使用这个字号。调大字号也会放大控件和文件预览。",
   agentList: "Agent 列表",
   agentListHelp: "无论选哪种，每个 Agent 的报告或更新都留在它的会话中，需要你处理的事情也照样显示。",
   agentLists: { detailed: ["详细", "每个名称下显示最新的报告或更新"], compact: ["紧凑", "只显示名称和状态"] },

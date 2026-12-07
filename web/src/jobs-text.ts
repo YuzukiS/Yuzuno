@@ -61,6 +61,10 @@ export const jobsText = strings({
     `${active} active jobs, ${queued} queued jobs${waiting === undefined ? "" : `, ${waiting} jobs waiting for an earlier stage`}`,
   countsTitle: (active: number, queued: number, waiting?: number) =>
     `${active} active · ${queued} queued${waiting === undefined ? "" : ` · ${waiting} waiting for an earlier stage of their run`}`,
+  // The entry's card: this host's unfinished Jobs, or why there are none to show.
+  entryList: "Unfinished jobs on this machine",
+  entryNone: "No unfinished jobs on this machine",
+  entryFailed: (error: string) => `Jobs could not be read: ${error}`,
   title: "Jobs",
   description: "Local commands, watched GitHub Actions and PR reviews. Results return to the requesting Agent.",
   scope: "Job scope",
@@ -272,6 +276,9 @@ export const jobsText = strings({
     `${active} 个活跃 Job，${queued} 个排队 Job${waiting === undefined ? "" : `，${waiting} 个等待上游阶段的 Job`}`,
   countsTitle: (active, queued, waiting) =>
     `${active} 个活跃 · ${queued} 个排队${waiting === undefined ? "" : ` · ${waiting} 个等待所在运行的上游阶段`}`,
+  entryList: "此机器上未完成的 Job",
+  entryNone: "此机器上没有未完成的 Job",
+  entryFailed: (error) => `无法读取 Job：${error}`,
   title: "Job",
   description: "本地命令、受监视的 GitHub Actions 与 PR 审查。结果会返回给发出请求的 Agent。",
   scope: "Job 范围",

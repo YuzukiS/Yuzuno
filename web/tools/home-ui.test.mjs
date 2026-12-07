@@ -379,8 +379,10 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
     assert.deepEqual(p.posts(/\/respond$/)[0].body, { response: { decision: "accept" } });
     // The project's page has its facts and its cards.
     const app = await openProject(p, "p-app");
-    assert.match(app.querySelector(".home-agent-counts").textContent, /1 working.*1 idle.*0 waiting.*0 errors/);
-    assert.match(app.textContent, /Mori ended a turn without updating the Brief/);
+    const activity = app.querySelector(".project-team");
+    assert.ok(activity.querySelector(".home-jobs .home-job"), "the project Job is available");
+    assert.equal(activity.querySelector(".project-team-members, .home-agent-counts, .home-errors, .home-missing"), null);
+    assert.doesNotMatch(activity.textContent, /Team & running|ended a turn without updating the Brief/);
     // A sub-topic is a card of the Project's own block (YN-212: no request has it), labelled with its own author.
     const sub = card(p, "p-app", "notes/review");
     assert.ok(sub.closest("[data-project-block]"), "notes/review is in the Project's block");
@@ -390,6 +392,73 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
     assert.ok(card(p, "p-res", "metrics").classList.contains("is-stale"));
     assert.match(card(p, "p-res", "metrics").textContent, /Data as of/);
     assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("only a currently served project Job opens a proven preview from its own row", async () => {
+  const home = homeFixture();
+  const jobs = home.projects[0].jobs;
+  jobs.push({ ...jobs[0], id: "ordinary" });
+  const p = await mount({ home, open: "p-app" });
+  const { w, doc } = p;
+  const original = w.fetch;
+  const openedTabs = [];
+  const opens = [];
+  const service = {
+    id: "svc", projectId: "p-app", machineId: "local", port: 4200, path: "/report/",
+    name: "Lab", job: { jobId: "job-1", status: "running", owner: "verified" },
+    connection: { state: "closed" },
+  };
+  const proof = { challenge: "unique", answer: "from-core" };
+  let response = "incorrect";
+  let replaceDuringProof = false;
+  let listReads = 0;
+  const json = (body) => ({ ok: true, status: 200, json: async () => structuredClone(body) });
+  w.fetch = async (url, init = {}) => {
+    if (url.endsWith("/api/projects/p-app/services")) {
+      listReads++;
+      return json({ services: [service] });
+    }
+    if (url.endsWith("/api/services/svc/open")) {
+      opens.push(init.method);
+      service.connection = { state: "available", localPort: 4387, framing: "blocked" };
+      return json({ ...service, proof });
+    }
+    if (url === "http://127.0.0.1:4387/.well-known/yuzuno-service/unique") {
+      if (replaceDuringProof) service.job.jobId = "replacement";
+      return { ok: true, text: async () => response };
+    }
+    return original(url, init);
+  };
+  w.open = (url) => { openedTabs.push(url); return null; };
+  try {
+    const panel = doc.querySelector("details.project-team");
+    assert.equal(listReads, 0, "the folded panel has not read services");
+    panel.querySelector("summary").click();
+    const action = () => p.button("Open preview", panel);
+    await waitFor(action, "the registered Job gained a preview");
+    assert.equal(panel.querySelectorAll(".home-job").length, 2);
+    assert.equal(panel.querySelectorAll(".open-choice").length, 1);
+    assert.equal(action().closest("li"), panel.querySelector(".home-job").closest("li"));
+    assert.deepEqual(opens, [], "showing the entry never opens a connection");
+
+    action().click();
+    await waitFor(() => panel.querySelector('[role="alert"]')?.textContent.includes("could not reach"), "wrong port proof refused");
+    assert.deepEqual(openedTabs, []);
+    response = proof.answer;
+    replaceDuringProof = true;
+    action().click();
+    await waitFor(() => panel.querySelector('[role="alert"]')?.textContent.includes("changed"), "a replaced run cannot open the service");
+    assert.deepEqual(openedTabs, []);
+    service.job.jobId = "job-1";
+    replaceDuringProof = false;
+    action().click();
+    await waitFor(() => openedTabs.length, "the non-embeddable service opens in the browser");
+    assert.deepEqual(openedTabs, ["http://127.0.0.1:4387/report/"]);
+    assert.equal(panel.querySelector(".open-choice-note a").href, openedTabs[0], "user-gesture fallback for a blocked popup");
+    assert.deepEqual(opens, ["POST", "POST", "POST"]);
   } finally {
     p.close();
   }
@@ -461,7 +530,7 @@ test("R-70 a Project's page shows no release on its first view: the release this
     const details = page.querySelector(".project-run-details");
     assert.equal(details.open, false, "folded");
     assert.equal(details.querySelector("summary").textContent, "Run details");
-    assert.equal(details.closest(".project-team") !== null, true, "in the team and its running work");
+    assert.equal(details.closest(".project-team") !== null, true, "in the project's Jobs & GitHub (R-68)");
     assert.equal(details.parentElement.lastElementChild, details, "last there");
     assert.equal(page.querySelectorAll(".project-installed").length, 1);
     assert.ok(details.contains(page.querySelector(".project-installed")), "only inside Run details");
@@ -561,7 +630,7 @@ test("the Home tab counts what Needs you lists, requests and open Asks, and keep
     p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.kind !== "ask");
     p.doc.querySelector('[aria-label="Refresh Home"]').click();
     await waitFor(() => count() === "1", "the Ask left Needs you");
-    p.button("Sora", (await openProject(p, "p-res")).querySelector(".home-error")).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     assert.equal(p.doc.querySelector(".home-view"), null);
     // Home is closed: a Brief change reads Needs you again for the count.
@@ -803,7 +872,7 @@ test("with Home closed, a task's change reads Needs you again: a request settled
   const count = () => p.doc.querySelector(".catchup-nav .nav-count")?.textContent ?? null;
   try {
     await waitFor(() => count() === "2", "a request and an Ask");
-    p.button("Sora", (await openProject(p, "p-res")).querySelector(".home-error")).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     await pause(300);
     p.state.home.needsYou.push(acceptItem());
@@ -1006,11 +1075,9 @@ test("a section that can't be drawn says so in its place on its page, is tried a
     assert.equal(unreadable(), undefined);
     await closeReport(p);
     // The conversation and the way back to Home work as before.
-    const error = (await openProject(p, "p-res")).querySelector(".home-error");
-    p.button("Sora", error).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
-    p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-project-row]"), "back on Home");
+    await wholeHome(p);
     await openProject(p, "p-app");
     assert.ok(card(p, "p-app", "notes"));
     assert.deepEqual(p.errors, []);
@@ -1595,17 +1662,17 @@ test("each GPU reads as two bars, use and memory; the Jobs here are one line tha
   }
 });
 
-test("an Agent error opens its conversation and leads back to Home without reading it", async () => {
+test("the side panel omits Agent errors and the Agent remains reachable from the rail", async () => {
   const p = await mount({ open: "p-res" });
   try {
-    const error = p.panel("p-res").querySelector(".home-error");
-    assert.match(error.textContent, /Sora.*Codex exited unexpectedly/);
-    p.button("Sora", error).click();
+    const side = p.panel("p-res").querySelector(".project-team");
+    assert.equal(side.querySelector(".home-error"), null);
+    assert.doesNotMatch(side.textContent, /Codex exited unexpectedly/);
+    assert.equal(p.posts(/\/agents\/[^/]+\/review$/).length, 0, "visiting the project does not mark the Agent read");
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     assert.equal(p.doc.querySelector(".home-view"), null, "Home gave way to the conversation");
-    p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-project-row]"), "back on Home");
-    assert.equal(p.posts(/\/agents\/[^/]+\/review$/).length, 0, "nothing was marked read");
+    await wholeHome(p);
   } finally {
     p.close();
   }
@@ -1822,7 +1889,7 @@ test("a project's repository: its line, its open PRs grouped by what they need, 
   try {
     const repos = () => p.panel("p-app").querySelector(".home-repos");
     await waitFor(() => repos()?.querySelector(".repo-line .repo-line-commit .repo-row"), "the repository's line is read");
-    assert.equal(repos().getAttribute("aria-label"), "Repositories");
+    assert.equal(repos().closest("section").getAttribute("aria-label"), "GitHub");
     assert.equal(fold(repos()), null, "no fold of its own");
     const line = repos().querySelector(".repo-line");
     assert.equal(repos().querySelectorAll(".repo-line").length, 1);
@@ -2179,7 +2246,7 @@ test("a report or status pins to the widget column: the same section, its source
   try {
     await waitFor(() => here.doc.querySelector('.home-pinned[data-pin-state="shown"]'), "the saved pin shows");
     assert.match(here.doc.querySelector(".home-pinned").textContent, /Loss/);
-    assert.match(here.doc.querySelector(".home-pinned").textContent, /older than its/, "a stale status says so in the widget too");
+    assert.ok(here.doc.querySelector(".home-pinned .home-stale time[datetime]"), "the widget marks the age as stale");
   } finally {
     here.close();
   }

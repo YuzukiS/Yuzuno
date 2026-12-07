@@ -812,6 +812,22 @@ function stateOf(request: ProjectRequest, own: readonly TaskRow[], joined: reado
   return "going";
 }
 
+/** The recorded conditions that account for all unfinished work on a passive request. */
+export function passiveConditions(block: RequestBlock): Extract<BlockNext, { kind: "condition" }>[] {
+  if (block.state !== "condition" || block.next?.kind !== "condition" || block.group === "needs" ||
+      (block.follow && block.follow.latest.state !== "answered")) return [];
+  const active = [...block.tasks, ...block.joined].filter(going);
+  const conditions: Extract<BlockNext, { kind: "condition" }>[] = [];
+  for (const { task } of active) {
+    const text = task.blocker?.trim();
+    if (!text) return [];
+    if (!conditions.some((condition) => condition.text === text)) {
+      conditions.push({ kind: "condition", text, task: task.id });
+    }
+  }
+  return conditions;
+}
+
 /** The one real next step (R-38 §2.3), the first of these that holds. */
 function nextOf(state: BlockState, own: readonly TaskRow[], joined: readonly TaskRow[], segments: readonly Segment[]): BlockNext | null {
   if (state === "decide") return { kind: "ask" };

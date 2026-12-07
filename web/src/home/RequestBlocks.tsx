@@ -20,7 +20,7 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  authorOf, followMarks, openAsk, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
+  authorOf, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
   type LookResult, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
@@ -87,7 +87,6 @@ export const blockText = strings(
       taken: (who: string) => `${who} has taken your reply`,
       working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
-      stale: "Card past its validity",
       by: (name: string) => `by ${name}`,
       settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you" } as Record<Settle, string>,
     },
@@ -172,7 +171,6 @@ export const blockText = strings(
       taken: (who) => `${who} 已接手你的答复`,
       working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
-      stale: "卡片已过有效期",
       by: (name) => `${name} 写`,
       settle: { waiting: "等你确认", confirmed: "你已确认" },
     },
@@ -234,10 +232,6 @@ export type BlockCommon = {
    * this visit, where it was until the next visit. Each Ask is drawn there only, never again in the folded part.
    */
   upFront: (section: Section) => boolean;
-  /** The tasks the lead's card names as common items (R-38 §2.4): a request waiting on one points to that card. */
-  commonTasks?: ReadonlySet<string>;
-  /** Shows the card the project's page leads with, its common items. */
-  onShowNow?: () => void;
 };
 
 /**
@@ -291,13 +285,14 @@ function Updated({ at, created }: { at: string; created: string }) {
 
 /** A time as the page says it, the exact one in its tip. */
 
-export function When({ at }: { at: string | null | undefined }) {
+export function When({ at, stale = false }: { at: string | null | undefined; stale?: boolean }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   if (!at) return null;
+  const age = relative(at, language);
   return (
     <Tip content={<TipText title={absolute(at, time)} />} describe={false}>
-      <time dateTime={at}>{relative(at, language)}</time>
+      <time dateTime={at} className={stale ? "home-stale" : undefined} aria-label={stale ? homeText(language).expiredAge(age) : undefined}>{age}</time>
     </Tip>
   );
 }
@@ -346,9 +341,8 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
       text = fact.title;
       meta = (
         <>
-          {fact.stale && <><span className="request-block-stale">{t.fact.stale}</span> · </>}
           {fact.author.startsWith(`${fact.task} `) ? "" : `${fact.task} · `}
-          {t.fact.by(fact.author)} · <When at={fact.at} />
+          {t.fact.by(fact.author)} · <When at={fact.at} stale={fact.stale} />
         </>
       );
       break;
@@ -504,7 +498,7 @@ function ProposalAsk({ section, request, common, onShowBlock }: {
 /**
  * One request (YN-212 §3.2, YN-237 ②): its number and title, then, folded, four lines that say what goes on now and
  * since when, what needs the user, its newest result and its newest follow-up, each one step from the whole of it
- * (LookLines), under them its progress bar and next step whenever it has a bar (R-68), and its one action. Unfolded:
+ * (LookLines), its progress and its action. A passive request leads with its conditions and keeps this history in Details. Unfolded:
  * its Asks (answerable there) and, under one Details, everything else, one level deep: what it has and lacks, its
  * tasks one line each, its PRs and deliverables, the decisions the user made and its earlier cards. Its own
  * conversation is the other view (R-45 §3.4).
@@ -638,6 +632,73 @@ export function RequestBlockView({
   const plan = block.now?.kind === "bar" ? block.now : null;
   const bar = plan ?? block.track;
   const next = block.next && block.next.kind !== "elsewhere" && block.next.kind !== "accept" ? block.next : null;
+  const actionRow = action && action !== "follow" && !common.readOnly && (
+    <div className="request-block-act">
+      <span className="request-block-actions">
+        <button
+          type="button"
+          className={`request-block-action${block.state === "followUp" ? "" : " is-primary"}`}
+          data-action={action}
+          aria-label={t.actionLabel(label, request.n)}
+          disabled={busy}
+          onClick={() => onAction(action, request.n, fact.kind === "ask" ? fact.key : undefined)}
+        >
+          {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
+          {label}
+        </button>
+        {/* Not done enough (R-30): the same request's follow-up in the composer; it confirms nothing, and the
+            request keeps what it delivered and keeps waiting for the confirmation. */}
+        {action === "confirm" && (
+          <button
+            type="button"
+            className="request-block-action"
+            data-action="follow"
+            aria-label={t.actionLabel(t.followOn, request.n)}
+            disabled={busy}
+            onClick={() => onAction("follow", request.n)}
+          >
+            <Send size={12} aria-hidden="true" />
+            {t.followOn}
+          </button>
+        )}
+      </span>
+      {error && (
+        <p className="inline-error request-block-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+  const conditions = passiveConditions(block);
+  const passive = conditions.length > 0 && upFront.length === 0;
+  const firstLook = (
+    <LookLines
+      block={block}
+      projectId={common.projectId}
+      fact={factLine}
+      acceptActions={action === "confirm" ? actionRow : null}
+      reply={replyNow}
+      askCard={inline && (inline.ask?.proposal ? (
+        <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
+      ) : (
+        <AskCard section={inline} common={common} inRequest />
+      ))}
+      askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
+      onDecide={decide}
+      onElsewhere={(home, key) => onAction("answer", home, key)}
+      onResult={openResult}
+      onShowBlock={onShowBlock}
+      onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
+      resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
+      readOnly={common.readOnly}
+    />
+  );
+  const progress = bar && (
+    <div className="request-block-now" data-track={plan ? undefined : ""}>
+      <ProgressBar now={bar} dim={!!plan && !!block.stale} />
+      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} />}
+    </div>
+  );
   return (
     <article
       className="request-block"
@@ -658,68 +719,16 @@ export function RequestBlockView({
         {SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />}
         <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
       </header>
-      <LookLines
-        block={block}
-        projectId={common.projectId}
-        fact={factLine}
-        reply={replyNow}
-        askCard={inline && (inline.ask?.proposal ? (
-          <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
-        ) : (
-          <AskCard section={inline} common={common} inRequest />
-        ))}
-        askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
-        onDecide={decide}
-        onElsewhere={(home, key) => onAction("answer", home, key)}
-        onResult={openResult}
-        onShowBlock={onShowBlock}
-        onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
-        resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
-        readOnly={common.readOnly}
-      />
-      {bar && (
-        <div className="request-block-now" data-track={plan ? undefined : ""}>
-          <ProgressBar now={bar} dim={!!plan && !!block.stale} />
-          {next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
+      {passive ? (
+        <div className="request-look" data-wait-summary="">
+          {conditions.map((condition) => (
+            <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} showLabel={false} />
+          ))}
         </div>
+      ) : (
+        <>{firstLook}{progress}</>
       )}
-      {action && action !== "follow" && !common.readOnly && (
-        <div className="request-block-act">
-          <span className="request-block-actions">
-            <button
-              type="button"
-              className={`request-block-action${block.state === "followUp" ? "" : " is-primary"}`}
-              data-action={action}
-              aria-label={t.actionLabel(label, request.n)}
-              disabled={busy}
-              onClick={() => onAction(action, request.n, fact.kind === "ask" ? fact.key : undefined)}
-            >
-              {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
-              {label}
-            </button>
-            {/* Not done enough (R-30): the same request's follow-up in the composer; it confirms nothing, and the
-                request keeps what it delivered and keeps waiting for the confirmation. */}
-            {action === "confirm" && (
-              <button
-                type="button"
-                className="request-block-action"
-                data-action="follow"
-                aria-label={t.actionLabel(t.followOn, request.n)}
-                disabled={busy}
-                onClick={() => onAction("follow", request.n)}
-              >
-                <Send size={12} aria-hidden="true" />
-                {t.followOn}
-              </button>
-            )}
-          </span>
-          {error && (
-            <p className="inline-error request-block-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      )}
+      {action !== "confirm" && actionRow}
       {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
           same row folded and unfolded; the one shown folds it again. What it opens comes under the row. */}
       <div className="request-block-foot">
@@ -764,6 +773,7 @@ export function RequestBlockView({
         <div className="request-block-body" id={bodyId} data-view={shown}>
           {shown === "cards" ? (
             <>
+              {passive && <>{firstLook}{progress}</>}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
                   {asks.map((ask) => ask.ask?.proposal ? (

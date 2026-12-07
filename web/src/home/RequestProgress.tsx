@@ -5,7 +5,6 @@ import { CardAgents } from "./card-responsible";
 import { relative } from "./format";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
-import type { BlockCommon } from "./RequestBlocks";
 import {
   barCells, barColumns, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
   type Segment, type Who,
@@ -61,7 +60,6 @@ export const progressText = strings(
     nextAccept: "Confirm it done, or follow up",
     nextElsewhere: (task: string, home: number) => `${task} has one for you ↑ under R-${home}`,
     show: "Show →",
-    common: "depends on a project-wide item ↗",
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
     fact: {
@@ -122,7 +120,6 @@ export const progressText = strings(
     nextAccept: "你确认完成，或继续跟进",
     nextElsewhere: (task, home) => `${task}有一项等你 ↑ 在 R-${home} 下`,
     show: "查看 →",
-    common: "依赖共同事项 ↗",
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
     fact: {
@@ -226,7 +223,7 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
 }
 
 /** The one next step (§2.3); an open Ask is the first look itself, so it has no line. */
-export function NextLine({ next, onShowBlock, common }: { next: BlockNext; onShowBlock: (n: number) => void; common?: BlockCommon }) {
+export function NextLine({ next, onShowBlock, showLabel = true }: { next: BlockNext; onShowBlock: (n: number) => void; showLabel?: boolean }) {
   const t = progressText(useLanguage());
   const agents = useContext(CardAgents);
   const name = (who: Who | null) => (who ? agents.get(who.agentId)?.name || who.name : "");
@@ -248,17 +245,11 @@ export function NextLine({ next, onShowBlock, common }: { next: BlockNext; onSho
   }
   return (
     <p className="request-next" data-kind={next.kind}>
-      <span className="request-next-label">{t.next}</span>
+      {showLabel && <span className="request-next-label">{t.next}</span>}
       <span className="request-next-text">{text}</span>
       {next.kind === "elsewhere" && (
         <button type="button" className="talk-link" onClick={() => onShowBlock(next.home)}>
           {t.show}
-        </button>
-      )}
-      {/* R-38 §2.2: the condition is one of the project's common items, said once in the lead's card. */}
-      {next.kind === "condition" && common?.commonTasks?.has(next.task) && common.onShowNow && (
-        <button type="button" className="talk-link request-next-common" onClick={common.onShowNow}>
-          {t.common}
         </button>
       )}
     </p>

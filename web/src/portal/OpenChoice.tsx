@@ -45,17 +45,21 @@ const MENU_OUT_MS = 130;
  */
 export function OpenChoice({
   target,
+  prepareService,
+  buttonLabel,
   onSource,
   onOpened,
 }: {
-  /** What to open: built when chosen, so it carries what is shown then. */
-  target: () => PortalTarget;
+  buttonLabel?: string;
   onSource?: () => void;
   /** Called once the page is opened and nothing more is needed here, e.g. to
    * close a dialog: in the Portal, or a service outside. Not after a file
    * opened in the browser, whose fallback link has to stay. */
   onOpened?: () => void;
-}) {
+} & (
+  | { target: () => PortalTarget; prepareService?: never }
+  | { prepareService: () => Promise<Extract<PortalTarget, { kind: "service" }>>; target?: never }
+)) {
   const t = useStrings(text);
   const preferred = useOpenWith();
   const [menu, setMenu] = useState(false);
@@ -79,7 +83,7 @@ export function OpenChoice({
     const timer = window.setTimeout(() => setLeaving(false), MENU_OUT_MS + 100);
     return () => window.clearTimeout(timer);
   }, [leaving]);
-  const service = target().kind === "service";
+  const service = prepareService !== undefined || target().kind === "service";
   useEffect(() => {
     if (!menu) return;
     const away = (event: PointerEvent) => {
@@ -88,23 +92,29 @@ export function OpenChoice({
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [menu]);
-  const open = async (how: OpenWith, from: Element | null) => {
+  const open = async (how: OpenWith, from: Element | null, useDefault = false) => {
     setMenu(false);
     setError("");
     setFallback(null);
-    const chosen = target();
-    if (how === "inside") {
-      openInPortal(chosen, from);
-      onOpened?.();
-      return;
-    }
-    if (chosen.kind === "service") {
-      openOutside(chosen.url);
-      onOpened?.();
-      return;
-    }
-    setBusy(true);
+    let chosen: PortalTarget | undefined;
     try {
+      if (prepareService) setBusy(true);
+      chosen = prepareService ? await prepareService() : target();
+      if (!box.current?.isConnected) return;
+      // A direct service preview may discover only now that the page refuses framing.
+      const needsBrowser = useDefault && prepareService && chosen.kind === "service" && chosen.service.connection.framing === "blocked";
+      if (how === "inside" && !needsBrowser) {
+        openInPortal(chosen, from);
+        onOpened?.();
+        return;
+      }
+      if (chosen.kind === "service") {
+        openOutside(chosen.url);
+        if (prepareService) setFallback(chosen.url);
+        onOpened?.();
+        return;
+      }
+      setBusy(true);
       const at = await mintPreview(chosen.source);
       if (!(await provesPreview(at.proof))) {
         openInPortal(chosen, from);
@@ -117,7 +127,7 @@ export function OpenChoice({
       }
     } catch (e) {
       // Off on the phone: the Portal says so, and where to turn them on.
-      if (phonePreviewsOff(e)) {
+      if (chosen?.kind === "snapshot" && phonePreviewsOff(e)) {
         openInPortal(chosen, from);
         onOpened?.();
       } else setError(errorText(e));
@@ -140,9 +150,9 @@ export function OpenChoice({
       }}
     >
       <span className="open-choice-split">
-        <button type="button" className="primary-button" disabled={busy} onClick={(event) => void open(preferred, event.currentTarget)}>
+        <button type="button" className="primary-button" disabled={busy} onClick={(event) => void open(preferred, event.currentTarget, true)}>
           {busy ? <LoaderCircle size={14} className="spin" /> : preferred === "browser" ? <ArrowUpRight size={14} /> : <PanelRight size={14} />}
-          {busy ? t.opening : label(preferred)}
+          {busy ? t.opening : buttonLabel ?? label(preferred)}
         </button>
         <Tip content={menu ? null : <TipText title={t.more} />} describe={false}>
           <button

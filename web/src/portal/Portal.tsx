@@ -16,7 +16,7 @@ import {
   openOutside,
   phonePreviewsOff,
   provesPreview,
-  reaches,
+  proveServicePort,
   usePortal,
   type Minted,
   type PortalTarget,
@@ -514,7 +514,7 @@ function PortalBody({ target, full }: { target: PortalTarget; full: boolean }) {
     }
     const next = `http://127.0.0.1:${port}${opened.path}`;
     setReach({ state: "checking", url: next, jobId });
-    const proven = await reaches(`http://127.0.0.1:${port}/.well-known/yuzuno-service/${encodeURIComponent(proof.challenge)}`, proof.answer);
+    const proven = await proveServicePort(port, proof);
     if (!alive.current) return;
     setReach({ state: proven ? "proven" : "unproven", url: next, checkedAt: new Date().toISOString(), jobId });
     if (proven) {

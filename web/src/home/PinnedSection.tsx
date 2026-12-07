@@ -1,10 +1,11 @@
 import { useRef, useState } from "react";
 import { useLanguage } from "../i18n";
 import { useTimeDisplay } from "../time-preferences";
-import { ArrowUpRight, Clock3, Eye, MessageSquareReply, NotebookText, Pin as PinIcon, PinOff, TriangleAlert } from "lucide-react";
+import { ArrowUpRight, Eye, MessageSquareReply, NotebookText, Pin as PinIcon, PinOff, TriangleAlert } from "lucide-react";
 import type { Agent } from "../types";
 import { CardReply, cardReplySlot, hasCardReply } from "./CardReply";
-import { absolute, duration, relative } from "./format";
+import { DataAsOf } from "./DataAsOf";
+import { absolute, relative } from "./format";
 import { SectionBody } from "./SectionBody";
 import { HistoryBodyState } from "./HistoryBodyState";
 import { pinWidgetId, type Pin, type PinSource } from "./widget-layout";
@@ -101,11 +102,8 @@ export function PinnedSection({
             </p>
           )}
           {source.section.status && (
-            // Its time is in its words in full: no tip repeats it.
-            <p className={`home-pinned-time${source.section.status.stale ? " home-stale" : ""}`}>
-              <Clock3 size={12} aria-hidden="true" />
-              {t.dataAsOf(absolute(source.section.status.asOf, time))}
-              {source.section.status.stale && t.pastValidity(duration(source.section.status.validFor, language))}
+            <p className="home-pinned-time">
+              <DataAsOf at={source.section.status.asOf} stale={source.section.status.stale} />
             </p>
           )}
           <div className="home-pinned-body">
