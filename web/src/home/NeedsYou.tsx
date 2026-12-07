@@ -70,6 +70,8 @@ type Shown =
  * keeps its card in its place until the next visit. Only what waits for the
  * user (YN-3): a Turn that ended unseen, a CI run or a Job that finished, is
  * its Agent's to follow, marked on the Agent list (unseenEnd), not here.
+ * With nothing to show it draws nothing (R-70): Home says no "nothing needs
+ * you".
  */
 export function NeedsYou({
   items,
@@ -158,6 +160,8 @@ export function NeedsYou({
       turnId: typeof request.params.turnId === "string" ? request.params.turnId : undefined,
       itemId: typeof request.params.itemId === "string" ? request.params.itemId : undefined,
     });
+  // Nothing waits for the user: no section and no empty state, so the projects come first (R-70).
+  if (shown.length === 0) return null;
   return (
     <section className={`home-needs-you${collapsed ? " is-collapsed" : ""}`} aria-labelledby="home-needs-title">
       <h2 id="home-needs-title">
@@ -240,7 +244,6 @@ export function NeedsYou({
             ))}
           </ol>
         )}
-        {shown.length === 0 && <p className="home-needs-empty">{t.nothingNeedsYou}</p>}
       </div>
     </section>
   );

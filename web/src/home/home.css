@@ -38,9 +38,10 @@
   /* The whole pane; the layout below follows its width, not the window's. */
   container: home / inline-size;
 }
-/* One column (YN-86 §2.1): what needs you, answered here; then each
-   project at a glance (project-glance.css); then My widgets, Yuzuno's own
-   watch over its machines and the cards pinned. */
+/* One column (YN-86 §2.1): what needs you, answered here, only while
+   something does; then the projects, each the way to its page
+   (project-list.css, R-70); then My widgets, Yuzuno's own watch over its
+   machines and the cards pinned. */
 .home-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -702,12 +703,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.home-needs-empty {
-  margin: 0;
-  color: var(--home-ink-2);
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-
 /* Machines */
 .home-machines {
   container: machines / inline-size;

@@ -806,7 +806,7 @@
   }
 }
 
-/* R-38 S5: Core's line about the release, the requests the lead's common items serve, and Needs you with nothing in
+/* R-38 S5: Core's line about the release, now in the team and its running work (R-70), and Needs you with nothing in
    it, each quiet; nothing here is a to-do. */
 .project-installed {
   display: flex;
@@ -819,24 +819,9 @@
 .project-installed > span + span::before {
   content: "· ";
 }
-.now-related {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  margin: 6px 0 0;
-}
-.now-related-label {
-  color: var(--home-ink-2);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-.now-related-chip {
-  border: 1px solid var(--line);
-  background: transparent;
+.project-installed-release {
   color: var(--ink);
-  font: inherit;
-  font-size: calc(9px + var(--font-adjust, 3px));
-  cursor: pointer;
+  font-weight: 600;
 }
 .request-next-common {
   font-size: calc(9px + var(--font-adjust, 3px));

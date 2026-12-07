@@ -121,7 +121,7 @@ async function mount({ indexed = true, storage = {}, entries = null, homeRead = 
   await waitFor(() => button("Home") && /Mori/.test(doc.querySelector(".agent-list")?.textContent || ""), "the workspace is read");
   if (pressHome) {
     button("Home").click();
-    await waitFor(() => doc.querySelector("[data-glance-project]"), "Home read its projects");
+    await waitFor(() => doc.querySelector("[data-project-row]"), "Home read its projects");
   }
   const reads = () => calls.filter((c) => c.path.startsWith("/api/projects/p-app/brief/history"));
   return {
@@ -134,7 +134,7 @@ async function mount({ indexed = true, storage = {}, entries = null, homeRead = 
 }
 
 async function openProject(p) {
-  p.doc.querySelector('[data-glance-project="p-app"] .project-glance-open').click();
+  p.doc.querySelector('[data-project-row="p-app"] .project-list-open').click();
   await waitFor(() => p.doc.querySelector('[data-project-home="p-app"] .home-history'), "the project's page and its History");
   const history = p.doc.querySelector('[data-project-home="p-app"] .home-history');
   history.closest(".request-done").open = true;
@@ -367,7 +367,7 @@ test("a conditional Home refresh applies deletions, keeps unchanged projects and
       : { ...reply, token: "fourth" };
   } });
   try {
-    const glances = () => [...p.doc.querySelectorAll("[data-glance-project]")].map((el) => el.dataset.glanceProject);
+    const glances = () => [...p.doc.querySelectorAll("[data-project-row]")].map((el) => el.dataset.projectRow);
     assert.deepEqual(glances(), ["p-other", "p-app"]);
     stage = "delete";
     p.event({ type: "workspace.changed", scope: "brief" });
@@ -436,7 +436,7 @@ test("leaving a failed pin for another view removes it from recovery", async () 
   const p = await mount({ storage: { "yuzuno.homeWidgets.ws-history": JSON.stringify(pins) }, entries: () => [503, { error: "busy" }] });
   try {
     await waitFor(() => p.doc.querySelector('.home-pinned [data-history-body="failed"]'), "failed pin visible");
-    p.doc.querySelector('[data-glance-project="p-app"] .project-glance-open').click();
+    p.doc.querySelector('[data-project-row="p-app"] .project-list-open').click();
     await waitFor(() => p.doc.querySelector('[data-project-home="p-app"]'), "project is shown in place of the pin");
     p.w.dispatchEvent(new p.w.Event("online"));
     await pause(200);

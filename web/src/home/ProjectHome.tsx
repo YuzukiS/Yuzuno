@@ -29,11 +29,10 @@ import { talkText } from "./talk-text";
 import { openTask } from "./CardResponsible";
 import { KeptCardReplies, referableHistory } from "./CardReply";
 import {
-  askUpFront, blockCounts, blockOfSection, headChanges, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock, commonTasks,
-  relatedRequests,
+  askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock, commonTasks,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
-import { ProjectHead } from "./ProjectHead";
+import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
 import type { NeedsYouItem, ProjectPanel, Section } from "./types";
@@ -107,15 +106,16 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
 
 /**
  * One Project's page on Home (YN-212 §3, by request; YN-86 §2.2): its header
- * and tools, where the project stands (R-27, in both views), its own jumps
- * with "Requests | Conversation" beside them in one bar (R-36), then each request once
- * in three groups (needs you, in progress, done), what belongs to no request
- * (its Asks in Needs you, its cards in a group of their own after In progress,
- * R-27), and the team and its running work beside them
- * where the page is wide enough; or the conversation with the project. Its
- * composer stays in Home's dock (§4). It shows the same Brief sections as its
- * panel on Home, never a copy; every card is read on its own page and answered
- * in place.
+ * and tools, its own jumps with "Requests | Conversation" beside them in one
+ * bar (R-36), then each request once in three groups (needs you, in
+ * progress, done, folded), what belongs to no request (its Asks in Needs you,
+ * its cards and reports under Other after In progress, R-27), and the team
+ * and its running work, with the release this Core runs, beside them where
+ * the page is wide enough; or the conversation with the project. No summary
+ * of the project leads the page (R-70): what needs the user, the requests and
+ * what they delivered come first. Its composer stays in Home's dock (§4). It
+ * shows the same Brief sections as its panel on Home, never a copy; every
+ * card is read on its own page and answered in place.
  */
 export function ProjectHome({
   projectId,
@@ -273,15 +273,14 @@ export function ProjectHome({
     choose(key, !isOpen(key));
   };
   const editorIds = panel?.contentEditors?.editorAgentIds ?? null;
-  // The Project's head (YN-237 ①): the lead's one line across requests, and "Other", the Project's cards of no request
-  // besides it with its Asks answered before this visit; what changed in each request since the user last read it.
-  // Of the leads' own sections only: the team's (a member no longer a lead) are no line across requests.
+  // "Other" (YN-237 ①, R-70): the Project's cards of no request, its lead's own among them, with its Asks answered
+  // before this visit. The lead's card across requests leads nothing; only its common items are read (R-38 §2.4), of
+  // the leads' own sections: the team's (a member no longer a lead) name none.
   const line = useMemo(() => {
     const leads = new Set(sections.map((s) => s.key));
     return projectBlock ? projectLine(projectBlock.sections.filter((s) => leads.has(s.key)), editorIds) : null;
   }, [projectBlock, editorIds, sections]);
-  const others = [...(projectBlock?.sections ?? []).filter((section) => section.key !== line?.key), ...projectAsks.filter((ask) => !upFront(ask))];
-  const changes = useMemo(() => headChanges(blocks), [blocks]);
+  const others = [...(projectBlock?.sections ?? []), ...projectAsks.filter((ask) => !upFront(ask))];
   const executors = needsYou.filter((item) => item.kind === "executor");
   const pending = panel?.pending ?? [];
   // What needs the user (§3.4): the blocks in Needs you, the approvals, the executors' matters and the Project's
@@ -377,25 +376,12 @@ export function ProjectHome({
     if (!block) return false;
     if (view !== "requests") setView("requests");
     // A card or an Ask of a request's task is in its unfolded block (R-45 §3.4, YN-237 ②); the Project's cards are
-    // under the head's "Other", opened; the lead's card is its line there, and its open Ask is in Needs you, where the
-    // jump lands opening nothing (review 4d93b1ad).
+    // under "Other", opened, and its open Ask is in Needs you, where the jump lands opening nothing (review 4d93b1ad).
     if (block === "project") {
-      if (key !== line?.key && !askUpFront(key, blocks, projectBlock)) openBlock(block);
+      if (!askUpFront(key, blocks, projectBlock)) openBlock(block);
     } else if (!askUpFront(key, blocks, projectBlock)) showView(block, "cards");
     setLanding((was) => ({ key, block, seq: (was?.seq ?? 0) + 1, keepFolded }));
     return true;
-  }
-  /** The head's count of a group (YN-237 ①): the requests shown, that group at the top, Done opened. */
-  function showGroup(group: BlockGroup) {
-    if (view !== "requests") setView("requests");
-    requestAnimationFrame(() => {
-      const element = root.current?.querySelector<HTMLElement>(`.request-group[data-group="${group}"]`);
-      if (!element) return;
-      if (element instanceof HTMLDetailsElement) element.open = true;
-      scrollWithinHome(element, "start", !reducedMotion());
-      // Tab goes on from the group: its summary (Done), else its first request's title.
-      element.querySelector<HTMLElement>("summary.request-group-title, .request-block-title")?.focus({ preventScroll: true });
-    });
   }
   /** Shows request `n`'s block, opened at its cards, at the top of the page. */
   function showBlock(n: number) {
@@ -561,11 +547,24 @@ export function ProjectHome({
     const state = agent.executor?.state ? life.states[agent.executor.state] : "";
     return [name, state].filter(Boolean).join(" · ");
   };
-  // R-38 §2.4: what the lead's card names as common items, by task; a request waiting on one points to it.
+  // R-38 §2.4: what the lead's card names as common items, by task; a request waiting on one points to that card, under
+  // Other.
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront,
-    commonTasks: new Set(commonTasks(line)), onShowNow: () => jumpTo(root.current?.querySelector<HTMLElement>(".now-hero") ?? null, "start") };
+    commonTasks: new Set(commonTasks(line)), onShowNow: () => { if (line) showSection(line.key); } };
+  const release = installed?.release ?? null;
   const teamFacts = (
     <>
+      {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, not the page's lead (R-70). */}
+      {(release || installed?.mergedAfter) && (
+        <p className="project-installed">
+          {release && (
+            <Tip content={<TipText title={`${release.releaseId} · ${release.gitSha.slice(0, 12)}`} />} describe={false}>
+              <span className="project-installed-release">{t.runningRelease(release.version || release.releaseId)}</span>
+            </Tip>
+          )}
+          {installed?.mergedAfter ? <span>{t.waitingRelease(installed.mergedAfter)}</span> : null}
+        </p>
+      )}
       <ul className="project-team-members">
         {members.map((agent) => (
           <li key={agent.id}>
@@ -681,9 +680,6 @@ export function ProjectHome({
           {!readOnly && <RefreshHome busy={refreshing} onRefresh={onRefresh} />}
         </span>
       </header>
-      <ProjectHead line={line} others={others} installed={installed} counts={counts} changes={changes}
-        related={line ? relatedRequests(line, blocks) : []} onShowBlock={showBlock} onGroup={showGroup}
-        othersOpen={isOpen("project")} onOthers={(open) => choose("project", open)} common={common} />
       {/* The page's one bar (R-36): the jumps, then Requests or Conversation beside them, stuck together at the top of
           Home's scroller as R-25's tabs were; its measured height is what a jump keeps clear (HomeJumps.tsx). */}
       <HomeJumps
@@ -771,6 +767,7 @@ export function ProjectHome({
                 {groups.doing.map(blockView)}
               </section>
             ) : null}
+            <ProjectOthers others={others} open={isOpen("project")} onOpen={(open) => choose("project", open)} common={common} />
             {(groups.done.length > 0 || historyCount > 0) && (
               <details className="request-group request-done" data-group="done" onToggle={(event) => setDoneOpen(event.currentTarget.open)}>
                 <summary className="request-group-title">
