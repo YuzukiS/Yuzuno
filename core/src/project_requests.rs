@@ -19,10 +19,12 @@ mod progress;
 mod reassign;
 pub(crate) mod routes;
 mod split;
+mod suggested;
 pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
 pub(crate) use progress::{handoffs, task_requests};
+pub(crate) use suggested::requests_of_task;
 
 use crate::{
     collaboration_credentials::MessageNotSubmitted,
