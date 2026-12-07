@@ -54,6 +54,7 @@ async function check(run) {
   await context.addInitScript((language) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
   }, run.language);
   await context.route("**/*", async (route) => {
@@ -137,6 +138,8 @@ async function check(run) {
     await press(open);
     await block(14).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(300);
+
+    assert.equal(await page.locator("html").getAttribute("data-theme"), run.phone ? "dark" : "light");
 
     // Folded: the condition is immediately visible.
     const r14 = block(14);
