@@ -79,8 +79,8 @@ pub(crate) const NO_KEY: &str = "dsh 需要一个 DeepSeek 密钥：设置 → �
 /// Why a message is not sent while a Turn runs (§3.5): ACP takes one prompt at a time.
 const BUSY: &str = "dsh 一轮结束前不能追加，请等它结束或先中断；草稿保留。dsh takes no message until its Turn ends: wait, or interrupt it first. The draft is kept.";
 /// Why a message's files are not sent (YN-263): its dsh's sandbox could write them.
-const FILES_WRITABLE: &str = "这个 dsh Agent 的沙箱能写 Core 保存附件的文件夹（它在 Agent 的文件夹或临时文件夹里），附件不会是只读的，消息未发送；草稿保留。\
-This dsh Agent's sandbox can write the folder Core keeps its attached files in (it is inside the Agent's folder or a temporary folder), \
+const FILES_WRITABLE: &str = "这个 dsh Agent 的沙箱能写到 Core 保存附件的文件夹（它与 Agent 的文件夹或临时文件夹重叠），附件不会是只读的，消息未发送；草稿保留。\
+This dsh Agent's sandbox can write where Core keeps its attached files (that folder overlaps the Agent's folder or a temporary folder), \
 so they would not be read-only: the message was not sent. The draft is kept.";
 /// Why a message's images are not sent: its dsh's initialize said it takes none (§3.9).
 const NO_IMAGES: &str = "这个 dsh 不接收图片，消息未发送；草稿保留。This dsh takes no images: the message was not sent.";
@@ -1235,8 +1235,9 @@ impl Workspace {
 
     /// Before a receipt is recorded, for a message with files (YN-263): they
     /// go only where its dsh's sandbox can't write them, so a dsh at Ask you
-    /// first or Auto-approve whose writable folders hold Core's folder of its
-    /// files (an Agent's folder above Core's data, say) is refused them. At
+    /// first or Auto-approve whose writable folders overlap Core's folder of
+    /// its files (an Agent's folder above Core's data, or inside that folder)
+    /// is refused them. At
     /// Full access nothing is sandboxed, as for every harness: Core checks
     /// each file again before a message names it (`input_files::check`).
     /// Under the Agent gate, after `dsh_admit`: on the connection the message
@@ -1245,8 +1246,9 @@ impl Workspace {
         let c = self.dsh_ensure(id).await?;
         let Some(writes) = c.writes.clone() else { return Ok(()) };
         let (root, agent) = (self.data_dir.clone(), id.to_owned());
-        let files = tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??;
-        ensure!(!writes.iter().any(|folder| Path::new(&files).starts_with(folder)), FILES_WRITABLE);
+        let files = PathBuf::from(tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??);
+        // Either way round: a writable folder that holds the files' folder, or one inside it.
+        ensure!(!writes.iter().any(|folder| files.starts_with(folder) || folder.starts_with(&files)), FILES_WRITABLE);
         Ok(())
     }
 

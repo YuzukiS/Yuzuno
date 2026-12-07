@@ -867,6 +867,16 @@ async fn files_go_to_dsh_as_the_notice_and_resource_links_where_its_sandbox_cant
     let plain = lab.send("c2", "hello").await.unwrap().turn_id.unwrap();
     assert_eq!(lab.turn_ended(&plain).await["status"], "completed");
     lab.ws.close_agent(ID).await.unwrap();
+    // So is an Agent's folder inside Core's folder of its files.
+    const INSIDE: &str = "dsh-inside";
+    lab.agent(INSIDE, Some("ask"), Some("deepseek"), json!({}), json!({}));
+    let inner = saved_file(&data, INSIDE, "inner.txt", b"inner");
+    let folder = crate::input_files::agent_dir(&data, INSIDE).unwrap().join(&inner.id);
+    lab.ws.store.update(INSIDE, "test/cwd", &json!({}), |d| d.agent.cwd = folder.to_string_lossy().into()).unwrap();
+    let refused = lab.ws.send_message_from(INSIDE, with("i1"), Vec::new(), vec![inner], None).await.unwrap_err();
+    assert!(refused.to_string().contains("would not be read-only"), "{refused}");
+    assert!(!lab.log(INSIDE).iter().any(|r| r["kind"] == "prompt"), "nothing was sent");
+    lab.ws.close_agent(INSIDE).await.unwrap();
 
     // At Full access the same files go: the notice in the text, then a link each.
     const FULL: &str = "dsh-full";
