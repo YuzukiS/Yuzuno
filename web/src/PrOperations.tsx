@@ -322,7 +322,9 @@ export function PrOperations({
   useEffect(() => {
     const timer = window.setInterval(
       () => {
-        if (document.visibilityState !== "hidden") void load();
+        // Not while a read is still on its way: a slow Core gets the next
+        // one after it, not one more beside it (YN-258).
+        if (document.visibilityState !== "hidden" && !controllers.current.size) void load();
       },
       page?.operations.some(active) ? 1500 : 5000,
     );

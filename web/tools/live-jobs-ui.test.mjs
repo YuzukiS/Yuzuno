@@ -87,7 +87,7 @@ function mount() {
   });
   // Each read waits for the test to answer it, in any order.
   dom.window.fetch = (url, init = {}) => {
-    calls.push({ url, method: init.method || "GET" });
+    calls.push({ url, method: init.method || "GET", signal: init.signal });
     return new Promise((resolve, reject) => {
       replies.push((value) =>
         value instanceof Error
@@ -154,18 +154,19 @@ test("labels follow each Agent's own unfinished jobs and keep other states first
   }
 });
 
-test("a late read never overwrites a newer one; a failed read keeps the last snapshot", async () => {
+test("refreshes while a read is on its way are one read after it, never an abort; a failed read keeps the last snapshot", async () => {
   const p = mount();
   try {
     p.window.refreshLiveJobs("w1");
     p.window.refreshLiveJobs("w1");
-    const [older, newer] = p.replies.splice(0);
-    newer({ agents: {} });
-    await tick();
-    older({ agents: { a: { active: 3, unknown: 0 } } });
-    await tick();
-    await tick();
-    assert.equal(p.label("a"), "Ready");
+    p.window.refreshLiveJobs("w1");
+    assert.equal(p.replies.length, 1, "one read on its way (YN-258)");
+    p.replies.shift()({ agents: { a: { active: 3, unknown: 0 } } });
+    await waitFor(() => p.replies.length === 1, "the read asked for meanwhile");
+    assert.equal(p.calls.length, 2, "three refreshes, two reads");
+    assert.equal(p.calls[0].signal.aborted, false, "the read on its way was not aborted");
+    p.replies.shift()({ agents: {} });
+    await waitFor(() => p.label("a") === "Ready", "the later read shows");
     p.window.refreshLiveJobs("w1");
     p.replies.shift()({ agents: { c: { active: 1, unknown: 0 } } });
     await waitFor(() => p.label("c") === "Waiting · Job", "c waiting");

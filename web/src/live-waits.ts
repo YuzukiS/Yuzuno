@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api } from "./api";
+import { liveRead } from "./live-read";
 
 /**
  * What each Agent left running besides its Jobs and CI, for its ring's wait
@@ -17,9 +17,6 @@ export type AgentWaits = {
 };
 type Snapshot = Record<string, AgentWaits>;
 let snapshot: Snapshot = {};
-let workspace = "";
-let sequence = 0;
-let controller: AbortController | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
@@ -39,50 +36,39 @@ function parse(value: unknown): AgentWaits | null {
 }
 const same = (a: AgentWaits | undefined, b: AgentWaits) => !!a && JSON.stringify(a) === JSON.stringify(b);
 
-export function clearLiveWaits() {
-  controller?.abort();
-  controller = null;
-  ++sequence;
-  workspace = "";
+/** One workspace-wide local read at a time (live-read.ts); a failed read
+ * keeps nothing it can't vouch for (a wait shown is a wait Core said is
+ * running). */
+const reader = liveRead<{ agents?: Record<string, unknown> }>(
+  "/waits/live",
+  (value) => {
+    const next: Snapshot = {};
+    for (const [id, raw] of Object.entries(value?.agents && typeof value.agents === "object" ? value.agents : {})) {
+      const parsed = parse(raw);
+      if (parsed) next[id] = same(snapshot[id], parsed) ? snapshot[id] : parsed;
+    }
+    snapshot = next;
+    emit();
+  },
+  () => forget(),
+);
+function forget() {
   if (Object.keys(snapshot).length) {
     snapshot = {};
     emit();
   }
 }
 
-/** One workspace-wide local read. A newer read, or another workspace,
- * supersedes one on its way; a failed read keeps nothing it can't vouch for
- * (a wait shown is a wait Core said is running). */
+export function clearLiveWaits() {
+  reader.clear();
+  forget();
+}
+
+/** Read again: now, or once the read on its way ends. Another workspace
+ * starts empty and drops the read on its way. */
 export function refreshLiveWaits(workspaceId: string) {
-  if (workspace !== workspaceId) {
-    clearLiveWaits();
-    workspace = workspaceId;
-  }
-  controller?.abort();
-  const mine = ++sequence;
-  const current = new AbortController();
-  controller = current;
-  const timeout = setTimeout(() => current.abort(), 10_000);
-  void api<{ agents?: Record<string, unknown> }>("/waits/live", { signal: current.signal })
-    .then((value) => {
-      if (mine !== sequence || workspace !== workspaceId) return;
-      const next: Snapshot = {};
-      for (const [id, raw] of Object.entries(value?.agents && typeof value.agents === "object" ? value.agents : {})) {
-        const parsed = parse(raw);
-        if (parsed) next[id] = same(snapshot[id], parsed) ? snapshot[id] : parsed;
-      }
-      snapshot = next;
-      emit();
-    })
-    .catch(() => {
-      if (mine !== sequence || workspace !== workspaceId || !Object.keys(snapshot).length) return;
-      snapshot = {};
-      emit();
-    })
-    .finally(() => {
-      clearTimeout(timeout);
-      if (controller === current) controller = null;
-    });
+  if (reader.workspace() !== workspaceId) clearLiveWaits();
+  reader.refresh(workspaceId);
 }
 
 const subscribe = (listener: () => void) => {

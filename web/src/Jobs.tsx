@@ -953,7 +953,17 @@ export function Jobs({
     // Not while the page is hidden: shown again, it reads at once (T-60).
     if (!open || disabled || source !== "local" || !visible) return;
     void load();
-    const timer = setInterval(() => void load(), 3000);
+    // A poll is skipped while the last one is still on its way: a slow Core
+    // gets the next read after it, not one more beside it (YN-258). A read
+    // that takes longer than the interval still shows once it answers.
+    let polling = false;
+    const timer = setInterval(() => {
+      if (polling) return;
+      polling = true;
+      void load().finally(() => {
+        polling = false;
+      });
+    }, 3000);
     return () => {
       generation.current++;
       clearInterval(timer);

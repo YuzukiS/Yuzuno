@@ -127,16 +127,19 @@ function mount() {
 
 test("idle CI and Jobs coexist, unknown jobs stay Check job, runtime states win", async () => {
   const p = mount();
-  const ci = (value) => {
-    p.window.refreshLiveCI("w1");
+  // Each answers the read its refresh starts, and lets it end before the
+  // next (one read at a time, YN-258): its answer is all promise steps,
+  // done before the timer of the tick.
+  const answer = async (refresh, value) => {
+    refresh("w1");
+    await waitFor(() => p.replies.length > 0, "the read");
     p.replies.shift()({ agents: value });
+    await tick();
   };
-  const jobs = (value) => {
-    p.window.refreshLiveJobs("w1");
-    p.replies.shift()({ agents: value });
-  };
+  const ci = (value) => answer(p.window.refreshLiveCI, value);
+  const jobs = (value) => answer(p.window.refreshLiveJobs, value);
   try {
-    ci({
+    await ci({
       a: { running: 2, discovering: 0, check: 0 },
       b: { running: 1, discovering: 0, check: 0 },
     });
@@ -152,7 +155,7 @@ test("idle CI and Jobs coexist, unknown jobs stay Check job, runtime states win"
       p.window.renderRows(p.rows);
       await waitFor(() => p.label("b") === status, status);
     }
-    jobs({ a: { active: 2, unknown: 0 } });
+    await jobs({ a: { active: 2, unknown: 0 } });
     await waitFor(() => p.label("a") === "Waiting · Job / CI", "both");
     assert.equal(combined("a"), true, "two waits take their own line");
     const title = () =>
@@ -160,39 +163,39 @@ test("idle CI and Jobs coexist, unknown jobs stay Check job, runtime states win"
         .getAttribute("aria-description");
     assert.match(title(), /2 jobs queued or running/);
     assert.match(title(), /2 GitHub Actions runs/);
-    ci({ a: { running: 1, discovering: 0, check: 1 } });
+    await ci({ a: { running: 1, discovering: 0, check: 1 } });
     await waitFor(
       () => p.label("a") === "Waiting · Job / CI · Check CI",
       "a healthy run cannot hide another CI target needing a check",
     );
     assert.match(title(), /1 CI target needs checking/);
-    ci({ a: { running: 0, discovering: 1, check: 1 } });
+    await ci({ a: { running: 0, discovering: 1, check: 1 } });
     await waitFor(() => /waiting for run discovery/.test(title()), "mixed discovery");
     assert.equal(p.label("a"), "Waiting · Job / CI · Check CI");
-    ci({ a: { running: 2, discovering: 0, check: 0 } });
-    jobs({ a: { active: 1, unknown: 1 } });
+    await ci({ a: { running: 2, discovering: 0, check: 0 } });
+    await jobs({ a: { active: 1, unknown: 1 } });
     await waitFor(
       () => p.label("a") === "Waiting · CI · Check job",
       "unknown job remains explicit",
     );
     assert.equal(combined("a"), true, "a wait and a check take their own line");
     assert.match(title(), /unknown outcome/);
-    ci({ a: { running: 0, discovering: 0, check: 1 } });
+    await ci({ a: { running: 0, discovering: 0, check: 1 } });
     await waitFor(() => p.label("a") === "Check job / CI", "only unconfirmed");
-    jobs({});
-    ci({ a: { running: 0, discovering: 1, check: 0 } });
+    await jobs({});
+    await ci({ a: { running: 0, discovering: 1, check: 0 } });
     await waitFor(() => p.label("a") === "Waiting · CI", "discovery");
     assert.match(title(), /waiting for run discovery/);
     assert.doesNotMatch(title(), /queued or running/);
     // A commit still monitored with no run yet: waiting, no deadline, with
     // its last successful check; never Check CI on its own.
-    ci({ a: { running: 0, discovering: 0, check: 0, waitingForRun: 1, waitingCheckedAt: "2026-10-19T19:30:00Z" } });
+    await ci({ a: { running: 0, discovering: 0, check: 0, waitingForRun: 1, waitingCheckedAt: "2026-10-19T19:30:00Z" } });
     await waitFor(() => /waiting for its first run, still monitored \(last checked /.test(title()), "waiting for run");
     assert.equal(p.label("a"), "Waiting · CI");
     assert.doesNotMatch(title(), /needs checking|discovery/);
-    ci({ a: { running: 0, discovering: 0, check: 1 } });
+    await ci({ a: { running: 0, discovering: 0, check: 1 } });
     await waitFor(() => p.label("a") === "Check CI", "an overdue or failing commit watch is a check");
-    ci({});
+    await ci({});
     await waitFor(() => p.label("a") === "Ready", "terminal cleared");
     assert.deepEqual(p.errors, []);
     assert.ok(
@@ -232,13 +235,14 @@ test("CI errors discard healthy waiting; late and cross-workspace replies cannot
       () => p.label("a") === "Check CI",
       "failure not stale waiting",
     );
+    // A refresh while a read is on its way is one more read after it (YN-258).
     p.window.refreshLiveCI("w1");
     p.window.refreshLiveCI("w1");
-    const [old, newer] = p.replies.splice(0);
-    newer({ agents: {} });
-    await tick();
-    old({ agents: { a: { running: 5, discovering: 0, check: 0 } } });
-    await waitFor(() => p.label("a") === "Ready", "newer wins");
+    assert.equal(p.replies.length, 1, "one read on its way");
+    p.replies.shift()({ agents: { a: { running: 5, discovering: 0, check: 0 } } });
+    await waitFor(() => p.replies.length === 1, "the read asked for meanwhile");
+    p.replies.shift()({ agents: {} });
+    await waitFor(() => p.label("a") === "Ready", "the later read wins");
     p.window.refreshLiveCI("w1");
     p.window.refreshLiveCI("w2");
     const [first, second] = p.replies.splice(0);
