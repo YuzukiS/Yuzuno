@@ -69,19 +69,23 @@ Core keeps `<data>/dsh/<agent>/` (mode 0700) for it:
 dsh gets Core's environment without its `DSH_*` and `DEEPSEEK_*` variables,
 plus `DSH_HOME`, `DSH_PERMISSION_MODE`, `DSH_TELEMETRY_DISABLED=1`,
 `--report-exclude-network` after Core's own `NODE_OPTIONS`, and the
-Agent's key as `DEEPSEEK_API_KEY`. That `NODE_OPTIONS` entry is there because
-the first time dsh writes a session's log, it reads a Node diagnostic report
-to tell glibc from musl. A whole report looks up the host name of every
-address an open socket uses, and does that before it returns. dsh 0.2.2-rc.5
-still has a connection to DeepSeek open from fetching DeepSeek's model
-listing, so in a lab `session/new` sat on those lookups for 6 to over
-120 seconds, past Core's 30-second limit. dsh needs Node 24.9 or later, and
-the option has been in Node since 22.0. The key goes to that process only, and
+Agent's key as `DEEPSEEK_API_KEY`. The key goes to that process only, and
 the commands dsh's tools run don't see it. dsh leaves credential-shaped
 variables (`*KEY*`, `*PASSWORD*`, `*SECRET*`, `*TOKEN*`) out of their
 environment, by name. That is dsh's own rule, and a lab probe saw a command
 at Full access run without `DEEPSEEK_API_KEY` on 0.2.2-rc.5, 0.2.2-rc.3 and
 0.2.2-rc.1.
+
+The `NODE_OPTIONS` entry keeps dsh's start from stalling. The first time dsh
+writes a session's log, it reads a Node diagnostic report to tell glibc from
+musl. A whole report looks up the host name of every address an open socket
+uses, and does that before it returns. dsh 0.2.2-rc.5 still has a connection
+to DeepSeek open from fetching DeepSeek's model listing, so in a lab
+`session/new` sat on those lookups for 6 to over 120 seconds, past Core's
+30-second limit. dsh needs Node 24.9 or later, and the option has been in
+Node since 22.0. The commands dsh's tools run inherit `NODE_OPTIONS` too. A
+Node older than 20.13 refuses the option and won't start, but every such Node
+line is past its end of life.
 
 **What Core sets, and checks at every start.** The overlay writes each of
 these as a literal, and Core reads it back:

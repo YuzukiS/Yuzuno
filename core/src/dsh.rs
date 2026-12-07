@@ -560,8 +560,10 @@ fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> 
 /// glibc from musl, and a whole report looks up, there and then, the name of
 /// each address an open socket has. With dsh's connection to DeepSeek still
 /// open from its `/models` listing, `session/new` waited there 6 s to over
-/// 120 s (dsh 0.2.2-rc.5, Job c28400ac). dsh needs Node 24.9 or later, and
-/// every Node from 22.0 (and 20.13) has the option.
+/// 120 s (dsh 0.2.2-rc.5; such a report alone took 120 s, Job 122bdaf6).
+/// dsh needs Node 24.9 or later, and every Node from 22.0 (and 20.13) has the
+/// option. The commands dsh's tools run inherit it: a Node too old for it
+/// refuses to start, and every such line is past its end of life.
 pub(crate) const NODE_REPORT: &str = "--report-exclude-network";
 
 /// dsh's NODE_OPTIONS: Core's own, if any, then NODE_REPORT.
