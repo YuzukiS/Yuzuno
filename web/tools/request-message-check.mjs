@@ -48,7 +48,9 @@ const history = (marked) => ({ id: "t1", status: "completed", items: [
   { id: "r1", type: "agentMessage", phase: "final_answer", text: "收到，我会在 R-72 下回复这次追问。" },
 ] });
 const live = (marked) => ({ id: "t2", status: "inProgress", items: [message("i-request", requestHead, requestWords, { request: 73, kind: "request" }, marked)] });
-const detailOf = ({ marked, withLive }) => ({ agent: { ...agents[0], rev: withLive ? 11 : 10 }, turns: [history(marked), ...(withLive ? [live(marked)] : [])],
+// While R-73's Turn runs, its Agent is working: the app pins that Turn's request.
+const listed = ({ withLive }) => agents.map((agent) => ({ ...agent, status: withLive ? "working" : "idle" }));
+const detailOf = ({ marked, withLive }) => ({ agent: { ...listed({ withLive })[0], rev: withLive ? 11 : 10 }, turns: [history(marked), ...(withLive ? [live(marked)] : [])],
   pending: [], artifacts: [] });
 
 const report = { task: "YN-260", request: "R-73", dist, checks: [], failures: [], errors: [], writes: [], shots: [] };
@@ -76,7 +78,7 @@ const server = createServer(async (request, response) => {
       if (request.method !== "GET" && !repositories && !(request.method === "PUT" && url.pathname === "/api/agents/desk/reading"))
         report.writes.push(`${request.method} ${url.pathname}`);
       const body = url.pathname === "/api/workspace"
-        ? { workspace: { id: WORKSPACE }, projects, agents, runtime: { connected: true }, defaultCwd: "/fixture" }
+        ? { workspace: { id: WORKSPACE }, projects, agents: listed(state), runtime: { connected: true }, defaultCwd: "/fixture" }
         : url.pathname === "/api/home" ? emptyHome
           : url.pathname === "/api/updates" ? unmanagedUpdates
           : url.pathname === "/api/jobs" ? noJobs
@@ -186,6 +188,7 @@ try {
           const arrived = await cardOf(page, "i-request");
           ok(`${tag}: live: R-73 arrives as a request card`, arrived.card && arrived.source === t.source(t.request) && arrived.words === requestWords, arrived);
           ok(`${tag}: live: R-73 shows no UUID or routing instructions by default`, protocol.every((word) => !arrived.text.includes(word)), arrived);
+          await page.locator(".current-turn-prompt .current-turn-excerpt").waitFor({ state: "attached", timeout: 10_000 }).catch(() => {});
           const pin = await page.evaluate(() => document.querySelector(".current-turn-prompt .current-turn-excerpt")?.textContent ?? null);
           ok(`${tag}: live: the running Turn's pin has the user's words, not Core's head`, pin === requestWords, pin);
           // A streamed copy without Core's marks, as Codex's item/completed sends one: still the card.
