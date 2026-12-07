@@ -393,6 +393,73 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
   }
 });
 
+test("only a currently served project Job opens a proven preview from its own row", async () => {
+  const home = homeFixture();
+  const jobs = home.projects[0].jobs;
+  jobs.push({ ...jobs[0], id: "ordinary" });
+  const p = await mount({ home, open: "p-app" });
+  const { w, doc } = p;
+  const original = w.fetch;
+  const openedTabs = [];
+  const opens = [];
+  const service = {
+    id: "svc", projectId: "p-app", machineId: "local", port: 4200, path: "/report/",
+    name: "Lab", job: { jobId: "job-1", status: "running", owner: "verified" },
+    connection: { state: "closed" },
+  };
+  const proof = { challenge: "unique", answer: "from-core" };
+  let response = "incorrect";
+  let replaceDuringProof = false;
+  let listReads = 0;
+  const json = (body) => ({ ok: true, status: 200, json: async () => structuredClone(body) });
+  w.fetch = async (url, init = {}) => {
+    if (url.endsWith("/api/projects/p-app/services")) {
+      listReads++;
+      return json({ services: [service] });
+    }
+    if (url.endsWith("/api/services/svc/open")) {
+      opens.push(init.method);
+      service.connection = { state: "available", localPort: 4387, framing: "blocked" };
+      return json({ ...service, proof });
+    }
+    if (url === "http://127.0.0.1:4387/.well-known/yuzuno-service/unique") {
+      if (replaceDuringProof) service.job.jobId = "replacement";
+      return { ok: true, text: async () => response };
+    }
+    return original(url, init);
+  };
+  w.open = (url) => { openedTabs.push(url); return null; };
+  try {
+    const panel = doc.querySelector("details.project-team");
+    assert.equal(listReads, 0, "the folded panel has not read services");
+    panel.querySelector("summary").click();
+    const action = () => p.button("Open preview", panel);
+    await waitFor(action, "the registered Job gained a preview");
+    assert.equal(panel.querySelectorAll(".home-job").length, 2);
+    assert.equal(panel.querySelectorAll(".open-choice").length, 1);
+    assert.equal(action().closest("li"), panel.querySelector(".home-job").closest("li"));
+    assert.deepEqual(opens, [], "showing the entry never opens a connection");
+
+    action().click();
+    await waitFor(() => panel.querySelector('[role="alert"]')?.textContent.includes("could not reach"), "wrong port proof refused");
+    assert.deepEqual(openedTabs, []);
+    response = proof.answer;
+    replaceDuringProof = true;
+    action().click();
+    await waitFor(() => panel.querySelector('[role="alert"]')?.textContent.includes("changed"), "a replaced run cannot open the service");
+    assert.deepEqual(openedTabs, []);
+    service.job.jobId = "job-1";
+    replaceDuringProof = false;
+    action().click();
+    await waitFor(() => openedTabs.length, "the non-embeddable service opens in the browser");
+    assert.deepEqual(openedTabs, ["http://127.0.0.1:4387/report/"]);
+    assert.equal(panel.querySelector(".open-choice-note a").href, openedTabs[0], "user-gesture fallback for a blocked popup");
+    assert.deepEqual(opens, ["POST", "POST", "POST"]);
+  } finally {
+    p.close();
+  }
+});
+
 test("each glance puts first what its project's state does, in its own place: what waits, the work and its basis, then the last word, dated (R-54)", async () => {
   const home = homeFixture();
   // Docs has not changed for three days: its last word, with the day it is from.

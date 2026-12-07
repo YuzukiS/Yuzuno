@@ -2,6 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLanguage, useStrings } from "../i18n";
 import { useTimeDisplay } from "../time-preferences";
 import { Check, ChevronRight, Github, History, MessageSquareReply, Workflow } from "lucide-react";
+import { api, post } from "../api";
+import type { OpenedService, ProjectService } from "../ProjectServices";
+import { OpenChoice } from "../portal/OpenChoice";
+import { proveServicePort, type PortalTarget } from "../portal/portal-state";
+import { serviceIdle } from "../portal/service-lifecycle";
 import { openJobs } from "../Jobs";
 import type { Agent } from "../types";
 import { CardReply, cardReplySlot, hasCardReply } from "./CardReply";
@@ -61,22 +66,76 @@ export function RepoBlock({ projectId, readOnly, onManage }: { projectId: string
   );
 }
 
-export function ProjectJobs({ jobs }: { jobs: ProjectPanel["jobs"] }) {
+function readServices(projectId: string, signal?: AbortSignal) {
+  return api<{ services?: ProjectService[] }>(`/projects/${encodeURIComponent(projectId)}/services`, { signal });
+}
+
+async function openJobService(service: ProjectService, jobId: string, t: ReturnType<typeof homeText>): Promise<Extract<PortalTarget, { kind: "service" }>> {
+  const currentRun = async () => {
+    const page = await readServices(service.projectId);
+    const current = page.services?.find((entry) => entry.id === service.id);
+    if (current?.job?.jobId !== jobId || current.job.status !== "running" || serviceIdle(current)) {
+      throw new Error(t.previewRunChanged);
+    }
+    if (current.job.owner !== "verified") throw new Error(t.previewNotServing);
+    return current;
+  };
+  await currentRun();
+  const opened = await post<OpenedService>(`/services/${encodeURIComponent(service.id)}/open`);
+  const port = opened.connection.localPort;
+  if (opened.connection.state !== "available" || !port || !opened.proof) {
+    throw new Error(opened.connection.reason || t.previewNotServing);
+  }
+  if (!(await proveServicePort(port, opened.proof))) throw new Error(t.previewUnreachable);
+  const checkedAt = new Date().toISOString();
+  const current = await currentRun();
+  if (current.connection.state !== "available" || current.connection.localPort !== port || current.path !== opened.path) {
+    throw new Error(t.previewRunChanged);
+  }
+  return {
+    kind: "service",
+    service: current,
+    url: `http://127.0.0.1:${port}${current.path}`,
+    browserCheckedAt: checkedAt,
+    browserJobId: jobId,
+    where: `${current.machineId} · ${current.port}`,
+  };
+}
+
+export function ProjectJobs({ projectId, jobs, showServices }: { projectId: string; jobs: ProjectPanel["jobs"]; showServices: boolean }) {
   const t = useStrings(homeText);
+  const [services, setServices] = useState<ProjectService[]>([]);
+  const runningIds = jobs.filter((job) => job.status === "running").map((job) => job.id).join(",");
+  useEffect(() => {
+    if (!showServices || !runningIds) return;
+    const controller = new AbortController();
+    void readServices(projectId, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted) setServices(Array.isArray(page.services) ? page.services : []);
+      })
+      .catch(() => { if (!controller.signal.aborted) setServices([]); });
+    return () => controller.abort();
+  }, [projectId, runningIds, showServices]);
   return (
     <section className="home-widget home-jobs" aria-label={t.jobs}>
       <h3><Workflow size={13} aria-hidden /> {t.jobs}</h3>
       {jobs.length ? (
         <ul>
-          {jobs.map((job) => (
-            <li key={job.id}>
-              <button type="button" className="home-job" onClick={() => openJobs({ source: "local", jobId: job.id })}>
-                <span className={`home-job-status status-${job.status}`}>{job.status}</span>
-                <strong>{job.name}</strong>
-                <span>{job.agentName || t.noAgent}</span>
-              </button>
-            </li>
-          ))}
+          {jobs.map((job) => {
+            const service = showServices && job.status === "running"
+              ? services.find((entry) => entry.job?.jobId === job.id && entry.job.status === "running" && !serviceIdle(entry))
+              : undefined;
+            return (
+              <li key={job.id} className={service ? "has-job-preview" : undefined}>
+                <button type="button" className="home-job" onClick={() => openJobs({ source: "local", jobId: job.id })}>
+                  <span className={`home-job-status status-${job.status}`}>{job.status}</span>
+                  <strong>{job.name}</strong>
+                  <span>{job.agentName || t.noAgent}</span>
+                </button>
+                {service && <OpenChoice key={service.id} buttonLabel={t.openJobPreview} prepareService={() => openJobService(service, job.id, t)} />}
+              </li>
+            );
+          })}
         </ul>
       ) : <p className="home-note">{t.noJobs}</p>}
     </section>

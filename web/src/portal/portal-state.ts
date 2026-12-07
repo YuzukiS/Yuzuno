@@ -106,6 +106,11 @@ export async function reaches(url: string, answer: string): Promise<boolean> {
   }
 }
 
+/** Verify the forwarded service port from this browser before offering its URL. */
+export function proveServicePort(port: number, proof: { challenge: string; answer: string }) {
+  return reaches(`http://127.0.0.1:${port}/.well-known/yuzuno-service/${encodeURIComponent(proof.challenge)}`, proof.answer);
+}
+
 /** The path of a phone preview's proof on the phone entry (core/src/previews.rs). */
 const PHONE_PROOF = "/__yuzuno/preview/proof/";
 

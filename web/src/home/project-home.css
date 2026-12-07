@@ -31,12 +31,11 @@
   align-items: start;
   margin-top: 18px;
 }
-/* The team stands beside the cards only where the cards keep three columns
-   beside it: 932 + 18 (the gap above) + 300 = 1250 (YN-157, ProjectHome.tsx's
-   TEAM_BESIDE). Below that it folds under them. */
+/* Give GitHub up to twice the old 300px column without crowding the requests.
+   Narrow pages keep the activity panel folded below the main reading column. */
 @container home (min-width: 1250px) {
   .project-home-body {
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) min(43%, 600px);
   }
 }
 
@@ -246,7 +245,7 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--home-surface);
-  /* Its rows follow the card's own width (R-28): beside the cards it is 300 px,
+  /* Its rows follow the card's own width (R-28): beside the cards it grows to 600px,
      folded under them it is the page's width. */
   container: team / inline-size;
 }
@@ -257,6 +256,33 @@
   cursor: pointer;
   font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 600;
+}
+.project-team .home-repos {
+  grid-template-columns: minmax(0, 1fr);
+}
+.project-team .home-repos-manage {
+  justify-self: end;
+}
+.project-team .repo-line-commit {
+  flex-basis: 100%;
+}
+.home-jobs .has-job-preview {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.has-job-preview .open-choice-split .primary-button {
+  padding-block: 3px;
+  font-size: inherit;
+}
+.has-job-preview .open-choice-menu {
+  left: auto;
+  right: 0;
+  min-width: min(220px, 80vw);
+}
+.has-job-preview .open-choice-note {
+  overflow-wrap: anywhere;
 }
 /* A card narrower than its rows need (R-28): the side column is 300 px, and a
    phone's folded card about 340. Below 380 a Job line puts its name on the
@@ -275,13 +301,6 @@
   .project-team .home-job > span:last-child {
     grid-column: 1 / -1;
     font-size: calc(9px + var(--font-adjust, 3px));
-  }
-  .project-team .home-repos {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .project-team .home-repos-manage {
-    grid-column: 1;
-    justify-self: end;
   }
 }
 .project-team-written > summary {

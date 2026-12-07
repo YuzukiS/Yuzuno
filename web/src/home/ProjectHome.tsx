@@ -43,8 +43,7 @@ const reducedMotion = () =>
   typeof window.matchMedia === "function" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** The width at which Jobs and GitHub stand beside the requests, not below them (YN-86 §2.2): the blocks' 920 px
- * at most and the cards in them, the gap (18) and the side column's 300 px (YN-157). */
+/** Keep the activity panel below the requests when the page is narrow. */
 const TEAM_BESIDE = 1250;
 
 /**
@@ -173,6 +172,7 @@ export function ProjectHome({
   const tt = talkText(language);
   const root = useRef<HTMLDivElement>(null);
   const [wide, setWide] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [seeingAll, setSeeingAll] = useState(false);
   const [seenError, setSeenError] = useState("");
   const lastAsk = useRef<string | null>(null);
@@ -550,7 +550,7 @@ export function ProjectHome({
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
   const activity = (
     <>
-      <ProjectJobs jobs={panel.jobs} />
+      <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && requestsShown && (wide || activityOpen)} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
     </>
   );
@@ -772,7 +772,7 @@ export function ProjectHome({
             {activity}
           </aside>
         ) : (
-          <details className="project-team">
+          <details className="project-team" open={activityOpen} onToggle={(event) => setActivityOpen(event.currentTarget.open)}>
             <summary>{t.jobsAndGithub}</summary>
             {activity}
           </details>

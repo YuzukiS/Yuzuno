@@ -13,6 +13,7 @@ import { Modal } from "./components";
 import { strings, useStrings } from "./i18n";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
 import "./project-services.css";
+import { proveServicePort } from "./portal/portal-state";
 import { OpenChoice } from "./portal/OpenChoice";
 import type { ServiceLifecycleInfo } from "./portal/service-lifecycle";
 import type { ServiceBrowserReach } from "./portal/service-observation";
@@ -185,25 +186,6 @@ const text = strings({
   addService: "添加服务",
 });
 
-/** The page's own check, from this browser: Core's port answers the
- * reserved request with exactly the answer Core gave this page. Anything
- * else on that port here (another program with the same number) cannot. */
-async function proves(port: number, proof: { challenge: string; answer: string }) {
-  const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 4000);
-  try {
-    const response = await fetch(
-      `http://127.0.0.1:${port}/.well-known/yuzuno-service/${encodeURIComponent(proof.challenge)}`,
-      { cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: controller.signal },
-    );
-    return response.ok && (await response.text()) === proof.answer;
-  } catch {
-    return false;
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
 /** A project's web services (T-151): registered by the user or an Agent,
  * opened only here, by the user. */
 export function ProjectServices({
@@ -299,7 +281,7 @@ export function ProjectServices({
       // If another runs by the next read, that read drops the proof.
       const jobId = service.job?.jobId ?? null;
       setReach((current) => ({ ...current, [service.id]: { kind: "checking", jobId } }));
-      const proven = await proves(port, opened.proof);
+      const proven = await proveServicePort(port, opened.proof);
       if (!mounted.current || currentProject.current !== projectId) return;
       const checkedAt = new Date().toISOString();
       setReach((current) => ({

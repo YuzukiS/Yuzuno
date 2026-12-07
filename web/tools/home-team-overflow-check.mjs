@@ -259,6 +259,11 @@ async function check(run) {
       const wide = getComputedStyle(panel).display === "grid" && panel.tagName === "ASIDE";
       return { left: Math.round(left), right: Math.round(right), panel: Math.round(rect.width), content: Math.round(right - left), wide, offenders };
     });
+    if (run.name === "1920") {
+      assert.equal(boxes.panel, 600, "the wide activity column is twice the old 300px width");
+      const repoWidth = await panel.locator(".repo-activity").evaluate((el) => el.getBoundingClientRect().width);
+      assert.ok(repoWidth > 500, "repository content gets the wider column, with Settings below it");
+    }
     assert.deepEqual(boxes.offenders, [], `${run.name}: nothing inside the Team card runs past its border: ${JSON.stringify(boxes)}`);
     const widths = await page.evaluate(() => ({
       page: document.scrollingElement.scrollWidth,
