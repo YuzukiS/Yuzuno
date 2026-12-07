@@ -1788,72 +1788,12 @@ impl Workspace {
                     }
                 }
             }
-            Some("permission") => {
-                let Some(native_id) = message["requestId"].as_str() else {
-                    return;
-                };
-                // The Turn the request belongs to, or None to ignore it.
-                let decide = |detail: &AgentDetail| -> Option<String> {
-                    // A background sub-agent's call while no turn runs asks with
-                    // no turn: it belongs to the turn of the sub-agent's call,
-                    // which has ended. No turn is opened for it, so nothing is
-                    // left running once it is answered.
-                    let subagent = message["turnId"].is_null().then(|| subagent_request_turn(detail, &message)).flatten();
-                    let tid = message["turnId"].as_str().map(str::to_owned).or_else(|| subagent.clone())?;
-                    // A turn of Claude's own may ask before it shows anything.
-                    let open = subagent.is_some()
-                        || detail
-                            .turns
-                            .iter()
-                            .find(|t| t["id"] == tid.as_str())
-                            .map_or(native_turn(&tid), |t| t["status"] == "inProgress");
-                    open.then_some(tid)
-                };
-                // Read with the Turns it may belong to: the one it names, and
-                // the one holding the call it asks about (found by its ID), with
-                // the open and newest ones (T-140).
-                let mut named: Vec<String> = message["turnId"].as_str().map(str::to_owned).into_iter().collect();
-                if let Some(call) = message["toolUseId"].as_str() {
-                    named.extend(self.store.item_turn(id, call).ok().flatten());
-                }
-                let decided = match self.store.view(id, Sel::Turns(named)) {
-                    Ok(detail) => decide(&detail),
-                    Err(_) => return,
-                };
-                let Some(tid) = decided else {
-                    return;
-                };
-                let tid = tid.as_str();
-                let mut params = message.clone();
-                params["turnId"] = tid.into();
-                params["_runtimeGeneration"] = generation.into();
-                params["_responseSent"] = false.into();
-                let request = PendingRequest {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    agent_id: id.into(),
-                    method: "claude/canUseTool".into(),
-                    params,
-                    created_at: now(),
-                    stale: false,
-                };
-                let fresh = |pending: &[PendingRequest]| !pending.iter().any(|p| {
-                    !p.stale
-                        && p.params["requestId"] == native_id
-                        && p.params["_runtimeGeneration"] == generation
-                });
-                // Its Turn with the open ones: a Turn of Claude's own not
-                // shown yet is opened for it (T-140).
-                let _ = self.store.record_event(id, "request", &message, Sel::Turns(vec![tid.to_owned()]), |d| {
-                    if !d.turns.iter().any(|t| t["id"] == tid) {
-                        open_native_turn(d, tid, Utc::now(), false);
-                    }
-                    if fresh(&d.pending) {
-                        d.pending.push(request);
-                    }
-                    refresh_status(d);
-                });
-            }
+            Some("permission") => self.claude_permission(id, generation, &message, 0),
             Some("permission_cancelled") => {
+                // One not shown yet is not tried again (`defer_permission`).
+                if let Some(native) = message["requestId"].as_str() {
+                    self.deferred_permissions.lock().unwrap().remove(&(id.to_owned(), generation, native.to_owned()));
+                }
                 let cancel = |pending: &mut Vec<PendingRequest>| pending.retain(|p| {
                     p.params["requestId"] != message["requestId"]
                         || p.params["_runtimeGeneration"] != generation
@@ -1933,6 +1873,187 @@ impl Workspace {
         }
         self.changed(id);
     }
+
+    /// A Claude permission request (`claude_event`), shown to the user as a
+    /// pending request of the Turn it belongs to. `tries` counts the times it
+    /// was put off before. While the Agent's record is busy (`RecordBusy`) it
+    /// is tried again later, off the blocking pool (`defer_permission`); one
+    /// Core cannot show is denied (`deny_unshown`), so Claude never waits for
+    /// an answer no one can give, and nothing is approved (YN-258).
+    /// Blocking; called with the ownership lock held.
+    fn claude_permission(self: &Arc<Self>, id: &str, generation: u64, message: &Value, tries: u32) {
+        let Some(native_id) = message["requestId"].as_str() else {
+            return;
+        };
+        // The Turn the request belongs to, or None to ignore it.
+        let decide = |detail: &AgentDetail| -> Option<String> {
+            // A background sub-agent's call while no turn runs asks with
+            // no turn: it belongs to the turn of the sub-agent's call,
+            // which has ended. No turn is opened for it, so nothing is
+            // left running once it is answered.
+            let subagent = message["turnId"].is_null().then(|| subagent_request_turn(detail, message)).flatten();
+            let tid = message["turnId"].as_str().map(str::to_owned).or_else(|| subagent.clone())?;
+            // A turn of Claude's own may ask before it shows anything.
+            let open = subagent.is_some()
+                || detail
+                    .turns
+                    .iter()
+                    .find(|t| t["id"] == tid.as_str())
+                    .map_or(native_turn(&tid), |t| t["status"] == "inProgress");
+            open.then_some(tid)
+        };
+        // Read with the Turns it may belong to: the one it names, and
+        // the one holding the call it asks about (found by its ID), with
+        // the open and newest ones (T-140).
+        let mut named: Vec<String> = message["turnId"].as_str().map(str::to_owned).into_iter().collect();
+        if let Some(call) = message["toolUseId"].as_str() {
+            match self.store.item_turn(id, call) {
+                Ok(turn) => named.extend(turn),
+                Err(error) if busy(&error) => return self.defer_permission(id, generation, message, tries),
+                // Read without that Turn, as before.
+                Err(_) => {}
+            }
+        }
+        let read = self.store.view(id, Sel::Turns(named));
+        if read.as_ref().is_err_and(busy) {
+            return self.defer_permission(id, generation, message, tries);
+        }
+        // Read, or failed for good: no longer put off, whatever comes of it.
+        self.deferred_permissions.lock().unwrap().remove(&(id.to_owned(), generation, native_id.to_owned()));
+        let detail = match read {
+            Ok(detail) => detail,
+            Err(error) => return self.deny_unshown(id, generation, native_id, &format!("{error:#}")),
+        };
+        let Some(tid) = decide(&detail) else {
+            return;
+        };
+        let tid = tid.as_str();
+        let mut params = message.clone();
+        params["turnId"] = tid.into();
+        params["_runtimeGeneration"] = generation.into();
+        params["_responseSent"] = false.into();
+        let request = PendingRequest {
+            id: uuid::Uuid::new_v4().to_string(),
+            agent_id: id.into(),
+            method: "claude/canUseTool".into(),
+            params,
+            created_at: now(),
+            stale: false,
+        };
+        let fresh = |pending: &[PendingRequest]| !pending.iter().any(|p| {
+            !p.stale
+                && p.params["requestId"] == native_id
+                && p.params["_runtimeGeneration"] == generation
+        });
+        // Its Turn with the open ones: a Turn of Claude's own not
+        // shown yet is opened for it (T-140). A change that fails leaves
+        // the record as it was, the request not shown.
+        let recorded = self.store.record_event(id, "request", message, Sel::Turns(vec![tid.to_owned()]), |d| {
+            if !d.turns.iter().any(|t| t["id"] == tid) {
+                open_native_turn(d, tid, Utc::now(), false);
+            }
+            if fresh(&d.pending) {
+                d.pending.push(request);
+            }
+            refresh_status(d);
+        });
+        if let Err(error) = recorded {
+            self.deny_unshown(id, generation, native_id, &format!("{error:#}"));
+        }
+    }
+
+    /// Tries a permission request whose Agent's record was busy again after
+    /// `PERMISSION_RETRY_FIRST`, doubled for each earlier try, waiting on the
+    /// async runtime's timer rather than a blocking thread. After
+    /// `PERMISSION_RETRIES` tries it is denied. One already put off is not put
+    /// off twice: its own tries go on.
+    fn defer_permission(self: &Arc<Self>, id: &str, generation: u64, message: &Value, tries: u32) {
+        let native = message["requestId"].as_str().unwrap_or_default().to_owned();
+        let key = (id.to_owned(), generation, native.clone());
+        let last = tries >= PERMISSION_RETRIES;
+        {
+            let mut deferred = self.deferred_permissions.lock().unwrap();
+            if last {
+                deferred.remove(&key);
+            } else if tries == 0 && !deferred.insert(key) {
+                return;
+            }
+        }
+        if last {
+            return self.deny_unshown(id, generation, &native, "its record stayed busy");
+        }
+        let (ws, id, message) = (self.clone(), id.to_owned(), message.clone());
+        let delay = PERMISSION_RETRY_FIRST * 2u32.pow(tries);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            ws.retry_permission(&id, generation, message, tries + 1).await;
+        });
+    }
+
+    /// A permission request put off (`defer_permission`) tried again as its
+    /// event was handled (`dispatch_claude_event`): under the Agent's
+    /// ownership lock, on a blocking thread, and only if the runtime that
+    /// sent it still runs and it was not cancelled meanwhile.
+    async fn retry_permission(self: &Arc<Self>, id: &str, generation: u64, message: Value, tries: u32) {
+        let owned = self.owner(id).await;
+        let permit = self.admission.enter_event();
+        let (ws, id) = (self.clone(), id.to_owned());
+        let handled = crate::db::blocking(move || {
+            let (_permit, _owned) = (permit, owned);
+            let key = (id.clone(), generation, message["requestId"].as_str().unwrap_or_default().to_owned());
+            let current = ws.claudes.lock().unwrap().get(&id).is_some_and(|c| c.generation == generation);
+            let deferred = {
+                let mut deferred = ws.deferred_permissions.lock().unwrap();
+                if !current {
+                    deferred.remove(&key);
+                }
+                deferred.contains(&key)
+            };
+            if deferred {
+                ws.claude_permission(&id, generation, &message, tries);
+                ws.changed(&id);
+            }
+            Ok(())
+        });
+        if let Err(error) = handled.await {
+            eprintln!("Workspace Claude permission request not tried again: {error}");
+        }
+    }
+
+    /// Denies a Claude permission request Core could not show to the user, so
+    /// Claude does not wait for it: through the runtime that asked, if it
+    /// still runs. Never approves it. Logged once for each request.
+    fn deny_unshown(self: &Arc<Self>, id: &str, generation: u64, native: &str, why: &str) {
+        let bridge = self.claudes.lock().unwrap().get(id).filter(|c| c.generation == generation).map(|c| c.bridge.clone());
+        let Some(bridge) = bridge else {
+            return;
+        };
+        eprintln!("Workspace could not show Claude permission request {native} of Agent {id}: {why}; denied it, not approved");
+        let (id, command) = (id.to_owned(), json!({"op":"respond","requestId":native,"decision":"deny","message":PERMISSION_UNSHOWN}));
+        tokio::spawn(async move {
+            if let Err(error) = bridge.request(command).await {
+                eprintln!("Workspace could not deny Claude permission request of Agent {id}: {error:#}");
+            }
+        });
+    }
+}
+
+/// How long Core waits before it reads an Agent's busy record again for a
+/// Claude permission request it could not show yet: doubled for each of
+/// `PERMISSION_RETRIES` tries, 15 s in all, then the request is denied. Each
+/// read waits for the record itself only so long (`store::SnapshotWait`).
+const PERMISSION_RETRY_FIRST: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(1) };
+const PERMISSION_RETRIES: u32 = 4;
+
+/// What Claude is told of a permission request Core could not show. The
+/// bridge passes it on as a denial (`respond`), as a remote host's is
+/// (`remote-host.mjs` `DENY_MESSAGE`): not approved, and the action may be
+/// tried again.
+const PERMISSION_UNSHOWN: &str = "Yuzuno could not show this request to the user, so it was not approved. Try the action again shortly.";
+
+/// Whether a read gave up because the Agent's record stayed busy.
+fn busy(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<crate::store::RecordBusy>().is_some()
 }
 
 /// The user's saved effort, if it is one the SDK accepts. None leaves Claude

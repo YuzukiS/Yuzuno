@@ -21,14 +21,16 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let mut body = json!({"error":self.0.to_string()});
+        let mut status = StatusCode::BAD_REQUEST;
         if self.0.downcast_ref::<crate::collaboration_credentials::MessageNotSubmitted>().is_some() {
             body["code"] = "message_not_submitted".into();
         }
-        (
-            StatusCode::BAD_REQUEST,
-            Json(body),
-        )
-            .into_response()
+        // A read that gave up waiting for a write (YN-258): retryable.
+        if self.0.downcast_ref::<crate::store::RecordBusy>().is_some() {
+            body["code"] = "record_busy".into();
+            status = StatusCode::SERVICE_UNAVAILABLE;
+        }
+        (status, Json(body)).into_response()
     }
 }
 type ApiResult<T> = Result<T, ApiError>;
@@ -1722,4 +1724,21 @@ async fn artifact(
         )
         .header("Cross-Origin-Resource-Policy", "same-origin")
         .body(Body::from(bytes))?)
+}
+#[cfg(test)]
+mod api_error_tests {
+    use super::*;
+
+    /// A read that gave up waiting for a write (YN-258) is answered as
+    /// retryable, with its code; any other error stays a 400.
+    #[tokio::test]
+    async fn a_busy_record_is_a_retryable_503_and_other_errors_stay_400() {
+        let busy = ApiError::from(anyhow::Error::new(crate::store::RecordBusy { agent: "a".into() })).into_response();
+        assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body: Value = serde_json::from_slice(&axum::body::to_bytes(busy.into_body(), 1 << 20).await.unwrap()).unwrap();
+        assert_eq!(body["code"], "record_busy");
+        assert!(body["error"].as_str().unwrap().contains("Agent a") && body["error"].as_str().unwrap().contains("Try again"));
+        let other = ApiError::from(anyhow::anyhow!("Agent 不存在")).into_response();
+        assert_eq!(other.status(), StatusCode::BAD_REQUEST);
+    }
 }

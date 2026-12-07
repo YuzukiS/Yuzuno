@@ -123,6 +123,11 @@ pub struct Workspace {
     pub(crate) session_reads: tokio::sync::Semaphore,
     pub(crate) rpcs: std::sync::Mutex<HashMap<String, Connection>>,
     pub(crate) claudes: std::sync::Mutex<HashMap<String, crate::claude::Connection>>,
+    /// Claude permission requests not shown yet because their Agent's record
+    /// was busy, by Agent, runtime generation and native request ID: each is
+    /// tried again until shown, cancelled or denied (`claude::Workspace::
+    /// defer_permission`, YN-258).
+    pub(crate) deferred_permissions: std::sync::Mutex<HashSet<(String, u64, String)>>,
     pub(crate) opencodes: std::sync::Mutex<HashMap<String, crate::opencode_agent::Connection>>,
     /// Each dsh Agent's running dsh (YN-119 S2a, `dsh_agent`).
     pub(crate) dshs: std::sync::Mutex<HashMap<String, crate::dsh_agent::Connection>>,
@@ -234,6 +239,7 @@ impl Workspace {
             runtime: Mutex::new(json!({"connected":false})),
             rpcs: std::sync::Mutex::new(HashMap::new()),
             claudes: std::sync::Mutex::new(HashMap::new()),
+            deferred_permissions: std::sync::Mutex::new(HashSet::new()),
             opencodes: std::sync::Mutex::new(HashMap::new()),
             dshs: std::sync::Mutex::new(HashMap::new()),
             #[cfg(test)]

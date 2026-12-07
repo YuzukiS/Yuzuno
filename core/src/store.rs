@@ -442,8 +442,15 @@ struct Memory {
     /// rev of a committed change becomes visible with the even bump. A
     /// reader that saw the same even version before and after its snapshot
     /// knows the snapshot holds exactly the changes up to the rev it read
-    /// with it, and that a brief built from it may be kept.
+    /// with it, and that a brief built from it may be kept. A reader waits
+    /// for an even version only so long (`SnapshotWait`).
     versions: HashMap<String, u64>,
+    /// The write each odd version stands for: where it began and when, for
+    /// the log of a read that gave up waiting for it.
+    writing: HashMap<String, Writing>,
+    /// The last snapshot read refusal logged for each Agent: the same one is
+    /// not logged again (`Store::snapshot_refused`).
+    refusals: HashMap<String, Refusal>,
     /// The change counter of this Core process (see `Agent::rev`), and the
     /// last value each Agent's record took.
     last_rev: u64,
@@ -454,9 +461,46 @@ struct Memory {
     damaged: HashSet<String>,
 }
 
+/// A write of an Agent's rows open now (`Store::rewrite`).
+struct Writing {
+    since: Instant,
+    at: &'static std::panic::Location<'static>,
+}
+
+/// A snapshot read refusal as logged: at which version, and why.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Refusal {
+    version: u64,
+    cause: Cause,
+}
+
+/// What kept a snapshot read from an even version or the record lock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cause {
+    /// A write still open, begun there.
+    Writer(&'static std::panic::Location<'static>),
+    /// An odd version with no write open: the version lost an even bump.
+    OddWithoutWriter,
+    /// Anything else: the record lock held with the version even, or the
+    /// version changing on every attempt.
+    Other(&'static str),
+}
+
 impl Memory {
     fn bump_version(&mut self, id: &str) {
         *self.versions.entry(id.into()).or_default() += 1;
+    }
+
+    /// A write of the Agent's rows begins at `at`: its version becomes odd.
+    fn begin_write(&mut self, id: &str, at: &'static std::panic::Location<'static>) {
+        self.bump_version(id);
+        self.writing.insert(id.into(), Writing { since: Instant::now(), at });
+    }
+
+    /// It ends, committed or rolled back: its version becomes even again.
+    fn end_write(&mut self, id: &str) {
+        self.bump_version(id);
+        self.writing.remove(id);
     }
 
     fn version(&self, id: &str) -> u64 {
@@ -498,7 +542,7 @@ impl Rewrite<'_> {
     fn done<T>(mut self, show: impl FnOnce(&mut Memory) -> T) -> T {
         self.done = true;
         let mut memory = self.store.memory.lock().unwrap();
-        memory.bump_version(self.id);
+        memory.end_write(self.id);
         show(&mut memory)
     }
 }
@@ -507,9 +551,139 @@ impl Drop for Rewrite<'_> {
     fn drop(&mut self) {
         if !self.done {
             if let Ok(mut memory) = self.store.memory.lock() {
-                memory.bump_version(self.id);
+                memory.end_write(self.id);
             }
         }
+    }
+}
+
+/// A write held open by a test (`Store::busy_for_test`); dropping it ends
+/// the write.
+#[cfg(test)]
+pub(crate) struct BusyForTest {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl Drop for BusyForTest {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
+/// How long a snapshot read of an Agent's rows (`Store::view`,
+/// `client_window`, `update_readiness`) waits for a write of them to end,
+/// its waits for the record lock included: as long as a Store connection
+/// waits for SQLite's own lock (`BUSY_TIMEOUT`). A write keeps the version
+/// odd for one commit, milliseconds to a few hundred (see `db`). Past this
+/// the read gives up with `RecordBusy` rather than hold a blocking thread
+/// (YN-258).
+const SNAPSHOT_WAIT: Duration = BUSY_TIMEOUT;
+/// The longest pause between a snapshot read's attempts: a read notices the
+/// end of a long write (a few hundred milliseconds) soon after it, checking
+/// at most ten times a second.
+const SNAPSHOT_PAUSE_MAX: Duration = Duration::from_millis(100);
+/// The most attempts a snapshot read makes, retries after a version change
+/// included: as many as its pauses (`snapshot_pause_ms`) fit into
+/// `SNAPSHOT_WAIT`, 37. Whichever bound comes first ends the read.
+const SNAPSHOT_ATTEMPTS: u32 = {
+    let (mut attempts, mut paused) = (1, 0);
+    while paused + snapshot_pause_ms(attempts + 1) <= SNAPSHOT_WAIT.as_millis() as u64 {
+        attempts += 1;
+        paused += snapshot_pause_ms(attempts);
+    }
+    attempts
+};
+
+/// The pause before a snapshot read's attempt `n` (the first is 1), in
+/// milliseconds: none before the first; a yield (0) before the second; then
+/// 1 ms, doubling up to `SNAPSHOT_PAUSE_MAX`.
+const fn snapshot_pause_ms(n: u32) -> u64 {
+    if n <= 2 {
+        return 0;
+    }
+    let pause = 1u64 << if n - 3 < 16 { n - 3 } else { 16 };
+    let max = SNAPSHOT_PAUSE_MAX.as_millis() as u64;
+    if pause < max { pause } else { max }
+}
+
+/// A snapshot read that gave up waiting for a write of the Agent's rows
+/// (`SnapshotWait`): nothing was read, and trying again shortly may succeed.
+/// The API answers it with 503 and code `record_busy`; what kept the read
+/// waiting is in Core's log.
+#[derive(Debug)]
+pub struct RecordBusy {
+    pub agent: String,
+}
+
+impl std::fmt::Display for RecordBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Agent {}'s record is being written; nothing was read. Try again shortly.", self.agent)
+    }
+}
+
+impl std::error::Error for RecordBusy {}
+
+/// One snapshot read's attempts. The first `unlocked` read without the
+/// record lock; later ones hold it, waited for no longer than what is left
+/// of `SNAPSHOT_WAIT`. Between attempts the read pauses holding no lock
+/// (`snapshot_pause_ms`). It gives up with `RecordBusy` after
+/// `SNAPSHOT_ATTEMPTS` attempts, once `SNAPSHOT_WAIT` is spent, or as soon as
+/// the write it waits for has been open longer than that.
+struct SnapshotWait<'a> {
+    id: &'a str,
+    started: Instant,
+    /// Attempts begun.
+    attempts: u32,
+    unlocked: u32,
+}
+
+impl<'a> SnapshotWait<'a> {
+    fn new(id: &'a str, unlocked: u32) -> Self {
+        Self { id, started: Instant::now(), attempts: 0, unlocked }
+    }
+
+    /// Begins the next attempt, pausing first unless it is the first. The
+    /// caller holds no lock.
+    fn next(&mut self, store: &Store) -> Result<()> {
+        if self.attempts > 0 {
+            let waited = self.started.elapsed();
+            let open = store.memory.lock().unwrap().writing.get(self.id).map(|write| write.since.elapsed());
+            let why = if self.attempts >= SNAPSHOT_ATTEMPTS {
+                Some("its attempts ran out")
+            } else if waited >= SNAPSHOT_WAIT {
+                Some("its time ran out")
+            } else if open.is_some_and(|open| open >= SNAPSHOT_WAIT) {
+                Some("the write it waits for is older than its wait")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                return Err(store.snapshot_refused(self.id, waited, self.attempts, why));
+            }
+            match snapshot_pause_ms(self.attempts + 1) {
+                0 => std::thread::yield_now(),
+                pause => std::thread::sleep(Duration::from_millis(pause).min(SNAPSHOT_WAIT - waited)),
+            }
+        }
+        self.attempts += 1;
+        Ok(())
+    }
+
+    /// Whether this attempt holds the record lock.
+    fn locked(&self) -> bool {
+        self.attempts > self.unlocked
+    }
+
+    /// The record lock, waited for no longer than what is left of
+    /// `SNAPSHOT_WAIT`.
+    fn lock<'l>(&self, store: &Store, lock: &'l parking_lot::Mutex<()>) -> Result<parking_lot::MutexGuard<'l, ()>> {
+        lock.try_lock_for(SNAPSHOT_WAIT.saturating_sub(self.started.elapsed())).ok_or_else(||
+            store.snapshot_refused(self.id, self.started.elapsed(), self.attempts, "its record lock stayed held"))
     }
 }
 
@@ -544,7 +718,8 @@ enum Load<'a> {
 ///
 /// 1. An Agent's record lock (`records`): held by whatever changes that
 ///    Agent's rows, journal or hot slice, from reading it until memory shows
-///    the commit. Changes to one Agent are serialized by it.
+///    the commit. Changes to one Agent are serialized by it. A snapshot
+///    read waits for it only within its wait (`SnapshotWait`).
 /// 2. At most one database connection: the writer or a reader.
 /// 3. `memory`, or a hot slice's own lock, never both at once and never
 ///    while waiting for anything else.
@@ -1270,6 +1445,8 @@ impl Store {
                 briefs: HashMap::new(),
                 announce: HashSet::new(),
                 versions: HashMap::new(),
+                writing: HashMap::new(),
+                refusals: HashMap::new(),
                 last_rev: 0,
                 revs: HashMap::new(),
                 evidence: HashMap::new(),
@@ -1346,10 +1523,36 @@ impl Store {
     }
 
     /// Starts a write of the Agent's rows (see `Rewrite`): call it with the
-    /// record lock and the writer held, right before the transaction.
+    /// record lock and the writer held, right before the transaction. Where
+    /// it is called is kept while it is open (`Memory::writing`).
+    #[track_caller]
     fn rewrite<'a>(&'a self, id: &'a str) -> Rewrite<'a> {
-        self.memory.lock().unwrap().bump_version(id);
+        self.memory.lock().unwrap().begin_write(id, std::panic::Location::caller());
         Rewrite { store: self, id, done: false }
+    }
+
+    /// The error a snapshot read of the Agent gives up with
+    /// (`SnapshotWait`), after logging why: an open write (where it began
+    /// and how long ago), an odd version with no write open, or another
+    /// cause. A refusal is logged once for each version and cause, so a
+    /// stuck write is logged once however many reads give up on it.
+    fn snapshot_refused(&self, id: &str, waited: Duration, attempts: u32, why: &'static str) -> anyhow::Error {
+        let logged = {
+            let mut memory = self.memory.lock().unwrap();
+            let version = memory.version(id);
+            let (cause, state) = match memory.writing.get(id) {
+                Some(open) => (Cause::Writer(open.at),
+                    format!("a write begun at {} {:.1?} ago is still open", open.at, open.since.elapsed())),
+                None if version % 2 == 1 => (Cause::OddWithoutWriter, format!("its version {version} is odd but no write is open")),
+                None => (Cause::Other(why), format!("no write is open (version {version})")),
+            };
+            let refusal = Refusal { version, cause };
+            (memory.refusals.insert(id.into(), refusal) != Some(refusal)).then_some(state)
+        };
+        if let Some(state) = logged {
+            eprintln!("Workspace gave up a snapshot read of Agent {id} after {waited:.1?} and {attempts} attempts: {why}; {state}");
+        }
+        anyhow::Error::new(RecordBusy { agent: id.into() })
     }
 
     /// After a read or change found the Agent's rows damaged: no change is
@@ -1469,6 +1672,7 @@ impl Store {
             memory.announce.remove(id);
             memory.evidence.remove(id);
             memory.damaged.remove(id);
+            memory.refusals.remove(id);
             memory.changed(id);
         });
         self.records.lock().unwrap().remove(id);
@@ -1556,32 +1760,41 @@ impl Store {
     /// Writes an active Agent's streamed output its rows lack, if any, so a
     /// read of the rows sees it.
     fn settle_unwritten(&self, id: &str) -> Result<()> {
+        self.settle_unwritten_within(id, None)
+    }
+
+    /// `settle_unwritten` for a snapshot read: the record lock waited for
+    /// within its wait, if it has one.
+    fn settle_unwritten_within(&self, id: &str, wait: Option<&SnapshotWait<'_>>) -> Result<()> {
         let unwritten = self.memory.lock().unwrap().hot.get(id).is_some_and(|hot| hot.unwritten_since.is_some());
         if !unwritten {
             return Ok(());
         }
         let lock = self.record_lock(id);
-        let _record = lock.lock();
+        let _record = match wait {
+            Some(wait) => wait.lock(self, &lock)?,
+            None => lock.lock(),
+        };
         self.write_unwritten(id)
     }
 
     /// `sel` of an Agent as it is now: its metadata, the Turns selected
     /// (without payloads; see `Sel`) and their receipts, read in one snapshot
     /// that holds exactly the changes up to the rev it carries. Streamed
-    /// output only in memory is written first.
+    /// output only in memory is written first. Waits for a write of its rows
+    /// only so long (`SnapshotWait`).
     pub fn view(&self, id: &str, sel: Sel) -> Result<AgentDetail> {
-        self.settle_unwritten(id)?;
-        let mut attempt = 0;
+        let mut wait = SnapshotWait::new(id, 2);
+        self.settle_unwritten_within(id, Some(&wait))?;
         loop {
-            let lock = (attempt >= 2).then(|| self.record_lock(id));
-            let _record = lock.as_ref().map(|lock| lock.lock());
+            wait.next(self)?;
+            let lock = wait.locked().then(|| self.record_lock(id));
+            let _record = lock.as_deref().map(|lock| wait.lock(self, lock)).transpose()?;
             let (version, rev) = {
                 let memory = self.memory.lock().unwrap();
                 (memory.version(id), memory.rev(id))
             };
             if version % 2 == 1 {
-                attempt += 1;
-                std::thread::yield_now();
                 continue;
             }
             let read = {
@@ -1603,7 +1816,6 @@ impl Store {
                 }
             };
             if self.memory.lock().unwrap().version(id) != version {
-                attempt += 1;
                 continue;
             }
             detail.agent.rev = rev;
@@ -1861,10 +2073,12 @@ impl Store {
         // An active Agent's window is read under its record lock at once: its
         // streamed output written first, its rows unchanged until read, and
         // no retries while it streams. Another's, without, retried on writes.
-        let mut attempt = if self.hot(id).is_some() { 2 } else { 0 };
+        // Either waits for a write only so long (`SnapshotWait`).
+        let mut wait = SnapshotWait::new(id, if self.hot(id).is_some() { 0 } else { 2 });
         loop {
-            let lock = (attempt >= 2).then(|| self.record_lock(id));
-            let _record = lock.as_ref().map(|lock| lock.lock());
+            wait.next(self)?;
+            let lock = wait.locked().then(|| self.record_lock(id));
+            let _record = lock.as_deref().map(|lock| wait.lock(self, lock)).transpose()?;
             if _record.is_some() {
                 self.write_unwritten(id)?;
             }
@@ -1873,8 +2087,6 @@ impl Store {
                 (memory.version(id), memory.rev(id))
             };
             if version % 2 == 1 {
-                attempt += 1;
-                std::thread::yield_now();
                 continue;
             }
             let (found, fills) = {
@@ -1899,13 +2111,11 @@ impl Store {
                 drop(found);
                 match &_record {
                     Some(_) => self.write_unwritten(id)?,
-                    None => self.settle_unwritten(id)?,
+                    None => self.settle_unwritten_within(id, Some(&wait))?,
                 }
-                attempt += 1;
                 continue;
             }
             if self.memory.lock().unwrap().version(id) != version {
-                attempt += 1;
                 continue;
             }
             // Cache publication is conditional on unchanged source rows.
@@ -2030,16 +2240,16 @@ impl Store {
         Ok(agent)
     }
 
-    /// Update safety checks use the same versioned view as Agent listing.
+    /// Update safety checks use the same versioned view as Agent listing,
+    /// waiting for a write only so long (`SnapshotWait`).
     pub(crate) fn update_readiness(&self, id: &str) -> Result<(Agent, Activity)> {
-        let mut attempt = 0;
+        let mut wait = SnapshotWait::new(id, 2);
         loop {
-            let lock = (attempt >= 2).then(|| self.record_lock(id));
-            let _record = lock.as_ref().map(|lock| lock.lock());
+            wait.next(self)?;
+            let lock = wait.locked().then(|| self.record_lock(id));
+            let _record = lock.as_deref().map(|lock| wait.lock(self, lock)).transpose()?;
             let version = self.memory.lock().unwrap().version(id);
             if version % 2 == 1 {
-                attempt += 1;
-                std::thread::yield_now();
                 continue;
             }
             let listed = self.listed(id, Load::Reader)?.context("Agent 不存在")?;
@@ -2048,7 +2258,6 @@ impl Store {
             if memory.version(id) == version {
                 return Ok((listed.agent, listed.activity));
             }
-            attempt += 1;
         }
     }
 
@@ -2696,6 +2905,25 @@ impl Store {
         }
     }
 
+    /// Keeps the Agent's record busy as a write in progress does, until the
+    /// guard is dropped: its record lock held and its version odd, from
+    /// another thread (YN-258).
+    #[cfg(test)]
+    pub(crate) fn busy_for_test(self: &Arc<Self>, id: &str) -> BusyForTest {
+        let (store, id) = (self.clone(), id.to_owned());
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let lock = store.record_lock(&id);
+            let _record = lock.lock();
+            let _write = store.rewrite(&id);
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holding.recv().unwrap();
+        BusyForTest { release: Some(release), thread: Some(thread) }
+    }
+
     /// Makes the Agent active (its slice held, as an event does), for a test.
     #[cfg(test)]
     pub(crate) fn hold_for_test(&self, id: &str) -> Result<()> {
@@ -3047,9 +3275,11 @@ impl Store {
         self.record_event(id, kind, data, Sel::Turns(named), mutate)
     }
 
-    /// The Turn holding the newest Item with this ID, if any.
+    /// The Turn holding the newest Item with this ID, if any. Streamed output
+    /// only in memory is written first, the record lock waited for only so
+    /// long (`SnapshotWait`): a Claude permission request reads it (YN-258).
     pub fn item_turn(&self, id: &str, item: &str) -> Result<Option<String>> {
-        self.settle_unwritten(id)?;
+        self.settle_unwritten_within(id, Some(&SnapshotWait::new(id, 0)))?;
         record_rows::item_turn(&*self.db.read()?, id, item)
     }
 
@@ -3581,3 +3811,6 @@ mod needs_you_tests;
 #[cfg(test)]
 #[path = "store/composition_tests.rs"]
 mod composition_tests;
+#[cfg(test)]
+#[path = "store/snapshot_tests.rs"]
+mod snapshot_tests;

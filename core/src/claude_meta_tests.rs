@@ -300,3 +300,131 @@ async fn a_turns_cost_counts_once_toward_its_routing_keys_day_and_a_login_counts
         assert_eq!(spent(), if on_key { (1.0, Some(1.0)) } else { (0.0, None) }, "{id}: a crashed turn's zero total is passed over");
     }
 }
+
+/// A permission request for Turn `t`, as the bridge sends one.
+fn asking(native: &str) -> Value {
+    json!({"type":"permission","turnId":"t","requestId":native,"toolName":"Bash",
+        "input":{"command":"pwd"},"toolUseId":"call","sessionPermissions":[]})
+}
+
+/// `claude_event` of generation 7 on a blocking thread, as
+/// `dispatch_claude_event` runs it; how long it kept that thread.
+async fn handled(ws: &Arc<Workspace>, id: &str, message: Value) -> Duration {
+    let (ws, id) = (ws.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        ws.claude_event(&id, 7, message);
+        started.elapsed()
+    }).await.unwrap()
+}
+
+/// The native IDs of the requests shown for the Agent.
+fn shown_requests(ws: &Workspace, id: &str) -> Vec<String> {
+    ws.store.pending(id).unwrap().iter().filter_map(|p| p.params["requestId"].as_str().map(str::to_owned)).collect()
+}
+
+/// Whether `done` comes true within `within`, checked every 20 ms.
+async fn eventually(within: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let started = std::time::Instant::now();
+    while started.elapsed() < within {
+        if done() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    done()
+}
+
+/// The longest a busy record may keep a permission request's handler on its
+/// blocking thread: one read's wait (3 s), with room for a slow machine.
+const ONE_READ: Duration = Duration::from_secs(5);
+/// Longer than all of a request's tries take (`PERMISSION_RETRY_FIRST`
+/// doubled `PERMISSION_RETRIES` times).
+const ALL_TRIES: Duration = Duration::from_millis(50 * 16);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_request_while_the_record_is_busy_is_shown_once_it_is_free() {
+    // YN-258: a read of a busy record gives up (`RecordBusy`). The request is
+    // put off, not dropped as before, and tried again on a timer rather than
+    // on a blocking thread: once the write ends it is shown, once, unanswered.
+    assert_eq!(ALL_TRIES, PERMISSION_RETRY_FIRST * 2u32.pow(PERMISSION_RETRIES));
+    for held in [true, false] {
+        let id = "busy-shown";
+        let d = record(id, "working", &[("t", "inProgress")], vec![]);
+        let (_dir, ws) = workspace(&d, held);
+        let mut fake = connect(&ws, id);
+        let busy = ws.store.busy_for_test(id);
+        // Its tries wait for the ownership lock, as events do: none runs
+        // until the write has ended.
+        let owned = ws.owner(id).await;
+        let took = handled(&ws, id, asking("r")).await;
+        assert!(took < ONE_READ, "held={held}: the handler kept its blocking thread {took:?}");
+        assert!(fake.commands.try_recv().is_err(), "held={held}: Claude was answered while the record was busy");
+        drop(busy);
+        drop(owned);
+        assert!(eventually(Duration::from_secs(10), || shown_requests(&ws, id) == ["r"]).await,
+            "held={held}: shown {:?}", shown_requests(&ws, id));
+        assert!(ws.deferred_permissions.lock().unwrap().is_empty(), "held={held}");
+        tokio::time::sleep(ALL_TRIES).await;
+        assert_eq!(shown_requests(&ws, id), ["r"], "held={held}: shown again");
+        assert!(fake.commands.try_recv().is_err(), "held={held}: the request was answered for the user");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_request_whose_record_stays_busy_is_denied_not_approved() {
+    // YN-258: once its tries have run out, Claude is told the request was not
+    // shown and not approved, so its turn does not wait for an answer no one
+    // can give. Before, the request was dropped and Claude waited.
+    let id = "busy-denied";
+    let d = record(id, "working", &[("t", "inProgress")], vec![]);
+    let (_dir, ws) = workspace(&d, true);
+    let mut fake = connect(&ws, id);
+    let busy = ws.store.busy_for_test(id);
+    // The same request twice before its first try (which waits for the
+    // ownership lock): one series of tries, one answer.
+    let owned = ws.owner(id).await;
+    let took = handled(&ws, id, asking("r")).await;
+    assert!(took < ONE_READ, "the handler kept its blocking thread {took:?}");
+    handled(&ws, id, asking("r")).await;
+    drop(owned);
+    let command = timeout(Duration::from_secs(10), fake.commands.recv()).await.expect("Claude got no answer").unwrap();
+    assert_eq!(
+        (command["op"].as_str(), command["requestId"].as_str(), command["decision"].as_str(), command["message"].as_str()),
+        (Some("respond"), Some("r"), Some("deny"), Some(PERMISSION_UNSHOWN)));
+    assert!(ws.deferred_permissions.lock().unwrap().is_empty());
+    drop(busy);
+    // Nothing shows a request Claude no longer waits for; nothing else was sent.
+    tokio::time::sleep(ALL_TRIES).await;
+    assert!(shown_requests(&ws, id).is_empty(), "shown {:?}", shown_requests(&ws, id));
+    assert!(fake.commands.try_recv().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_permission_request_put_off_ends_with_its_cancellation_or_its_runtime() {
+    // YN-258: Claude cancelled the request (its turn ended or was interrupted),
+    // or its runtime was replaced, before the record was free: it is neither
+    // shown nor answered, as a shown one would be dropped.
+    for case in ["cancelled", "restarted"] {
+        let id = "busy-ended";
+        let d = record(id, "working", &[("t", "inProgress")], vec![]);
+        let (_dir, ws) = workspace(&d, true);
+        let mut fake = connect(&ws, id);
+        let busy = ws.store.busy_for_test(id);
+        let owned = ws.owner(id).await;
+        handled(&ws, id, asking("r")).await;
+        drop(busy);
+        // Before the next try, which waits for the ownership lock.
+        match case {
+            "cancelled" => {
+                handled(&ws, id, json!({"type":"permission_cancelled","requestId":"r"})).await;
+            }
+            _ => ws.claudes.lock().unwrap().get_mut(id).unwrap().generation = 8,
+        }
+        drop(owned);
+        tokio::time::sleep(ALL_TRIES).await;
+        assert!(shown_requests(&ws, id).is_empty(), "{case}: shown {:?}", shown_requests(&ws, id));
+        assert!(ws.deferred_permissions.lock().unwrap().is_empty(), "{case}");
+        assert!(fake.commands.try_recv().is_err(), "{case}: Claude was answered");
+    }
+}
