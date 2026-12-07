@@ -1,5 +1,5 @@
 import { reportLine } from "./request-blocks.ts";
-import type { HomeData, NeedsYouResult } from "./types";
+import type { HomeData, NeedsYouResult, SuggestedFollowUps } from "./types";
 
 /**
  * What a request delivered, in a line (YN-241): a report as its project's page says it (its conclusion's first
@@ -31,3 +31,21 @@ export function deliverableName(result: NeedsYouResult | null | undefined): stri
 
 /** A PR's or a release's address, only as an https link: anything else is said, never opened. */
 export const deliverableHref = (url: string | null | undefined): string | null => (url && /^https:\/\//i.test(url) ? url : null);
+
+/** At most this many suggested follow-ups are shown: Core's limit (collaboration_store/suggested_follow_ups.rs, R-72). */
+export const MOST_SUGGESTIONS = 2;
+
+/**
+ * The suggested follow-ups to show (R-72): Core's, each trimmed, the blank and the repeated left out, at most
+ * MOST_SUGGESTIONS; none from an older Core or for a delivery that suggested none.
+ */
+export function suggestedItems(suggested: SuggestedFollowUps | null | undefined): string[] {
+  const items: string[] = [];
+  const given: unknown = suggested?.items;
+  for (const item of Array.isArray(given) ? given : []) {
+    const words = typeof item === "string" ? item.trim() : "";
+    if (words && !items.includes(words)) items.push(words);
+    if (items.length === MOST_SUGGESTIONS) break;
+  }
+  return items;
+}

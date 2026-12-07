@@ -1,0 +1,123 @@
+/* R-72: a delivery's suggested follow-ups, under Confirm done and Follow up, in Needs you and on a request's block.
+   Quieter than the two actions: a label, then each suggestion as a light chip whose words wrap rather than overflow,
+   so a phone shows them whole. */
+.accept-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.accept-suggestions-label {
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.accept-suggestion {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 3px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.accept-suggestion > svg {
+  flex: none;
+  align-self: center;
+  color: var(--home-ink-2);
+}
+.accept-suggestion:hover:not(:disabled) {
+  border-style: solid;
+  background: var(--home-soft);
+}
+.accept-suggestion:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* On a request's block: the actions, then the suggestions under them, both at the right. */
+.request-block-act:has(.accept-suggestions) {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: 100%;
+}
+/* In Needs you: their own row across the card, under what it delivered and the two buttons. */
+.home-request-accept > .accept-suggestions {
+  grid-area: suggest;
+}
+.home-request-accept:has(> .accept-suggestions) {
+  grid-template-areas:
+    "head head"
+    "result act"
+    "suggest suggest"
+    "error error";
+}
+@container deck (max-width: 480px) {
+  .home-request-accept:has(> .accept-suggestions) {
+    grid-template-areas:
+      "head"
+      "result"
+      "act"
+      "suggest"
+      "error";
+  }
+  /* Left, as the card's two buttons are there (home.css). */
+  .home-request-accept > .accept-suggestions {
+    justify-content: flex-start;
+  }
+}
+/* A phone's touch target, as the actions' (request-blocks.css). */
+@container deck (max-width: 520px) {
+  .accept-suggestion {
+    min-height: 36px;
+  }
+}
+
+/* Above the composer (ProjectTalk), when a suggestion was picked while the draft had other words: what is asked, the
+   suggestion, and the three choices; nothing changes in the draft until one is chosen. */
+.project-talk-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--home-attention);
+  border-radius: 8px;
+  background: var(--home-surface, var(--paper));
+  color: var(--ink);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-talk-offer-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  flex: 1 1 18em;
+  min-width: 0;
+  margin: 0;
+}
+.project-talk-offer-words {
+  min-width: 0;
+  color: var(--home-ink-2);
+  overflow-wrap: anywhere;
+}
+.project-talk-offer-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}

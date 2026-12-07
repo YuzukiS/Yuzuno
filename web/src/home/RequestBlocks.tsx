@@ -16,6 +16,7 @@ import { homeText } from "./home-text";
 import { scrollWithinHome } from "./HomeJumps";
 import { conversation, untitledHint } from "./project-talk";
 import type { Deliverable, ProjectRequest } from "./project-talk-api";
+import { AcceptSuggestions } from "./AcceptSuggestions";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
@@ -535,8 +536,8 @@ export function RequestBlockView({
   onResendFollowUp?: (n: number, m: number) => void;
   /** Its follow-ups being sent again, by number. */
   resendingFollowUps?: ReadonlySet<number>;
-  /** The block's action; `focusKey` names the Ask an answer goes to. */
-  onAction: (action: BlockAction, n: number, focusKey?: string) => void;
+  /** The block's action; `focusKey` names the Ask an answer goes to; `words`, a suggested follow-up picked (R-72). */
+  onAction: (action: BlockAction, n: number, focusKey?: string, words?: string) => void;
   /** A joined task's line: shows the block its card is under. */
   onShowBlock: (n: number) => void;
   /** "Decide": unfolds it and lands on its open Ask `key` (YN-237 ②); without it, the block unfolds. */
@@ -662,6 +663,12 @@ export function RequestBlockView({
           </button>
         )}
       </span>
+      {/* What its delivery suggests following up (R-72), as Needs you shows it: picked, the composer follows it up
+          with those words, nothing sent. */}
+      {action === "confirm" && (
+        <AcceptSuggestions n={request.n} suggested={request.suggestedFollowUps} disabled={busy}
+          onPick={(words) => onAction("follow", request.n, undefined, words)} />
+      )}
       {error && (
         <p className="inline-error request-block-error" role="alert">
           {error}

@@ -167,8 +167,8 @@ const expected = {
   },
 };
 const words = {
-  en: { joined: "Show →", confirm: "Confirm done", sendNote: "Send to Agent", submit: `Submit: ${REPLY}`, quoting: "Follow-up to “Mac 桌面版应用内更新”" },
-  "zh-Hans": { joined: "查看 →", confirm: "确认完成", sendNote: "发给 Agent", submit: `提交：${REPLY}`, quoting: "补充「Mac 桌面版应用内更新」" },
+  en: { joined: "Show →", confirm: "Confirm done", sendNote: "Send to Agent", submit: `Submit: ${REPLY}`, quoting: "Follow-up to R-7 “Mac 桌面版应用内更新”" },
+  "zh-Hans": { joined: "查看 →", confirm: "确认完成", sendNote: "发给 Agent", submit: `提交：${REPLY}`, quoting: "补充 R-7「Mac 桌面版应用内更新」" },
 };
 
 const browser = await launchBrowser();

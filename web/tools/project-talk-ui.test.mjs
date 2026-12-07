@@ -436,7 +436,7 @@ test("a block's actions run here: Confirm done asks Core and says why it refused
   // Follow up: the request quoted in the composer, which takes the focus; the view stays.
   page.window.renderTalk({ mode: "requests", command: { kind: "follow", n: 3, seq: 3 } });
   await until(() => page.document.querySelector(".project-talk-quoting"), "quoted");
-  assert.equal(page.document.querySelector(".project-talk-quoting span").textContent, "Follow-up to “Settings page layout”");
+  assert.equal(page.document.querySelector(".project-talk-quoting span").textContent, "Follow-up to R-3 “Settings page layout”");
   assert.ok(page.talk().hidden, "still the requests");
 
   // Send again: R-2's words as Core keeps them.
@@ -594,9 +594,12 @@ test("while the words go, the field takes more, at its contrast; what the user w
   assert.equal(form().querySelector(".project-talk-send").getAttribute("aria-busy"), "true");
   assert.doesNotMatch(form().textContent, /No answer from Core yet/, "not while it goes");
   assert.equal(form().querySelector(".home-composer").dataset.readonly, undefined, "the field takes more");
-  // More words after them, and another request to follow up.
+  // More words after them, and another request to follow up: a new request's draft moves to R-3 only as the user
+  // chooses (R-72).
   setComposerText(page.field(), "Add a dark mode and a light one");
   page.window.renderTalk({ mode: "requests", command: { kind: "follow", n: 3, seq: 1 } });
+  await until(() => page.document.querySelector('.project-talk-offer [data-offer="move"]'), "asked first");
+  page.document.querySelector('.project-talk-offer [data-offer="move"]').click();
   await until(() => page.document.querySelector(".project-talk-quoting"), "R-3 chosen meanwhile");
   assert.equal(page.window.arrivals.length, 0, "nothing lands before Core answers");
   hold.open();
@@ -719,5 +722,110 @@ test("the notice in Chinese", async (t) => {
   page.window.renderTalk({ mode: "requests", notice: { kind: "follow", n: 3, seq: 2, fresh: false, delivered: true } });
   await tick();
   assert.equal(page.document.querySelector(".project-talk-notice-text").textContent, "已追加到 R-3");
+  assert.deepEqual(page.errors, []);
+});
+
+// R-72: Follow up, or a suggested follow-up, of a request never moves a draft that holds something else unasked: a
+// follow-up of another request (words, or only that request chosen), a new request's words, or attachments. Its words,
+// attachments and what it follows up stay until the user chooses; kept, nothing changes. An empty draft, or the
+// request's own with nothing a suggestion would replace, takes it at once. Nothing is sent.
+const DRAFTS = "yuzuno.project-talk-drafts.v1";
+const SLOT = JSON.stringify(["ws", "p1", "request"]);
+const seeded = (draft) => ({ storage: { [DRAFTS]: JSON.stringify({ [SLOT]: { at: new Date().toISOString(), ...draft } }) } });
+const keptDraft = (page) => {
+  const kept = JSON.parse(page.window.localStorage.getItem(DRAFTS) || "{}")[SLOT] ?? null;
+  return kept && { text: kept.text, quote: kept.quote ?? null, files: (kept.files ?? []).map((f) => f.name) };
+};
+const offerOf = (page) => page.document.querySelector(".project-talk-offer");
+const choices = (page) => [...offerOf(page).querySelectorAll("[data-offer]")].map((b) => `${b.dataset.offer}:${b.textContent}`);
+const plan = { id: "1".padStart(64, "0"), name: "plan.pdf", bytes: 4 };
+const pick = (page, n, words, seq) => page.window.renderTalk({ mode: "requests", command: { kind: "follow", n, words, seq } });
+
+test("R-72 Follow up and a suggestion move a draft held for another request, a new request or with attachments only as the user chooses", async (t) => {
+  // Another request's follow-up, with words: R-3's suggestion asks; kept, nothing changes; added after, it follows R-3 up.
+  let page = await talk(seeded({ text: "About the backup", quote: 2 }), { mode: "requests" });
+  t.after(() => page.close());
+  pick(page, 3, "Try it on a phone", 1);
+  await until(() => offerOf(page), "asked first");
+  assert.equal(offerOf(page).dataset.held, "other");
+  assert.equal(offerOf(page).querySelector("span").textContent, "Your draft follows up R-2. Use the suggestion for R-3 instead?");
+  assert.deepEqual(choices(page), ["replace:Replace", "add:Add after", "keep:Keep my draft"]);
+  assert.deepEqual(keptDraft(page), { text: "About the backup", quote: 2, files: [] }, "nothing changed yet");
+  offerOf(page).querySelector('[data-offer="keep"]').click();
+  await until(() => !offerOf(page), "kept");
+  assert.deepEqual(keptDraft(page), { text: "About the backup", quote: 2, files: [] });
+  // Follow up R-3 alone, without a suggestion: asked too; moved, the words go with it.
+  pick(page, 3, undefined, 2);
+  await until(() => offerOf(page), "asked again");
+  assert.equal(offerOf(page).querySelector("span").textContent, "Your draft follows up R-2. Follow up R-3 with it instead?");
+  assert.deepEqual(choices(page), ["move:Move it to R-3", "keep:Keep my draft"]);
+  offerOf(page).querySelector('[data-offer="move"]').click();
+  await until(() => keptDraft(page)?.quote === 3, "moved");
+  assert.deepEqual(keptDraft(page), { text: "About the backup", quote: 3, files: [] });
+  assert.equal(composerText(page.field()), "About the backup");
+  // Now R-3's own: its suggestion over its words asks; added after.
+  pick(page, 3, "Try it on a phone", 3);
+  await until(() => offerOf(page)?.dataset.held === "words", "its own words");
+  offerOf(page).querySelector('[data-offer="add"]').click();
+  await until(() => keptDraft(page)?.text === "About the backup\nTry it on a phone", "added after");
+  assert.deepEqual(page.posts(), [], "nothing sent");
+  page.close();
+
+  // Only another request chosen, no words: the suggestion asks still; used, it follows R-3 up.
+  page = await talk(seeded({ text: "", quote: 2 }), { mode: "requests" });
+  pick(page, 3, "Try it on a phone", 1);
+  await until(() => offerOf(page), "asked");
+  assert.deepEqual(choices(page), ["replace:Use it", "keep:Keep my draft"]);
+  offerOf(page).dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await until(() => !offerOf(page), "Escape keeps it");
+  assert.deepEqual(keptDraft(page), { text: "", quote: 2, files: [] });
+  pick(page, 3, "Try it on a phone", 2);
+  await until(() => offerOf(page), "asked again");
+  offerOf(page).querySelector('[data-offer="replace"]').click();
+  await until(() => keptDraft(page)?.quote === 3, "used");
+  assert.deepEqual(keptDraft(page), { text: "Try it on a phone", quote: 3, files: [] });
+  page.close();
+
+  // A new request's words: asked, in Chinese as well.
+  page = await talk({ ...seeded({ text: "加一个深色模式" }), lang: "zh" }, { mode: "requests" });
+  pick(page, 3, "手机上也试一次", 1);
+  await until(() => offerOf(page), "asked");
+  assert.equal(offerOf(page).dataset.held, "new");
+  assert.equal(offerOf(page).querySelector("span").textContent, "草稿是一条新请求。改用 R-3 的建议吗？");
+  assert.deepEqual(choices(page), ["replace:替换", "add:加在后面", "keep:保留草稿"]);
+  offerOf(page).querySelector('[data-offer="keep"]').click();
+  await until(() => !offerOf(page), "kept");
+  assert.deepEqual(keptDraft(page), { text: "加一个深色模式", quote: null, files: [] });
+  pick(page, 3, undefined, 2);
+  await until(() => offerOf(page), "Follow up asks");
+  assert.equal(offerOf(page).querySelector("span").textContent, "草稿是一条新请求。改为追问 R-3 吗？");
+  assert.deepEqual(choices(page), ["move:改到 R-3", "keep:保留草稿"]);
+  page.close();
+
+  // R-3's follow-up with only an attachment: asked; used, the attachment stays with it.
+  page = await talk(seeded({ text: "", quote: 3, files: [plan] }), { mode: "requests" });
+  pick(page, 3, "Try it on a phone", 1);
+  await until(() => offerOf(page), "asked");
+  assert.equal(offerOf(page).dataset.held, "files");
+  assert.match(offerOf(page).textContent, /^Your draft already has attachments\. Use the suggestion for R-3\?Suggested: “Try it on a phone”Its attachments stay with it\./);
+  offerOf(page).querySelector('[data-offer="replace"]').click();
+  await until(() => keptDraft(page)?.text === "Try it on a phone", "used");
+  assert.deepEqual(keptDraft(page), { text: "Try it on a phone", quote: 3, files: ["plan.pdf"] });
+  page.close();
+
+  // Nothing held: an empty draft, or R-3's own with nothing to replace, takes it at once.
+  page = await talk({}, { mode: "requests" });
+  pick(page, 3, "Try it on a phone", 1);
+  await until(() => keptDraft(page)?.text === "Try it on a phone", "at once");
+  assert.equal(offerOf(page), null);
+  assert.equal(keptDraft(page).quote, 3);
+  pick(page, 2, undefined, 2);
+  await until(() => offerOf(page), "R-3's words, then Follow up R-2: asked");
+  page.close();
+  page = await talk(seeded({ text: "", quote: 3 }), { mode: "requests" });
+  pick(page, 3, "Try it on a phone", 1);
+  await until(() => keptDraft(page)?.text === "Try it on a phone", "its own, empty: at once");
+  assert.equal(offerOf(page), null);
+  assert.deepEqual(page.posts(), [], "nothing sent");
   assert.deepEqual(page.errors, []);
 });

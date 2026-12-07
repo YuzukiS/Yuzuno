@@ -319,6 +319,20 @@ export type NeedsYouResult =
   | { kind: "release"; task: string; title?: string | null; url?: string | null }
   | { kind: "note"; text: string };
 
+/**
+ * What a request's newest delivery suggests the user may follow up (R-72, Core's project_requests/suggested.rs): up to
+ * two of its author's concrete next steps, the same set on its project's page and in Needs you. Picking one fills the
+ * request's follow-up in the composer, sending nothing. `task` is the task whose result gave them, or `note` the front
+ * desk's note that answered the request with them.
+ */
+export type SuggestedFollowUps = {
+  task?: string | null;
+  resultId?: string | null;
+  note?: number | null;
+  reportedAt?: string | null;
+  items: string[];
+};
+
 export type NeedsYouItem = {
   kind: "approval" | "ask" | "question" | "executor" | "request";
   projectId: string | null;
@@ -344,6 +358,8 @@ export type NeedsYouItem = {
   result?: NeedsYouResult | null;
   /** A request's newest delivery (R-61), which its confirmation names; `since` is when it came. */
   deliveredAt?: string | null;
+  /** What that delivery suggests the user may follow up (R-72), or null; none from an older Core. */
+  suggestedFollowUps?: SuggestedFollowUps | null;
   title: string;
   since: string;
 };

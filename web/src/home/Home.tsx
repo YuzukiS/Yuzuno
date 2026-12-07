@@ -139,7 +139,7 @@ export function Home({
   onNeedsYou?: (items: NeedsYouItem[]) => void;
   /** An Ask "next needs you" goes to, or an Agent whose ring in the Agent
    * list asked for its place here (T-43 v10.2); another jump is another `n`. */
-  jumpTo?: { projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; n: number } | null;
+  jumpTo?: { projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; words?: string; n: number } | null;
   /** "Open on Home" on a reply from Home (T-9): the section and version it
    * answered, and the message to go back to; another opening is another `n`. */
   arrival?: { origin: HomeReplyOrigin; back: MessageLink; n: number } | null;
@@ -156,7 +156,7 @@ export function Home({
   /** Opens a Project's page, at one of its cards when named (YN-86). */
   onOpenProject?: (projectId: string, sectionKey?: string) => void;
   /** Opens a request's block on its Project's page (YN-241); `follow`: with the composer following it up. */
-  onOpenRequest?: (projectId: string, n: number, follow?: boolean) => void;
+  onOpenRequest?: (projectId: string, n: number, follow?: boolean, words?: string) => void;
   /** Back to the whole of Home from a Project's page. */
   onCloseProject?: () => void;
 }) {
@@ -421,7 +421,7 @@ export function Home({
   const projectPanel = project ? data?.projects.find((panel) => panel.project.id === project) : undefined;
   /** A Project's page takes the jump that opened or named it (YN-86). */
   const projectFocus = project && jumpTo?.projectId === project && !jumpTo.agentId
-    ? { key: jumpTo.sectionKey, n: jumpTo.n, request: jumpTo.request, follow: jumpTo.follow }
+    ? { key: jumpTo.sectionKey, n: jumpTo.n, request: jumpTo.request, follow: jumpTo.follow, words: jumpTo.words }
     : null;
   useEffect(() => {
     // A saved order shows as soon as Core reports it.
