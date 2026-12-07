@@ -4,6 +4,9 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 
+/// What a PR operation's ended mail is not, as its last sentence.
+pub(crate) const NOT_A_VERDICT: &str = "Not a review, merge or task completion.";
+
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS pr_operations(
@@ -407,7 +410,7 @@ impl Store {
         };
         let source = json!({"operationId":id,"attempt":data["attempt"]});
         let body = format!(
-            "PR operation {id} has ended: {}. Task {}; PR {}. Task association: {}. {}{} Read github_pr_get(taskId={}, operationId={id}) for the retained result. This does not authorize review, merge or task completion.",
+            "PR operation {id} has ended: {}. Task {}; PR {}. Task association: {}. {}{} Read github_pr_get(taskId={}, operationId={id}) for the retained result. {NOT_A_VERDICT}",
             data["status"].as_str().unwrap_or("unknown"),
             data["taskReference"].as_str().unwrap_or(&task),
             data["remote"]["url"].as_str().unwrap_or("not confirmed"),

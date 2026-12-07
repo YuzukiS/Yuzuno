@@ -583,7 +583,7 @@ fn a_failure_mail_names_other_runs_of_its_workflow_that_failed_at_the_same_job_a
     let body = m["body"].as_str().unwrap();
     assert!(body.contains("The same job and step also failed in 1 other recent run(s) Core observed: run 40 attempt 1"), "{body}");
     assert!(body.contains("Web UI (typecheck, build, test 1/2) > Test files"), "{body}");
-    assert!(body.ends_with("This result does not mean PR merge, review approval, or task completion."), "{body}");
+    assert!(body.ends_with("Not a merge, review approval or task completion."), "{body}");
     assert_eq!(m["metadata"]["sameFailure"].as_array().unwrap().len(), 1);
     assert_eq!(m["metadata"]["sameFailure"][0]["runKey"], "github:123:40:1");
     assert_eq!(m["metadata"]["sameFailure"][0]["at"], "2026-11-16T10:40:00Z");

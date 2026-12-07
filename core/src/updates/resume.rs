@@ -77,8 +77,11 @@ fn ending(op: &Operation) -> String {
 
 /// The continue, for the model to read: fixed, like the pause message.
 pub(crate) fn text(op: &Operation) -> String {
-    format!("[Yuzuno · continue after update] Workspace update {} (operation {}) has ended: {}. Your previous Turn ended because this update asked you to pause, so Yuzuno sent this one message. Continue the work you paused, on its existing task. First check what already finished (the task, Jobs, CI, reviews, mail); don't repeat completed steps or tool calls that already ran. If that work was already finished, or it waits for someone else's reply or result, end this Turn without a receipt-only reply.",
-        op.release_id, op.id, ending(op))
+    continue_text(&op.release_id, &op.id, &ending(op))
+}
+
+pub(crate) fn continue_text(release: &str, operation: &str, ending: &str) -> String {
+    format!("[Yuzuno · continue after update] Workspace update {release} (operation {operation}) has ended: {ending}. Continue the work you paused for it, on its task. Check first what already finished (task, Jobs, CI, reviews, mail) and don't repeat it; if it was done or waits for someone else, end this Turn without a receipt-only reply.")
 }
 
 /// Why a continue was not sent, from the check made with the Agent's gate

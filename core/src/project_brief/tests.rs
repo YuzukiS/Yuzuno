@@ -3061,7 +3061,7 @@ async fn the_users_presentation_preference_reaches_editors_until_the_default_rem
     let (status, saved) = send("PUT", Some(json!({"style":"visual","note":"  Charts   before\n prose. "}))).await;
     assert_eq!((status.as_u16(), saved["note"].clone()), (200, json!("Charts before prose.")));
     let text = saved["agentText"].as_str().unwrap().to_owned();
-    assert!(text.starts_with("The user's Home presentation preference, which the user set for this Workspace: lead with a visual summary"), "{text}");
+    assert!(text.starts_with("The user's Home presentation preference for this Workspace: lead with a visual summary"), "{text}");
     assert!(text.contains("In the user's words: \"Charts before prose.\"") && text.contains("exact figures, stated limits and risks, accessibility and the user's current instructions come first") && text.ends_with("changes no permission or Ask."), "{text}");
     assert!(saved["updatedAt"].is_string());
     for bad in [json!({"style":"bold"}), json!({"style":"visual","tone":"x"}), json!({"note":"x".repeat(301)})] {

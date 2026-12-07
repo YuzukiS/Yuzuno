@@ -183,7 +183,8 @@ fn a_windows_attempt_shows_its_job_objects_peak_and_nothing_it_did_not_measure()
     assert!(value["reason"].as_str().unwrap().contains("no CPU time") || value["reason"].as_str().unwrap().contains("not measured"));
     assert!(value["scope"].as_str().unwrap().contains("PeakJobMemoryUsed"));
     let mail = resources::mail(&done);
-    assert!(mail.contains("peak memory 77.32/256.00 MiB") && mail.contains("PeakJobMemoryUsed"), "{mail}");
+    // What the numbers measure is job_get's scope, not the mail's (YN-260).
+    assert!(mail.contains("peak memory 77.32/256.00 MiB") && mail.contains("can be above the limit") && !mail.contains("PeakJobMemoryUsed"), "{mail}");
     assert!(!mail.contains("local worker cgroup"), "not the local scope: {mail}");
     // A failed attempt is measured too.
     assert_eq!(resources::attempt(&windows("failed", json!({"peakJobMemoryBytes":1048576})))["actual"]["memoryPeakMiB"], 1.0);
@@ -519,4 +520,40 @@ fn the_budget_names_the_queue_head_what_it_lacks_and_who_holds_it() {
     assert!(head["scope"].as_str().unwrap().contains("not a forecast"));
     // The reason's tail ("… 0 MiB swap may start ahead of it") does not make it a swap wait.
     assert!(head["reason"].as_str().unwrap().contains("swap may start ahead"), "{head}");
+}
+
+/// YN-260: what a Job's and a run's completion mail add about resources, for
+/// the before/after count (`cargo test --lib -- length_tests --nocapture`).
+mod length_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    /// Printed whole first, so one over its budget hides none of the others.
+    fn check(lines: &[(&str, String, usize)]) {
+        for (id, text, _) in lines {
+            println!("YN260 {}", json!({"id":id,"text":text,"user":""}));
+        }
+        for (id, text, budget) in lines {
+            assert!(text.chars().count() <= *budget, "{id}: {} > {budget}: {text}", text.chars().count());
+        }
+    }
+
+    #[test]
+    fn a_jobs_resource_line_stays_short() {
+        let local = resources::mail(&measured("succeeded"));
+        let windows = json!({"id":"j","attempt":"a1","status":"succeeded","executor":{"kind":"windows","machineId":"windows"},
+            "resources":{"cpuMillis":1000,"memoryMiB":256},
+            "result":{"jobId":"j","attempt":"a1","status":"succeeded","evidence":{"result":{"exitCode":0,
+                "limits":{"memoryMiB":256,"held":{"jobMemoryLimitBytes":268435456},"peakJobMemoryBytes":81076224}}}}});
+        let windows = resources::mail(&windows);
+        let attempt = |n: u64| {
+            let mut job = measured("succeeded");
+            job["id"] = json!(format!("job-{n}"));
+            job["finishedAt"] = json!(format!("2026-12-07T10:0{n}:00Z"));
+            job["run"] = json!({"stage":"work","attempt":n});
+            job
+        };
+        let all = BTreeMap::from([("work".to_owned(), vec![attempt(1), attempt(2)])]);
+        check(&[("jobResources", local, 200), ("jobResourcesWindows", windows, 280), ("runResources", resources::run_mail(&all), 460)]);
+    }
 }

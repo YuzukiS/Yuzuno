@@ -547,3 +547,28 @@ fn a_backup_holds_every_refresh_paused_and_the_workspace_backed_up_keeps_its_own
     let older = rusqlite::Connection::open_in_memory().unwrap();
     assert_eq!(refresh::pause_for_backup(&older).unwrap(), 0);
 }
+
+/// YN-260: a refresh's lead and the presentation preference, for the
+/// before/after count; the instruction and the note are the user's words.
+mod length_tests {
+    use super::*;
+    use crate::project_brief::presentation::{agent_text, Presentation, Style};
+
+    #[test]
+    fn a_refreshs_lead_and_the_preference_stay_short() {
+        let user = "每天早上整理 3 条和本项目有关的新闻，各附一句为什么相关。";
+        let note = "Charts before prose.";
+        let lines = [
+            ("refreshLead", refresh::message("Daily", "Digest", "digest/news", "11-14 08:00 UTC", 0, None, user), user, 250),
+            ("presentation", agent_text(&Presentation { style: Style::Visual, note: note.into() }).unwrap(), note, 380),
+        ];
+        // Printed whole first, so one over its budget hides none of the others.
+        for (id, text, user, _) in &lines {
+            println!("YN260 {}", json!({"id":id,"text":text,"user":user}));
+        }
+        for (id, text, user, budget) in &lines {
+            let added = text.chars().count() - user.chars().count();
+            assert!(added <= *budget, "{id}: {added} > {budget}: {text}");
+        }
+    }
+}

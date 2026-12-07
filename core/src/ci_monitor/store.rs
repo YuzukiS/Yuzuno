@@ -1,5 +1,5 @@
 use super::archive::{self, Place};
-use super::{ACTIVE_SECONDS, DONE_SECONDS, MONITOR_SECONDS, Observed, Subscribe};
+use super::{ACTIVE_SECONDS, DONE_SECONDS, MONITOR_SECONDS, NOT_A_VERDICT, Observed, Subscribe};
 use crate::{
     collaboration_store as collaboration, github::client::Repository, model::now, store::Store,
 };
@@ -182,7 +182,7 @@ fn notify(db: &Connection, watch_id: &str) -> Result<bool> {
         };
         let same = if run["status"] == "failed" { same_failures(db, &rid)? } else { Vec::new() };
         let body = format!(
-            "GitHub Actions {label}: {} ({}). Run {}, attempt {}, commit {}. Watched commit {} for {}. {} Read ci_get(runKey={rid}) for jobs/steps and native logs/artifacts links.{} This result does not mean PR merge, review approval, or task completion.",
+            "GitHub Actions {label}: {} ({}). Run {}, attempt {}, commit {}. Watched commit {} for {}. {} Read ci_get(runKey={rid}) for jobs/steps and native logs/artifacts links.{} {NOT_A_VERDICT}",
             run["status"].as_str().unwrap_or("unknown"),
             run["conclusion"].as_str().unwrap_or("unknown conclusion"),
             run["runId"].as_str().unwrap(),
