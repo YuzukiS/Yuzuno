@@ -726,6 +726,32 @@ async fn models_come_from_the_agents_dsh_or_a_dsh_of_cores_own() {
     lab.ws.close_agent(ID).await.unwrap();
 }
 
+/// YN-263: with no stand-in model, the address given to the dsh that lists
+/// models (CATALOG_ENDPOINT) stays its own. An Agent's dsh gets no
+/// DEEPSEEK_BASE_URL, so it reaches DeepSeek at dsh's own address with the
+/// Agent's key, when it starts and when it resumes.
+#[cfg(unix)]
+#[tokio::test]
+async fn without_a_stand_in_model_an_agents_dsh_reaches_deepseek_at_its_own_address() {
+    let lab = Lab::new();
+    *lab.ws.dsh_test.lock().unwrap() = Some((lab.root.join("dsh"), None));
+    lab.agent(ID, Some("ask"), Some("deepseek"), json!({}), json!({}));
+    let catalog = lab.ws.dsh_agent_models(ID).await.unwrap();
+    assert_eq!(catalog["models"].as_array().map(Vec::len), Some(2), "{catalog}");
+    assert!(std::fs::read_dir(lab.root.join("data/dsh-catalog")).unwrap().next().is_none(), "the catalog's folder is removed");
+    let first = lab.send("c1", "hello").await.unwrap().turn_id.unwrap();
+    lab.turn_ended(&first).await;
+    lab.ws.dsh_settings(ID, "deepseek-flash".into(), None, Some("full".into())).await.unwrap();
+    assert!(lab.log(ID).iter().any(|r| r["kind"] == "resumed"), "resumed at another level");
+    let runs = lab.acp_runs(ID);
+    assert_eq!(runs.len(), 2, "started, then started again to resume: {runs:#?}");
+    for run in &runs {
+        assert_eq!(run["env"]["DEEPSEEK_BASE_URL"], Value::Null, "DeepSeek's own address: {run}");
+        assert_eq!(run["keySha256"], sha256(KEY), "with the Agent's key");
+    }
+    lab.ws.close_agent(ID).await.unwrap();
+}
+
 /// A message's images go to dsh as ACP image blocks after its text (§3.9),
 /// shown as Codex's are; a dsh whose initialize says it takes none is sent
 /// none, and nothing is recorded.
