@@ -1226,10 +1226,12 @@ async fn a_reply_quotes_its_section_joins_the_running_turn_and_marks_the_ask_onl
     assert_eq!(home::choice(&row, "up"), None);
     let message = home::compose("Code", Some(&row), home::choice(&row, "left").as_ref(), "Because it is shorter");
     assert!(message.contains("`decide`") && message.contains("> Which way?") && message.contains("Chose: Left (left)"), "{message}");
-    assert!(message.contains("Because it is shorter") && message.contains("resolve it with brief_update"));
-    // How the owner closes it: when, and what the reply never authorizes.
-    assert!(message.contains(r#"{op:"resolve", key:"decide"}"#) && message.contains("only after that action is done"), "{message}");
-    assert!(message.contains("keep the ask replied") && message.contains("infer no retry, merge or wider permission that it does not grant"), "{message}");
+    assert!(message.contains("Because it is shorter") && message.contains("Resolve with brief_update"), "{message}");
+    // How the owner closes it: when, and that the reply authorizes no more than it
+    // says. The whole rule (keep it replied while it runs, infer no retry, merge or
+    // permission) is the Brief's hard rule 4, which brief-contract.test.mjs pins.
+    assert!(message.contains(r#"{op:"resolve", key:"decide"}"#) && message.contains("once handled (an action: once done, with its result recorded)"), "{message}");
+    assert!(message.ends_with("This reply authorizes only what it says."), "{message}");
     assert!(home::compose("Code", None, None, " Hi ").ends_with("Code:\n\nHi"));
     // A pick that also sends its label as text says it once.
     let picked = home::compose("Code", Some(&row), home::choice(&row, "safe").as_ref(), "Safe path");
