@@ -1,7 +1,8 @@
 //! Snapshot reads that wait for a write of an Agent's rows (YN-258). Each of
-//! the three (`view`, `client_window`, `update_readiness`) gives up with an
-//! error once a write keeps the Agent's version odd too long or keeps its
-//! record lock, waits without spinning, and still reads a normal write whole.
+//! the three (`view`, `client_window`, `update_readiness`) gives up with
+//! `RecordBusy` once a write keeps the Agent's version odd too long or keeps
+//! its record lock, waits without spinning, logs why once, and still reads a
+//! normal write whole.
 use super::tests::{detail, lab};
 use super::*;
 use std::sync::mpsc;
@@ -85,14 +86,14 @@ fn cpu_of(_: &std::thread::JoinHandle<()>) -> Option<Duration> {
 
 impl Ended {
     /// The error it gave up with, once it waited without spinning.
-    fn refused(self) -> String {
+    fn refused(self) -> anyhow::Error {
         let Ended { how, returned, cpu, wall } = self;
         let Some(returned) = returned else {
             panic!("{how}: still reading after {wall:?}, with {cpu:?} of CPU");
         };
         let error = match returned {
             Ok(status) => panic!("{how}: read {status:?} although the write never finished"),
-            Err(error) => format!("{error:#}"),
+            Err(error) => error,
         };
         assert_quiet(how, cpu, wall);
         error
@@ -114,10 +115,15 @@ fn assert_quiet(how: &str, cpu: Option<Duration>, wall: Duration) {
     }
 }
 
+/// The busy error a read gave up with: retryable, naming only the Agent.
+fn assert_busy(how: &str, error: &anyhow::Error) {
+    assert!(error.downcast_ref::<RecordBusy>().is_some_and(|busy| busy.agent == "a"), "{how}: {error:#}");
+}
+
 /// A write that never finishes (its `Rewrite` neither done nor dropped)
 /// leaves the version odd with no record lock held. Each read gives up
-/// within its wait, without spinning or keeping the record lock, says which
-/// write it waited for, and a later read is refused at once.
+/// within its wait with `RecordBusy`, without spinning or keeping the record
+/// lock, and a later read is refused at once.
 #[test]
 fn reads_give_up_on_a_version_a_write_left_odd() {
     let (_dir, store) = lab();
@@ -135,13 +141,13 @@ fn reads_give_up_on_a_version_a_write_left_odd() {
     }
     drop(lock);
     for read in reads {
-        let error = read.end().refused();
-        assert!(error.contains("Agent a") && error.contains("snapshot_tests.rs"), "{error}");
+        let how = read.how;
+        assert_busy(how, &read.end().refused());
     }
     // The write it would wait for is older than the wait: refused at once.
     for how in READS {
         let at = Instant::now();
-        assert!(read(&store, how, "a").is_err(), "{how}");
+        assert_busy(how, &read(&store, how, "a").unwrap_err());
         assert!(at.elapsed() < Duration::from_secs(1), "{how} waited {:?} again", at.elapsed());
     }
 }
@@ -159,8 +165,8 @@ fn reads_give_up_on_a_record_lock_held_too_long() {
     let write = store.rewrite("a");
     let reads: Vec<Running> = READS.iter().map(|how| start(&store, how, "a")).collect();
     for read in reads {
-        let error = read.end().refused();
-        assert!(error.contains("Agent a"), "{error}");
+        let how = read.how;
+        assert_busy(how, &read.end().refused());
     }
     drop(write);
     drop(held);
@@ -216,7 +222,7 @@ fn a_read_inside_a_write_of_the_same_agent_gives_up() {
         });
     }
     let read = inside.recv_timeout(WITHIN).expect("the read inside the write never ended");
-    assert!(read.unwrap_err().contains("Agent a"));
+    assert!(read.unwrap_err().contains("Agent a's record is being written"));
     assert!(wrote.recv_timeout(WITHIN).unwrap(), "the write did not finish");
     assert_eq!(read_now(&store, "a"), "idle");
 }
@@ -244,4 +250,72 @@ fn a_write_that_fails_in_its_commit_leaves_the_record_readable() {
         let _ = read(&store, how, "none");
         assert!(at.elapsed() < Duration::from_secs(1), "{how} waited {:?}", at.elapsed());
     }
+}
+
+/// What kept a read waiting is logged, never shown to the user, and told
+/// apart: an open write (where it began), an odd version with no write open,
+/// or another cause (here the record lock of an active Agent held with its
+/// version even). Each is logged once, however many reads give up on it.
+#[test]
+fn a_refusal_logs_whether_a_writer_an_odd_version_without_one_or_else_kept_it() {
+    let (_dir, store) = lab();
+    for id in ["a", "b", "c"] {
+        store.insert(&detail(id)).unwrap();
+    }
+    let store = Arc::new(store);
+    std::mem::forget(store.rewrite("a"));
+    let opened = line!() - 1;
+    store.memory.lock().unwrap().bump_version("b");
+    store.hold_for_test("c").unwrap();
+    let lock = store.record_lock("c");
+    let held = lock.lock();
+    let reads = [start(&store, "view", "a"), start(&store, "update_readiness", "b"), start(&store, "client_window", "c")];
+    for read in reads {
+        let how = read.how;
+        let error = read.end().refused();
+        assert!(error.downcast_ref::<RecordBusy>().is_some(), "{how}: {error:#}");
+        assert!(!format!("{error:#}").contains("snapshot_tests.rs"), "{how}: the write's place is for the log only");
+    }
+    drop(held);
+    let refusals = store.memory.lock().unwrap().refusals.clone();
+    match refusals["a"].cause {
+        Cause::Writer(at) => assert!(at.file().ends_with("snapshot_tests.rs") && at.line() == opened, "{at}"),
+        other => panic!("a: {other:?}"),
+    }
+    assert_eq!(refusals["b"].cause, Cause::OddWithoutWriter);
+    assert_eq!(refusals["c"].cause, Cause::Other("its record lock stayed held"));
+    // Refused again for the same write: nothing new to log.
+    assert!(read(&store, "view", "a").is_err());
+    assert_eq!(store.memory.lock().unwrap().refusals["a"], refusals["a"]);
+}
+
+/// Retries after a version change count against the same bounds: a write
+/// between every attempt's read and its check ends the read with
+/// `RecordBusy` after at most `SNAPSHOT_ATTEMPTS` attempts.
+#[test]
+fn retries_after_a_version_change_are_bounded_too() {
+    let (_dir, store) = lab();
+    store.insert(&detail("a")).unwrap();
+    let mut attempts = 0;
+    let started = Instant::now();
+    let read = store.client_window_racing("a", &Default::default(), || {
+        attempts += 1;
+        drop(store.rewrite("a"));
+    });
+    let error = read.err().expect("a read whose rows changed on every attempt succeeded");
+    assert_busy("client_window", &error);
+    assert!(attempts <= SNAPSHOT_ATTEMPTS, "{attempts} attempts");
+    assert!(started.elapsed() < WITHIN, "{:?}", started.elapsed());
+}
+
+/// The attempt cap is what the pauses fit into the wait: neither bound cuts
+/// the other short when attempts are quick.
+#[test]
+fn the_attempt_cap_is_what_the_pauses_fit_into_the_wait() {
+    assert_eq!(SNAPSHOT_WAIT, BUSY_TIMEOUT);
+    assert_eq!(SNAPSHOT_ATTEMPTS, 37);
+    let paused: u64 = (1..=SNAPSHOT_ATTEMPTS).map(snapshot_pause_ms).sum();
+    let wait = SNAPSHOT_WAIT.as_millis() as u64;
+    assert!(paused <= wait && paused + snapshot_pause_ms(SNAPSHOT_ATTEMPTS + 1) > wait, "{paused} ms");
+    assert_eq!((1..=12).map(snapshot_pause_ms).collect::<Vec<_>>(), [0, 0, 1, 2, 4, 8, 16, 32, 64, 100, 100, 100]);
 }
