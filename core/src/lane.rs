@@ -48,10 +48,14 @@ pub struct Lane {
     sender: OnceLock<Option<Mutex<mpsc::SyncSender<Job>>>>,
 }
 
-/// `/api/diagnostics/runtime` and `/api/diagnostics/memory`. Asked for by a
-/// person reading diagnostics; four waiting is already more than one page
-/// sends at once (web/src/diagnostics.ts reads each once).
-pub static DIAGNOSTICS: Lane = Lane::new("yz-diag", 4);
+/// A Workspace's lane for `/api/diagnostics/runtime` and
+/// `/api/diagnostics/memory`, apart from its health check's
+/// (`health::StorageCheck`): a report that does not end holds no storage
+/// check. Asked for by a person reading diagnostics; four waiting is already
+/// more than one page sends at once (web/src/diagnostics.ts reads each once).
+pub const fn diagnostics() -> Lane {
+    Lane::new("yz-diag", 4)
+}
 
 impl Lane {
     pub const fn new(name: &'static str, capacity: usize) -> Self {

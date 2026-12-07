@@ -146,3 +146,54 @@ async fn a_failed_storage_check_is_not_ready_and_says_why() {
     assert!(body["error"].as_str().unwrap().contains("journal"), "{body}");
     assert_eq!(body["workspaceId"], ws.store.workspace_id().unwrap());
 }
+
+/// A diagnostics report that does not end, and as many as its lane queues
+/// behind it, hold only the diagnostics lane: health's storage check has a
+/// thread of its own, and a real check answers from it at once.
+#[tokio::test]
+async fn health_answers_beside_diagnostics_reports_that_do_not_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::new(dir.path().join("data"), "/synthetic/work".into(), "unused-codex".into()).unwrap();
+    let app = crate::server::router(ws.clone(), dir.path().join("assets"));
+    // A report that does not end, holding the diagnostics thread.
+    let (started, running) = mpsc::channel();
+    let release = Arc::new(Barrier::new(2));
+    let r = release.clone();
+    let stuck = ws.diagnostics.submit(move || {
+        started.send(()).unwrap();
+        r.wait();
+    }).unwrap();
+    running.recv_timeout(Duration::from_secs(10)).unwrap();
+
+    // A real report behind it is told so within its wait, not left to hang.
+    let asked = Instant::now();
+    let (status, retry, report) = get(&app, "/api/diagnostics/runtime").await;
+    assert_eq!((status, retry.as_deref(), report["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("1"), Some("notFinished")), "{report}");
+    assert!(asked.elapsed() < Duration::from_secs(3), "{:?}", asked.elapsed());
+    // More, until the lane queues no more.
+    let mut queued = Vec::new();
+    while let Ok(answer) = ws.diagnostics.submit(|| ()) {
+        queued.push(answer);
+    }
+    let (status, _, report) = get(&app, "/api/diagnostics/memory").await;
+    assert_eq!((status, report["code"].as_str()), (StatusCode::SERVICE_UNAVAILABLE, Some("laneFull")), "{report}");
+
+    // Health still runs a real storage check, on its own thread, and is
+    // ready at once; several at a time share it.
+    let asked = Instant::now();
+    let (first, second) = tokio::join!(get(&app, "/api/health"), get(&app, "/api/health"));
+    for (status, retry, health) in [first, second] {
+        assert_eq!((status, retry), (StatusCode::OK, None), "{health}");
+        assert_eq!((health["storageReady"].clone(), health["apiReady"].clone()), (true.into(), true.into()), "{health}");
+        assert_eq!(health["workspaceId"], ws.store.workspace_id().unwrap());
+    }
+    assert!(asked.elapsed() < crate::health::WAIT, "not after the stuck report: {:?}", asked.elapsed());
+
+    // Once the report ends, the lane serves the rest and reports again.
+    release.wait();
+    stuck.await.unwrap();
+    for answer in queued {
+        answer.await.unwrap();
+    }
+    assert_eq!(get(&app, "/api/diagnostics/memory").await.0, StatusCode::OK);
+}

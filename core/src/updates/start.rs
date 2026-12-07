@@ -920,27 +920,27 @@ pub(super) fn probe(client: &reqwest::blocking::Client, port: u16, workspace_id:
     let Ok(response) = client.get(format!("http://127.0.0.1:{port}/api/health")).send() else {
         return Answer::Silent;
     };
-    // A Core whose storage is not ready, or not known to be, answers 503
-    // with its identity and `storageReady:false` (health.rs, YN-258): this
-    // Core, not ready. Any other failure is a definite answer, and not a
-    // Core's health.
-    let not_ready = response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE;
-    if !response.status().is_success() && !not_ready {
-        return Answer::Other;
+    if !response.status().is_success() {
+        // Nothing in a failed answer is taken as identity (YN-258): its
+        // body never makes it this Core, so a start or stop never acts on
+        // it. A Core that could not tell within its wait whether its storage
+        // is ready answers 503 with `storage.state` "unanswered" (health.rs):
+        // Silent, as its health read that timed out was before it answered
+        // so. Any other failure is a definite answer, and not a Core's
+        // health.
+        let mut body = Vec::new();
+        let unanswered = response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && response.take(64 * 1024).read_to_end(&mut body).is_ok()
+            && serde_json::from_slice::<Value>(&body).is_ok_and(|health| health["storage"]["state"] == "unanswered");
+        return if unanswered { Answer::Silent } else { Answer::Other };
     }
     let mut body = Vec::new();
     if response.take(64 * 1024).read_to_end(&mut body).is_err() {
         return Answer::Silent;
     }
-    let Ok(mut health) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(health) = serde_json::from_slice::<Value>(&body) else {
         return Answer::Other;
     };
-    if not_ready {
-        if health["storageReady"] != false {
-            return Answer::Other;
-        }
-        health["apiReady"] = Value::Bool(false);
-    }
     // As the desktop recognizes a Core (desktop/src/health.rs).
     let core = match health["product"].as_str() {
         Some(product) => product == crate::server::PRODUCT,
@@ -1154,36 +1154,57 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
         assert!(starts_seen(&notes).is_empty(), "nothing was started");
     }
 
-    /// A Core whose storage is not ready, or not known to be, answers 503
-    /// with its identity (health.rs, YN-258): this Core, not ready, so a stop
-    /// still finds it. A 503 without that, or another failure, is not a Core.
+    /// A failed answer is never this Core, whatever its body says (YN-258).
+    /// A Core that could not tell within its wait whether its storage is
+    /// ready (health.rs) is as one that has not answered: Silent, never
+    /// Ours, so a stop leaves it and a helper keeps waiting for it. Any
+    /// other failure, a failed storage check included, is not a Core.
     #[test]
-    fn a_core_that_says_it_is_not_ready_is_still_this_core() {
+    fn a_failed_health_answer_is_never_this_core() {
         let client = client().unwrap();
         for (status, body, expected) in [
-            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":false,"apiReady":false,"storage":{"state":"unanswered"}}"#, Some((false, Some("a")))),
-            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","storageReady":false,"apiReady":true}"#, Some((false, None))),
-            ("200 OK", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":true,"apiReady":true}"#, Some((true, Some("a")))),
-            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1"}"#, None),
-            ("503 Service Unavailable", r#"{"error":"busy"}"#, None),
-            ("400 Bad Request", r#"{"product":"yuzuno","workspaceId":"workspace-1","storageReady":false}"#, None),
+            ("503 Service Unavailable", UNANSWERED, "silent"),
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-2","releaseId":"a","storageReady":false,"apiReady":false,"storage":{"state":"unanswered"}}"#, "silent"),
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":false,"apiReady":false,"storage":{"state":"failed"}}"#, "other"),
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":false,"apiReady":false}"#, "other"),
+            ("503 Service Unavailable", r#"{"error":"busy"}"#, "other"),
+            ("503 Service Unavailable", "busy", "other"),
+            ("400 Bad Request", UNANSWERED, "other"),
+            ("200 OK", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":true,"apiReady":true}"#, "ours"),
         ] {
             let (port, stop) = answer_with(status, body);
             let answer = probe(&client, port, Some(WORKSPACE));
             stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            match (expected, answer) {
-                (Some((ready, release)), Answer::Ours { ready: was, release: said, workspace }) => {
-                    assert_eq!((was, said.as_deref(), workspace.as_str()), (ready, release, WORKSPACE), "{status} {body}");
-                }
-                (None, Answer::Other) => {}
-                (expected, answer) => panic!("{status} {body}: expected {expected:?}, got {}", match answer {
-                    Answer::Free => "free", Answer::Ours { .. } => "ours", Answer::Workspace => "workspace", Answer::Other => "other", Answer::Silent => "silent",
-                }),
-            }
+            let got = match answer {
+                Answer::Free => "free", Answer::Ours { ready: true, .. } => "ours", Answer::Ours { .. } => "ours, not ready",
+                Answer::Workspace => "workspace", Answer::Other => "other", Answer::Silent => "silent",
+            };
+            assert_eq!(got, expected, "{status} {body}");
         }
-        let (port, stop) = answer_with("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-2","storageReady":false}"#);
-        assert!(matches!(probe(&client, port, Some(WORKSPACE)), Answer::Workspace));
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// What a Core of this Workspace answers while its storage check has not
+    /// finished (health.rs): its identity, and that readiness is unknown.
+    const UNANSWERED: &str = r#"{"product":"yuzuno","application":"yuzuno-next","workspaceId":"workspace-1","releaseId":"a","version":"0.0.0","storageReady":false,"apiReady":false,"storage":{"state":"unanswered","code":"notFinished"}}"#;
+
+    /// A stop signals nothing on a failed health answer (YN-258), however
+    /// much of this Core's identity it carries: the identity a busy Core
+    /// gives from memory is no proof that it is the one to stop.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_stop_signals_nothing_on_a_failed_health_answer() {
+        let install = install();
+        for (body, code) in [
+            (UNANSWERED, "notAnswering"),
+            (r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":false,"apiReady":false,"storage":{"state":"failed"}}"#, "portInUse"),
+            (r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a"}"#, "portInUse"),
+        ] {
+            let (port, done) = answer_with("503 Service Unavailable", body);
+            record(&install.layout, &install.running, &launch(&install, port), WORKSPACE, |_| None).unwrap();
+            let outcome = stop(&install.layout.root, port, WORKSPACE, QUICK_STOP);
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!((outcome["state"].as_str(), outcome["code"].as_str()), (Some("refused"), Some(code)), "{body}: {outcome}");
+        }
     }
 
     #[test]

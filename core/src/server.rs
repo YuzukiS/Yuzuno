@@ -314,7 +314,8 @@ async fn memory_diagnostics(State(ws): State<Arc<Workspace>>, updates: Option<Ex
     // (YN-258); off the async workers, as allocator counts lock its arenas
     // briefly. Not `stored`, whose own permit would be counted as another
     // request.
-    match crate::lane::DIAGNOSTICS.run(DIAGNOSTICS_WAIT, move || {
+    let lane = ws.clone();
+    match lane.diagnostics.run(DIAGNOSTICS_WAIT, move || {
         crate::heap::diagnostics(&ws.store, &ws.admission, own_permit, ws.stream_ticker_started())
     }).await {
         Ok(report) => Json(report).into_response(),
@@ -327,7 +328,8 @@ async fn memory_diagnostics(State(ws): State<Arc<Workspace>>, updates: Option<Ex
 /// /proc, and must answer while the blocking pool it reports on is full.
 async fn runtime_diagnostics(State(ws): State<Arc<Workspace>>) -> Response {
     let tokio = crate::runtime_diag::tokio_report();
-    match crate::lane::DIAGNOSTICS.run(DIAGNOSTICS_WAIT, move || {
+    let lane = ws.clone();
+    match lane.diagnostics.run(DIAGNOSTICS_WAIT, move || {
         let mut report = crate::runtime_diag::report(&ws);
         report["tokio"] = tokio;
         report

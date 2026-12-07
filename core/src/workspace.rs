@@ -118,6 +118,8 @@ pub struct Workspace {
     pub http_counts: Arc<crate::runtime_diag::Http>,
     /// `/api/health`'s storage check in flight (health.rs, YN-258).
     pub(crate) health: crate::health::StorageCheck,
+    /// The diagnostics reports' own lane (lane.rs, YN-258).
+    pub(crate) diagnostics: crate::lane::Lane,
     pub default_cwd: String,
     pub data_dir: PathBuf,
     pub runtime: Mutex<Value>,
@@ -232,6 +234,7 @@ impl Workspace {
             changes: Arc::new(crate::events::Events::new()),
             http_counts: Arc::default(),
             health: Default::default(),
+            diagnostics: crate::lane::diagnostics(),
             default_cwd: cwd,
             backups: Arc::new(crate::workspace_backup::online::Backups::open(&data_dir)),
             backup_schedule: Arc::new(crate::workspace_backup::schedule::Planner::open(&data_dir)),

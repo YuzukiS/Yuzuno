@@ -9,16 +9,19 @@
 //!   check of the Workspace's database: its schema, its identity row and its
 //!   agents and journal tables (`updates::lifecycle::storage_ready`). It runs
 //!   on the Workspace's own health thread (`StorageCheck`), never on Tokio's
-//!   blocking pool, one check at a time: requests that come while it runs
-//!   share it rather than queue more.
+//!   blocking pool nor behind a diagnostics report (which has a lane of its
+//!   own), one check at a time: requests that come while it runs share it
+//!   rather than queue more.
 //!
 //! The check proven within `WAIT` answers 200 with both parts, as before. A
 //! check that failed, or has not finished within `WAIT`, answers 503 with the
 //! identity, `storageReady:false`, `apiReady:false` and what is known
-//! (`storage.state`), and `Retry-After`. No client takes a 503 for ready:
-//! desktop and phone apps open a Core only on a 2xx, an update's helper
-//! waits for `storageReady` and `apiReady` to be true, and `updates::start`
-//! reads such an answer as this Core, not ready (its stop still works).
+//! (`storage.state`), and `Retry-After`. No client takes a 503 for ready,
+//! nor its identity for proof of which Core answered: desktop and phone apps
+//! open a Core only on a 2xx, an update's helper waits for `storageReady`
+//! and `apiReady` to be true, and `updates::start::probe` takes an
+//! unanswered check for a Core that has not answered and any other 503 for
+//! no Core, so a start or stop never acts on it.
 use futures_util::{future::Shared, FutureExt};
 use serde_json::{json, Value};
 use std::{
@@ -182,7 +185,8 @@ mod tests {
         for storage in [Storage::Failed("Workspace schema differs".into()), Storage::Unanswered { code: "notFinished", running: Duration::from_secs(3) }] {
             let (ok, body) = answer(identity(), storage);
             assert!(!ok);
-            // `updates::start::probe` reads ready as both not being false.
+            // Never ready while not proven; the desktop, phone and update
+            // helper also read the status.
             assert_eq!((body["storageReady"].clone(), body["apiReady"].clone()), (json!(false), json!(false)), "{body}");
             assert_eq!(body["product"], "yuzuno", "the identity stays");
             assert_eq!(body["workspaceId"], "w-1");
