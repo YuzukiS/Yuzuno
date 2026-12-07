@@ -614,9 +614,12 @@ async fn the_registry_lets_its_workspace_go_and_its_sessions_close_with_it() {
     drop(host);
     // Nothing kept it (the managing task upgrades its Weak only for a step):
     // the sessions were dropped with it, which closes them, and the managing
-    // task ended (it held the admission).
+    // task ended (it held the admission). The last reference may be that
+    // step's, let go on a worker thread: the Weak sees none from that moment,
+    // before the host's drop has reached its Links, so their close is waited
+    // for too.
     eventually("the host dropped", || weak.upgrade().is_none()).await;
-    assert!(closed(&sessions, "m1", 0));
+    eventually("its session closed", || closed(&sessions, "m1", 0)).await;
     eventually("the managing task ended", || Arc::strong_count(&admission) == 1).await;
 }
 
