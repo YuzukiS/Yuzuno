@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
 import { Tip, TipText } from "../Tip";
@@ -62,6 +62,8 @@ export const blockText = strings(
     actions: { answer: "Answer", resend: "Send again", confirm: "Confirm done", follow: "Follow up" } as Record<BlockAction, string>,
     /** Beside Confirm done (R-30): not done enough, add to the same request. */
     followOn: "Follow up",
+    /** Confirm done once Core accepted it, until its next read moves the block (R-81). */
+    confirmed: "Confirmed",
     actionLabel: (action: string, n: number) => `${action}: R-${n}`,
     /** The foot's way to the block's details (R-55): how many things it lists. */
     detailsCount: (n: number) => (n ? `Details ${n}` : "Details"),
@@ -147,6 +149,7 @@ export const blockText = strings(
     createdAt: (time) => `创建于 ${time}`,
     actions: { answer: "回答", resend: "再发一次", confirm: "确认完成", follow: "追问" },
     followOn: "继续跟进",
+    confirmed: "已确认",
     actionLabel: (action, n) => `${action}：R-${n}`,
     detailsCount: (n) => (n ? `详情 ${n}` : "详情"),
     proposal: "选「新建」时，Core 会新建这个请求：",
@@ -518,6 +521,7 @@ export function RequestBlockView({
   onShowBlock,
   onDecide,
   busy = false,
+  confirmed = false,
   error,
   common,
 }: {
@@ -544,6 +548,8 @@ export function RequestBlockView({
   onDecide?: (key: string) => void;
   /** Its action is under way (a confirmation or a send again). */
   busy?: boolean;
+  /** Core accepted its confirmation, which the page's next read shows (R-81): Confirm done says so, with `busy`. */
+  confirmed?: boolean;
   /** Why its action failed last, in Core's words, until the next try. */
   error?: string;
   common: BlockCommon;
@@ -572,7 +578,7 @@ export function RequestBlockView({
     if ((open && shown === "thread") || !latest || !onShowThread) return toView("thread");
     onShowThread(request.n, { reply: latest.n, with: followMarks(latest) });
   };
-  const label = action ? t.actions[action] : "";
+  const label = action === "confirm" && confirmed ? t.confirmed : action ? t.actions[action] : "";
   // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
   // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
   // are under its way in, Decide landing there.
@@ -640,11 +646,12 @@ export function RequestBlockView({
           type="button"
           className={`request-block-action${block.state === "followUp" ? "" : " is-primary"}`}
           data-action={action}
+          data-confirmed={action === "confirm" && confirmed ? "" : undefined}
           aria-label={t.actionLabel(label, request.n)}
           disabled={busy}
           onClick={() => onAction(action, request.n, fact.kind === "ask" ? fact.key : undefined)}
         >
-          {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
+          {action === "confirm" && confirmed ? <Check size={12} aria-hidden="true" /> : busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
           {label}
         </button>
         {/* Not done enough (R-30): the same request's follow-up in the composer; it confirms nothing, and the

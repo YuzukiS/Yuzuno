@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Bell, CircleAlert, ClipboardCheck, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
 import { PendingCard } from "../components";
 import { useLanguage } from "../i18n";
@@ -9,6 +9,7 @@ import { requestDomId } from "./brief-layout";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import type { HomeTarget } from "./home-navigation";
+import { useLeaveOut } from "./confirm-leave";
 import { RequestAccept } from "./RequestAccept";
 import { SectionCard } from "./SectionCard";
 import type { HomeData, NeedsYouItem, Section } from "./types";
@@ -65,7 +66,9 @@ type Shown =
  * named by its project; the same section its project's page shows, never a
  * copy. A request that waits for the user to accept it (YN-241) is its own card
  * too, once however much it delivered, confirmed here or followed up on its
- * project's page. A question is answered in its conversation and an executor's matter
+ * project's page; confirmed here, it stays in its place until Core no longer
+ * lists it, then leaves, what is below moving up into its place (R-81). A
+ * question is answered in its conversation and an executor's matter
  * in its session, so each stays a row that goes there. An Ask answered here
  * keeps its card in its place until the next visit. Only what waits for the
  * user (YN-3): a Turn that ended unseen, a CI run or a Job that finished, is
@@ -128,9 +131,15 @@ export function NeedsYou({
   const held = useRef<{ visit: string; order: string[]; items: Map<string, NeedsYouItem> }>({ visit: visitKey, order: [], items: new Map() });
   const before = held.current.visit === visitKey ? held.current : { visit: visitKey, order: [], items: new Map<string, NeedsYouItem>() };
   const byKey = new Map(items.map((item) => [needsYouKey(item), item] as const));
+  // The requests the user pressed Confirm done on here (R-81), each with the delivery it was pressed for: one Core no
+  // longer lists is held in its place, as last drawn, only to leave (useLeaveOut), and let go once it has left. Core's
+  // refusal takes the press back; a confirmation whose answer was lost stays, for Core's read to say.
+  const [confirmedHere, setConfirmedHere] = useState<ReadonlyMap<string, string | null>>(() => new Map());
+  const confirmedFor = (key: string, item: NeedsYouItem | undefined) =>
+    item?.kind === "request" && confirmedHere.has(key) && confirmedHere.get(key) === (item.deliveredAt ?? null);
   const kept = (key: string) => {
     const item = before.items.get(key);
-    return !!item && askOf(item)?.ask?.state === "replied";
+    return !!item && (askOf(item)?.ask?.state === "replied" || confirmedFor(key, item));
   };
   const order = heldOrder(before.order, [...byKey.keys()], kept);
   const shown: Shown[] = order.map((key) => {
@@ -147,6 +156,31 @@ export function NeedsYou({
   });
   const cards = shown.filter((entry) => entry.kind !== "row");
   const rows = shown.filter((entry): entry is Extract<Shown, { kind: "row" }> => entry.kind === "row");
+  const leaving = order.filter((key) => !byKey.has(key) && confirmedFor(key, before.items.get(key)));
+  const section = useRef<HTMLElement>(null);
+  useLeaveOut(leaving, {
+    find: (key) => [...(section.current?.querySelectorAll<HTMLElement>(".home-needs-card") ?? [])].find((card) => card.dataset.needsYou === key) ?? null,
+    // The last card goes with the section, which Home draws no more once nothing waits for the user (R-70).
+    whole: () => (rows.length === 0 && cards.every((entry) => leaving.includes(entry.key)) ? section.current : null),
+    pick: (card) => (card.matches(".home-needs-card") ? card : null),
+    // A row of Needs you's own, else, as the section goes and Home hides its empty place, what follows it on Home (the
+    // first project), else that place.
+    fallback: () => {
+      const area = section.current?.parentElement ?? null;
+      return (
+        section.current?.querySelector<HTMLElement>(".home-needs-item") ??
+        area?.nextElementSibling?.querySelector<HTMLElement>("button:not(:disabled), a[href]") ??
+        area?.closest<HTMLElement>("[tabindex]") ??
+        null
+      );
+    },
+    left: (keys) =>
+      setConfirmedHere((was) => {
+        const next = new Map(was);
+        for (const key of keys) next.delete(key);
+        return next;
+      }),
+  });
   const from = (entry: Exclude<Shown, { kind: "row" }>) => (
     <span className="home-needs-from">
       <span className="project-dot" style={{ background: projectColour(entry.projectId) }} aria-hidden />
@@ -164,7 +198,7 @@ export function NeedsYou({
   // Nothing waits for the user: no section and no empty state, so the projects come first (R-70).
   if (shown.length === 0) return null;
   return (
-    <section className={`home-needs-you${collapsed ? " is-collapsed" : ""}`} aria-labelledby="home-needs-title">
+    <section ref={section} className={`home-needs-you${collapsed ? " is-collapsed" : ""}`} aria-labelledby="home-needs-title">
       <h2 id="home-needs-title">
         <FoldButton collapsed={collapsed} onToggle={toggleFold} label={t.needsYou} controls="home-needs-you-body" />
         <Bell size={14} />
@@ -186,6 +220,15 @@ export function NeedsYou({
                     readOnly={readOnly}
                     onOpen={(n, follow, words) => onOpenRequest?.(entry.projectId, n, follow, words)}
                     onChanged={onChanged}
+                    onConfirm={(delivery) => setConfirmedHere((was) => new Map(was).set(entry.key, delivery))}
+                    onRefused={(delivery) =>
+                      setConfirmedHere((was) => {
+                        if (!was.has(entry.key) || was.get(entry.key) !== delivery) return was;
+                        const next = new Map(was);
+                        next.delete(entry.key);
+                        return next;
+                      })
+                    }
                   />
                 </div>
               ) : entry.kind === "ask" ? (
