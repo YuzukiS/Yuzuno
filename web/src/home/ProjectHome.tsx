@@ -21,7 +21,7 @@ import type { SeenMark } from "./home-api";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { RefreshHome } from "./home-tools";
 import { History30, ProjectFacts, RepoBlock } from "./HomePanel";
-import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkOlder } from "./ProjectTalk";
+import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkFetch, type TalkOlder } from "./ProjectTalk";
 import { savedView, saveView, type TalkView } from "./project-talk";
 import type { ProjectRequest } from "./project-talk-api";
 import { ProjectTalkLink, type TalkLink } from "./talk-link";
@@ -204,10 +204,17 @@ export function ProjectHome({
     saveView(workspaceId, projectId, next);
   };
   // A request's block, by the page as it is when asked (its view may have changed since talkLink was made).
-  const showBlockNow = useRef<(n: number) => void>(() => {});
+  const findRequestNow = useRef<TalkLink["showRequest"]>(async () => "missing");
+  // How "Talk to the project" reads an older request on its own (R-70), and the one read for that, shown once its block
+  // is drawn.
+  const fetchRequest = useRef<TalkFetch | null>(null);
+  const takeFetch = useCallback((fetch: TalkFetch) => {
+    fetchRequest.current = fetch;
+  }, []);
+  const [arriving, setArriving] = useState<number | null>(null);
   const talkLink = useMemo<TalkLink>(
     () => ({ requests, reveal: (n) => setReveal((was) => ({ n, seq: (was?.seq ?? 0) + 1 })), showCard,
-      showRequest: (n) => showBlockNow.current(n) }),
+      showRequest: (n) => findRequestNow.current(n) }),
     // showCard reads the page when called.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [requests, id],
@@ -406,7 +413,29 @@ export function ProjectHome({
     showView(`r${n}`, "cards");
     setLanding((was) => ({ key: null, block: `r${n}`, seq: (was?.seq ?? 0) + 1 }));
   }
-  showBlockNow.current = showBlock;
+  /**
+   * Request `n`'s block, for an R-n in a front desk's words (R-70): shown at once when the page has it; else the request
+   * is read on its own (nothing older is read ahead) and shown once its block is drawn, in its group, Done opened.
+   * "missing" where the Project has no R-n, nothing shown; a read that fails rejects, nothing shown.
+   */
+  async function findRequest(n: number): Promise<"shown" | "missing"> {
+    if (blocks.some((block) => block.key === `r${n}`)) {
+      showBlock(n);
+      return "shown";
+    }
+    const fetch = fetchRequest.current;
+    if (!fetch || !(await fetch(n))) return "missing";
+    setArriving(n);
+    return "shown";
+  }
+  findRequestNow.current = findRequest;
+  useEffect(() => {
+    if (arriving === null || !blocks.some((block) => block.key === `r${arriving}`)) return;
+    setArriving(null);
+    showBlock(arriving);
+    // Once the block of the request read is drawn; showBlock reads the page as it is then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arriving, blocks]);
   /**
    * Shows request `n`'s conversation (R-45 §3.4): the requests shown, its block opened at its conversation; with
    * `focus`, landed on that follow-up (RequestThread), it and the lines named with it marked.
@@ -736,6 +765,7 @@ export function ProjectHome({
         onRequests={takeRequests}
         onInstalled={setInstalled}
         onOlder={setOlder}
+        onFetch={takeFetch}
         onBusy={setBusy}
         dock={dock}
         mode={view === "chat" ? "chat" : "requests"}

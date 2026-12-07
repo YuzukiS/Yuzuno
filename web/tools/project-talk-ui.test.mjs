@@ -42,7 +42,7 @@ window.read=null;
 window.arrivals=[];
 window.dismissed=0;
 window.mentioned=[];
-const linked=(talk)=>window.linkRequests?<ProjectTalkLink.Provider value={{requests:window.linkRequests,reveal(){},showCard(){},showRequest:(n)=>window.mentioned.push(n)}}>{talk}</ProjectTalkLink.Provider>:talk;
+const linked=(talk)=>window.linkRequests?<ProjectTalkLink.Provider value={{requests:window.linkRequests,reveal(){},showCard(){},showRequest:(n)=>{window.mentioned.push(n);return window.mentionAnswer?window.mentionAnswer(n):Promise.resolve("shown");}}}>{talk}</ProjectTalkLink.Provider>:talk;
 window.renderTalk=(props={})=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>{linked(<ProjectTalk projectId="p1" projectName="Atlas" workspaceId="ws" readOnly={false} revision={0} leadCount={1} onArrival={(arrival)=>window.arrivals.push(arrival)} onDismissNotice={()=>window.dismissed++} onNavigate={(target)=>window.navigated.push(target)} onShowRequest={(n)=>window.shownRequests.push(n)} onShowChat={()=>window.chats++} onBusy={(busy)=>{window.busy={confirming:[...busy.confirming],resending:[...busy.resending],errors:[...busy.errors]};}} onRequests={(requests)=>{window.read=requests.map((r)=>r.n);}} {...props}/>)}</CardAgents.Provider>));
 window.renderMembers=(props)=>flushSync(()=>root.render(<ProjectMembers {...props}/>));`,
   );
@@ -152,7 +152,20 @@ function mount({ width = 1440, lang = "en", storage = {}, front = { version: 1, 
       return answer(state.front);
     }
     if (method === "GET" && call.url.endsWith("/leads")) return answer({ version: 1, leadAgentIds: ["d", "e"] });
-    if (method === "GET" && /\/requests(\?|$)/.test(call.url)) return answer({ requests: state.requests, hasMore: false });
+    if (method === "GET" && /\/requests(\?|$)/.test(call.url)) {
+      // R-70: with state.older, the requests below the first page, read by number (before, limit) as Core pages them;
+      // state.failOne fails that many reads of one request.
+      if (!state.older) return answer({ requests: state.requests, hasMore: false });
+      const query = new URL(call.url, "https://project-talk.test/").searchParams;
+      if (query.get("limit") === "1" && state.failOne > 0) {
+        state.failOne--;
+        return answer({ error: "Core is busy" }, 503);
+      }
+      if (!query.get("before")) return answer({ requests: state.requests, hasMore: state.older.length > 0 });
+      const below = [...state.requests, ...state.older].filter((r) => r.n < Number(query.get("before"))).sort((a, b) => b.n - a.n);
+      const limit = Number(query.get("limit")) || 20;
+      return answer({ requests: below.slice(0, limit), hasMore: below.length > limit });
+    }
     if (method === "POST" && state.fail > 0) {
       state.fail--;
       throw new TypeError("Failed to fetch");
@@ -311,10 +324,90 @@ test("R-70 in Chinese, an R-n in the front desk's words says where it goes", asy
   const page = mount({ lang: "zh" });
   t.after(page.close);
   page.state.requests = page.state.requests.map((r) => (r.n === 3 ? { ...r, notes: [{ ...r.notes[0], note: "回顾：见R-1，导出格式已比较。" }] } : r));
-  page.window.linkRequests = page.state.requests;
+  // R-1 not read yet: read when pressed, and here the Project has none.
+  page.window.linkRequests = page.state.requests.filter((r) => r.n >= 2);
+  page.window.mentionAnswer = () => Promise.resolve("missing");
   page.window.renderTalk();
   await until(() => page.document.querySelector(".request-mention"), "the mention");
   assert.equal(page.document.querySelector(".request-mention").getAttribute("aria-label"), "查看 R-1");
+  page.document.querySelector(".request-mention").click();
+  await until(() => page.document.querySelector('[data-mention-note="1"]')?.textContent.trim() === "本项目没有 R-1。", "none such, in Chinese");
+  assert.deepEqual(page.errors, []);
+});
+
+// R-70: an R-n the page has not read (an older request) is read when pressed, on its own; nothing older is read ahead.
+test("R-70 an older request is read on its own when the page asks: one read of it alone, a block's request but not the conversation's, read again with Home's next read", async (t) => {
+  const page = mount();
+  t.after(page.close);
+  const r1 = page.state.requests.find((r) => r.n === 1);
+  page.state.requests = page.state.requests.filter((r) => r.n > 1);
+  page.state.older = [r1];
+  let fetch = null;
+  let whole = [];
+  const props = { onFetch: (f) => (fetch = f), onRequests: (read) => (whole = read) };
+  page.window.renderTalk(props);
+  await until(() => whole.length === 3 && fetch, "the first page");
+  const reads = () => page.calls.filter((c) => c.method === "GET" && /\/requests(\?|$)/.test(c.url)).map((c) => c.url.replace(/^.*\/requests/, ""));
+  assert.deepEqual(reads(), [""], "the first page alone: nothing older is read ahead");
+  // R-1, asked for: read alone, by its number.
+  assert.equal(await fetch(1), true);
+  await until(() => whole.some((r) => r.n === 1), "R-1 among the requests");
+  assert.deepEqual(reads(), ["", "?before=2&limit=1"]);
+  assert.equal(page.words(1), null, "not in the conversation, which pages as it did");
+  // Home's next read reads it again: it follows its cards.
+  page.state.older = [{ ...r1, title: "Export formats, compared" }];
+  page.window.renderTalk({ ...props, revision: 1 });
+  await until(() => whole.find((r) => r.n === 1)?.title === "Export formats, compared", "R-1 read again");
+  assert.deepEqual(reads().slice(2).sort(), ["", "?before=2&limit=1"]);
+  // A number the Project has none of: false, and nothing added.
+  page.state.older = [];
+  assert.equal(await fetch(7), false);
+  assert.ok(!whole.some((r) => r.n === 7));
+  // A read that fails rejects; what was read stays.
+  page.state.failOne = 1;
+  await assert.rejects(fetch(1));
+  assert.ok(whole.some((r) => r.n === 1), "R-1 as read before");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-70 an R-n of a request the page has not read is read when pressed: it says it reads, that the Project has none, or why it could not, and is pressed again to retry", async (t) => {
+  const page = mount();
+  t.after(page.close);
+  const words = "Recap: R-1 compared the formats; R-2 is waiting; R-9 is a typo.";
+  page.state.requests = page.state.requests.map((r) => (r.n === 3 ? { ...r, notes: [{ ...r.notes[0], note: words }] } : r));
+  // The page has read R-3 and R-2: R-1 is older; none is above R-3.
+  page.window.linkRequests = page.state.requests.filter((r) => r.n >= 2);
+  let settle = null;
+  page.window.mentionAnswer = () => new Promise((resolve, reject) => (settle = { resolve, reject }));
+  page.window.renderTalk();
+  const note = () => [...page.talk().querySelectorAll(".project-talk-project")].find((li) => li.textContent.includes("Recap:"));
+  await until(() => page.window.read?.length && note()?.querySelector(".request-mention"), "the recap");
+  assert.deepEqual([...note().querySelectorAll(".request-mention")].map((m) => m.dataset.mention), ["1", "2"], "R-9, above the newest, stays words");
+  const one = () => note().querySelector('.request-mention[data-mention="1"]');
+  const said = () => note().querySelector('[data-mention-note="1"]');
+  one().click();
+  await until(() => said(), "it says it reads");
+  assert.equal(said().textContent.trim(), "Reading R-1…");
+  assert.equal(said().getAttribute("role"), "status");
+  assert.equal(one().getAttribute("aria-busy"), "true");
+  one().click();
+  assert.deepEqual(plain(page.window.mentioned), [1], "pressed while reading, nothing more is asked");
+  settle.resolve("missing");
+  await until(() => said()?.textContent.trim() === "This project has no R-1.", "none such");
+  assert.equal(one().getAttribute("aria-busy"), null);
+  one().click();
+  // An error of the page's own realm, as its reads reject with.
+  settle.reject(new page.window.Error("Core is busy"));
+  await until(() => said()?.getAttribute("role") === "alert", "why it could not be read");
+  assert.equal(said().textContent.trim(), "R-1 could not be read: Core is busy. Press R-1 to try again.");
+  one().click();
+  settle.resolve("shown");
+  await until(() => !said(), "shown: nothing more to say");
+  assert.deepEqual(plain(page.window.mentioned), [1, 1, 1]);
+  // R-2, read already, is shown at once, with nothing said.
+  note().querySelector('.request-mention[data-mention="2"]').click();
+  assert.deepEqual(plain(page.window.mentioned), [1, 1, 1, 2]);
+  assert.equal(note().querySelector('[data-mention-note="2"]'), null);
   assert.deepEqual(page.errors, []);
 });
 

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CircleCheck, LoaderCircle, MessageSquare, Send, X } from "lucide-react";
 import { errorText } from "../api";
@@ -29,6 +29,7 @@ import {
   pendingWords,
   readFrontDesk,
   confirmRequest,
+  readRequest,
   readRequests,
   resendKept,
   sendWords,
@@ -137,6 +138,10 @@ export type TalkBusy = {
 /** Older requests than those read, for the page's blocks: whether there are, a read under way, and how to read them. */
 export type TalkOlder = { hasMore: boolean; reading: boolean; read: () => void };
 
+/** Reads request R-n on its own (R-70): true once it is among the page's requests, false where the Project has none;
+ * a read that fails rejects. */
+export type TalkFetch = (n: number) => Promise<boolean>;
+
 /**
  * What the user just sent has landed (YN-226), told once for each send, as soon as Core's answer or a read of the
  * requests has it: a new request R-n, or a follow-up to R-n. `fresh`: no block of R-n was on the page before this
@@ -167,6 +172,7 @@ export function ProjectTalk({
   onRequests,
   onInstalled,
   onOlder,
+  onFetch,
   onBusy,
   dock,
   mode = "chat",
@@ -198,6 +204,8 @@ export function ProjectTalk({
   /** The release this Core runs and how many PRs merged after it, as the requests' page says (R-38 §2.6). */
   onInstalled?: (installed: InstalledFacts) => void;
   onOlder?: (older: TalkOlder) => void;
+  /** How the page reads request R-n on its own (R-70): true once it is among the requests, false where there is none. */
+  onFetch?: (fetch: TalkFetch) => void;
   onBusy?: (busy: TalkBusy) => void;
   /** Home's dock under its scroller (YN-212 §4.1): the composer stays there on screen, whichever view shows. null
    * while it is not laid out yet (nothing is drawn); without one the composer stays under the conversation. */
@@ -239,6 +247,13 @@ export function ProjectTalk({
   // the read's.
   const confirmed = useRef({ projectId, requests: new Map<number, ProjectRequest>() });
   if (confirmed.current.projectId !== projectId) confirmed.current = { projectId, requests: new Map() };
+  // Older requests read one by one when the page is asked for them (R-70: an R-n in a front desk's words): drawn as
+  // blocks like those Core keeps, never in the conversation, which pages as it did. Each of Home's reads reads them
+  // again, so they follow their cards; one that read fails keeps what was read.
+  const [fetched, setFetched] = useState<{ projectId: string; requests: ReadonlyMap<number, ProjectRequest> }>(() => ({ projectId, requests: new Map() }));
+  const fetchedHere = fetched.projectId === projectId ? fetched.requests : null;
+  const fetchedNow = useRef(fetchedHere);
+  fetchedNow.current = fetchedHere;
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -250,6 +265,13 @@ export function ProjectTalk({
         setLoadError("");
       })
       .catch((e) => !signal.aborted && setLoadError(errorText(e)));
+    for (const n of fetchedNow.current?.keys() ?? [])
+      readRequest(projectId, n, signal)
+        .then((request) => {
+          if (signal.aborted || !request) return;
+          setFetched((was) => (was.projectId === projectId && was.requests.has(n) ? { projectId, requests: new Map(was.requests).set(n, request) } : was));
+        })
+        .catch(() => {});
     return () => controller.abort();
   }, [projectId, revision, reads]);
   const requests = useMemo(() => {
@@ -262,8 +284,17 @@ export function ProjectTalk({
   // they are that page's.
   const withKept = useMemo(() => {
     const listed = new Set(requests.map((r) => r.n));
-    return [...requests, ...(page?.kept ?? []).filter((r) => !listed.has(r.n))];
-  }, [requests, page]);
+    const kept = (page?.kept ?? []).filter((r) => !listed.has(r.n));
+    for (const r of kept) listed.add(r.n);
+    return [...requests, ...kept, ...[...(fetchedHere?.values() ?? [])].filter((r) => !listed.has(r.n))];
+  }, [requests, page, fetchedHere]);
+  const fetchRequest = useCallback(async (n: number) => {
+    const request = await readRequest(projectId, n);
+    if (!request) return false;
+    setFetched((was) => ({ projectId, requests: new Map(was.projectId === projectId ? was.requests : []).set(n, request) }));
+    return true;
+  }, [projectId]);
+  useEffect(() => onFetch?.(fetchRequest), [fetchRequest, onFetch]);
   const hasMore = older ? older.hasMore : !!page?.hasMore;
   const [readingOlder, setReadingOlder] = useState(false);
   /** Reads the page of requests before those read; `onFailed` runs, if it fails, before reading is said to be over. */

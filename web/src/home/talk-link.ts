@@ -15,6 +15,8 @@ export type TalkLink = {
   requests: readonly ProjectRequest[];
   reveal: (n: number) => void;
   showCard: ShowCard;
-  showRequest: (n: number) => void;
+  /** Request R-n's block, read first where the page has not read it: "missing" where the Project has no R-n; a read
+   * that fails rejects. Nothing is shown in either case. */
+  showRequest: (n: number) => Promise<"shown" | "missing">;
 };
 export const ProjectTalkLink = createContext<TalkLink | null>(null);

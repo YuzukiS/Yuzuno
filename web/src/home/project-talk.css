@@ -424,3 +424,14 @@ p.request-deliverable:hover {
 .request-mention:focus-visible {
   text-decoration-style: solid;
 }
+.request-mention[aria-busy="true"] {
+  cursor: progress;
+}
+/* Beside an R-n read when pressed (R-70): reading, none such, or why it could not be read. */
+.request-mention-note {
+  color: var(--home-ink-2);
+  font-size: 0.92em;
+}
+.request-mention-note.is-failed {
+  color: var(--error-ink);
+}
