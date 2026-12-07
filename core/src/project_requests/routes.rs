@@ -1008,9 +1008,9 @@ fn description(ctx: &Ctx, why: &str) -> (String, bool) {
 /// front desk's why goes by its own mail (`tell_why`).
 pub(super) fn hand_off_head(ctx: &Ctx, task: &str) -> String {
     format!(
-        "Request R-{} from the user to the project {} (Workspace {}, Project {}), routed by the front desk {} to task {task}, \
-         whose card you answer for; the user's words travel as they are:",
-        ctx.request.n, ctx.name, ctx.workspace, ctx.project, ctx.front
+        "Request R-{} from the user (project {}), routed by the front desk {} to task {task}, whose card you answer for. \
+         The user's words, verbatim:",
+        ctx.request.n, ctx.name, ctx.front
     )
 }
 
@@ -1115,10 +1115,7 @@ fn attachments_head(ctx: &Ctx, task: &str, words: Carrier, images: usize, files:
         Carrier::Description => format!("the request's words are in the description of task {task}, whose card you answer for."),
         Carrier::Mail => format!("the request's words reached you in the front desk's mail about task {task}, whose card you answer for."),
     };
-    format!(
-        "The {what} the user attached to R-{} of the project {} on Home (Workspace {}, Project {}); {words}",
-        ctx.request.n, ctx.name, ctx.workspace, ctx.project
-    )
+    format!("The {what} the user attached to R-{} of project {} on Home; {words}", ctx.request.n, ctx.name)
 }
 
 /// Whether the request has images or files.
@@ -1357,10 +1354,9 @@ fn first_card_pending(db: &Connection, project: &str, key: &str) -> Result<Optio
 /// more than a mail holds.
 fn queued_hand_off(ctx: &Ctx, why: &str, task: &str) -> Result<String> {
     let head = format!(
-        "Request R-{} from the user to the project {} (Workspace {}, Project {}), routed by the front desk {} to task {task}, \
-         whose card you answer for. You had not started yet, so it comes by the front desk's mail; the user's words, exactly \
-         as written:",
-        ctx.request.n, ctx.name, ctx.workspace, ctx.project, ctx.front
+        "Request R-{} from the user (project {}), routed by the front desk {} to task {task}, whose card you answer for. \
+         You had not started yet, so it comes by the front desk's mail; the user's words, exactly as written:",
+        ctx.request.n, ctx.name, ctx.front
     );
     let body = format!("{head}\n\n{}{}{WHY_PREFIX}{why}", ctx.request.text, attachments_left(ctx, Carrier::Mail));
     ensure!(

@@ -61,7 +61,7 @@ fn sent(ws: &Workspace, project: &str, said: &Said, status: &str, note: bool) {
     let receipt = crate::model::MessageReceipt { binding: None, files: said.files.clone(), file_paths: vec![], skills: vec![],
         status: status.into(), turn_id: Some("t1".into()), error: None, origin: Some(origin),
         input: crate::model::MessageInput { client_message_id: said.client.into(),
-            text: home::compose_ask(&workspace, "Code", project, &row, chosen.as_ref(), said.text), text_blocks: None,
+            text: home::compose_ask("Code", &row, chosen.as_ref(), said.text), text_blocks: None,
             images: said.images.clone(), expected_turn_id: Some("t1".into()), question: None, clarification: None } };
     ws.store.update_meta("a", "message/requested", &json!({}), move |m| m.message_receipts.push(receipt)).unwrap();
 }

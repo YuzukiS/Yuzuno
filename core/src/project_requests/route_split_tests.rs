@@ -82,8 +82,8 @@ async fn a_follow_up_asked_for_as_its_own_request_opens_one_in_its_words_linked_
     assert_eq!(owed(&lab).await, ["R-2"]);
     let client = format!("follow-up:{}:1", first["id"].as_str().unwrap());
     let sent = lab.receipt("desk", &client).expect("R-2's message");
-    let head = split_head(&lab.workspace, "Code", &lab.project, 2, 1, 1);
-    assert!(head.contains("opened with project_route splitFollowUp from follow-up #1 of R-1"), "{head}");
+    let head = split_head("Code", 2, 1, 1);
+    assert!(head.contains("split from follow-up #1 of R-1 as they asked"), "{head}");
     assert_eq!(sent.input.text, format!("{head}\n\n{text}"));
     let moved = &sent.input.text_blocks.as_ref().unwrap()[0];
     assert_eq!(utf16(&sent.input.text, moved.start, moved.end), "PASTED");
@@ -177,6 +177,6 @@ fn the_tool_and_the_follow_up_head_say_how_to_open_a_follow_up_as_its_own_reques
     let field = &tool["inputSchema"]["properties"]["splitFollowUp"];
     assert_eq!((field["type"].clone(), field["minimum"].clone()), (json!("integer"), json!(1)));
     assert!(field["description"].as_str().unwrap().starts_with("Only when the user asks, in follow-up #m of this request, for it to be a request of its own"));
-    let head = follow_up_head("w", "Code", "p", 3, 2, Some(&[]));
-    assert!(head.contains("Only if the user asks for it as a request of its own: project_route with request R-3, your note and splitFollowUp 2"), "{head}");
+    let head = follow_up_head("Code", 3, 2, Some(&[]));
+    assert!(head.contains("splitFollowUp 2 only if they ask for a request of its own"), "{head}");
 }

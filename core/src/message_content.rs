@@ -148,6 +148,11 @@ fn sent_text(receipt: &MessageReceipt) -> String {
     crate::input_files::with_notice(&receipt.input.text, &receipt.file_paths, &receipt.files)
 }
 
+/// `sent_text` for a message sent before YN-260 shortened the notice.
+fn legacy_sent_text(receipt: &MessageReceipt) -> String {
+    crate::input_files::with_legacy_notice(&receipt.input.text, &receipt.file_paths, &receipt.files)
+}
+
 /// The files a message attached, each with the path its Agent reads it at.
 fn shown_files(receipt: &MessageReceipt) -> Value {
     Value::Array(receipt.files.iter().zip(receipt.file_paths.iter()).map(|(file, path)| json!({
@@ -214,8 +219,9 @@ impl<'a> Shown<'a> {
                         .then(|| self.positions.get(&(tid, index)).copied())
                         .flatten()
                         // The text the harness was sent, which carries the
-                        // notice when the message had files.
-                        .filter(|r| text(item) == sent_text(r))
+                        // notice when the message had files: as Core words it
+                        // now, or as it did before YN-260.
+                        .filter(|r| text(item) == sent_text(r) || text(item) == legacy_sent_text(r))
                 })
         }
     }
@@ -404,6 +410,14 @@ mod tests {
         assert_eq!(history[0]["items"][0]["clientId"], "c1", "the position names it");
         assert_eq!(history[0]["items"][0][FILES][0]["path"], "/w/input-files/a/one/report.pdf");
         assert_eq!(history[0]["items"][0]["_yuzunoInputText"], "Look at these");
+        // Sent before YN-260 shortened the notice, the harness has it as it was: still matched.
+        let legacy = crate::input_files::with_legacy_notice("Look at these", &paths, &receipts[0].files);
+        assert_ne!(legacy, sent);
+        let mut older = vec![json!({"id":"t","items":[{"id":"item-1","type":"userMessage",
+            "content":[{"type":"text","text":legacy}]}]})];
+        restore(&mut older, &bound, true);
+        assert_eq!(older[0]["items"][0]["clientId"], "c1", "the old notice names it too");
+        assert_eq!(older[0]["items"][0]["_yuzunoInputText"], "Look at these");
         // A message without files is left byte for byte, as before.
         let plain: Vec<MessageReceipt> = serde_json::from_value(json!([{
             "input":{"clientMessageId":"c2","text":"hi"},"status":"accepted","turnId":null,"error":null

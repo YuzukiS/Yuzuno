@@ -157,7 +157,7 @@ async fn a_request_reaches_the_front_desk_as_the_user_wrote_it() {
     assert_eq!(request["textBlocks"], serde_json::to_value(&blocks).unwrap(), "blocks kept as sent");
     assert_eq!((request["frontAgentId"].clone(), request["messageId"].clone(), request["title"].clone()), (json!("b"), json!("m1"), Value::Null));
     let sent = receipt(&ws, "b", "m1").expect("sent to the front desk");
-    let head = request_head(&workspace, "Code", &project, 1);
+    let head = request_head("Code", 1);
     assert_eq!(sent.input.text, format!("{head}\n\n{text}"));
     assert!(sent.input.text.as_bytes().ends_with(text.as_bytes()));
     let moved = sent.input.text_blocks.clone().unwrap();
@@ -204,18 +204,17 @@ async fn a_request_or_follow_up_over_the_limit_is_refused_and_one_at_it_is_sent(
 
 // §4.2: Core's head fits in the room MAX_REPLY leaves of a message (home.rs,
 // QUOTE_ROOM), at the longest a head has: a Project name of 100 bytes
-// (projects.rs), Workspace and Project IDs longer than the UUIDs Core makes,
-// and the largest number.
+// (projects.rs) and the largest number.
 #[test]
 fn the_longest_head_fits_beside_the_longest_words() {
-    let (workspace, project_id, name) = ("w".repeat(64), "p".repeat(64), "😀".repeat(25));
+    let name = "😀".repeat(25);
     assert_eq!(name.len(), 100);
     let words = longest();
     // R-45: the front desk's follow-up head names the request's tasks, at most one per route (six), each name a line at most.
     let tasks: Vec<(String, String)> = (0..6).map(|i| (format!("{}-{i}", "K".repeat(48)), "😀".repeat(300))).collect();
-    for head in [request_head(&workspace, &name, &project_id, i64::MAX), follow_up_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, Some(&tasks)),
-        follow_up_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, None),
-        split_head(&workspace, &name, &project_id, i64::MAX, i64::MAX, i64::MAX)] {
+    for head in [request_head(&name, i64::MAX), follow_up_head(&name, i64::MAX, i64::MAX, Some(&tasks)),
+        follow_up_head(&name, i64::MAX, i64::MAX, None), split_head(&name, i64::MAX, i64::MAX, i64::MAX),
+        proposal_head(&name, i64::MAX, i64::MAX, &format!("{0}/{0}", "k".repeat(48)))] {
         let sent = message("m", &head, &words, None, &[], None);
         assert!(sent.text.len() - words.len() <= MAX_MESSAGE_TEXT - MAX_REPLY, "a head of {} bytes", sent.text.len() - words.len());
         assert!(sent.text.len() <= MAX_MESSAGE_TEXT);
@@ -243,7 +242,7 @@ async fn submitting_a_request_again_is_the_same_request() {
     assert_eq!(requests(&ws, &project).len(), 1);
     let next = submit(&ws, &project, words(&ws, "next", "m2")).await.unwrap();
     assert_eq!((next["request"]["n"].clone(), next["request"]["frontAgentId"].clone()), (json!(2), json!("c")));
-    assert!(receipt(&ws, "c", "m2").unwrap().input.text.starts_with("Request R-2 from the user to the project Renamed"));
+    assert!(receipt(&ws, "c", "m2").unwrap().input.text.starts_with("Request R-2 from the user to project Renamed."));
     // A follow-up again is the same follow-up.
     let reply = follow_up(&ws, &project, 1, words(&ws, "还要 JSON", "f1")).await.unwrap();
     assert_eq!(follow_up(&ws, &project, 1, words(&ws, "还要 JSON", "f1")).await.unwrap(), reply);
@@ -269,9 +268,9 @@ async fn a_follow_up_goes_to_the_front_desk_while_its_request_is_not_routed() {
     assert_eq!(answer["reply"]["deliveredTo"][0]["agentId"], "b");
     let sent = receipt(&ws, "b", "f1").unwrap();
     // b is the front desk: its head says how to reply to the follow-up, by its number (R-45); no task yet.
-    let head = follow_up_head(&workspace, "Code", &project, 1, 1, Some(&[]));
-    assert!(head.starts_with("Follow-up #1 to request R-1 from the user"), "{head}");
-    assert!(head.contains("project_route with request R-1, your note as the reply and replyTo [1]"), "{head}");
+    let head = follow_up_head("Code", 1, 1, Some(&[]));
+    assert!(head.starts_with("Follow-up #1 to R-1 from the user (project Code)."), "{head}");
+    assert!(head.contains("project_route request R-1, your note, replyTo [1]"), "{head}");
     assert_eq!(sent.input.text, format!("{head}\n\n{text}"));
     let moved = &sent.input.text_blocks.as_ref().unwrap()[0];
     assert_eq!(utf16(&sent.input.text, moved.start, moved.end), "PASTED");

@@ -802,40 +802,31 @@ pub(super) fn compose(project: &str, section: Option<&sections::Row>, choice: Op
         return format!("Reply from the user on Home, about the Project Brief of {project}:\n\n{}", text.trim());
     };
     let title = row.data["title"].as_str().unwrap_or_default();
-    quote(format!("Reply from the user on Home, to the Project Brief section `{}` (\"{title}\") of {project}:\n", row.key), row, choice, text, None)
+    quote(format!("Reply from the user on Home to section `{}` (\"{title}\") in {project}:\n", row.key), row, choice, text, None)
 }
 
 /// The message a reply to an ask sends (T-9): which version of which ask of
-/// which Project of which Workspace it answers, as the user saw it, then
-/// what compose quotes and adds. Nothing in it is read from the ask as it is
-/// later.
-pub(super) fn compose_ask(workspace: &str, project: &str, project_id: &str, row: &sections::Row, choice: Option<&(String, String)>, text: &str) -> String {
-    compose_answer(workspace, project, project_id, row, choice, text, None)
+/// which Project it answers, as the user saw it, then what compose quotes and
+/// adds. Nothing in it is read from the ask as it is later. The Workspace and
+/// Project IDs are on the message's origin, not in its words (YN-260).
+pub(super) fn compose_ask(project: &str, row: &sections::Row, choice: Option<&(String, String)>, text: &str) -> String {
+    compose_answer(project, row, choice, text, None)
 }
 
 /// `compose_ask` with the user's note beside a form's answers (YN-213),
 /// after them.
-pub(super) fn compose_answer(workspace: &str, project: &str, project_id: &str, row: &sections::Row, choice: Option<&(String, String)>,
-    text: &str, note: Option<&str>) -> String {
+pub(super) fn compose_answer(project: &str, row: &sections::Row, choice: Option<&(String, String)>, text: &str, note: Option<&str>) -> String {
     let title = row.data["title"].as_str().unwrap_or_default();
-    quote(format!(
-        "Reply from the user on Home, to version {} of the Project Brief section `{}` (\"{title}\") of {project} \
-         (Workspace {workspace}, Project {project_id}):\n",
-        row.version, row.key
-    ), row, choice, text, note)
+    quote(format!("Reply from the user on Home to ask `{}` v{} (\"{title}\") in {project}:\n", row.key, row.version), row, choice, text, note)
 }
 
 /// The message a note on an ask sends (YN-213, Home's "Wait, what?"):
 /// which version of which ask it is about, as the user saw it, the user's
 /// words, and that it answers nothing. Nothing in it is read from the ask as
 /// it is later.
-pub(super) fn compose_note(workspace: &str, project: &str, project_id: &str, row: &sections::Row, text: &str) -> String {
+pub(super) fn compose_note(project: &str, row: &sections::Row, text: &str) -> String {
     let title = row.data["title"].as_str().unwrap_or_default();
-    let mut message = format!(
-        "Note from the user on Home, about version {} of the Project Brief section `{}` (\"{title}\") of {project} \
-         (Workspace {workspace}, Project {project_id}):\n",
-        row.version, row.key
-    );
+    let mut message = format!("Note from the user on Home on ask `{}` v{} (\"{title}\") in {project}:\n", row.key, row.version);
     quote_question(&mut message, row);
     match text.trim() {
         "" => message.push_str("\n(No words: see what the note attached.)\n"),
@@ -843,14 +834,12 @@ pub(super) fn compose_note(workspace: &str, project: &str, project_id: &str, row
     }
     // Where the ask stays, as it is now: a note changes nothing of it (an answered ask stays answered).
     let stays = if row.replied_ask() {
-        format!("The ask stays as it was at version {}: replied, with the answer they gave before, which this note does not change.", row.version)
+        format!("the ask stays replied at v{}, with their earlier answer", row.version)
     } else {
-        format!("The ask stays open in their Needs you at version {}, with what they had begun to answer kept there.", row.version)
+        format!("the ask stays open at v{}", row.version)
     };
     message.push_str(&format!(
-        "\nThis note is not an answer: the user chose none of the ask's options, answered nothing of its form and approved \
-         nothing. {stays} Take the note as a question or a remark about the ask: answer it by revising the ask (edit or put it), \
-         or resolve or remove the ask if it no longer applies. Act on none of its options as chosen."
+        "\nA note, not an answer: nothing chosen, answered or approved; {stays}. Revise, resolve or remove the ask as fits."
     ));
     message
 }
@@ -880,14 +869,11 @@ fn quote(mut message: String, row: &sections::Row, choice: Option<&(String, Stri
         message.push_str(&format!("\nWith these answers, the user wrote:\n{note}\n"));
     }
     if row.kind == "ask" {
-        // How the owner closes it (brief-contract.ts, guide part ask).
+        // How the owner closes it, in short: the whole rule is the Brief's
+        // hard rule 4 in the MCP server instructions and the guide's part ask.
         message.push_str(&format!(
-            "\nThe ask is now replied and out of the user's Needs you. Act on this reply, then resolve it with brief_update \
-             {{op:\"resolve\", key:\"{}\"}}: a preference or information once you have taken it in; an action it authorizes \
-             only after that action is done and its result is on the task or the Brief. While it runs, or if it fails, keep \
-             the ask replied and report progress there; ask again only if the user has something new to decide. The reply \
-             executes nothing by itself: act on what the user has authorized, this reply included, without asking for it \
-             again, and infer no retry, merge or wider permission that it does not grant.",
+            "\nResolve with brief_update {{op:\"resolve\", key:\"{}\"}} once handled (an action: once done, with its result \
+             recorded). This reply authorizes only what it says.",
             row.key
         ));
     }
@@ -899,16 +885,14 @@ fn quote(mut message: String, row: &sections::Row, choice: Option<&(String, Stri
 /// it, then their words. The Workspace is Core's own, never the client's.
 /// Nothing in it depends on the section as it is now, so a retry composes the
 /// same message after the card has changed.
-pub(super) fn compose_card(workspace: &str, project: &str, project_id: &str, key: &str, version: i64, title: &str, text: &str) -> String {
-    compose_bound_card(workspace, project, project_id, key, version, title, None, text)
+pub(super) fn compose_card(project: &str, key: &str, version: i64, title: &str, text: &str) -> String {
+    compose_bound_card(project, key, version, title, None, text)
 }
 
 /// `compose_card` for the responsible Agent of a card bound to task `bound`
 /// (YN-86 S2a): one more line says so, before the user's words.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn compose_bound_card(workspace: &str, project: &str, project_id: &str, key: &str, version: i64, title: &str,
-    bound: Option<&str>, text: &str) -> String {
-    let head = card_head(workspace, project, project_id, key, version, title);
+pub(super) fn compose_bound_card(project: &str, key: &str, version: i64, title: &str, bound: Option<&str>, text: &str) -> String {
+    let head = card_head(project, key, version, title);
     match bound {
         Some(task) => format!("{head}\n{BOUND}{task}{RESPONSIBLE}\n\n{}", text.trim()),
         None => format!("{head}\n\n{}", text.trim()),
@@ -916,7 +900,14 @@ pub(super) fn compose_bound_card(workspace: &str, project: &str, project_id: &st
 }
 
 /// What a card reply's message says before the user's words.
-pub(super) fn card_head(workspace: &str, project: &str, project_id: &str, key: &str, version: i64, title: &str) -> String {
+pub(super) fn card_head(project: &str, key: &str, version: i64, title: &str) -> String {
+    format!("Reply from the user on Home to card `{key}` v{version} (\"{title}\") in {project}:")
+}
+
+/// The head a card reply sent before YN-260 shortened it: a retry of one
+/// sent then, under the same client ID, still finds its message
+/// (`same_card_reply`).
+pub(super) fn legacy_card_head(workspace: &str, project: &str, project_id: &str, key: &str, version: i64, title: &str) -> String {
     format!(
         "Reply from the user on Home, to version {version} of the Project Brief section `{key}` (\"{title}\") \
          of {project} (Workspace {workspace}, Project {project_id}):"
@@ -1304,9 +1295,9 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         let message = MessageInput {
             client_message_id: input.client_message_id.clone(),
             text: if noting {
-                compose_note(&workspace, &name, &project, row, &input.text)
+                compose_note(&name, row, &input.text)
             } else {
-                let answer = compose_answer(&workspace, &name, &project, row, chosen.as_ref(), &input.text, note);
+                let answer = compose_answer(&name, row, chosen.as_ref(), &input.text, note);
                 match &proposal {
                     Some(proposal) => format!("{answer}{}", proposal_said(proposal, chosen.as_ref())),
                     None => answer,
@@ -1440,19 +1431,16 @@ fn proposal_sent(origin: &Value, key: &str, version: i64) -> Option<crate::proje
 /// What a reply to a proposal (YN-237 ④) tells its lead, after the user's answer: what Core does of it, by the option
 /// chosen. Core opens a request only on "new", once the reply has reached the lead (`ask_reply`), so its number is
 /// not known yet and the reply never says it is open; the other answers leave it to the lead.
-fn proposal_said(proposal: &crate::project_requests::Proposal, chosen: Option<&(String, String)>) -> String {
+pub(super) fn proposal_said(proposal: &crate::project_requests::Proposal, chosen: Option<&(String, String)>) -> String {
     let under = proposal.under;
     match chosen.map(|(id, _)| id.as_str()) {
         Some("new") => format!(
-            "\n\nThis answers your proposal of a new request: the user chose to open it. Core opens it once this reply has reached \
-             you, as the Project's next request linked to R-{under} both ways, and sends it to the front desk as the user's own request. \
-             It is open once this ask shows its number as `ask.proposal.opened` (brief_get); until then it is not, and Home asks the \
-             user to send the reply again. Resolve this ask only then; the new work is that request's."),
-        Some("merge") => format!(
-            "\n\nThis answers your proposal of a new request: the user chose to fold it into R-{under}; Core opened nothing. Do it within R-{under}."),
-        Some("later") => "\n\nThis answers your proposal of a new request: the user chose to note it for later; Core opened nothing. Keep it \
-             noted, and resolve this ask once you have.".to_owned(),
-        _ => "\n\nThis answers your proposal of a new request in words only, choosing none of its options; Core opened nothing.".to_owned(),
+            "\n\nOn your proposal the user chose a new request. Core opens it once this reply reaches you, linked to R-{under}, \
+             and sends it to the front desk. Resolve this ask once `ask.proposal.opened` shows its number; the new work is that \
+             request's."),
+        Some("merge") => format!("\n\nOn your proposal the user chose to fold it into R-{under}; Core opened nothing. Do it within R-{under}."),
+        Some("later") => "\n\nOn your proposal the user chose to note it for later; Core opened nothing. Resolve this ask once it is noted.".to_owned(),
+        _ => "\n\nOn your proposal the user answered in words only, choosing no option; Core opened nothing.".to_owned(),
     }
 }
 
@@ -1487,12 +1475,13 @@ async fn card_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, ver
         }
         None => None,
     };
-    let text = compose_bound_card(&workspace, &name, &project, &key, version, &title, bound.as_deref(), &input.text);
+    let text = compose_bound_card(&name, &key, version, &title, bound.as_deref(), &input.text);
     let detail = ws.send_view(&input.agent_id).await?;
     let (agent, client) = (input.agent_id.clone(), input.client_message_id.clone());
     if let Some(previous) = ws.stored(move |store| store.receipt(&agent, &client)).await? {
-        let head = card_head(&workspace, &name, &project, &key, version, &title);
-        ensure!(same_card_reply(&previous.input.text, &head, &input.text) && previous.input.images == input.images
+        // Sent before YN-260 shortened the head, it opens with the old one.
+        let heads = [card_head(&name, &key, version, &title), legacy_card_head(&workspace, &name, &project, &key, version, &title)];
+        ensure!(heads.iter().any(|head| same_card_reply(&previous.input.text, head, &input.text)) && previous.input.images == input.images
             && previous.files == input.files, "This clientMessageId was already used for another message");
         return ws.send_message_from(&input.agent_id, previous.input, Vec::new(), previous.files, None).await;
     }

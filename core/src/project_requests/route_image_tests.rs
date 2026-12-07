@@ -32,8 +32,8 @@ async fn a_join_hands_the_requests_images_to_who_answers_for_the_card_or_says_wh
         .await.unwrap();
     let card = |index: usize| made["routes"][index]["task"].as_str().unwrap().to_lowercase();
     let images = vec![attached(&lab, 1), attached(&lab, 2)];
-    let head = |n: i64, key: &str| format!("Request R-{n} from the user to the project Code (Workspace {}, Project {}), routed by the front desk Desk \
-        to task {key}, whose card you answer for; the user's words travel as they are:", lab.workspace, lab.project);
+    let head = |n: i64, key: &str| format!("Request R-{n} from the user (project Code), routed by the front desk Desk to task {key}, whose card \
+        you answer for. The user's words, verbatim:");
 
     // Who answers for the card takes images: its own copies go with the words.
     let second = lab.say_words(with(lab.words("截图里这一块", "m2"), &images)).await;
@@ -99,7 +99,7 @@ Why")), "{description}");
     }
     let sent = lab.receipt("lead", &format!("route-{}", lab.route_id(n, 0))).expect("the images, as a message from Home");
     assert_eq!(sent.input.images, images);
-    assert_eq!(sent.input.text, format!("The images the user attached to R-1 of the project Code on Home (Workspace {}, Project {}); the request's words are in the description of task {}, whose card you answer for.", lab.workspace, lab.project, key(0)));
+    assert_eq!(sent.input.text, format!("The images the user attached to R-1 of project Code on Home; the request's words are in the description of task {}, whose card you answer for.", key(0)));
     assert!(holds(&lab, "lead", &images));
     let sent = lab.receipt("member", &format!("route-{}", lab.route_id(n, 1))).expect("the line saying why");
     assert!(sent.input.images.is_empty());

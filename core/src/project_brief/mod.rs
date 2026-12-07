@@ -71,6 +71,8 @@ mod refresh_tests;
 mod refresh_write_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod length_tests;
 
 use crate::{model::now, store::Store, workspace::Workspace};
 use anyhow::{bail, ensure, Context, Result};

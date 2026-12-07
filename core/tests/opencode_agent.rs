@@ -473,7 +473,7 @@ async fn a_message_with_files_reaches_opencode_with_the_notice_and_its_paths() {
     assert_eq!(receipt.status, "accepted");
     let first = receipt.turn_id.unwrap();
     let sent = lab.prompts()[0]["body"]["text"].as_str().unwrap().to_owned();
-    assert!(sent.starts_with("Read this\n\nAttached files: the user attached 1 file to this message."), "{sent}");
+    assert!(sent.starts_with("Read this\n\nFiles the user attached (read-only copies; not opened, unpacked or run):"), "{sent}");
     let at = std::fs::canonicalize(lab.dir.path().join("data/input-files").join(ID)
         .join(file["id"].as_str().unwrap()).join(file["name"].as_str().unwrap())).unwrap();
     assert!(sent.contains(&format!("`{}`", at.display())), "{sent} lacks {}", at.display());
