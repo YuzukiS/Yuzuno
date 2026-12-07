@@ -111,6 +111,8 @@ const rows = (page) => [...page.doc.querySelectorAll(".home-schedule")].map((row
   meta: row.querySelector(".home-schedule-meta").textContent,
 }));
 const reads = (page) => page.requests.filter((r) => r === "GET /api/brief-refreshes").length;
+// The links the page opened, as plain values (they are the page's own objects).
+const opened = (page) => JSON.parse(JSON.stringify(page.window.opened));
 
 test("the Project's own schedules, the ones on first, its archived one left out; one read (YN-264)", async () => {
   const page = await mount({ projectId: "p1", live: [liveSection] },
@@ -144,11 +146,12 @@ test("a click opens the report on Home at once, or the newest version Core keeps
   await until(() => page.doc.querySelector(".home-schedule"), "the rows", page);
   const row = (identity) => page.doc.querySelector(`.home-schedule[data-schedule="${identity}"]`);
   row(7).click();
-  assert.deepEqual(page.window.opened, [{ key: "weekly", version: 4, sectionId: 7 }], "the live version, read from Home");
+  // The report's own version (4), never the schedule's (1).
+  assert.deepEqual(opened(page), [{ key: "weekly", version: 4, sectionId: 7 }], "the live version, read from Home");
   assert.ok(!page.requests.some((r) => r.includes("/refreshes/7/")), "nothing read for a report on Home");
   row(8).click();
   await until(() => page.window.opened.length === 2, "the seen report opened", page);
-  assert.deepEqual(page.window.opened[1], { key: "digest", version: 5, sectionId: 8 });
+  assert.deepEqual(opened(page)[1], { key: "digest", version: 5, sectionId: 8 });
   row(9).click();
   await until(() => page.doc.querySelector(".home-schedules [role=alert]"), "why it didn't open", page);
   assert.match(page.doc.querySelector(".home-schedules [role=alert]").textContent, /No card with this identity is kept now/);

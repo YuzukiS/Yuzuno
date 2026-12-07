@@ -33,6 +33,17 @@ const HOST = "localhost:47396";
 const WS = "ws-schedules";
 const now = Date.now();
 const at = (minutes) => new Date(now + minutes * 60_000).toISOString();
+// The Core host's clock is New York's here, as the real weekly report's is: its next run is the next Monday 09:00 there.
+const NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const newYork = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "numeric", hourCycle: "h23" });
+/** The next moment after now when New York's clock shows one of `hours` o'clock on one of `days` (1 is Monday). */
+function nextAt(hours, days = [1, 2, 3, 4, 5, 6, 7]) {
+  for (let t = Math.ceil(now / 3_600_000) * 3_600_000; t < now + 9 * 86_400_000; t += 3_600_000) {
+    const part = Object.fromEntries(newYork.formatToParts(t).map((p) => [p.type, p.value]));
+    if (Number(part.minute) === 0 && hours.includes(Number(part.hour)) && days.includes(NAMES.indexOf(part.weekday) + 1)) return new Date(t).toISOString();
+  }
+  throw new Error("no such time in the next nine days");
+}
 
 const base = {
   harness: "claude", model: "opus", color: "sage", createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0,
@@ -52,14 +63,16 @@ const reason = (code, message, messageZh) => ({ code, message, messageZh });
 const WEEKLY = "AI / Agent 技术周报 · Yuzuno";
 const schedule = (extra) => ({
   version: 1, cadence: { every: "week", at: "09:00", days: [1] }, zone: "local", utcOffset: "-05:00",
-  instruction: "Survey the past seven days.", enabled: true, pausedReason: null, weeklyRuns: 1, nextAt: at(6 * 60),
+  instruction: "Survey the past seven days.", enabled: true, pausedReason: null, weeklyRuns: 1, nextAt: nextAt([9], [1]),
   lastSlot: null, run: null, recent: [], failures: 0, waiting: null, versions: 1, createdAt: at(-60), createdBy: "l", updatedAt: at(-60), ...extra,
 });
 const weekly = schedule({});
-const digest = schedule({ cadence: { every: "day", at: "08:00" }, weeklyRuns: 7, nextAt: at(20 * 60), versions: 3 });
+const digest = schedule({ cadence: { every: "day", at: "08:00" }, weeklyRuns: 7, nextAt: nextAt([8]), versions: 3 });
+// The two that are on, soonest first, as the page lists them.
+const onFirst = [["997", weekly.nextAt], ["301", digest.nextAt]].sort((a, b) => Date.parse(a[1]) - Date.parse(b[1])).map(([id]) => id);
 const nightly = schedule({ cadence: { every: "hours", at: "02:00", hours: 8 }, weeklyRuns: 21, enabled: false, nextAt: null,
   pausedReason: reason("failures", "Paused after 3 failures in a row", "连续失败 3 次，已自动暂停") });
-const papers = schedule({ cadence: { every: "hours", at: "00:00", hours: 6 }, weeklyRuns: 28, nextAt: at(90) });
+const papers = schedule({ cadence: { every: "hours", at: "00:00", hours: 6 }, weeklyRuns: 28, nextAt: nextAt([0, 6, 12, 18]) });
 const section = (key, id, title, by, extra = {}) => ({ id, key, kind: "report", title, version: 1, owner: by, updatedAt: at(-30),
   updatedTurnId: "t1", body: spec(`${title}: this issue's conclusion.`), attachments: [], refs: {}, seen: null, history: false, ...extra });
 const lead = owner("l", "Dev Lead");
@@ -137,10 +150,15 @@ async function check(run) {
   });
   await context.addInitScript((language) => {
     if (window !== window.top) return;
-    // Core's event stream, held so the check can say a refresh changed, as Core does.
+    // Core's event stream, held so the check can say a refresh changed, as Core does. Its heartbeats keep it
+    // open (Core sends one every 15 s): without them the page reconnects, and a reconnect reads again.
     window.EventSource = class {
-      constructor() { window.coreEvents = this; setTimeout(() => this.onopen?.(), 50); }
-      close() {}
+      constructor() {
+        window.coreEvents = this;
+        setTimeout(() => this.onopen?.(), 50);
+        this.beat = setInterval(() => this.onmessage?.({ data: JSON.stringify({ type: "heartbeat" }), lastEventId: "" }), 2000);
+      }
+      close() { clearInterval(this.beat); }
     };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
     localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "light", fontSize: 16, palette: "garden" }));
@@ -248,7 +266,7 @@ async function check(run) {
     assert.deepEqual((await column().locator("h3").allTextContents()).map((name) => name.trim()), ["Jobs", "GitHub", words.section]);
     await page.waitForFunction(() => document.querySelectorAll(".project-team .home-schedule").length === 3);
     const shown = await rows();
-    assert.deepEqual(shown.map((row) => row.id), ["997", "301", "300"], `the weekly report, the seen digest, then the paused one: ${JSON.stringify(shown)}`);
+    assert.deepEqual(shown.map((row) => row.id), [...onFirst, "300"], `the two on, soonest first, then the paused one: ${JSON.stringify(shown)}`);
     assert.equal(shown[0].title, WEEKLY);
     assert.ok(shown[0].meta.startsWith(`${words.weekly} · ${words.next}`), shown[0].meta);
     assert.equal(shown[0].paused, null);
@@ -273,14 +291,16 @@ async function check(run) {
     if (run.phone) await column().scrollIntoViewIfNeeded();
 
     // 3. No read while nothing changes; Core's event says the nightly one is on again, and the row follows.
+    // Longer than the page's 5 s poll, which reads nothing while the stream is open.
     const settled = state.reads;
-    await page.waitForTimeout(2500);
+    await page.waitForTimeout(6500);
     assert.equal(state.reads, settled, "no read on a timer");
-    state.nightly = schedule({ cadence: { every: "hours", at: "02:00", hours: 8 }, weeklyRuns: 21, nextAt: at(3 * 60) });
+    state.nightly = schedule({ cadence: { every: "hours", at: "02:00", hours: 8 }, weeklyRuns: 21,
+      nextAt: new Date(Math.min(Date.parse(weekly.nextAt), Date.parse(digest.nextAt)) - 60 * 60_000).toISOString() });
     await page.evaluate(() => window.coreEvents.onmessage({ data: JSON.stringify({ type: "workspace.changed", scope: "brief" }), lastEventId: "" }));
     await page.waitForFunction(() => !document.querySelector('.project-team .home-schedule[data-schedule="300"] .home-schedule-paused'));
     const resumed = await rows();
-    assert.deepEqual(resumed.map((row) => row.id), ["300", "997", "301"], `on again, it is the soonest: ${JSON.stringify(resumed)}`);
+    assert.deepEqual(resumed.map((row) => row.id), ["300", ...onFirst], `on again, it is the soonest: ${JSON.stringify(resumed)}`);
     pass("read again only on Core's event: the one turned on again leads", { reads: state.reads - settled, resumed });
 
     // 4. A click opens the report on Home; a seen one opens at the newest version Core keeps.

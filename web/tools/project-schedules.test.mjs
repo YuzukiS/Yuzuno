@@ -23,7 +23,8 @@ test("a Project's schedules are its own by id: another Project of the same name 
     item({ projectId: "p2", identity: 2, title: "Theirs" }),
   ];
   assert.deepEqual(titles(projectSchedules(items, "p1")), ["Ours"]);
-  assert.deepEqual(titles(projectSchedules(items, "p2")), ["Theirs, same identity", "Theirs"]);
+  // Both on, at the same time: by name.
+  assert.deepEqual(titles(projectSchedules(items, "p2")), ["Theirs", "Theirs, same identity"]);
   assert.deepEqual(projectSchedules(items, "p3"), []);
 });
 
