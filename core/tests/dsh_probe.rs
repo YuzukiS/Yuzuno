@@ -224,7 +224,16 @@ async fn a_real_dsh_agent_reaches_the_workspace_mcp_and_asks_past_its_sandbox() 
     let id = agent.id.clone();
     let d = until(&ws, &id, "connected", 60, |d| d.agent.connection_state == "connected" || d.agent.error.is_some()).await;
     assert_eq!(d.agent.connection_state, "connected", "{:?}", d.agent.error);
-    assert!(ws.collaboration_status(&id).await.is_some_and(|s| s.ready), "the Workspace MCP is ready");
+    // Core says it is connected a moment before it marks the Workspace MCP ready (dsh_connect).
+    let mut ready = false;
+    for _ in 0..100 {
+        ready = ws.collaboration_status(&id).await.is_some_and(|s| s.ready);
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "the Workspace MCP is ready within 5 s of the connection");
     let notice = std::fs::read_to_string(data.join("dsh").join(&id).join("home/AGENTS.md")).unwrap();
     println!("probe: connected, dsh {:?}; AGENTS.md {} bytes", d.agent.dsh_version, notice.len());
     assert!(!notice.is_empty(), "the session notice");
