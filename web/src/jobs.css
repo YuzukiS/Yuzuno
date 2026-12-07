@@ -958,14 +958,31 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The entry tip's Jobs, each on its row as the list draws it: its mark, its
-   name (two lines at most; the panel has it whole) and its state. */
+/* The entry's card of Jobs, each on its row as the list draws it: its mark,
+   its name (two lines at most; the panel has it whole) and its state. As
+   many rows as the Jobs list shows before folding (--jobs-entry-rows, from
+   JobParts' FOLDED), never taller than the room below the entry less the
+   card's padding and border (tip.css); the rest scroll inside it, which
+   leaves the page where it is. */
+.jobs-entry-scroll {
+  max-height: min(
+    calc(var(--jobs-entry-rows, 10) * (1.45em + 3px)),
+    calc(var(--radix-tooltip-content-available-height, 100vh) - 2 * (5px + var(--font-adjust, 3px)) - 2px)
+  );
+  margin-inline-end: calc(-1 * (8px + var(--font-adjust, 3px)));
+  padding-inline-end: calc(8px + var(--font-adjust, 3px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .jobs-entry-list {
   display: grid;
   gap: 3px;
-  margin: 3px 0 1px;
+  margin: 0;
   padding: 0;
   list-style: none;
+}
+.jobs-entry-note.is-error {
+  color: var(--error-ink, var(--coral));
 }
 .jobs-entry-job {
   display: grid;

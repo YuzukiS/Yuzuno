@@ -1,10 +1,12 @@
 // R-68 #10: the toolbar's Jobs entry, in Chromium, with every API answered
-// here (no Core; nothing is submitted, paused or cancelled). Its one tip lists
-// this host's unfinished Jobs one by one, each with its state in the Jobs
-// list's words and marks, as many as that list shows before folding and then
-// how many more; it opens on a resting mouse and on keyboard focus, stays on
-// screen, and the entry still opens the panel by click, Enter and touch.
-// Desktop (light, English and dark, Chinese) and a phone (touch: no tip).
+// here (no Core; nothing is submitted, paused or cancelled). Its card is the
+// list behind the badge's numbers: this host's unfinished Jobs one by one,
+// each with its state in the Jobs list's words and marks, and nothing else.
+// The list is read only once the entry is pointed at or focused. As many rows
+// show as the Jobs list shows before folding; the rest scroll under a pointer
+// resting on the card, or by keys on the entry. The entry still opens the
+// panel by click, Enter and touch. Desktop (light, English and dark, Chinese)
+// and a phone (touch: no card).
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/jobs-entry-tip-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -18,7 +20,7 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
-const report = { request: "R-68 #10", runs: [], posts: [], unexpected: [], errors: [] };
+const report = { request: "R-68 #10", runs: [], posts: [], unexpected: [], errors: [], listReads: {} };
 const HOST = "yuzuno-jobs-entry-tip.test";
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 
@@ -56,12 +58,10 @@ const budget = {
   machine: { name: "Local WSL", memoryAvailableMiB: 2000, logicalCpus: 8, memoryTotalMiB: 16384, swapTotalMiB: 4096, hostHeadroomMiB: 2048 },
 };
 const words = {
-  en: { title: "Jobs", counts: "2 active · 9 queued · 2 waiting for an earlier stage of their run", more: "3 more", sources: "Local jobs, GitHub Actions and PR reviews",
-    states: ["Running", "Paused", ...Array(8).fill("Queued")], list: "Unfinished jobs on this machine" },
-  "zh-Hans": { title: "Job", counts: "2 个活跃 · 9 个排队 · 2 个等待所在运行的上游阶段", more: "另有 3 个", sources: "本地 Job、GitHub Actions 与 PR 审查",
-    states: ["运行中", "已暂停", ...Array(8).fill("排队中")], list: "此机器上未完成的 Job" },
+  en: { states: ["Running", "Paused", ...Array(9).fill("Queued"), "Waiting for upstream", "Waiting for upstream"], list: "Unfinished jobs on this machine" },
+  "zh-Hans": { states: ["运行中", "已暂停", ...Array(9).fill("排队中"), "等待上游", "等待上游"], list: "此机器上未完成的 Job" },
 };
-const names = [LONG, "Synthetic GPU training", ...Array.from({ length: 8 }, (_, i) => `Synthetic queued ${i + 1}`)];
+const names = [LONG, "Synthetic GPU training", ...Array.from({ length: 9 }, (_, i) => `Synthetic queued ${i + 1}`), "Synthetic report · analyse", "Synthetic report · publish"];
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
 const runs = [
@@ -102,6 +102,7 @@ async function check(run) {
       report.unexpected.push(request.url());
       return route.abort();
     }
+    if (path === "/api/jobs") report.listReads[run.name] = (report.listReads[run.name] || 0) + 1;
     if (path === "/api/agents/a/reading") return route.fulfill({ json: method === "GET" ? { handoff: null } : { accepted: true, sourceSeq: 0 } });
     if (method !== "GET") {
       report.posts.push({ run: run.name, method, path });
@@ -135,7 +136,7 @@ async function check(run) {
     result.shots.push(file);
   };
   const entry = page.locator(".jobs-nav").first();
-  const tip = page.locator(".tip").filter({ has: page.locator(".jobs-entry-list") });
+  const tip = page.locator(".tip[data-jobs-entry]");
   const dialog = page.locator(".jobs-dialog");
   try {
     await page.goto(`https://${HOST}/`);
@@ -150,51 +151,93 @@ async function check(run) {
       await shot("tap-drawer");
       return;
     }
+    // The status bar reads the list on each job event (its own, before R-68);
+    // the entry adds no read of its own until it is pointed at or focused.
+    await page.waitForTimeout(1000);
+    const idleReads = report.listReads[run.name] || 0;
+    await page.waitForTimeout(3000);
+    assert.equal(report.listReads[run.name] || 0, idleReads, "no list read while nobody looks");
+    pass("no list read while nobody looks", { idleReads });
     // A resting mouse.
     await entry.hover();
     await tip.waitFor({ timeout: 5_000 });
-    const read = () => tip.evaluate((el) => ({
-      title: el.querySelector(".tip-title")?.textContent,
-      counts: el.querySelector(".tip-status")?.textContent,
-      label: el.querySelector(".jobs-entry-list")?.getAttribute("aria-label"),
-      rows: [...el.querySelectorAll(".jobs-entry-job")].map((li) => ({
-        name: li.querySelector(".jobs-entry-name").textContent,
-        state: li.querySelector(".jobs-entry-state").textContent,
-        mark: !!li.querySelector(".status-mark svg"),
-        lines: Math.round(li.querySelector(".jobs-entry-name").getBoundingClientRect().height / parseFloat(getComputedStyle(li.querySelector(".jobs-entry-name")).lineHeight)),
-      })),
-      more: el.querySelector(".jobs-entry-more")?.textContent,
-      sources: el.querySelector(".tip-body")?.textContent,
-      box: (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(el.getBoundingClientRect()),
-      view: { width: innerWidth, height: innerHeight },
-    }));
+    await tip.locator(".jobs-entry-job").first().waitFor({ timeout: 5_000 });
+    const read = () => tip.evaluate((el) => {
+      const scroll = el.querySelector(".jobs-entry-scroll");
+      const box = (node) => (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(node.getBoundingClientRect());
+      return {
+        shown: [...el.children].filter((child) => !child.classList.contains("sr-only")).length,
+        label: el.querySelector(".jobs-entry-list")?.getAttribute("aria-label"),
+        rows: [...el.querySelectorAll(".jobs-entry-job")].map((li) => ({
+          name: li.querySelector(".jobs-entry-name").textContent,
+          state: li.querySelector(".jobs-entry-state").textContent,
+          mark: !!li.querySelector(".status-mark svg"),
+          lines: Math.round(li.querySelector(".jobs-entry-name").getBoundingClientRect().height / parseFloat(getComputedStyle(li.querySelector(".jobs-entry-name")).lineHeight)),
+        })),
+        // Rows wholly inside the scroll area now.
+        visible: [...el.querySelectorAll(".jobs-entry-job")].filter((li) => {
+          const r = li.getBoundingClientRect(), s = scroll.getBoundingClientRect();
+          return r.top >= s.top - 1 && r.bottom <= s.bottom + 1;
+        }).map((li) => li.querySelector(".jobs-entry-name").textContent),
+        scrollTop: scroll.scrollTop,
+        scrollable: scroll.scrollHeight > scroll.clientHeight,
+        box: box(el),
+        view: { width: innerWidth, height: innerHeight },
+      };
+    });
     const hovered = await read();
-    assert.equal(hovered.title, w.title);
-    assert.equal(hovered.counts, w.counts);
+    assert.equal(report.listReads[run.name], idleReads + 1, "pointing at the entry reads the list once");
+    assert.equal(hovered.shown, 1, "the list is all the card shows");
     assert.equal(hovered.label, w.list);
-    assert.deepEqual(hovered.rows.map((row) => row.name), names, "ten rows: the two holding a slot, then the oldest queued; nothing on another machine, stalled or finished");
+    assert.deepEqual(hovered.rows.map((row) => row.name), names, "every unfinished Job of this host, holding a slot first; nothing on another machine, stalled or finished");
     assert.deepEqual(hovered.rows.map((row) => row.state), w.states);
     assert.ok(hovered.rows.every((row) => row.mark), "each row has the Jobs list's mark");
     assert.equal(hovered.rows[0].lines, 2, "a long name keeps two lines");
     assert.ok(hovered.rows.slice(1).every((row) => row.lines === 1));
-    assert.equal(hovered.more, w.more);
-    assert.equal(hovered.sources, w.sources);
-    assert.ok(hovered.box.left >= 0 && hovered.box.top >= 0 && hovered.box.right <= hovered.view.width && hovered.box.bottom <= hovered.view.height, "the tip stays on screen");
-    pass("a resting mouse lists each unfinished Job with its state, ten and then the rest", { rows: hovered.rows.length, box: hovered.box });
+    assert.ok(hovered.scrollable, "thirteen rows scroll");
+    assert.ok(hovered.visible.length >= 8 && hovered.visible.length <= 10, `about the Jobs list's ten rows show before scrolling (${hovered.visible.length})`);
+    assert.ok(hovered.box.left >= 0 && hovered.box.top >= 0 && hovered.box.right <= hovered.view.width && hovered.box.bottom <= hovered.view.height, "the card stays on screen");
+    pass("a resting mouse shows only the list of unfinished Jobs with their states", { rows: hovered.rows.length, visible: hovered.visible.length, box: hovered.box });
     await shot("hover");
+    // The pointer moves onto the card and scrolls it; the card stays.
+    const scrollBox = await tip.locator(".jobs-entry-scroll").boundingBox();
+    await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + 4, { steps: 8 });
+    await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2, { steps: 4 });
+    await page.mouse.wheel(0, 400);
+    await page.waitForTimeout(300);
+    const wheeled = await read();
+    assert.ok(wheeled.scrollTop > 0, "the wheel scrolls the list");
+    assert.ok(wheeled.visible.includes(names.at(-1)), "down to the last Job");
+    pass("the pointer rests on the card and scrolls to the last Job", { scrollTop: wheeled.scrollTop });
+    await shot("hover-scrolled");
     await page.mouse.move(640, 700);
     await tip.waitFor({ state: "detached", timeout: 5_000 });
-    // The keyboard: focus moved by a key opens the same tip at once.
+    // The keyboard: focus moved by a key opens the card at once; keys on the
+    // entry page through it.
     await page.keyboard.press("Shift");
     await entry.focus();
-    await tip.waitFor({ timeout: 5_000 });
-    assert.deepEqual((await read()).rows.map((row) => row.name), names);
-    assert.ok(((await entry.getAttribute("aria-describedby")) || "").length > 0, "the list describes the entry while it shows");
+    await tip.locator(".jobs-entry-job").first().waitFor({ timeout: 5_000 });
+    const focused = await read();
+    assert.deepEqual(focused.rows.map((row) => row.name), names);
+    assert.equal(focused.scrollTop, 0, "a new showing starts at the top");
+    assert.ok(((await entry.getAttribute("aria-describedby")) || "").length > 0, "the card describes the entry while it shows");
     pass("keyboard focus opens the same list");
     await shot("focus");
+    await page.keyboard.press("PageDown");
+    await page.waitForTimeout(200);
+    const paged = await read();
+    assert.ok(paged.scrollTop > 0 && !paged.visible.includes(names[0]), "PageDown pages the list");
+    await page.keyboard.press("End");
+    await page.waitForTimeout(200);
+    assert.ok((await read()).visible.includes(names.at(-1)), "End reaches the last Job");
+    await page.keyboard.press("Home");
+    await page.waitForTimeout(200);
+    assert.equal((await read()).scrollTop, 0, "Home goes back to the first");
+    assert.ok(await entry.evaluate((el) => el === document.activeElement), "the focus stays on the entry");
+    pass("PageDown, End and Home scroll the list from the entry", { pageDown: paged.scrollTop });
     await page.keyboard.press("Escape");
     await tip.waitFor({ state: "detached", timeout: 5_000 });
-    pass("Escape closes it and keeps the focus", { focused: await entry.evaluate((el) => el === document.activeElement) });
+    pass("Escape closes it");
     // Enter and a click still open the panel.
     await page.keyboard.press("Enter");
     await dialog.waitFor({ timeout: 10_000 });

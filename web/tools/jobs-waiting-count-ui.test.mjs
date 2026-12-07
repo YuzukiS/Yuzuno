@@ -11,14 +11,14 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import react from '@vitejs/plugin-react';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { closeTip, openTip, readTip, tipLines, tipOf } from "./tip-dom.mjs";
+import { closeTip, openTip, readTip, tipOf } from "./tip-dom.mjs";
 const root = fileURLToPath(new URL('../', import.meta.url));
 await mkdir(path.join(root, 'node_modules/.cache'), { recursive: true });
 const fixture = await mkdtemp(path.join(root, 'node_modules/.cache/jobs-waiting-count-ui-'));
 let bundle;
 try {
   const entry = path.join(fixture, 'entry.tsx');
-  await writeFile(entry, `import React from 'react';import {createRoot} from 'react-dom/client';import {Jobs} from ${JSON.stringify(path.join(root, 'src/Jobs.tsx'))};window.renderJobs=p=>createRoot(document.getElementById('root')).render(<Jobs {...p}/>);`);
+  await writeFile(entry, `import React from 'react';import {createRoot} from 'react-dom/client';import {Jobs} from ${JSON.stringify(path.join(root, 'src/Jobs.tsx'))};let root;window.renderJobs=p=>(root??=createRoot(document.getElementById('root'))).render(<Jobs {...p}/>);`);
   const result = await build({ root, configFile: false, define: { 'process.env.NODE_ENV': JSON.stringify('production') }, logLevel: 'silent', plugins: [react()], build: { write: false, lib: { entry, name: 'JobsWaitingCountUI', formats: ['iife'] } } });
   bundle = (Array.isArray(result) ? result[0] : result).output.find(v => v.type === 'chunk').code;
 } finally { await rm(fixture, { recursive: true, force: true }); }
@@ -40,7 +40,7 @@ function mount(counts, language, list = page) {
   if (language) w.localStorage.setItem('yuzuno.language', JSON.stringify({ language }));
   w.fetch = async url => {
     reads.push(String(url));
-    const value = url === '/api/jobs/budget' ? budget(counts) : list;
+    const value = url === '/api/jobs/budget' ? budget(counts) : typeof list === 'function' ? await list(String(url)) : list;
     return { ok: true, status: 200, json: async () => structuredClone(value), text: async () => JSON.stringify(value) };
   };
   w.eval(bundle);
@@ -60,9 +60,9 @@ test('the badge counts running, queued and waiting for an earlier stage, and say
     await until(() => badge(p));
     assert.equal(badge(p).textContent, '2 / 0 / 1');
     assert.equal(badge(p).getAttribute('aria-label'), '2 active jobs, 0 queued jobs, 1 jobs waiting for an earlier stage');
-    // The entry's one tip says the three in words (YN-44): no title of the badge's own.
+    // The entry's one card says the three in words to assistive technology (YN-44, R-68): no title of the badge's own.
     assert.equal(badge(p).hasAttribute('title'), false);
-    assert.equal((await readTip(p.w, p.doc.querySelector('.jobs-nav')))[1], '2 active · 0 queued · 1 waiting for an earlier stage of their run');
+    assert.equal((await readTip(p.w, p.doc.querySelector('.jobs-nav')))[0], '2 active · 0 queued · 1 waiting for an earlier stage of their run');
     await open(p);
     assert.equal(p.doc.querySelector('.jobs-budget-counts').textContent, '2 of 4 active · 0 queued · 1 waiting');
     const tab = p.doc.querySelector('.jobs-rail-count');
@@ -87,7 +87,7 @@ test('in Simplified Chinese the three are named in it', async () => {
     await until(() => badge(p));
     assert.equal(badge(p).textContent, '2 / 0 / 1');
     assert.equal(badge(p).getAttribute('aria-label'), '2 个活跃 Job，0 个排队 Job，1 个等待上游阶段的 Job');
-    assert.equal((await readTip(p.w, p.doc.querySelector('.jobs-nav')))[1], '2 个活跃 · 0 个排队 · 1 个等待所在运行的上游阶段');
+    assert.equal((await readTip(p.w, p.doc.querySelector('.jobs-nav')))[0], '2 个活跃 · 0 个排队 · 1 个等待所在运行的上游阶段');
     await open(p);
     assert.equal(p.doc.querySelector('.jobs-budget-counts').textContent, '2 / 4 个活跃 · 0 个排队 · 1 个等待上游');
     assert.deepEqual(await tipOf(p.doc.querySelector('.jobs-rail-count').closest('button')), ['此机器上 2 个活跃 · 0 个排队 · 1 个等待上游阶段']);
@@ -147,8 +147,11 @@ test('nothing queued, or a Core that sends no queueHead, shows no line', async (
   }
 });
 
-// R-68 #10: the entry's tip lists this host's unfinished Jobs one by one, by
-// name and with the state the Jobs list gives each, in the badge's order;
+
+// R-68 #10: the entry's card is the list behind the badge's numbers: each
+// unfinished Job of this host by name, with the state the Jobs list gives it,
+// in the badge's order, scrolling past as many rows as that list shows before
+// folding. It is read only while the entry is pointed at, focused or shown;
 // the panel still opens on a click.
 const row = (id, name, status, extra = {}) => ({
   id, name, status, reserved: status === 'running' || status === 'starting', agentId: 'a', agent: { name: 'Mori' }, taskRef: 'TT-1',
@@ -156,19 +159,21 @@ const row = (id, name, status, extra = {}) => ({
   cursor: 1, requestId: id, ...extra,
 });
 const entry = p => p.doc.querySelector('.jobs-nav');
+const listReads = p => p.reads.filter(url => url === '/api/jobs').length;
 const entryRows = tip => [...tip.querySelectorAll('.jobs-entry-job')].map(li => [
   li.querySelector('.jobs-entry-name').textContent, li.querySelector('.jobs-entry-state').textContent, li.dataset.state]);
-async function settled(p) {
-  await until(() => badge(p));
-  await until(() => p.reads.includes('/api/jobs'));
-  // The list answer is rendered on the next tick after the read.
-  await wait();
+/** What the card shows, not what it says only to assistive technology. */
+const shownText = tip => [...tip.children].filter(el => !el.classList.contains('sr-only')).map(el => el.textContent.replace(/\s+/g, ' ').trim());
+async function cardOf(p, ready = tip => tip.querySelector('.jobs-entry-job, .jobs-entry-note:not(:empty)')) {
+  const tip = await openTip(p.w, entry(p));
+  await until(() => ready(tip));
+  return tip;
 }
 
-test('the tip names each unfinished Job with its state, in the badge order, on keyboard focus and on hover', async () => {
+test('the card lists each unfinished Job with its state, in the badge order, read only once it is asked for', async () => {
   const list = {
     hasMore: false, nextBefore: null,
-    // Core's live rows: one holding a reservation, then the oldest first.
+    // Core's live rows: those holding a reservation first, then the oldest.
     liveJobs: [
       row('r1', 'cargo test --lib', 'running', { cursor: 9 }),
       row('w1', 'report · analyse', 'waiting', { cursor: 4, run: { id: 'run1', stage: 'analyse', attempt: 1 } }),
@@ -184,26 +189,33 @@ test('the tip names each unfinished Job with its state, in the badge order, on k
   };
   const p = mount({ activeCount: 2, queuedCount: 1, waitingCount: 1 }, undefined, list);
   try {
-    await settled(p);
-    const tip = await openTip(p.w, entry(p));
+    await until(() => badge(p));
+    await wait();
+    assert.equal(listReads(p), 0, 'nothing but the budget while nobody looks');
+    // Keyboard focus.
+    const tip = await cardOf(p, tip => tip.querySelector('.jobs-entry-job'));
+    assert.equal(listReads(p), 1);
     assert.deepEqual(entryRows(tip), [
       ['cargo test --lib', 'Running', 'running'],
       ['browser check', 'Paused', 'paused'],
       ['train-24g', 'Queued', 'queued'],
       ['report · analyse', 'Waiting for upstream', 'waiting'],
     ], 'this host\'s unfinished Jobs only: not a finished one, one on an SSH machine or a stalled stage');
-    const lines = tipLines(tip);
-    assert.equal(lines[0], 'Jobs');
-    assert.equal(lines[1], '2 active · 1 queued · 1 waiting for an earlier stage of their run');
-    assert.equal(lines.at(-1), 'Local jobs, GitHub Actions and PR reviews', 'the sources the panel holds stay');
+    assert.equal(shownText(tip).length, 1, 'the list is all the card shows: no summary above or below it');
+    assert.equal(tip.querySelector('.sr-only').textContent, '2 active · 1 queued · 1 waiting for an earlier stage of their run', 'the numbers in words for assistive technology');
     assert.equal(tip.querySelector('.jobs-entry-list').getAttribute('aria-label'), 'Unfinished jobs on this machine');
-    assert.equal(tip.querySelector('.jobs-entry-more'), null, 'all four shown');
+    assert.ok(tip.hasAttribute('data-hoverable'), 'the pointer may rest on it');
     assert.equal(tip.querySelectorAll('.jobs-entry-job .status-mark').length, 4, 'each row has the list\'s mark');
     await closeTip(p.w, entry(p));
-    // A resting pointer opens the same rows.
+    // A job change while nobody looks reads the budget, never the list.
+    p.w.renderJobs({ workspaceId: 'w', agent, revision: '2', disabled: false });
+    await until(() => p.reads.filter(url => url === '/api/jobs/budget').length >= 2);
+    await wait();
+    assert.equal(listReads(p), 1, 'no list read in the background');
+    // A resting pointer reads it afresh.
     const hovered = await tipOf(entry(p));
-    assert.equal(hovered[0], 'Jobs');
-    assert.match(hovered[2], /^cargo test --libRunning/);
+    assert.equal(listReads(p), 2);
+    assert.ok(hovered.some(line => line.startsWith('cargo test --libRunning')));
     // A click still opens the panel.
     entry(p).click();
     await until(() => p.doc.querySelector('.jobs-dialog'));
@@ -211,46 +223,61 @@ test('the tip names each unfinished Job with its state, in the badge order, on k
   } finally { p.close(); }
 });
 
-test('a long list shows as many as the Jobs list does before folding, and counts the rest', async () => {
-  const live = Array.from({ length: 13 }, (_, i) => row(`q${i}`, `queued job ${i + 1}`, 'queued', { cursor: 20 - i }));
-  for (const [counts, more] of [
-    [{ activeCount: 0, queuedCount: 13, waitingCount: 0 }, '3 more'],
-    // A stage waiting for its analysis is counted but not in Core's live rows.
-    [{ activeCount: 0, queuedCount: 13, waitingCount: 2 }, '5 more'],
-  ]) {
-    const p = mount(counts, undefined, { jobs: [], liveJobs: live, hasMore: false, nextBefore: null });
-    try {
-      await settled(p);
-      const tip = await openTip(p.w, entry(p));
-      const rows = entryRows(tip);
-      assert.equal(rows.length, 10);
-      assert.deepEqual(rows[0], ['queued job 1', 'Queued', 'queued']);
-      assert.deepEqual(rows[9], ['queued job 10', 'Queued', 'queued']);
-      assert.equal(tip.querySelector('.jobs-entry-more').textContent, more);
-      await closeTip(p.w, entry(p));
-    } finally { p.close(); }
-  }
-});
-
-test('in Simplified Chinese the rows and the rest are in it; with nothing counted the list is not read', async () => {
-  const list = { jobs: [], hasMore: false, nextBefore: null,
-    liveJobs: [row('r1', 'cargo test', 'running'), ...Array.from({ length: 11 }, (_, i) => row(`q${i}`, `q${i}`, 'queued'))] };
-  const p = mount({ activeCount: 1, queuedCount: 11, waitingCount: 0 }, 'zh-Hans', list);
+test('a long list is whole in the card, scrolling past as many rows as the Jobs list shows before folding', async () => {
+  const live = Array.from({ length: 23 }, (_, i) => row(`q${i}`, `queued job ${i + 1}`, 'queued', { cursor: 40 - i }));
+  const p = mount({ activeCount: 0, queuedCount: 23, waitingCount: 0 }, undefined, { jobs: [], liveJobs: live, hasMore: false, nextBefore: null });
   try {
-    await settled(p);
-    const tip = await openTip(p.w, entry(p));
-    assert.deepEqual(entryRows(tip)[0], ['cargo test', '运行中', 'running']);
-    assert.deepEqual(entryRows(tip)[1], ['q0', '排队中', 'queued']);
-    assert.equal(tip.querySelector('.jobs-entry-more').textContent, '另有 2 个');
-    assert.equal(tip.querySelector('.jobs-entry-list').getAttribute('aria-label'), '此机器上未完成的 Job');
-    assert.equal(tipLines(tip).at(-1), '本地 Job、GitHub Actions 与 PR 审查');
+    await until(() => badge(p));
+    const tip = await cardOf(p);
+    const rows = entryRows(tip);
+    assert.equal(rows.length, 23, 'every one, none cut off');
+    assert.deepEqual(rows.at(-1), ['queued job 23', 'Queued', 'queued']);
+    const scroll = tip.querySelector('.jobs-entry-scroll');
+    assert.equal(scroll.style.getPropertyValue('--jobs-entry-rows'), '10');
+    assert.equal(tip.querySelector('.jobs-entry-more'), null);
     await closeTip(p.w, entry(p));
   } finally { p.close(); }
-  const idle = mount({ activeCount: 0, queuedCount: 0, waitingCount: 0 }, undefined, list);
+});
+
+test('reading, a failed read and none each say so, in English and Chinese', async () => {
+  let release;
+  const slow = new Promise(r => { release = r; });
+  const reading = mount({ activeCount: 1, queuedCount: 0, waitingCount: 0 }, undefined, async () => { await slow; return { jobs: [], liveJobs: [row('r1', 'cargo test', 'running')], hasMore: false, nextBefore: null }; });
   try {
-    await until(() => badge(idle));
-    await wait();
-    assert.deepEqual(idle.reads, ['/api/jobs/budget'], 'no list read for a badge of zeros');
-    assert.deepEqual(await readTip(idle.w, entry(idle)), ['Jobs', '0 active · 0 queued · 0 waiting for an earlier stage of their run', 'Local jobs, GitHub Actions and PR reviews']);
-  } finally { idle.close(); }
+    await until(() => badge(reading));
+    const tip = await cardOf(reading);
+    assert.deepEqual(shownText(tip), ['Reading jobs…']);
+    release();
+    await until(() => tip.querySelector('.jobs-entry-job'));
+    assert.deepEqual(entryRows(tip), [['cargo test', 'Running', 'running']]);
+    await closeTip(reading.w, entry(reading));
+  } finally { reading.close(); }
+  for (const [language, failed, none] of [
+    [undefined, 'Jobs could not be read: Local jobs require an updated Core.', 'No unfinished jobs on this machine'],
+    ['zh-Hans', '无法读取 Job：Local jobs require an updated Core.', '此机器上没有未完成的 Job'],
+  ]) {
+    const broken = mount({ activeCount: 1, queuedCount: 0, waitingCount: 0 }, language, { liveJobs: [] });
+    try {
+      await until(() => badge(broken));
+      const tip = await cardOf(broken, tip => tip.querySelector('.jobs-entry-note.is-error'));
+      assert.deepEqual(shownText(tip), [failed]);
+      await closeTip(broken.w, entry(broken));
+    } finally { broken.close(); }
+    const idle = mount({ activeCount: 0, queuedCount: 0, waitingCount: 0 }, language, page);
+    try {
+      await until(() => badge(idle));
+      const tip = await cardOf(idle, tip => tip.querySelector('.jobs-entry-note') && listReads(idle) === 1 && !/…$/.test(tip.textContent));
+      assert.deepEqual(shownText(tip), [none]);
+      await closeTip(idle.w, entry(idle));
+    } finally { idle.close(); }
+  }
+  const zh = mount({ activeCount: 1, queuedCount: 1, waitingCount: 0 }, 'zh-Hans',
+    { jobs: [], liveJobs: [row('r1', 'cargo test', 'running'), row('q1', 'q1', 'queued')], hasMore: false, nextBefore: null });
+  try {
+    await until(() => badge(zh));
+    const tip = await cardOf(zh, tip => tip.querySelector('.jobs-entry-job'));
+    assert.deepEqual(entryRows(tip), [['cargo test', '运行中', 'running'], ['q1', '排队中', 'queued']]);
+    assert.equal(tip.querySelector('.jobs-entry-list').getAttribute('aria-label'), '此机器上未完成的 Job');
+    await closeTip(zh.w, entry(zh));
+  } finally { zh.close(); }
 });

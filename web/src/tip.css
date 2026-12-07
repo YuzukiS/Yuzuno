@@ -26,9 +26,13 @@
   pointer-events: none;
 }
 
-/* Radix places the card in a wrapper of its own; neither takes the pointer. */
-[data-radix-popper-content-wrapper]:has(> .tip) {
+/* Radix places the card in a wrapper of its own; neither takes the pointer,
+   unless the card is one to rest on and scroll (Tip `hoverable`). */
+[data-radix-popper-content-wrapper]:has(> .tip:not([data-hoverable])) {
   pointer-events: none;
+}
+.tip[data-hoverable] {
+  pointer-events: auto;
 }
 .tip {
   z-index: 60;

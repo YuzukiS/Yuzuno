@@ -21,7 +21,7 @@ const text = strings({
   more: (count) => `再显示 ${count} 个`,
 });
 /** Finished rows shown before the rest fold behind "Show N more"; the Jobs
- * entry's tip lists as many unfinished ones. */
+ * entry's card shows as many unfinished ones before the rest scroll. */
 export const FOLDED = 10;
 
 /** A moment as a clock time, with its date when it is not today. */

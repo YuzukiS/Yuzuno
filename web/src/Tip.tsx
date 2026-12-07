@@ -91,6 +91,9 @@ export type TipTone = "ok" | "bad" | "attention" | "working" | "info" | "quiet";
  *  - `cut`: only while the trigger's text is cut (an ellipsis or a clamp, on
  *    it or a child of it), measured when it would open: a name shown whole
  *    needs no tip.
+ *  - `hoverable`: the pointer may move from the trigger onto the card and
+ *    stay there, to scroll what it holds (the Jobs entry's list, R-68). The
+ *    card then takes the pointer; it still holds nothing to press.
  *  - `hold`: for a control that may be disabled while its tip still says
  *    something (why it waits). The trigger is then a span around it, which
  *    takes the pointer while the control is disabled: WebKit (the Mac app)
@@ -116,6 +119,7 @@ export function Tip({
   card,
   cut = false,
   hold = false,
+  hoverable = false,
 }: {
   content: ReactNode;
   children: ReactElement;
@@ -130,6 +134,7 @@ export function Tip({
   card?: Record<`data-${string}`, string | undefined>;
   cut?: boolean;
   hold?: boolean;
+  hoverable?: boolean;
 }) {
   const present = useContext(Present);
   const language = useLanguage();
@@ -149,6 +154,7 @@ export function Tip({
   } as Record<string, unknown>);
   const tip = (
     <Tooltip.Root
+      disableHoverableContent={hoverable ? false : undefined}
       open={empty ? false : cut ? cutShown : open}
       onOpenChange={empty ? undefined : cut ? (next) => setCutShown(next && overflows(cutTrigger.current)) : onOpenChange}
     >
@@ -168,6 +174,7 @@ export function Tip({
           sideOffset={8}
           collisionPadding={8}
           data-size={size}
+          data-hoverable={hoverable ? "" : undefined}
           lang={langTag(language)}
           {...card}
         >
