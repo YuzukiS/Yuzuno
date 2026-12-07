@@ -18,7 +18,7 @@
 //  - any other prompt: a plain reply.
 import { ClaudeBridge, PromptQueue } from '../../../runtimes/claude/bridge.mjs';
 
-const session = 'session-unrun-fixture';
+const session = 'e0e0e0e0-0000-4000-8000-000000000267';
 const notice = "Auto mode can't check actions in this session. Its safety check runs on the server, and your requests go through 127.0.0.1:40000, which doesn't pass it through. Nobody can be asked to approve actions in this session, so every action that needs the check is refused. To run these actions, use another permission mode. To use auto mode, ask whoever runs 127.0.0.1:40000 to pass Claude Code's server-side safety check through: https://code.claude.com/docs/en/permission-modes#server-side-classifier-review";
 const uncheckedMessage = "Auto mode is unavailable: its safety check does not run for this session, so Bash was not run. Other actions that need the check will be denied too, and retrying won't help. Finish what you can without them, then tell the user what is blocked and that they can switch to another permission mode.";
 const uncheckedError = 'Auto mode could not check some actions Claude tried, so they did not run: Bash. To run them, use another permission mode. [auto_mode_unchecked]';
