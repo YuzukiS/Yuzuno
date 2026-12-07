@@ -112,8 +112,17 @@ const conversation = () => page.evaluate(() => ({
   footer: document.querySelector(".turn-footer")?.textContent.replace(/\s+/g, " ").trim() ?? null,
   footerTime: document.querySelector(".turn-footer time")?.dateTime ?? null,
 }));
-const asOf = () => page.locator('.home-view [data-section-key="build"]').evaluate((card) =>
-  [...card.querySelectorAll("span")].map((s) => s.textContent.replace(/\s+/g, " ").trim()).find((t) => t.startsWith("Data as of")) ?? null);
+async function asOf() {
+  const age = page.locator('.home-view [data-section-key="build"] .home-data-age').first();
+  assert.equal(await age.innerText(), "Data as of 55 min ago");
+  await age.hover();
+  const tip = page.getByRole("tooltip");
+  await tip.waitFor();
+  const timestamp = (await tip.textContent()).trim();
+  await page.mouse.move(0, 0);
+  await tip.waitFor({ state: "hidden" });
+  return `Data as of ${timestamp}`;
+}
 const before = await (async () => {
   await page.goto(`https://${HOST}/`);
   return page.evaluate(({ ASKED, ANSWERED, DONE }) => {
@@ -217,7 +226,7 @@ try {
   const home12 = await asOf();
   assert.match(home12, /^Data as of Oct 24, 09:05\sPM$/);
   await page.screenshot({ path: join(output, "home-12h.png") });
-  check("12-hour: an open Home's Data as of is written again at once", { before: "Data as of Oct 24, 21:05", after: home12 });
+  check("12-hour: the age stays relative and its timestamp tip uses the selected clock", { before: "Data as of Oct 24, 21:05", after: home12 });
 
   // Kept after a reload.
   await page.reload();

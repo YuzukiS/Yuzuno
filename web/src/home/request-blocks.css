@@ -191,7 +191,6 @@
 .request-block-fact-meta {
   color: var(--home-ink-2);
 }
-.request-block-stale,
 .request-block-settle[data-confirmation="waiting"] {
   color: var(--home-attention-ink);
 }

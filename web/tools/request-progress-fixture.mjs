@@ -34,7 +34,7 @@ const plan70 = { id: 702, key: "yn-300", kind: "status", title: "YN-300 · 实�
   card: { task: { id: "YN-300", title: "YN-300", shortName: null, status: "doing", archived: false }, responsible: executor } };
 const projectStatus = {
   id: 703, key: "project-status", kind: "status", title: "Project sampling update", version: 1,
-  owner: lead, updatedAt: at(5), status: { asOf: at(5), validFor: 86_400, stale: false },
+  owner: lead, updatedAt: at(5), status: { asOf: at(65 * 24 * 60), validFor: 14_400, stale: true },
   body: { root: "body", elements: {
     body: node("BriefBody", {}, ["lead", "tasks"]),
     lead: node("Markdown", { text: "Waiting for a comparable sample." }),

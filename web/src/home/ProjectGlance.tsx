@@ -6,7 +6,7 @@ import { useTimeDisplay } from "../time-preferences";
 import { Tip, TipText } from "../Tip";
 import type { Agent } from "../types";
 import { projectDomId, unreadChange } from "./brief-layout";
-import { absolute, relative, shortDate } from "./format";
+import { absolute, relative } from "./format";
 import { homeText } from "./home-text";
 import { NeedsIcon, needsTitle, needsYouKey } from "./NeedsYou";
 import { GLANCE_DAY_MS, GLANCE_LIST, glanceLine, glanceText, projectGlance, type Glance, type GlanceLine } from "./project-glance";
@@ -55,13 +55,10 @@ export function ProjectGlance({
       <time dateTime={at}>{relative(at, language)}</time>
     </Tip>
   );
-  /** A line older than the last day says the day its facts are from; one out of date sooner, how long ago. */
   const dated = (line: GlanceLine) =>
-    Date.now() - Date.parse(line.at) > GLANCE_DAY_MS
-      ? t.glanceDated(shortDate(line.at, time), line.text)
-      : line.stale
-        ? t.glanceDated(relative(line.at, language), line.text)
-        : line.text;
+    line.stale || Date.now() - Date.parse(line.at) > GLANCE_DAY_MS
+      ? t.glanceDated(relative(line.at, language), line.text)
+      : line.text;
   /**
    * Cards a glance names, each opening its project's page at it: its line, else its title, and when it changed. A
    * status out of date says first when its facts are from, so it reads as what was said then, not as now.

@@ -29,7 +29,13 @@ export function relative(iso: string | null | undefined, language: Language = "e
   const future = diff > 0;
   const seconds = Math.abs(diff) / 1000;
   if (seconds < 45) return language === "zh-Hans" ? "刚刚" : "just now";
-  const text = duration(seconds, language);
+  const days = Math.floor(seconds / 86_400);
+  let text = duration(seconds, language);
+  if (days >= 7) {
+    const months = days >= 30;
+    const count = Math.floor(days / (months ? 30 : 7));
+    text = language === "zh-Hans" ? `${count} ${months ? "个月" : "周"}` : plural(count, months ? "month" : "week");
+  }
   if (language === "zh-Hans") return future ? `${text}后` : `${text}前`;
   return future ? `in ${text}` : `${text} ago`;
 }
@@ -40,17 +46,6 @@ export function absolute(iso: string | null | undefined, time: TimeDisplay) {
   if (!iso) return "";
   const at = new Date(iso);
   return Number.isFinite(at.getTime()) ? absoluteTime(time).format(at) : "";
-}
-
-const dayOfYear = timeFormatter({ month: "numeric", day: "numeric" });
-const dayWithYear = timeFormatter({ year: "numeric", month: "numeric", day: "numeric" });
-/** "11/28": the day only, with its year when that is not this year's; in this device's time zone. */
-export function shortDate(iso: string | null | undefined, time: TimeDisplay, now = new Date()) {
-  if (!iso) return "";
-  const at = new Date(iso);
-  if (!Number.isFinite(at.getTime())) return "";
-  const year = (date: Date) => dayWithYear(time).formatToParts(date).find((part) => part.type === "year")?.value;
-  return (year(at) === year(now) ? dayOfYear : dayWithYear)(time).format(at);
 }
 
 const clockSeconds = timeFormatter({ hour: "2-digit", minute: "2-digit", second: "2-digit" });

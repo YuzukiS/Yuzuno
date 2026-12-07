@@ -90,8 +90,8 @@ const home = () => ({
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 const BANNER = /Summary written|may be out of date|Summary past its validity|摘要写于|可能已不准|摘要已过有效期/;
 const words = {
-  en: { later: /since then #1130 merged/, expired: /past its validity/, follow: "Follow-up #1" },
-  "zh-Hans": { later: /之后#1130 合入/, expired: /已过有效期/, follow: "追问 #1" },
+  en: { later: /since then #1130 merged/, follow: "Follow-up #1" },
+  "zh-Hans": { later: /之后#1130 合入/, follow: "追问 #1" },
 };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
@@ -189,7 +189,7 @@ async function check(run) {
     const now41 = block(41).locator('.request-look-line[data-look="now"]');
     assert.match(await text(now41.locator(".request-look-meta")), w.later);
     assert.equal(await now41.getAttribute("data-dim"), "", "written before what came after: dimmed");
-    assert.match(await text(block(42).locator('.request-look-line[data-look="now"] .request-look-meta')), w.expired);
+    assert.equal(await block(42).locator('[data-look="now"] .home-stale time[aria-label]').count(), 1);
     const follow41 = block(41).locator('.request-look-line[data-look="follow"]');
     assert.equal(await text(follow41.locator(".request-look-label")), w.follow);
     assert.ok((await text(follow41)).includes("好，CSV 之后做 JSON。"), "the project's reply, folded");

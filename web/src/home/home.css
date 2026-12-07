@@ -1502,6 +1502,11 @@ ul.home-widget {
   align-items: center;
   gap: 4px;
 }
+.home-data-age {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .home-stale {
   color: var(--home-error-ink);
 }

@@ -40,7 +40,8 @@ import { useRefreshChanged } from "./refresh-changed";
 import { RefreshPanel } from "./RefreshPanel";
 import { cadenceLabel, refreshClock, refreshDateTime, refreshStatus } from "./refresh-state";
 import { refreshText } from "./refresh-text";
-import { CardResize, DataAsOf, PinButton } from "./SectionCard";
+import { DataAsOf } from "./DataAsOf";
+import { CardResize, PinButton } from "./SectionCard";
 import { watchAct } from "../surface";
 import { Tip, TipText } from "../Tip";
 import { SectionBody } from "./SectionBody";
@@ -339,7 +340,7 @@ export const SummaryCard = memo(function SummaryCard({
               {refresh.enabled && refresh.nextAt && <span className="home-refresh-next">{tRefresh.next(dates(refresh.nextAt))}</span>}
             </>
           ) : status && section.status ? (
-            <DataAsOf status={section.status} stale={stale} />
+            <DataAsOf at={section.status.asOf} stale={stale} />
           ) : (
             <Tip content={<TipText title={absolute(section.updatedAt, time)} />}>
               <span>{relative(section.updatedAt, language)}</span>

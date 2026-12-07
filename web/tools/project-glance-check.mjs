@@ -417,7 +417,7 @@ async function check(run) {
     await refresh("settled");
     assert.equal((await order()).indexOf("p-atlas"), 0, "atlas-app keeps its place");
     const quiet = await text(atlas.locator(".project-glance-line"));
-    assert.match(quiet, /^\d{1,2}\/\d{1,2} · Export page v2 is the focus this week\.$/);
+    assert.match(quiet, /^\d+ (d ago|天前) · Export page v2 is the focus this week\.$/);
     assert.match(await text(atlas.locator(".project-glance-facts")), zh ? /24 小时无卡片更新 无待处理或运行中的工作 查看当时记录 ›/ : /No card changed in 24 hours Nothing waits or runs View that card ›/);
     await shot("3-settled");
     result.facts.settled = quiet;
@@ -441,12 +441,11 @@ async function check(run) {
     assert.deepEqual(await listed("p-docs"), ["Chapter 3 is final."]);
     pass(run, "updated: what the project says now, where it comes from, and what else changed");
     const old = await text(glance("p-site").locator(".project-glance-line"));
-    const year = String(new Date(now - 400 * DAY * 60_000).getUTCFullYear());
-    assert.ok(old.includes(year) && old.endsWith("The site moved to the new host."), `an old project's date says its year: ${old}`);
+    assert.match(old, /^13 (months ago|个月前) · The site moved to the new host\.$/);
     await tap(glance("p-site").locator("h3"));
     await page.locator('[data-project-home="p-site"]').waitFor({ timeout: 15_000 });
     await home_();
-    pass(run, "an old project: its last word with its year, the card opens its page", old);
+    pass(run, "an old project: its last word with its age, the card opens its page", old);
     assert.equal(await text(glance("p-empty").locator(".project-glance-line")), w("No cards yet", "还没有卡片"));
     if (run.phone) await tap(glance("p-empty").locator(".project-glance-open"));
     else {

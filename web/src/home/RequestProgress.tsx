@@ -3,10 +3,8 @@ import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
 import { relative } from "./format";
-import { useReportOpen } from "./report/report-open";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
-import type { BlockCommon } from "./RequestBlocks";
 import {
   barCells, barColumns, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
   type Segment, type Who,
@@ -62,7 +60,6 @@ export const progressText = strings(
     nextAccept: "Confirm it done, or follow up",
     nextElsewhere: (task: string, home: number) => `${task} has one for you ↑ under R-${home}`,
     show: "Show →",
-    common: "View project status",
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
     related: "Related requests",
@@ -124,7 +121,6 @@ export const progressText = strings(
     nextAccept: "你确认完成，或继续跟进",
     nextElsewhere: (task, home) => `${task}有一项等你 ↑ 在 R-${home} 下`,
     show: "查看 →",
-    common: "查看项目状态",
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
     related: "相关请求",
@@ -229,11 +225,9 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
 }
 
 /** The one next step (§2.3); an open Ask is the first look itself, so it has no line. */
-export function NextLine({ next, onShowBlock, common, showLabel = true }: { next: BlockNext; onShowBlock: (n: number) => void; common?: BlockCommon; showLabel?: boolean }) {
+export function NextLine({ next, onShowBlock, showLabel = true }: { next: BlockNext; onShowBlock: (n: number) => void; showLabel?: boolean }) {
   const t = progressText(useLanguage());
   const agents = useContext(CardAgents);
-  const openStatus = useReportOpen();
-  const status = common?.projectStatus;
   const name = (who: Who | null) => (who ? agents.get(who.agentId)?.name || who.name : "");
   if (next.kind === "ask") return null;
   let text: string;
@@ -258,12 +252,6 @@ export function NextLine({ next, onShowBlock, common, showLabel = true }: { next
       {next.kind === "elsewhere" && (
         <button type="button" className="talk-link" onClick={() => onShowBlock(next.home)}>
           {t.show}
-        </button>
-      )}
-      {next.kind === "condition" && common && status?.tasks.has(next.task) && openStatus && (
-        <button type="button" className="talk-link request-next-common"
-          onClick={(event) => openStatus(common.projectId, status.section, event.currentTarget)}>
-          {t.common}
         </button>
       )}
     </p>

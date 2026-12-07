@@ -151,7 +151,7 @@ const words = {
     states: { 42: "Team on it", 41: "Team on it", 40: "Your decision", 38: "Team on it", 36: "For you to accept", 31: "Waiting on a condition", 14: "Team on it" },
     r38: "Done 2/6 · usable 1 · 1 merged · install not verified",
     s1: "S1 契约 — merged · install not verified: summary.progress 与步骤 prs; #1121 merged · install not verified",
-    next38: "NextYN-227 · 按批准的设计实现: S3 网页模型", next31: "等含分步计量的版本发布并安装View project status",
+    next38: "NextYN-227 · 按批准的设计实现: S3 网页模型", next31: "等含分步计量的版本发布并安装",
     installed: ["Installed 0.39.0", "3 merged PRs linked to this project are not in this version"],
     r14: "Progress查明了两个原因：轮询和重复读取。",
     evidence: "Evidence: PRs 4 · delivered 1",
@@ -161,7 +161,7 @@ const words = {
     states: { 42: "团队在办", 41: "团队在办", 40: "等你决定", 38: "团队在办", 36: "等你验收", 31: "等条件", 14: "团队在办" },
     r38: "完成 2/6 · 可用 1 · 1 项已合入 · 安装待核实",
     s1: "S1 契约 — 已合入 · 安装待核实：summary.progress 与步骤 prs；#1121 已合入 · 安装待核实",
-    next38: "下一步YN-227 · 按批准的设计实现：S3 网页模型", next31: "等含分步计量的版本发布并安装查看项目状态",
+    next38: "下一步YN-227 · 按批准的设计实现：S3 网页模型", next31: "等含分步计量的版本发布并安装",
     installed: ["已装 0.39.0", "当前版本未包含本项目关联的 3 个已合并 PR"],
     r14: "进度查明了两个原因：轮询和重复读取。",
     evidence: "依据：PR 4 · 交付 1",
@@ -316,10 +316,10 @@ async function check(run) {
     // condition points to that card; Needs you holds R-40's Ask and R-36, so it says no "none".
     assert.deepEqual(await page.locator(".project-installed span").allTextContents(), w.installed);
     assert.deepEqual(await page.locator(".project-head-lead .now-related-chip").allTextContents(), ["R-31"]);
-    assert.equal(await block(31).locator(".request-next-common").count(), 1);
+    assert.equal(await block(31).locator(".request-next button").count(), 0);
     assert.equal(await block(38).locator(".request-next-common").count(), 0, "not a common item: no pointer");
     assert.equal(await page.locator(".request-group-none").count(), 0);
-    pass("the release Core runs and what merged after it; the lead's common item points to its request and back");
+    pass("the release Core runs and what merged after it; the project status lists the related request");
     await shot("page", page);
     await shot("r38", r38);
     await shot("r42", block(42));

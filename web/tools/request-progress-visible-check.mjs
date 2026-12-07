@@ -48,7 +48,7 @@ async function check(run) {
   };
   const w = words[run.language];
   const context = await browser.newContext({
-    viewport: run.viewport, locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC",
+    viewport: run.viewport, colorScheme: run.phone ? "dark" : "light", locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
   await context.addInitScript((language) => {
@@ -150,16 +150,20 @@ async function check(run) {
     await shot("r14-folded", r14);
     pass("R-14 folded: the wait is visible without its progress history", l);
 
-    const link = r14.getByRole("button", { name: run.language === "en" ? "View project status" : "查看项目状态" });
-    if (run.phone) await link.tap();
-    else await link.press("Enter");
+    assert.equal(await r14.locator("[data-wait-summary] button, [data-wait-summary] a").count(), 0);
+    const age = page.locator(".project-head-lead .home-data-age");
+    const expectedAge = run.language === "en" ? "Data as of 2 months ago" : "数据截至 2 个月前";
+    assert.equal(await text(age), expectedAge);
+    assert.equal(await age.locator("time").getAttribute("datetime"), projectStatus.status.asOf);
+    const staleColor = await age.evaluate((el) => getComputedStyle(el).color);
+    await press(page.locator(".project-head-lead [data-step=lead]"));
     const heading = page.locator(".report-head h1");
     await heading.waitFor();
     assert.equal(await text(heading), projectStatus.title);
+    assert.equal(await text(page.locator(".report-meta .home-data-age.home-stale")), expectedAge);
     await press(page.locator(".report-back"));
     await page.locator(".home-report").waitFor({ state: "detached" });
-    await page.waitForFunction(() => document.activeElement?.matches('[data-request-block="14"] .request-next-common'));
-    pass("The condition opens the referenced project status and Back focuses the original link");
+    pass("Waiting requests omit the project shortcut; the project status and its page show the same relative age");
 
     // R-70 folded: a Plan of seven, five a row.
     l = await layout(70);
@@ -173,6 +177,9 @@ async function check(run) {
     await press(r14.locator('.request-block-more[data-view="cards"]'));
     await r14.locator(".request-block-body").waitFor();
     l = await layout(14);
+    const currentAge = r14.locator(".request-block-body .home-data-age").first();
+    assert.equal(await text(currentAge), run.language === "en" ? "as of 45 min ago" : "截至 45 分钟前");
+    assert.notEqual(await currentAge.evaluate((el) => getComputedStyle(el).color), staleColor);
     assert.equal(l.inBody, 1);
     assert.equal(l.bars, 1);
     assert.equal(l.nexts, 1);

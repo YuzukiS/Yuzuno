@@ -215,7 +215,7 @@ test("each request's first look: what goes on now, what needs you, its result an
   // R-9: its status is past its validity: said, and dimmed; its follow-up not confirmed delivered.
   const now9 = lineOf(page, 9, "now");
   assert.equal(now9.dataset.dim, "", "dimmed");
-  assert.match(page.text(now9.querySelector(".request-look-meta")), /past its validity/);
+  assert.ok(now9.querySelector(".home-stale time[aria-label]"));
   assert.equal(page.text(lineOf(page, 9, "follow").querySelector(".request-look-label")), "Follow-up #1");
   assert.equal(page.text(lineOf(page, 9, "follow").querySelector(".request-look-tag")), "Not confirmed delivered");
   assert.equal(page.text(lineOf(page, 9, "follow").querySelector(".request-look-said")), "And JSON too");
@@ -248,7 +248,7 @@ test("the same in Chinese", () => {
   assert.equal(page.text(page.block(8).querySelector(".request-block-action")), "确认完成");
   assert.equal(page.text(page.block(9).querySelector(".request-block-follow")), "↩ 追问");
   assert.equal(page.block(9).querySelector(".request-state"), null, "进行中：分组已经说了");
-  assert.match(page.text(lineOf(page, 9, "now").querySelector(".request-look-meta")), /已过有效期/);
+  assert.ok(lineOf(page, 9, "now").querySelector(".home-stale time[aria-label]"));
   assert.equal(page.text(lineOf(page, 9, "follow").querySelector(".request-look-label")), "追问 #1");
   assert.deepEqual(foot(page, 7).map(([, text]) => text), ["对话 3", "详情 2"]);
   assert.deepEqual(page.errors, []);
@@ -956,7 +956,7 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
     const now41 = lineOf(folded, 41, "now");
     assert.match(folded.text(now41.querySelector(".request-look-meta")), t(/since then #1130 merged/, /之后#1130 合入/));
     assert.ok(now41.hasAttribute("data-dim"));
-    assert.match(folded.text(lineOf(folded, 42, "now").querySelector(".request-look-meta")), t(/past its validity/, /已过有效期/));
+    assert.ok(lineOf(folded, 42, "now").querySelector(".home-stale time[aria-label]"));
     assert.equal(folded.text(lineOf(folded, 41, "follow").querySelector(".request-look-label")), t("Follow-up #1", "追问 #1"));
     assert.ok(folded.text(lineOf(folded, 41, "follow")).includes("Yes: JSON comes after CSV."), "the project's reply, folded");
     for (const n of [41, 42]) assert.doesNotMatch(folded.text(folded.block(n)), BANNER, `R-${n} folded`);

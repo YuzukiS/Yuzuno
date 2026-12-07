@@ -346,9 +346,9 @@ try {
   assert.deepEqual(en.cards.progress.meta, ["Mori", "5 min ago"]);
   assert.deepEqual(en.cards.progress.buttons, ["Reply to “Progress”", "Mark “Progress” seen", "More actions for “Progress”"]);
   // The status card says when its data is from; its page also says what is next (T-18).
-  assert.match(en.cards.load.meta[1], /^Data as of .+ · older than its 1 h validity$/);
+  assert.match(en.cards.load.meta[1], /^Data as of .+ ago$/);
   assert.match(en.outOfDate, /^Out of date · 1 status · newest data as of .+$/);
-  assert.ok(enPages.load.meta.some((m) => /^Data as of .+ · older than its 1 h validity$/.test(m)), JSON.stringify(enPages.load.meta));
+  assert.ok(enPages.load.meta.some((m) => /^Data as of .+ ago$/.test(m)), JSON.stringify(enPages.load.meta));
   assert.ok(enPages.load.meta.includes("Next update in 2 h"), JSON.stringify(enPages.load.meta));
   assert.deepEqual(en.ask.options, ["Ship", "Wait"]);
   assert.deepEqual(en.ask.target, ["Send to", "Mori"]);
@@ -392,7 +392,7 @@ try {
   assert.equal(zh.cards.progress.changed, "新");
   assert.deepEqual(zh.cards.progress.meta, ["Mori", "5 分钟前"]);
   assert.deepEqual(zh.cards.progress.buttons, ["回复“Progress”", "将“Progress”标为已看", "“Progress”的更多操作"]);
-  assert.match(zh.cards.load.meta[1], /^数据截至 .+ · 已超过 1 小时的有效期$/);
+  assert.match(zh.cards.load.meta[1], /^数据截至 .+前$/);
   assert.match(zh.outOfDate, /^已过期 · 1 个状态 · 最新数据 .+$/);
   assert.deepEqual(zh.ask.target, ["发送给", "Mori"]);
   assert.deepEqual([zh.ask.placeholder, zh.ask.send, zh.ask.waitWhat], ["补充说明（可选）", "发送回复", "Wait, what?"]);
@@ -436,7 +436,7 @@ try {
     assert.equal(zhPages[key].body, enPages[key].body);
     assert.ok(zhPages[key].body.includes(BODY[key]), `${key}: ${zhPages[key].body}`);
   }
-  assert.ok(zhPages.load.meta.some((m) => /^数据截至 .+ · 已超过 1 小时的有效期$/.test(m)), JSON.stringify(zhPages.load.meta));
+  assert.ok(zhPages.load.meta.some((m) => /^数据截至 .+前$/.test(m)), JSON.stringify(zhPages.load.meta));
   assert.ok(zhPages.load.meta.includes("下次更新 2 小时后"), JSON.stringify(zhPages.load.meta));
   assert.equal(zhPages.blocks.title, enPages.blocks.title);
   assert.deepEqual(zhPages.blocks.blocks.checklist, ["Before release", "已完成 1/2"]);

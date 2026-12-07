@@ -13,7 +13,7 @@ import { useReportOpen } from "./report/report-open";
 import { authorOf, forYouTodo, HEAD_CHANGES, splitLead, type BlockGroup, type HeadChange } from "./request-blocks";
 import { ProjectDeck, When, type BlockCommon } from "./RequestBlocks";
 import { RelatedRequests } from "./RequestProgress";
-import { DataAsOf } from "./SectionCard";
+import { DataAsOf } from "./DataAsOf";
 import { MoreActions } from "./SummaryCard";
 import type { Section } from "./types";
 
@@ -193,7 +193,7 @@ function LeadLine({ line, related, onShowBlock, common }: {
         <span className="project-head-said">{lead}</span>
         <span className="project-head-meta">
           {/* As its card says it (SummaryCard): when its data is from, and past its validity. */}
-          {line.status ? <DataAsOf status={line.status} stale={stale} /> : <>{t.asOf} <When at={line.updatedAt} /></>}
+          {line.status ? <DataAsOf at={line.status.asOf} stale={stale} /> : <>{t.asOf} <When at={line.updatedAt} /></>}
         </span>
         {changed && (
           <Tip content={<TipText body={home.changedTitle} />}>

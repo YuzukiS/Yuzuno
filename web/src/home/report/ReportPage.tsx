@@ -11,7 +11,7 @@ import { reportMarkdown } from "../brief/brief-copy";
 import { changedSinceSeen, readBefore, readVersion, unreadChange } from "../brief-layout";
 import { unmaintained } from "../card-summary";
 import { CardReply, replyableIn } from "../CardReply";
-import { absolute, duration, relative } from "../format";
+import { absolute, relative } from "../format";
 import { readRefreshIssue, type SeenMark } from "../home-api";
 import { homeText } from "../home-text";
 import { SectionBody } from "../SectionBody";
@@ -20,6 +20,7 @@ import { useHistoryBody, wholeSection } from "../history-bodies";
 import { historyRevision, useHistoryPages } from "../history-pages";
 import type { BodyDrawn } from "../brief/BriefSectionBody";
 import { BriefStateScope } from "../brief/brief-state";
+import { DataAsOf } from "../DataAsOf";
 import { SectionTime } from "../SectionCard";
 import type { HomeData, Section, SectionAttachment } from "../types";
 import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, type FigureEntry, type OutlineEntry, type ReportPlace } from "./report-model";
@@ -462,11 +463,7 @@ export function ReportPage({
                       </Tip>
                       <span>{t.version(page.version)}</span>
                       {page.status && (
-                        // Its time is in its words in full: no tip repeats it.
-                        <span className={page.status.stale ? "home-stale" : ""}>
-                          {home.dataAsOf(absolute(page.status.asOf, time))}
-                          {page.status.stale && home.pastValidity(duration(page.status.validFor, language))}
-                        </span>
+                        <DataAsOf at={page.status.asOf} stale={page.status.stale} />
                       )}
                       {/* The card says when its data is from; the page also says what is due and next. */}
                       <SectionTime label={home.due} iso={page.time?.due} />

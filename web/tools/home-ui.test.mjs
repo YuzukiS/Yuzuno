@@ -415,7 +415,7 @@ test("each glance puts first what its project's state does, in its own place: wh
     // The settled project: its last word, dated, and the way to that card.
     const quiet = p.glance("p-docs");
     assert.equal(quiet.dataset.glanceFocus, "settled");
-    assert.match(quiet.querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
+    assert.match(quiet.querySelector(".project-glance-line").textContent, /^\d+ d ago · Guide body$/);
     assert.match(quiet.querySelector(".project-glance-facts").textContent, /No card changed in 24 hours.*Nothing waits or runs/);
     assert.equal(quiet.querySelector(".project-glance-open").getAttribute("aria-label"), "Open Docs's project page");
     p.button("View that card", quiet).click();
@@ -479,7 +479,7 @@ test("a glance follows its project's executor as each read of the Agents has it:
     writer.executor.state = "archived";
     p.event({ type: "reset" });
     await waitFor(() => docs().dataset.glanceFocus === "settled", "the next read: released, Docs is settled again");
-    assert.match(docs().querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
+    assert.match(docs().querySelector(".project-glance-line").textContent, /^\d+ d ago · Guide body$/);
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
@@ -2026,7 +2026,7 @@ test("a report or status pins to the widget column: the same section, its source
   try {
     await waitFor(() => here.doc.querySelector('.home-pinned[data-pin-state="shown"]'), "the saved pin shows");
     assert.match(here.doc.querySelector(".home-pinned").textContent, /Loss/);
-    assert.match(here.doc.querySelector(".home-pinned").textContent, /older than its/, "a stale status says so in the widget too");
+    assert.ok(here.doc.querySelector(".home-pinned .home-stale time[datetime]"), "the widget marks the age as stale");
   } finally {
     here.close();
   }
@@ -4373,7 +4373,7 @@ test("R-27 the lead's status is the head's one line, with the card's Seen, Reply
     assert.equal(p.doc.querySelectorAll('[id="home-section-p-app-development"]').length, 1, "drawn once");
     // Its validity, as its card says it.
     assert.ok(line().classList.contains("is-stale"));
-    assert.match(line().querySelector(".project-head-meta").textContent, /Data as of .* · older than its .* validity/);
+    assert.match(line().querySelector(".project-head-meta").textContent, /Data as of .* ago$/);
     // In the conversation too.
     page.querySelector('[data-tab="chat"]').click();
     await waitFor(() => page.querySelector(".project-home-body")?.hidden, "the conversation");

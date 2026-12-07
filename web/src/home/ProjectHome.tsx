@@ -29,7 +29,7 @@ import { talkText } from "./talk-text";
 import { openTask } from "./CardResponsible";
 import { KeptCardReplies, referableHistory } from "./CardReply";
 import {
-  askUpFront, blockCounts, blockOfSection, headChanges, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock, commonTasks,
+  askUpFront, blockCounts, blockOfSection, headChanges, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock,
   relatedRequests,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
@@ -561,9 +561,7 @@ export function ProjectHome({
     const state = agent.executor?.state ? life.states[agent.executor.state] : "";
     return [name, state].filter(Boolean).join(" · ");
   };
-  // R-38 §2.4: what the lead's card names as common items, by task; a request waiting on one points to it.
-  const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront,
-    projectStatus: line ? { section: line, tasks: new Set(commonTasks(line)) } : undefined };
+  const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
   const teamFacts = (
     <>
       <ul className="project-team-members">

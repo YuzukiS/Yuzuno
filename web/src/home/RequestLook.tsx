@@ -1,3 +1,4 @@
+import { DataAsOf } from "./DataAsOf";
 import { useContext, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
@@ -21,7 +22,6 @@ export const lookText = strings(
   {
     now: "Now",
     asOf: (time: string) => `as of ${time}`,
-    expired: "past its validity",
     later: (facts: string) => `since then ${facts}`,
     beforeFollow: "Written before your follow-up",
     notYet: "Not delivered yet",
@@ -64,7 +64,6 @@ export const lookText = strings(
   {
     now: "现在",
     asOf: (time) => `截至 ${time}`,
-    expired: "已过有效期",
     later: (facts) => `之后${facts}`,
     beforeFollow: "写于你追问之前",
     notYet: "未交付",
@@ -267,8 +266,7 @@ export function LookLines({
             <>
               {now.undelivered && <NotYet />}
               {before && <span className="request-look-before">{t.beforeFollow}</span>}
-              {now.at && <span>{t.asOf("")}<Ago at={now.at} /></span>}
-              {now.kind === "status" && now.stale && <span className="request-block-stale">{t.expired}</span>}
+              {now.at && (now.kind === "status" ? <DataAsOf at={now.at} stale={now.stale} formatLabel={t.asOf} /> : <span>{t.asOf("")}<Ago at={now.at} /></span>)}
               {after.length > 0 && <span className="request-look-later">{t.later(laterText(after, p))}</span>}
             </>
           }

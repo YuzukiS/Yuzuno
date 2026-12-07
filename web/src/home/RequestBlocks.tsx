@@ -86,7 +86,6 @@ export const blockText = strings(
       taken: (who: string) => `${who} has taken your reply`,
       working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
-      stale: "Card past its validity",
       by: (name: string) => `by ${name}`,
       settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you" } as Record<Settle, string>,
     },
@@ -171,7 +170,6 @@ export const blockText = strings(
       taken: (who) => `${who} 已接手你的答复`,
       working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
-      stale: "卡片已过有效期",
       by: (name) => `${name} 写`,
       settle: { waiting: "等你确认", confirmed: "你已确认" },
     },
@@ -233,8 +231,6 @@ export type BlockCommon = {
    * this visit, where it was until the next visit. Each Ask is drawn there only, never again in the folded part.
    */
   upFront: (section: Section) => boolean;
-  /** The project status and the task references that link a waiting request to it. */
-  projectStatus?: { section: Section; tasks: ReadonlySet<string> };
 };
 
 /**
@@ -288,13 +284,14 @@ function Updated({ at, created }: { at: string; created: string }) {
 
 /** A time as the page says it, the exact one in its tip. */
 
-export function When({ at }: { at: string | null | undefined }) {
+export function When({ at, stale = false }: { at: string | null | undefined; stale?: boolean }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   if (!at) return null;
+  const age = relative(at, language);
   return (
     <Tip content={<TipText title={absolute(at, time)} />} describe={false}>
-      <time dateTime={at}>{relative(at, language)}</time>
+      <time dateTime={at} className={stale ? "home-stale" : undefined} aria-label={stale ? homeText(language).expiredAge(age) : undefined}>{age}</time>
     </Tip>
   );
 }
@@ -342,9 +339,8 @@ function FactLines({ fact, settle, confirmedAt }: { fact: BlockFact; settle: Set
       text = fact.title;
       meta = (
         <>
-          {fact.stale && <><span className="request-block-stale">{t.fact.stale}</span> · </>}
           {fact.author.startsWith(`${fact.task} `) ? "" : `${fact.task} · `}
-          {t.fact.by(fact.author)} · <When at={fact.at} />
+          {t.fact.by(fact.author)} · <When at={fact.at} stale={fact.stale} />
         </>
       );
       break;
@@ -698,7 +694,7 @@ export function RequestBlockView({
   const progress = bar && (
     <div className="request-block-now" data-track={plan ? undefined : ""}>
       <ProgressBar now={bar} dim={!!plan && !!block.stale} />
-      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
+      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} />}
     </div>
   );
   return (
@@ -724,7 +720,7 @@ export function RequestBlockView({
       {passive ? (
         <div className="request-look" data-wait-summary="">
           {conditions.map((condition) => (
-            <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} common={common} showLabel={false} />
+            <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} showLabel={false} />
           ))}
         </div>
       ) : (
