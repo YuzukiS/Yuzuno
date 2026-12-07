@@ -545,7 +545,7 @@ test("the Home tab counts what Needs you lists, requests and open Asks, and keep
     p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.kind !== "ask");
     p.doc.querySelector('[aria-label="Refresh Home"]').click();
     await waitFor(() => count() === "1", "the Ask left Needs you");
-    p.button("Sora", (await openProject(p, "p-res")).querySelector(".home-error")).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     assert.equal(p.doc.querySelector(".home-view"), null);
     // Home is closed: a Brief change reads Needs you again for the count.
@@ -656,7 +656,7 @@ test("with Home closed, a task's change reads Needs you again: a request settled
   const count = () => p.doc.querySelector(".catchup-nav .nav-count")?.textContent ?? null;
   try {
     await waitFor(() => count() === "2", "a request and an Ask");
-    p.button("Sora", (await openProject(p, "p-res")).querySelector(".home-error")).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     await pause(300);
     p.state.home.needsYou.push(acceptItem());
@@ -859,11 +859,9 @@ test("a section that can't be drawn says so in its place on its page, is tried a
     assert.equal(unreadable(), undefined);
     await closeReport(p);
     // The conversation and the way back to Home work as before.
-    const error = (await openProject(p, "p-res")).querySelector(".home-error");
-    p.button("Sora", error).click();
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
-    p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-glance-project]"), "back on Home");
+    await wholeHome(p);
     await openProject(p, "p-app");
     assert.ok(card(p, "p-app", "notes"));
     assert.deepEqual(p.errors, []);
@@ -1448,17 +1446,17 @@ test("each GPU reads as two bars, use and memory; the Jobs here are one line tha
   }
 });
 
-test("an Agent error opens its conversation and leads back to Home without reading it", async () => {
+test("the side panel omits Agent errors and the Agent remains reachable from the rail", async () => {
   const p = await mount({ open: "p-res" });
   try {
-    const error = p.panel("p-res").querySelector(".home-error");
-    assert.match(error.textContent, /Sora.*Codex exited unexpectedly/);
-    p.button("Sora", error).click();
+    const side = p.panel("p-res").querySelector(".project-team");
+    assert.equal(side.querySelector(".home-error"), null);
+    assert.doesNotMatch(side.textContent, /Codex exited unexpectedly/);
+    assert.equal(p.posts(/\/agents\/[^/]+\/review$/).length, 0, "visiting the project does not mark the Agent read");
+    p.doc.querySelector('.agent-row[data-agent-id="c"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     assert.equal(p.doc.querySelector(".home-view"), null, "Home gave way to the conversation");
-    p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-glance-project]"), "back on Home");
-    assert.equal(p.posts(/\/agents\/[^/]+\/review$/).length, 0, "nothing was marked read");
+    await wholeHome(p);
   } finally {
     p.close();
   }
@@ -1671,7 +1669,7 @@ test("a project's repository: its line, its open PRs grouped by what they need, 
   try {
     const repos = () => p.panel("p-app").querySelector(".home-repos");
     await waitFor(() => repos()?.querySelector(".repo-line .repo-line-commit .repo-row"), "the repository's line is read");
-    assert.equal(repos().getAttribute("aria-label"), "Repositories");
+    assert.equal(repos().closest("section").getAttribute("aria-label"), "GitHub");
     assert.equal(fold(repos()), null, "no fold of its own");
     const line = repos().querySelector(".repo-line");
     assert.equal(repos().querySelectorAll(".repo-line").length, 1);
