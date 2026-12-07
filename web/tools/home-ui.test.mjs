@@ -124,7 +124,7 @@ const machineLoad = () => ({
 // Machines put on show in Organize: Home shows it only then (R-70).
 const machinesOnShow = (workspace = "ws-home") => ({ [`yuzuno.homeWidgets.${workspace}`]: JSON.stringify({ order: ["machines"], hidden: [], pins: [] }) });
 
-async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [], needsRoute = false, installed = null } = {}) {
+async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [], needsRoute = false, installed = null, confirmAnswer = null } = {}) {
   // holdWorkspace: /api/workspace answers only on releaseWorkspace(), so Home opens first.
   let releaseWorkspace = () => {};
   const workspaceRead = holdWorkspace ? new Promise((resolve) => (releaseWorkspace = resolve)) : null;
@@ -199,6 +199,13 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
     if (/\/api\/projects\/[^/]+\/requests\?/.test(url)) {
       const [status, value] = w.requestPages?.(url) ?? [200, { requests: [], hasMore: false }];
       return respond(value, status);
+    }
+    // R-81: a confirmation as confirmAnswer(request) answers it ([status, body], a promise of it holding the answer
+    // until it settles), else the usual answer.
+    if (confirmAnswer && /\/api\/projects\/[^/]+\/requests\/\d+\/confirm$/.test(url)) {
+      const answer = await confirmAnswer(request);
+      if (answer) return respond(answer[1], answer[0]);
+      return respond({ request: { state: "done" } });
     }
     // Talking to a project (YN-86 §4.2): b is its front desk; what is said is kept as request R-1.
     if (/\/api\/projects\/[^/]+\/front-desk$/.test(url)) return respond({ version: 1, agentId: "b", effectiveAgentId: "b" });
@@ -706,6 +713,141 @@ test("Follow up on a request to accept opens its block on its project's page, in
     assert.ok(block, "its block on App's page");
     assert.equal(block.closest(".request-group")?.dataset.group, "needs", "in Needs you there too");
     assert.equal(p.posts(/\/confirm$/).length, 0, "following up confirms nothing");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-81: Confirm done says at once that it is asking Core and asks once; Core's answer says Confirmed until Core's next
+// read no longer lists the request, when it leaves (jsdom plays no motion: at once) and the focus goes on to the next
+// card. A refusal says why, Core's read after it keeps the card, and Confirm done asks again. No time of its own.
+const heldAnswer = () => {
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  return { held, answer: (value = null) => answer(value) };
+};
+
+test("R-81 Confirm done in Needs you: asking at once and once, Confirmed until Core's read takes it out, the focus on to the next card", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem({ deliveredAt: at(20) }), acceptItem({ n: 4, title: "Import from CSV", deliveredAt: at(10) }));
+  const confirmation = heldAnswer();
+  const p = await mount({ home, confirmAnswer: () => confirmation.held });
+  const homeReads = () => p.calls.filter((c) => c.url.endsWith("/api/home")).length;
+  try {
+    const card = (n) => p.doc.querySelector(`.home-needs-you [data-needs-you="request:p-app:${n}"]`);
+    const confirm = () => card(3).querySelector('[data-action="confirm"]');
+    await waitFor(() => card(3) && card(4), "R-3 and R-4 in Needs you");
+    confirm().focus();
+    // Pressed twice before the page re-renders: Core is asked once.
+    confirm().click();
+    confirm().click();
+    await waitFor(() => p.posts(/\/requests\/3\/confirm$/).length === 1, "Core was asked");
+    await waitFor(() => confirm().disabled && confirm().querySelector(".spin"), "it says it is asking");
+    confirm().click();
+    await pause();
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1, "asked once");
+    assert.equal(p.button("Follow up", card(3)).disabled, true);
+    confirm().click();
+    await pause();
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1, "a second press asks nothing");
+
+    // Core accepts it; its read still lists R-3 (the fixture keeps it): confirmed, and it stays until Core's read does not.
+    const reads = homeReads();
+    confirmation.answer();
+    await waitFor(() => confirm()?.hasAttribute("data-confirmed"), "Core's answer says Confirmed");
+    await waitFor(() => homeReads() > reads, "Home read again after the answer");
+    await pause();
+    assert.ok(card(3), "still listed: still drawn");
+    assert.equal(confirm().textContent.trim(), "Confirmed");
+    assert.equal(confirm().getAttribute("aria-label"), "Confirmed: R-3");
+    assert.equal(confirm().disabled, true, "nothing to press again");
+    assert.equal(confirm().querySelector(".spin"), null);
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1);
+
+    p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.n !== 3);
+    p.doc.querySelector('[aria-label="Refresh Home"]').click();
+    await waitFor(() => !card(3), "Core's read no longer lists it: it leaves");
+    assert.equal(p.doc.activeElement, card(4), "the focus goes on to the next card");
+    assert.ok(!card(4).inert, "the next card takes input");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-81 a refused confirmation says why; Core's read after it keeps the card, and Confirm done asks again", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem({ deliveredAt: at(20) }));
+  let refuse = true;
+  const refusal = "request_changed: R-3 was delivered again since this page showed it; look at what came, then confirm. Nothing was confirmed.";
+  const p = await mount({ home, confirmAnswer: () => (refuse ? [409, { error: refusal }] : null) });
+  const homeReads = () => p.calls.filter((c) => c.url.endsWith("/api/home")).length;
+  try {
+    const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
+    const confirm = () => card().querySelector('[data-action="confirm"]');
+    await waitFor(() => card(), "R-3 in Needs you");
+    const reads = homeReads();
+    confirm().click();
+    await waitFor(() => card().querySelector('[role="alert"]'), "the refusal is said");
+    assert.equal(card().querySelector('[role="alert"]').textContent, `Not confirmed: ${refusal}`);
+    await waitFor(() => homeReads() > reads, "Core's read after the refusal");
+    await pause();
+    assert.ok(card(), "Core still lists it: it stays");
+    assert.equal(confirm().disabled, false, "to confirm again");
+    assert.equal(confirm().hasAttribute("data-confirmed"), false);
+    assert.equal(p.button("Follow up", card()).disabled, false, "or follow it up");
+    refuse = false;
+    confirm().click();
+    await waitFor(() => confirm()?.hasAttribute("data-confirmed"), "asked again, and accepted");
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 2);
+    assert.equal(card().querySelector('[role="alert"]'), null, "the refusal goes with the next try");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-81 Confirm done on a request's block: Confirmed until the page's read moves it, then in Done, the focus on in Needs you", async () => {
+  const home = homeFixture();
+  const requests = [
+    { ...acceptRequest, id: "q5", n: 5, text: "Import from CSV please", title: "Import from CSV", messageId: "m5", deliveredAt: at(10) },
+    { ...acceptRequest, deliveredAt: at(20) },
+  ];
+  const confirmation = heldAnswer();
+  const p = await mount({ home, requests, open: "p-app", confirmAnswer: () => confirmation.held });
+  const requestReads = () => p.calls.filter((c) => c.method === "GET" && /\/api\/projects\/p-app\/requests$/.test(c.url)).length;
+  try {
+    const block = (n) => p.panel("p-app")?.querySelector(`[data-request-block="${n}"]`);
+    const confirm = () => block(3).querySelector('.request-block-action[data-action="confirm"]');
+    await waitFor(() => block(3) && block(5), "R-3 and R-5 on App's page");
+    assert.equal(block(3).closest(".request-group").dataset.group, "needs");
+    confirm().focus();
+    // Pressed twice before the page re-renders: Core is asked once.
+    confirm().click();
+    confirm().click();
+    await waitFor(() => p.posts(/\/requests\/3\/confirm$/).length === 1, "Core was asked");
+    await waitFor(() => confirm().disabled && confirm().querySelector(".spin"), "it says it is asking");
+    confirm().click();
+    await pause();
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1, "asked once");
+    const reads = requestReads();
+    confirmation.answer();
+    await waitFor(() => confirm()?.hasAttribute("data-confirmed"), "Core's answer says Confirmed");
+    await waitFor(() => requestReads() > reads, "the page read its requests again");
+    await pause();
+    assert.equal(block(3).closest(".request-group").dataset.group, "needs", "still waiting in the read: still there");
+    assert.equal(confirm().textContent.trim(), "Confirmed");
+    assert.equal(confirm().disabled, true);
+    assert.equal(p.button("Follow up", block(3)).disabled, true);
+
+    Object.assign(requests[1], { state: "done", confirmedAt: at(0) });
+    p.doc.querySelector('[aria-label="Refresh Home"]').click();
+    await waitFor(() => block(3)?.closest(".request-group")?.dataset.group === "done", "Core's read: it leaves for Done");
+    assert.equal(p.panel("p-app").querySelectorAll('[data-request-block="3"]').length, 1, "drawn once");
+    const focused = p.doc.activeElement;
+    assert.ok(focused?.closest('[data-group="needs"]') && !focused.closest('[data-request-block="3"]'), "the focus goes on in Needs you");
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1);
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

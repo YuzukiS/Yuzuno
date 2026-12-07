@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { FileText, GitPullRequest, LoaderCircle, Send, Tag } from "lucide-react";
+import { useRef, useState } from "react";
+import { Check, FileText, GitPullRequest, LoaderCircle, Send, Tag } from "lucide-react";
 import { errorText } from "../api";
 import { useMessageLinks } from "../deep-link";
 import { strings, useLanguage } from "../i18n";
@@ -18,6 +18,7 @@ const text = strings(
     kinds: { report: "Report", answer: "Answer", pr: "PR", release: "Release", note: "Answer" } as Record<NeedsYouResult["kind"], string>,
     none: "Its tasks have all ended: open it to see what they delivered.",
     confirm: "Confirm done",
+    confirmed: "Confirmed",
     follow: "Follow up",
     action: (action: string, n: number) => `${action}: R-${n}`,
     failed: (error: string) => `Not confirmed: ${error}`,
@@ -31,6 +32,7 @@ const text = strings(
     kinds: { report: "报告", answer: "答复", pr: "PR", release: "发布", note: "答复" },
     none: "它的任务都已结束：打开看交付了什么。",
     confirm: "确认完成",
+    confirmed: "已确认",
     follow: "继续跟进",
     action: (action, n) => `${action}：R-${n}`,
     failed: (error) => `没能确认：${error}`,
@@ -47,6 +49,10 @@ const text = strings(
  * the name opens it (R-70): a report over Home at the version delivered, Back returning here; a PR or a release on
  * GitHub. So the user can look at it, then confirm or follow up, without going to the project's page first. Under them,
  * the follow-ups its delivery suggests (R-72), the same as its block shows.
+ *
+ * Confirm done says at once that it is asking Core, and asks once (R-81): Core's answer marks it confirmed until Core's
+ * next read no longer lists it, and Needs you lets it leave then (`onConfirm`); a refusal says why, and that read keeps
+ * it where Core still lists it, to confirm again or follow up.
  */
 export function RequestAccept({
   item,
@@ -55,6 +61,7 @@ export function RequestAccept({
   readOnly,
   onOpen,
   onChanged,
+  onConfirm,
 }: {
   item: NeedsYouItem;
   data: HomeData | null;
@@ -63,10 +70,15 @@ export function RequestAccept({
   /** Its block on its project's page; `follow`: with the composer following it up, `words` written there (R-72). */
   onOpen: (n: number, follow?: boolean, words?: string) => void;
   onChanged: () => void;
+  /** Confirm done was pressed: once Core no longer lists it, it leaves in its place (R-81). */
+  onConfirm?: () => void;
 }) {
   const language = useLanguage();
   const t = text(language);
-  const [busy, setBusy] = useState(false);
+  // The user's confirmation (R-81): asked of Core, or accepted by it, for the delivery the card showed then.
+  const [confirmation, setConfirmation] = useState<{ delivery: string | null; accepted: boolean } | null>(null);
+  const confirmed = !!confirmation?.accepted && confirmation.delivery === (item.deliveredAt ?? null);
+  const busy = (!!confirmation && !confirmation.accepted) || confirmed;
   const [error, setError] = useState<string | null>(null);
   const n = item.n ?? 0;
   const title = item.untitled ? t.untitled(item.title) : item.title;
@@ -74,18 +86,26 @@ export function RequestAccept({
   const line = resultLine(result, data, item.projectId);
   const name = deliverableName(result);
   const links = useMessageLinks();
+  // Asked and not yet answered, at once: a second press before the card is drawn again asks nothing.
+  const asking = useRef(false);
   async function confirm() {
-    if (!item.projectId) return;
-    setBusy(true);
+    if (!item.projectId || busy || asking.current) return;
+    asking.current = true;
+    const delivery = item.deliveredAt ?? null;
+    setConfirmation({ delivery, accepted: false });
     setError(null);
+    onConfirm?.();
     try {
       await confirmRequest(item.projectId, n, workspaceId, item.deliveredAt);
-      onChanged();
+      setConfirmation({ delivery, accepted: true });
     } catch (e) {
+      setConfirmation(null);
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      asking.current = false;
     }
+    // Core's next read, after its answer or its refusal alike: one it no longer lists leaves, one it still lists stays.
+    onChanged();
   }
   /** The name of what it delivered, the way to it where there is one; else the name alone. A call, not a component of
    * its own, so a new read of Home keeps the button (and the focus Back returns to). */
@@ -141,10 +161,10 @@ export function RequestAccept({
       </p>
       {!readOnly && (
         <div className="request-block-actions home-request-accept-actions">
-          <button type="button" className="request-block-action is-primary" data-action="confirm" aria-label={t.action(t.confirm, n)} disabled={busy}
-            onClick={() => void confirm()}>
-            {busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
-            {t.confirm}
+          <button type="button" className="request-block-action is-primary" data-action="confirm" data-confirmed={confirmed ? "" : undefined}
+            aria-label={t.action(confirmed ? t.confirmed : t.confirm, n)} disabled={busy} onClick={() => void confirm()}>
+            {confirmed ? <Check size={12} aria-hidden="true" /> : busy ? <LoaderCircle size={12} className="spin" aria-hidden="true" /> : null}
+            {confirmed ? t.confirmed : t.confirm}
           </button>
           <button type="button" className="request-block-action" data-action="follow" aria-label={t.action(t.follow, n)} disabled={busy}
             onClick={() => onOpen(n, true)}>

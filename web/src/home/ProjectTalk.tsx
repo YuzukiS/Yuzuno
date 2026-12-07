@@ -149,10 +149,11 @@ function trimmed(words: ReplyWords): { text: string; textBlocks?: TextBlock[] } 
 export type TalkCommand = { kind: "follow" | "confirm" | "resend"; n: number; reply?: number; words?: string; seq: number };
 
 /** What the page's blocks show of the actions under way here: a confirmation, a send again (of a request's words, or
- * of its follow-ups by request and number), and their errors. */
+ * of its follow-ups by request and number), and their errors; and the confirmations Core accepted here, each with the
+ * delivery it was for (R-81), until the page's next read shows them. */
 export type TalkBusy = {
   confirming: ReadonlySet<number>; resending: ReadonlySet<number>; followUps: ReadonlyMap<number, ReadonlySet<number>>;
-  errors: ReadonlyMap<number, string>;
+  errors: ReadonlyMap<number, string>; confirmed: ReadonlyMap<number, string | null>;
 };
 
 /** Older requests than those read, for the page's blocks: whether there are, a read under way, and how to read them. */
@@ -608,18 +609,27 @@ export function ProjectTalk({
   // The user's confirmation that a request is done (YN-184): its error stays on the request until the next try.
   const [confirming, setConfirming] = useState<ReadonlySet<number>>(new Set());
   const [confirmErrors, setConfirmErrors] = useState<ReadonlyMap<number, string>>(new Map());
+  const [acceptedDone, setAcceptedDone] = useState<ReadonlyMap<number, string | null>>(new Map());
+  // Asked and not yet answered, at once: the page learns of `confirming` a render later (onBusy), so a second press
+  // meanwhile asks nothing (R-81).
+  const asking = useRef(new Set<number>());
   async function confirm(n: number) {
+    if (asking.current.has(n)) return;
+    asking.current.add(n);
     setConfirming((was) => new Set(was).add(n));
     setConfirmErrors((was) => {
       const next = new Map(was);
       next.delete(n);
       return next;
     });
+    const deliveredAt = requests.find((request) => request.n === n)?.deliveredAt;
     try {
-      await confirmRequest(projectId, n, workspaceId, requests.find((request) => request.n === n)?.deliveredAt);
+      await confirmRequest(projectId, n, workspaceId, deliveredAt);
+      setAcceptedDone((was) => new Map(was).set(n, deliveredAt ?? null));
     } catch (e) {
       setConfirmErrors((was) => new Map(was).set(n, errorText(e)));
     } finally {
+      asking.current.delete(n);
       setConfirming((was) => {
         const next = new Set(was);
         next.delete(n);
@@ -637,8 +647,8 @@ export function ProjectTalk({
       const [n, m] = id.slice(2).split(":").map(Number);
       followUps.set(n, (followUps.get(n) ?? new Set()).add(m));
     }
-    onBusy?.({ confirming, resending: numbers, followUps, errors: confirmErrors });
-  }, [confirming, resending, confirmErrors, onBusy]);
+    onBusy?.({ confirming, resending: numbers, followUps, errors: confirmErrors, confirmed: acceptedDone });
+  }, [confirming, resending, confirmErrors, acceptedDone, onBusy]);
   // A block's action (YN-212 §3.2), once for each `seq`.
   const ran = useRef(0);
   useEffect(() => {

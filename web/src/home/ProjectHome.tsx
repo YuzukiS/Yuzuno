@@ -32,6 +32,7 @@ import {
   askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
+import { useLeaveOut } from "./confirm-leave";
 import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
@@ -55,7 +56,8 @@ const TEAM_BESIDE = 1250;
  * there only while an Ask the user answered in this visit holds it (`answeredHere`, its answer in its place, as
  * useAsksUpFront keeps it); one that waited only for the user to accept it, taken on again with no Ask open, goes to
  * In progress at once and comes back once it waits for them again (YN-241, the lead's comment 12964), as Home's Needs
- * you lists it. One shown later comes in at the top of its group when it is newer
+ * you lists it. One the user confirmed done here stays in Needs you while it leaves (`leaving`, R-81), then goes to
+ * Done. One shown later comes in at the top of its group when it is newer
  * than every request shown so far, in the page's own order; older ones read from the pages before (Read older
  * requests) come after those shown, newest first (PR 1093 R1). The Project's own block is in no group (R-27): its
  * Asks keep their places in Needs you by themselves (useAsksUpFront).
@@ -64,7 +66,13 @@ const TEAM_BESIDE = 1250;
  * Project's own block holds every card, a request's open Ask among them, so the groups shown then are not the
  * page's. A new visit holds them afresh, as it does the groups.
  */
-function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready: boolean, answeredHere: (block: RequestBlock) => boolean) {
+function useHeldBlocks(
+  projectId: string,
+  blocks: readonly RequestBlock[],
+  ready: boolean,
+  answeredHere: (block: RequestBlock) => boolean,
+  leaving: (block: RequestBlock) => boolean,
+) {
   const sizes = useContext(DeckSizes);
   const visit = sizes?.visit ?? 0;
   const order = useRef({ visit, place: new Map<string, number>(), newest: 0, doneFirst: new Set<string>() });
@@ -76,6 +84,7 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
   const now = blocks.map((block) => [block.key, block.group] as const);
   const held = sizes ? sizes.groups(`${projectId}#requests`, now) : new Map(now);
   const groupOf = (block: RequestBlock): BlockGroup => {
+    if (block.group !== "needs" && leaving(block)) return "needs";
     const first = held.get(block.key) ?? block.group;
     if (block.group === "done") return first === "needs" && order.current.doneFirst.has(block.key) ? first : "done";
     if (block.group === "needs") return "needs";
@@ -253,8 +262,54 @@ export function ProjectHome({
   const all = useMemo(() => [...sections, ...(team ?? []), ...(history ?? [])], [sections, team, history]);
   const { blocks, project: projectBlock } = useMemo(() => pageBlocks(requests, all), [requests, all]);
   const upFront = useAsksUpFront([...blocks.flatMap((block) => block.asks), ...(projectBlock?.asks ?? [])]);
+  // A request the user confirmed done here (R-81): its confirmation under way, or accepted by Core for the delivery its
+  // block shows.
+  const confirmedHere = (block: RequestBlock) => {
+    const n = block.request.n;
+    if (busy?.confirming.has(n)) return true;
+    const delivery = busy?.confirmed.get(n);
+    return delivery !== undefined && delivery === (block.request.deliveredAt ?? null);
+  };
+  // Such a block, once Core's read moves it on, stays in Needs you as Needs you last drew it, only to leave
+  // (useLeaveOut); it is in Done once it has left.
+  const lastNeeds = useRef(new Map<string, RequestBlock>());
+  const leaving = useRef(new Map<string, RequestBlock>());
+  const [, setLeft] = useState(0);
+  // One Core lists in Needs you again meanwhile (delivered again, from another window) is no longer leaving: drawn as
+  // Core has it, its Confirm done for that delivery.
+  for (const block of blocks) if (block.group === "needs") leaving.current.delete(block.key);
+  const leavingHere = (block: RequestBlock) => {
+    if (leaving.current.has(block.key)) return true;
+    const was = lastNeeds.current.get(block.key);
+    if (!was || !confirmedHere(was)) return false;
+    leaving.current.set(block.key, was);
+    return true;
+  };
   // A block held in Needs you by an Ask the user answered in this visit, shown in its place with the answer.
-  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null, (block) => block.asks.some((ask) => upFront(ask) && !openAsk(ask)));
+  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null, (block) => block.asks.some((ask) => upFront(ask) && !openAsk(ask)), leavingHere);
+  const needsBlocks = groups.needs.map((block) => leaving.current.get(block.key) ?? block);
+  useLayoutEffect(() => {
+    lastNeeds.current = new Map(needsBlocks.map((block) => [block.key, block]));
+  });
+  useLeaveOut(needsBlocks.filter((block) => leaving.current.has(block.key)).map((block) => block.key), {
+    find: (key) => root.current?.querySelector<HTMLElement>(`.request-group[data-group="needs"] [data-block-key="${key}"]`) ?? null,
+    // A block by its title, which shows the focus; an approval or an executor's matter as it is.
+    pick: (near) =>
+      near.matches(".request-block")
+        ? near.querySelector<HTMLElement>(".request-block-title")
+        : near.matches("button, a[href], [tabindex]")
+          ? near
+          : near.querySelector<HTMLElement>("button:not(:disabled), a[href]"),
+    fallback: () => root.current?.querySelector<HTMLElement>(".project-home-head h1") ?? null,
+    left: (keys) => {
+      // Nor taken back from what Needs you drew last, which still holds it until the next draw.
+      for (const key of keys) {
+        leaving.current.delete(key);
+        lastNeeds.current.delete(key);
+      }
+      setLeft((n) => n + 1);
+    },
+  });
   // Requests only (R-27 §3.7): the Project's own Asks are counted on their own, its cards not at all.
   const counts = blockCounts(blocks);
   const projectAsks = projectBlock?.asks ?? [];
@@ -599,6 +654,8 @@ export function ProjectHome({
       turnId: typeof request.params.turnId === "string" ? request.params.turnId : undefined,
       itemId: typeof request.params.itemId === "string" ? request.params.itemId : undefined,
     });
+  // Core accepted its confirmation, which the page's next read shows: Confirm done says so, and asks nothing again.
+  const accepted = (block: RequestBlock) => block.action === "confirm" && !busy?.confirming.has(block.request.n) && confirmedHere(block);
   const blockView = (block: RequestBlock) => (
     <RequestBlockView
       key={block.key}
@@ -614,7 +671,8 @@ export function ProjectHome({
       onAction={blockAction}
       onShowBlock={showBlock}
       onDecide={(key) => showSection(key)}
-      busy={!!busy && (busy.confirming.has(block.request.n) || busy.resending.has(block.request.n))}
+      busy={(!!busy && (busy.confirming.has(block.request.n) || busy.resending.has(block.request.n))) || accepted(block)}
+      confirmed={accepted(block)}
       error={busy?.errors.has(block.request.n) ? tt.confirmFailed(busy.errors.get(block.request.n)!) : undefined}
       common={common}
     />
@@ -643,7 +701,7 @@ export function ProjectHome({
           <small>{relative(item.since, language)}</small>
         </button>
       ))}
-      {groups.needs.map(blockView)}
+      {needsBlocks.map(blockView)}
       {projectBlock && <ProjectAsks block={projectBlock} common={common} />}
     </>
   );

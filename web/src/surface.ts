@@ -219,6 +219,37 @@ export function arriveIn(element: HTMLElement, room: boolean): Animation[] {
   return played;
 }
 
+/**
+ * What the user confirmed done leaves its list (R-81), the way `arriveIn` with `room` comes in, backwards: `element`
+ * fades out over --motion-exit-medium on the exit curve while its box closes from its height to nothing over
+ * --motion-medium on the standard curve, its gap above taken back with it (the gap of the grid it is in), so what is
+ * below moves up into its place as it goes. Both hold their end until its list stops drawing it, so it never shows
+ * again in between; what it holds is clipped meanwhile. Call it with the box drawn. Under reduced motion, or without
+ * the Web Animations API, nothing plays: it goes at once.
+ */
+export function leaveOut(element: HTMLElement): Animation[] {
+  if (typeof element.animate !== "function" || window.matchMedia?.(REDUCED).matches) return [];
+  const close = tokenMs("--motion-medium");
+  if (!close) return [];
+  const style = getComputedStyle(element);
+  const parent = element.parentElement;
+  const gap = parent ? parseFloat(getComputedStyle(parent).rowGap) || 0 : 0;
+  const margin = parseFloat(style.marginTop) || 0;
+  // Its padding and border close with it: a border box is never less than those.
+  const open: Keyframe = {
+    height: `${element.getBoundingClientRect().height}px`, minHeight: "0px", marginTop: `${margin}px`,
+    paddingTop: style.paddingTop, paddingBottom: style.paddingBottom, borderTopWidth: style.borderTopWidth, borderBottomWidth: style.borderBottomWidth,
+  };
+  const shut: Keyframe = {
+    height: "0px", minHeight: "0px", marginTop: `${margin - gap}px`, paddingTop: "0px", paddingBottom: "0px", borderTopWidth: "0px", borderBottomWidth: "0px",
+  };
+  element.style.overflow = "hidden";
+  return [
+    element.animate([{ opacity: 1 }, { opacity: 0 }], { duration: tokenMs("--motion-exit-medium") || close, easing: ease("--ease-exit", "ease-in"), fill: "forwards" }),
+    element.animate([open, shut], { duration: close, easing: ease("--ease-standard", "ease"), fill: "forwards" }),
+  ];
+}
+
 /** The box that scrolls `element`: the nearest that can, else the page's. */
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   for (let el = element.parentElement; el; el = el.parentElement) {
