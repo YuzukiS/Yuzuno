@@ -170,10 +170,14 @@ try {
         await page.waitForTimeout(300);
       }
       assert.equal(await page.locator("#item-toolu_fixture_unchecked_1 > summary").getAttribute("data-tone"), "notRun");
-      await page.locator("#turn-unchecked").scrollIntoViewIfNeeded();
-      await shoot(page.locator("#turn-unchecked"), `${view.name}-unchecked-turn`);
-      await page.locator("#turn-mixed").scrollIntoViewIfNeeded();
-      await shoot(page.locator("#turn-mixed"), `${view.name}-mixed-turn`);
+      // Each list whole, centred in the conversation pane, and the view around it.
+      for (const turn of ["unchecked", "mixed"]) {
+        const list = page.locator(`#turn-${turn} .turn-unrun`);
+        await list.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.waitForTimeout(200);
+        await shoot(list, `${view.name}-${turn}-list`);
+        await shoot(page, `${view.name}-${turn}-view`);
+      }
       const scroll = await sideways(page);
       assert.ok(scroll.page <= 0 && (scroll.pane ?? 0) <= 0, `${view.name}: nothing scrolls sideways: ${JSON.stringify(scroll)}`);
       record(`${view.name}: Replied · N not run, each call with who decided and why; the failed Turn keeps its error; no sideways scroll`, { scroll });
