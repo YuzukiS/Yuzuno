@@ -194,18 +194,19 @@ finds without an update gets one reminder Turn, as a Codex Turn does.
   neither reads nor uploads a file by itself, and it refuses embedded
   resources, so Core sends none (dsh-acp `content.ts`, the same from
   0.2.2-rc.1 to rc.5). Its sandbox lets its tools read anywhere but write only
-  in the Agent's folder, Git's for a worktree, `/tmp` and the TMPDIR it
-  inherits, so at Ask you first and Auto-approve the files are read-only to
-  it. A dsh whose writable folders overlap Core's folder of its files (an
-  Agent's folder above Core's data, or inside that folder) is refused them:
-  the message isn't sent and the draft is kept. At Full access nothing is sandboxed, as for every
-  harness; Core checks each file again before a message names it. Files from
-  Home (a request, a follow-up, a reply) go to a dsh Agent too. A lab probe
-  of a real dsh 0.2.2-rc.5 at Ask you first (`core/tests/dsh_probe.rs`, a
-  stand-in model) saw its `cat` and `read` return a file's words, while its
-  bash could not append to the file, make it writable, create a file beside
-  it or remove it, and its `write` tool was refused both beside it and over
-  it. `web/tools/dsh-files-lab.mjs` checks the same with a file chosen in the
+  in the Agent's folder, Git's for a worktree, `/tmp` and the temporary folder
+  it inherits (TMPDIR, else TMP or TEMP), so at Ask you first and Auto-approve
+  the files are read-only to it. A dsh whose writable folders overlap Core's
+  folder of its files (an Agent's folder above Core's data, or inside that
+  folder) is refused them: the message isn't sent and the draft is kept. At
+  Full access nothing is sandboxed, as for every harness; Core checks each
+  file again before a message names it. Files from Home (a request, a
+  follow-up, a reply) go to a dsh Agent too. A lab probe of a real dsh
+  0.2.2-rc.5 at Ask you first (`core/tests/dsh_probe.rs`, a stand-in model)
+  saw its `cat` and `read` return a file's words, while its bash could not
+  append to the file, make it writable, create a file beside it or remove it,
+  and its `write` tool was refused both beside it and over it.
+  `web/tools/dsh-files-lab.mjs` checks the same with a file chosen in the
   conversation, in a browser.
 
 ## What a dsh Agent doesn't have

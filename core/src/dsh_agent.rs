@@ -54,7 +54,7 @@
 //! blocks naming the same paths, which dsh gives its model as references to
 //! open with its own tools; dsh reads none itself. Its sandbox writes only in
 //! the Agent's folder, Git's for a worktree and temporary folders, so they are
-//! read-only to it unless Core's folder of them is in one of those
+//! read-only to it unless Core's folder of them overlaps one of those
 //! (`dsh_admit_files`).
 use crate::{
     backlog::{Backlog, EventSender},
@@ -181,8 +181,8 @@ pub(crate) struct Connection {
     images: bool,
     /// The folders its sandbox lets its tools write, canonical (YN-263): the
     /// Agent's folder, `Launch::writable` and the temporary folders dsh's file
-    /// tools may write (`/tmp`, the TMPDIR it inherits). None at Full access,
-    /// where nothing is sandboxed.
+    /// tools may write (`sandbox_writes`). None at Full access, where nothing
+    /// is sandboxed.
     writes: Option<Arc<Vec<PathBuf>>>,
     /// Into this connection's own event queue (`PROMPT_ENDED`, `STOP_UNCONFIRMED`).
     events: EventSender,
@@ -592,8 +592,9 @@ fn resource_links(files: &[crate::input_files::FileRef], paths: &[String]) -> Ve
 /// The folders a dsh at `workspace-write` lets its tools write, canonical
 /// where they can be resolved (YN-263): its working folder and
 /// `additionalWritableRoots`, which its bash and file tools write, and `/tmp`
-/// and the TMPDIR it inherits from Core, which its file tools may write too
-/// (dsh-fs-sandbox README, 0.2.2-rc.5; its bash gets a /tmp of its own).
+/// and Node's temporary folder in the environment it inherits from Core,
+/// which its file tools may write too (dsh-fs-sandbox README, 0.2.2-rc.5;
+/// its bash gets a /tmp of its own).
 fn sandbox_writes(launch: &dsh::Launch) -> Vec<PathBuf> {
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut folders = vec![resolved(&launch.directory)];
@@ -601,8 +602,15 @@ fn sandbox_writes(launch: &dsh::Launch) -> Vec<PathBuf> {
         folders.push(resolved(path));
     }
     folders.push(resolved(Path::new("/tmp")));
-    folders.push(resolved(&std::env::temp_dir()));
+    folders.push(resolved(&node_tmpdir()));
     folders
+}
+
+/// Node's `os.tmpdir()` on Linux and macOS, as dsh sees it with Core's
+/// environment: TMPDIR, else TMP, else TEMP, else `/tmp`.
+fn node_tmpdir() -> PathBuf {
+    ["TMPDIR", "TMP", "TEMP"].into_iter().filter_map(std::env::var_os).find(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from)
 }
 
 /// The dsh that lists the models for a new Agent (§3.9): at Ask you first,
@@ -1237,11 +1245,10 @@ impl Workspace {
     /// go only where its dsh's sandbox can't write them, so a dsh at Ask you
     /// first or Auto-approve whose writable folders overlap Core's folder of
     /// its files (an Agent's folder above Core's data, or inside that folder)
-    /// is refused them. At
-    /// Full access nothing is sandboxed, as for every harness: Core checks
-    /// each file again before a message names it (`input_files::check`).
-    /// Under the Agent gate, after `dsh_admit`: on the connection the message
-    /// then goes on, started for it if need be, as the send itself would.
+    /// is refused them. At Full access nothing is sandboxed, as for every
+    /// harness: Core checks each file again before a message names it
+    /// (`input_files::check`). Under the Agent gate, after `dsh_admit`, on
+    /// the connection the message then goes on, started for it if need be.
     pub(crate) async fn dsh_admit_files(self: &Arc<Self>, id: &str) -> Result<()> {
         let c = self.dsh_ensure(id).await?;
         let Some(writes) = c.writes.clone() else { return Ok(()) };

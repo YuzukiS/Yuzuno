@@ -946,7 +946,8 @@ async fn files_go_to_dsh_as_the_notice_and_resource_links_where_its_sandbox_cant
 }
 
 /// YN-263: what a dsh at `workspace-write` may write, by dsh's own account:
-/// its folder and Git's, `/tmp` and the TMPDIR it inherits.
+/// its folder and Git's, `/tmp` and Node's temporary folder, which is
+/// TMPDIR, else TMP, else TEMP, else `/tmp`.
 #[cfg(unix)]
 #[test]
 fn a_sandboxed_dshs_writable_folders_are_its_own_gits_and_the_temporary_ones() {
@@ -957,7 +958,12 @@ fn a_sandboxed_dshs_writable_folders_are_its_own_gits_and_the_temporary_ones() {
     launch.writable = vec![root.join("repo/.git")];
     let writes = sandbox_writes(&launch);
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap();
-    assert_eq!(writes, [root.join("work"), root.join("repo/.git"), resolved(Path::new("/tmp")), resolved(&std::env::temp_dir())]);
+    assert_eq!(writes, [root.join("work"), root.join("repo/.git"), resolved(Path::new("/tmp")), resolved(&node_tmpdir())]);
+    let node = std::env::var_os("TMPDIR").filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("TMP").filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var_os("TEMP").filter(|v| !v.is_empty()))
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    assert_eq!(node_tmpdir(), node);
 }
 
 /// The user's disconnect (§3.8): only while idle; its dsh stopped, nothing
