@@ -550,7 +550,7 @@ export function ProjectHome({
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
   const activity = (
     <>
-      <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && requestsShown && (wide || activityOpen)} />
+      <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && !refreshing && requestsShown && (wide || activityOpen)} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
     </>
   );

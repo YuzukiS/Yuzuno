@@ -267,10 +267,15 @@
   flex-basis: 100%;
 }
 .home-jobs .has-job-preview {
+  position: relative;
+  width: 100%;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 8px;
+}
+.has-job-preview .open-choice {
+  position: static;
 }
 .has-job-preview .open-choice-split .primary-button {
   padding-block: 3px;
@@ -279,7 +284,7 @@
 .has-job-preview .open-choice-menu {
   left: auto;
   right: 0;
-  min-width: min(220px, 80vw);
+  min-width: min(220px, 100%);
 }
 .has-job-preview .open-choice-note {
   overflow-wrap: anywhere;

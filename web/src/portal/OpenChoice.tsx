@@ -96,9 +96,10 @@ export function OpenChoice({
     setMenu(false);
     setError("");
     setFallback(null);
+    let chosen: PortalTarget | undefined;
     try {
       if (prepareService) setBusy(true);
-      const chosen = prepareService ? await prepareService() : target();
+      chosen = prepareService ? await prepareService() : target();
       if (!box.current?.isConnected) return;
       // A direct service preview may discover only now that the page refuses framing.
       const needsBrowser = useDefault && prepareService && chosen.kind === "service" && chosen.service.connection.framing === "blocked";
@@ -126,7 +127,7 @@ export function OpenChoice({
       }
     } catch (e) {
       // Off on the phone: the Portal says so, and where to turn them on.
-      if (phonePreviewsOff(e)) {
+      if (chosen?.kind === "snapshot" && phonePreviewsOff(e)) {
         openInPortal(chosen, from);
         onOpened?.();
       } else setError(errorText(e));
