@@ -33,13 +33,15 @@ async fn notices(ws: &Arc<Workspace>, agent: &str) -> Vec<Value> {
 }
 
 /// What the notice for `attached_earlier` says: the changed tool with only
-/// its changed parts, and the start text as it is now.
-fn says_what_changed(body: &str) {
+/// its changed parts, and the start text as it is now: the harness's session
+/// notice (Claude's without the guide's pointer, YN-260).
+fn says_what_changed(body: &str, harness: &str) {
     assert!(body.contains("- changed: task_dispatch"), "{body}");
     assert!(body.contains("task_dispatch:\n  description: \"Assign an existing task"), "the current description: {body}");
     assert!(body.contains("  parameter executor: {"), "the current executor parameter: {body}");
     assert!(!body.contains("parameter materials"), "nothing that did not change: {body}");
-    assert!(body.contains(crate::guide::session_notice()), "the start text now: {body}");
+    assert!(body.contains(crate::guide::session_notice_for(harness)), "the start text now: {body}");
+    assert_eq!(body.contains(crate::guide::NOTICE), harness != "claude", "the guide's pointer: {body}");
 }
 
 /// A local Codex app-server standing in: thread `native-thread`, idle, no
@@ -153,7 +155,7 @@ async fn a_resumed_codex_thread_is_told_once_what_changed_since_it_was_attached(
     assert_eq!(calls.matches("\"thread/resume\"").count(), 2, "resumed both times, never started anew: {calls}");
     let told = notices(&ws, "a").await;
     assert_eq!(told.len(), 1, "one notice once the tools and the start text changed: {told:?}");
-    says_what_changed(told[0]["body"].as_str().unwrap());
+    says_what_changed(told[0]["body"].as_str().unwrap(), "codex");
     attach_again(&ws, "a").await;
     assert_eq!(notices(&ws, "a").await.len(), 1, "told once: nothing changed since");
 }
@@ -236,7 +238,7 @@ async fn a_resumed_claude_session_is_told_once_what_changed_since_it_was_attache
     assert_eq!(last["resume"], SESSION, "the session was resumed: {starts}");
     let told = notices(&ws, id).await;
     assert_eq!(told.len(), 1, "one notice once the tools and the start text changed: {told:?}");
-    says_what_changed(told[0]["body"].as_str().unwrap());
+    says_what_changed(told[0]["body"].as_str().unwrap(), "claude");
     attach_again(&ws, id).await;
     assert_eq!(notices(&ws, id).await.len(), 1, "told once: nothing changed since");
 }

@@ -888,7 +888,7 @@ impl Workspace {
         }
         if let Some(config) = self.collaboration_http_config(&d.agent).await? {
             start["collaborationMcp"] = config;
-            start["capabilityNotice"] = crate::guide::session_notice().into();
+            start["capabilityNotice"] = crate::guide::session_notice_for("claude").into();
             // The turn-end Brief check (brief_turns): the bridge's Stop hook
             // asks once per turn, and appends the rules to its system prompt.
             // Membership is read here: a project change applies from the next
