@@ -808,6 +808,73 @@ test("R-81 a refused confirmation says why; Core's read after it keeps the card,
   }
 });
 
+// R-81: Core's refusal takes the press back: a request Core then no longer lists (followed up from another window)
+// simply goes, with no confirmation's leave and nothing handed the focus. An answer that is not Core's refusal (lost,
+// or Core unavailable) leaves the press as it was, for Core's read to say: one that no longer lists it lets it leave.
+test("R-81 a confirmation Core refused is taken back: once Core no longer lists the request (followed up from another window), it simply goes, nothing handed the focus", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem({ deliveredAt: at(20) }), acceptItem({ n: 4, title: "Import from CSV", deliveredAt: at(10) }));
+  const refusal = "request_followed_up: R-3 was followed up since this page showed it. Nothing was confirmed.";
+  const p = await mount({ home, confirmAnswer: () => [409, { error: refusal }] });
+  const homeReads = () => p.calls.filter((c) => c.url.endsWith("/api/home")).length;
+  try {
+    const card = (n) => p.doc.querySelector(`.home-needs-you [data-needs-you="request:p-app:${n}"]`);
+    const confirm = () => card(3).querySelector('[data-action="confirm"]');
+    await waitFor(() => card(3) && card(4), "R-3 and R-4 in Needs you");
+    const reads = homeReads();
+    confirm().focus();
+    confirm().click();
+    await waitFor(() => card(3).querySelector('[role="alert"]'), "the refusal is said");
+    await waitFor(() => homeReads() > reads, "Core's read after the refusal");
+    await pause();
+    assert.ok(card(3), "still listed: still there");
+    assert.equal(confirm().disabled, false, "to confirm again");
+    confirm().focus();
+
+    // Followed up from another window: Core's read no longer lists R-3.
+    p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.n !== 3);
+    p.doc.querySelector('[aria-label="Refresh Home"]').click();
+    await waitFor(() => !card(3), "Core's read no longer lists it: it goes");
+    assert.notEqual(p.doc.activeElement, card(4), "no confirmation's leave: the focus is not handed to the next card");
+    assert.equal(p.doc.activeElement, p.doc.body);
+    assert.ok(card(4) && !card(4).inert, "the next card as it was");
+    assert.equal(p.posts(/\/requests\/3\/confirm$/).length, 1);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-81 a confirmation whose answer is not Core's refusal stays pressed: Core's read that no longer lists the request lets it leave as confirmed, the focus on to the next card", async () => {
+  const home = homeFixture();
+  home.needsYou.push(acceptItem({ deliveredAt: at(20) }), acceptItem({ n: 4, title: "Import from CSV", deliveredAt: at(10) }));
+  const p = await mount({ home, confirmAnswer: () => [503, { error: "Core is restarting; try again." }] });
+  const homeReads = () => p.calls.filter((c) => c.url.endsWith("/api/home")).length;
+  try {
+    const card = (n) => p.doc.querySelector(`.home-needs-you [data-needs-you="request:p-app:${n}"]`);
+    const confirm = () => card(3).querySelector('[data-action="confirm"]');
+    await waitFor(() => card(3) && card(4), "R-3 and R-4 in Needs you");
+    const reads = homeReads();
+    confirm().focus();
+    confirm().click();
+    await waitFor(() => card(3).querySelector('[role="alert"]'), "the failure is said");
+    await waitFor(() => homeReads() > reads, "Core's read after it");
+    await pause();
+    assert.ok(card(3), "still listed: still there, to confirm again");
+    assert.equal(confirm().disabled, false);
+    confirm().focus();
+
+    // Core had taken it after all: its read no longer lists R-3.
+    p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.n !== 3);
+    p.doc.querySelector('[aria-label="Refresh Home"]').click();
+    await waitFor(() => !card(3), "Core's read no longer lists it: it leaves");
+    assert.equal(p.doc.activeElement, card(4), "left as confirmed: the focus on to the next card");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("R-81 Confirm done on a request's block: Confirmed until the page's read moves it, then in Done, the focus on in Needs you", async () => {
   const home = homeFixture();
   const requests = [

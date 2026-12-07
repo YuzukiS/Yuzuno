@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { Check, FileText, GitPullRequest, LoaderCircle, Send, Tag } from "lucide-react";
-import { errorText } from "../api";
+import { errorText, HttpError } from "../api";
 import { useMessageLinks } from "../deep-link";
 import { strings, useLanguage } from "../i18n";
 import { relative } from "./format";
@@ -51,8 +51,9 @@ const text = strings(
  * the follow-ups its delivery suggests (R-72), the same as its block shows.
  *
  * Confirm done says at once that it is asking Core, and asks once (R-81): Core's answer marks it confirmed until Core's
- * next read no longer lists it, and Needs you lets it leave then (`onConfirm`); a refusal says why, and that read keeps
- * it where Core still lists it, to confirm again or follow up.
+ * next read no longer lists it, and Needs you lets it leave then (`onConfirm`). A refusal says why and takes the press
+ * back (`onRefused`): that read keeps it where Core still lists it, to confirm again or follow up, and where Core no
+ * longer does (followed up from another window) it simply goes. An answer lost on the way leaves Core's read to say.
  */
 export function RequestAccept({
   item,
@@ -62,6 +63,7 @@ export function RequestAccept({
   onOpen,
   onChanged,
   onConfirm,
+  onRefused,
 }: {
   item: NeedsYouItem;
   data: HomeData | null;
@@ -70,8 +72,10 @@ export function RequestAccept({
   /** Its block on its project's page; `follow`: with the composer following it up, `words` written there (R-72). */
   onOpen: (n: number, follow?: boolean, words?: string) => void;
   onChanged: () => void;
-  /** Confirm done was pressed: once Core no longer lists it, it leaves in its place (R-81). */
-  onConfirm?: () => void;
+  /** Confirm done was pressed for `delivery`: once Core no longer lists it, it leaves in its place (R-81). */
+  onConfirm?: (delivery: string | null) => void;
+  /** Core refused that confirmation: an answer of Core's, not one lost on the way, which leaves Core's read to say. */
+  onRefused?: (delivery: string | null) => void;
 }) {
   const language = useLanguage();
   const t = text(language);
@@ -94,13 +98,14 @@ export function RequestAccept({
     const delivery = item.deliveredAt ?? null;
     setConfirmation({ delivery, accepted: false });
     setError(null);
-    onConfirm?.();
+    onConfirm?.(delivery);
     try {
       await confirmRequest(item.projectId, n, workspaceId, item.deliveredAt);
       setConfirmation({ delivery, accepted: true });
     } catch (e) {
       setConfirmation(null);
       setError(errorText(e));
+      if (e instanceof HttpError && e.status >= 400 && e.status < 500) onRefused?.(delivery);
     } finally {
       asking.current = false;
     }

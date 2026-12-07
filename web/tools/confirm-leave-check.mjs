@@ -8,6 +8,8 @@
 //  - confirmed: Core answers but its read still lists the card: Confirmed, until a later read leaves it out;
 //  - refused: Core refuses: why is said, the read after it keeps the card, Confirm done asks again;
 //  - read first: Core's read leaves the card out before Core answers: it leaves all the same;
+//  - refused, then followed up from another window: the refusal takes the press back, so the read that leaves the card
+//    out lets it simply go: no leave played, the focus not handed on;
 //  - last: the last card goes with the Needs you section;
 //  - reduced motion: it goes at once, the focus on as well;
 //  - the project page: the block leaves Needs you, then is in Done;
@@ -397,6 +399,29 @@ async function check(run) {
       late.open();
       await page.waitForTimeout(300);
       pass("read first: Core's read leaves it out before its answer; it leaves all the same, the focus on", first);
+
+      // 5b. refused, then followed up from another window: Core's refusal took the press back, so the read that leaves
+      // the card out lets it simply go: no leave played, the focus not handed to the next card.
+      await home(two);
+      session.confirmWith = async () => ({ refuse: true });
+      const beforeRefusal = session.reads;
+      await press(confirmOf("p-dev", 1));
+      await card("p-dev", 1).getByRole("alert").waitFor({ timeout: 5_000 });
+      await until(() => session.reads > beforeRefusal, "Core's read after the refusal");
+      await page.waitForTimeout(300);
+      assert.equal(await card("p-dev", 1).count(), 1, "still listed: still there");
+      await confirmOf("p-dev", 1).focus();
+      await page.evaluate((s) => window.__track(s[0], s[1]), [cardSelector("p-dev", 1), cardSelector("p-notes", 1)]);
+      // Followed up, not confirmed: Core's reads no longer list it in Needs you.
+      session.state.home.needsYou = session.state.home.needsYou.filter((item) => !(item.projectId === "p-dev" && item.n === 1));
+      await page.evaluate(() => window.__emit({ type: "workspace.changed", scope: "requests", projectId: "p-dev" }));
+      const plain = leaveOf(await frames());
+      assert.ok(plain.gone, JSON.stringify(plain));
+      assert.equal(plain.betweenFrames, 0, `no confirmation's leave: ${JSON.stringify(plain)}`);
+      const afterPlain = await focused();
+      assert.notEqual(afterPlain.needsYou, "request:p-notes:1", `the focus not handed to the next card: ${JSON.stringify(afterPlain)}`);
+      assert.equal(afterPlain.tag, "BODY", JSON.stringify(afterPlain));
+      pass("refused, then followed up from another window: it simply goes, no leave played, the focus not handed on", plain);
 
       // 6. last: the last card goes with the section; Home hides Needs you's empty place, so the focus goes on to what
       // follows it, the first project.
