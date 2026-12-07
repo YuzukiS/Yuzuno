@@ -127,11 +127,25 @@ async fn calls_that_did_not_run_stay_apart_from_the_reply_from_bridge_to_record_
     assert_eq!(t["unrun"][0]["toolUseId"], "toolu_fixture_mixed_6");
     assert_eq!(d.agent.status, "error");
 
-    // A restart reads the same turns back.
-    let before: Vec<Value> = [&unchecked, &optout, &rule, &ask, &plain, &mixed].iter().map(|t| turn(&d, t).clone()).collect();
+    // A restart reads back the same turns Core held when it stopped. The
+    // bridge's tasks hold the Workspace until the Agent is closed and they end.
+    let ids = [&unchecked, &optout, &rule, &ask, &plain, &mixed];
+    assert_eq!(ids.iter().map(|t| turn(&d, t)["unrun"].clone()).filter(|u| !u.is_null()).count(), 5);
+    let closed = ws.close_agent(id).await.unwrap();
+    let before: Vec<Value> = ids.iter().map(|t| turn(&closed, t).clone()).collect();
+    // Closing changes none of them: how each ended, its reply and its unrun calls.
+    let said = |d: &AgentDetail| ids.iter().map(|t| { let t = turn(d, t); (t["status"].clone(), t["unrun"].clone(), final_answer(t)) }).collect::<Vec<_>>();
+    assert_eq!(said(&closed), said(&d));
     drop(ws);
-    let ws = Workspace::new(dir.path().join("data"), dir.path().to_string_lossy().into(), "unused".into()).unwrap();
+    let started = std::time::Instant::now();
+    let ws = loop {
+        match Workspace::new(dir.path().join("data"), dir.path().to_string_lossy().into(), "unused".into()) {
+            Ok(ws) => break ws,
+            Err(_) if started.elapsed() < Duration::from_secs(10) => tokio::time::sleep(Duration::from_millis(100)).await,
+            Err(e) => panic!("the Workspace was not released: {e:#}"),
+        }
+    };
     let d = ws.store.detail(id).unwrap();
-    let after: Vec<Value> = [&unchecked, &optout, &rule, &ask, &plain, &mixed].iter().map(|t| turn(&d, t).clone()).collect();
+    let after: Vec<Value> = ids.iter().map(|t| turn(&d, t).clone()).collect();
     assert_eq!(after, before);
 }
