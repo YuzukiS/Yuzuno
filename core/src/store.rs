@@ -582,7 +582,7 @@ impl Drop for BusyForTest {
 /// odd for one commit, milliseconds to a few hundred (see `db`). Past this
 /// the read gives up with `RecordBusy` rather than hold a blocking thread
 /// (YN-258).
-const SNAPSHOT_WAIT: Duration = BUSY_TIMEOUT;
+pub(crate) const SNAPSHOT_WAIT: Duration = BUSY_TIMEOUT;
 /// The longest pause between a snapshot read's attempts: a read notices the
 /// end of a long write (a few hundred milliseconds) soon after it, checking
 /// at most ten times a second.
@@ -2016,13 +2016,15 @@ impl Store {
     /// `conversation_window::search` over the Agent's messages: the window's
     /// index and each message's row, read one at a time until there are 50
     /// results. A query that finds nothing (blank or too long) finds nothing.
+    /// A client's read (reads.rs): its record lock is waited for only so long
+    /// (`SnapshotWait`), as for the other reads of this list (YN-258).
     pub fn conversation_search(&self, id: &str, query: &str) -> Result<Vec<Value>> {
         use crate::conversation_window::Search;
         ensure!(record_rows::exists(&*self.db.read()?, id)?, "Agent 不存在");
         if Search::new(query).is_none() {
             return Ok(Vec::new());
         }
-        self.settle_unwritten(id)?;
+        self.settle_unwritten_within(id, Some(&SnapshotWait::new(id, 0)))?;
         let (results, fills) = {
             let db = self.db.read()?;
             search_rows(&db, id, query).inspect_err(|error| self.note_damage(id, error))?
@@ -2037,11 +2039,12 @@ impl Store {
     }
 
     /// A page of the inputs a person wrote or may have in an Agent's
-    /// conversation (T-6), from its light index: no body is read.
+    /// conversation (T-6), from its light index: no body is read. Its record
+    /// lock is waited for only so long, like `conversation_search`'s.
     pub fn conversation_inputs(&self, id: &str, query: &crate::conversation_window::InputsQuery)
         -> Result<std::result::Result<Value, crate::client_view::Missing>> {
         ensure!(record_rows::exists(&*self.db.read()?, id)?, "Agent 不存在");
-        self.settle_unwritten(id)?;
+        self.settle_unwritten_within(id, Some(&SnapshotWait::new(id, 0)))?;
         let (page, fills) = {
             let db = self.db.read()?;
             let record_rows::window::Sparse { mut detail, ords, fills, .. } =
@@ -2215,7 +2218,8 @@ impl Store {
     /// Agent.
     pub fn payload_view<T>(&self, id: &str, turn: Option<&str>, item: Option<&str>,
         read: impl FnOnce(&AgentDetail) -> T) -> Result<Option<T>> {
-        self.settle_unwritten(id)?;
+        // A client's read: the record lock waited for only so long.
+        self.settle_unwritten_within(id, Some(&SnapshotWait::new(id, 0)))?;
         let found = {
             // One snapshot: a read connection holds one until dropped.
             let db = self.db.read()?;

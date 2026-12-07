@@ -45,6 +45,14 @@
 //! last and never held while waiting for anything else (see `store`). A
 //! thread never asks for the writer (or, without WAL, a reader) while it
 //! already holds it; that would deadlock, so it is refused instead.
+
+/// Tokio's blocking pool runs store work (`blocking`). It never needs more
+/// than a few threads at once; the bound keeps a burst of GUI reads from
+/// starting hundreds of threads, each with its own allocator state. The
+/// process's runtime is built with it (main.rs); listed reads take at most
+/// half of it (`reads`).
+pub const MAX_BLOCKING_THREADS: usize = 32;
+
 use anyhow::{bail, Context, Result};
 use parking_lot::{FairMutex, FairMutexGuard};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};

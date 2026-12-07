@@ -100,6 +100,7 @@ pub mod routing_models;
 pub mod routing_policy;
 pub mod routing_readings;
 pub mod record_rows;
+pub mod reads;
 pub mod remote;
 pub mod remote_access;
 pub mod remote_service;

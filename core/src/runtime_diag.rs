@@ -517,6 +517,7 @@ pub fn report(ws: &crate::workspace::Workspace) -> Value {
         "readAt": crate::model::now(),
         "startedAt": ws.http_counts.started_at(),
         "process": {"available": cpu.is_some(), "cpuNs": cpu},
+        "reads": ws.reads.report(),
         "threads": {"available": threads.is_some(), "groups": threads.unwrap_or_default()},
         "http": ws.http_counts.report(),
         "events": ws.changes.counts(),
