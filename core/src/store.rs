@@ -2982,23 +2982,32 @@ impl Store {
     /// Agents. Each Agent is written in its own transaction, and
     /// announcements and idle cleanup happen whatever the writes did.
     pub fn stream_tick(&self, write_after: Duration) -> Tick {
-        self.tick(|hot| hot.unwritten_since.is_some_and(|since| since.elapsed() >= write_after))
+        self.tick(Some(write_after))
     }
 
     /// Writes all streamed output only in memory: on close, and for a
     /// controlled restart.
     pub fn flush(&self) -> Tick {
-        self.tick(|hot| hot.unwritten_since.is_some())
+        self.tick(None)
     }
 
-    fn tick(&self, due: impl Fn(&Hot) -> bool) -> Tick {
+    /// A periodic tick may defer a busy record until the next tick. A full
+    /// flush must wait for every dirty record, even when its output is new.
+    fn tick(&self, write_after: Option<Duration>) -> Tick {
+        let min_age = write_after.unwrap_or_default();
+        let due = |hot: &Hot| hot.unwritten_since.is_some_and(|since| since.elapsed() >= min_age);
         let due_now = |id: &str| self.memory.lock().unwrap().hot.get(id).is_some_and(&due);
         let candidates: Vec<String> = self.memory.lock().unwrap().hot.iter()
             .filter(|(_, hot)| due(hot)).map(|(id, _)| id.clone()).collect();
         let mut failed = Vec::new();
         for id in &candidates {
             let lock = self.record_lock(id);
-            let _record = lock.lock();
+            let _record = if write_after.is_some() {
+                let Some(guard) = lock.try_lock() else { continue };
+                guard
+            } else {
+                lock.lock()
+            };
             if !due_now(id) {
                 continue;
             }
