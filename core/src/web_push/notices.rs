@@ -50,6 +50,8 @@ pub struct AgentState {
     pub summary: Option<String>,
     pub turn: Option<String>,
     pub request: Option<String>,
+    /// How many calls of the summary's result did not run (YN-267).
+    pub unrun: u64,
 }
 
 /// An Ask in Home's Needs you.
@@ -189,7 +191,15 @@ fn agent_notice(before: &AgentState, after: &AgentState, refresh_turns: &HashSet
     if after.status != "idle" || after.summary.as_deref() == Some("interrupted") {
         return None;
     }
-    Some(notice(Kind::Finished, format!("{} finished", after.name), "The Turn finished.", format!("finished:{}:{turn}", after.id)))
+    let event = format!("finished:{}:{turn}", after.id);
+    // A reply with calls that did not run says so: the reply is not the
+    // work those calls were to do (YN-267).
+    if after.unrun > 0 {
+        let calls = if after.unrun == 1 { "1 action".to_owned() } else { format!("{} actions", after.unrun) };
+        return Some(notice(Kind::Finished, format!("{} replied · {calls} not run", after.name),
+            "Open the conversation to see what didn't run and why.", event));
+    }
+    Some(notice(Kind::Finished, format!("{} finished", after.name), "The Turn finished.", event))
 }
 
 /// A refresh's notices (YN-113 design §4, R4): one when a run ends as
@@ -445,6 +455,24 @@ mod tests {
         let mut closed = agent("a", "idle");
         closed.closed = true;
         assert!(notices(&read(vec![agent("a", "working")]), &read(vec![closed])).is_empty());
+    }
+
+    /// YN-267: a reply whose Turn left calls unrun says how many, as the
+    /// same one notice of its end; never that the work was done.
+    #[test]
+    fn a_reply_with_calls_not_run_says_how_many() {
+        let before = read(vec![agent("a", "working"), agent("b", "working")]);
+        let mut one = agent("a", "idle");
+        (one.summary, one.unrun) = (Some("result".into()), 1);
+        let mut two = agent("b", "idle");
+        (two.summary, two.unrun) = (Some("result".into()), 2);
+        let found = notices(&before, &read(vec![one, two]));
+        assert_eq!(kinds(&found), vec![
+            (Kind::Finished, "Agent a replied · 1 action not run"),
+            (Kind::Finished, "Agent b replied · 2 actions not run"),
+        ]);
+        assert_eq!(found[0].body, "Open the conversation to see what didn't run and why.");
+        assert_eq!((found[0].tag.as_str(), found[0].event.as_str()), ("yuzuno:finished:a", "finished:a:t1"));
     }
 
     #[test]
