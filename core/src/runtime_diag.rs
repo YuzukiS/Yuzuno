@@ -438,7 +438,9 @@ impl Tracked {
             })
         };
         self.started = Some(now);
-        if let Some(waited) = waited {
+        // Counted under its label only with the clocks on, as its CPU is
+        // (`store_job`); the list of jobs above is kept either way.
+        if let Some(waited) = waited.filter(|_| cpu_enabled()) {
             let millis = waited.as_millis() as u64;
             add(self.label, |cpu| {
                 cpu.queue_ns = cpu.queue_ns.saturating_add(waited.as_nanos() as u64);
@@ -451,7 +453,7 @@ impl Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         pool().lock().unwrap().jobs.remove(&self.id);
-        if let Some(started) = self.started {
+        if let Some(started) = self.started.filter(|_| cpu_enabled()) {
             let ran = started.elapsed().as_nanos() as u64;
             add(self.label, |cpu| cpu.run_wall_ns = cpu.run_wall_ns.saturating_add(ran));
         }

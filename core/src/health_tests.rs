@@ -90,9 +90,12 @@ fn health_and_diagnostics_answer_while_every_blocking_thread_is_held() {
         waiter.await.unwrap().unwrap();
         let (_, _, report) = get(&app, "/api/diagnostics/runtime").await;
         assert!(label(&report, "test holds the pool").is_none() && label(&report, "test waits for the pool").is_none(), "ended jobs leave the list: {}", report["storeJobs"]);
-        let waited = report["cpu"]["labels"].as_array().unwrap().iter().find(|l| l["label"] == "test waits for the pool").unwrap();
-        assert!(waited["queueWaitNs"].as_u64() >= Some(100_000_000), "its wait for a thread is counted: {waited}");
-        assert_eq!(waited["queueWaitMs"]["le1000"].as_u64().unwrap() + waited["queueWaitMs"]["gt1000"].as_u64().unwrap(), 1, "{waited}");
+        // Its wait for a thread is counted under its label, with the clocks on.
+        if crate::runtime_diag::cpu_enabled() {
+            let waited = report["cpu"]["labels"].as_array().unwrap().iter().find(|l| l["label"] == "test waits for the pool").unwrap();
+            assert!(waited["queueWaitNs"].as_u64() >= Some(100_000_000), "its wait for a thread is counted: {waited}");
+            assert_eq!(waited["queueWaitMs"]["le1000"].as_u64().unwrap() + waited["queueWaitMs"]["gt1000"].as_u64().unwrap(), 1, "{waited}");
+        }
     });
 }
 
