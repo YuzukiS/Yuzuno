@@ -5,7 +5,8 @@
 //    the user's words with their line break; no UUID or routing instructions until Original message is opened,
 //    which shows the message exactly as sent;
 //  - live: R-73 arrives as Core streams it (agent.changed, the detail read again) and is a request card at once;
-//    a streamed copy of it without Core's marks (agent.item) leaves it one;
+//    a streamed copy of it without Core's marks (agent.item) leaves it one; the running Turn's pin shows the
+//    user's words, not Core's head (YN-260);
 //  - baseline: the same detail with no `_yuzunoRequest` (what a Core before this change sends) shows each message
 //    as its text, as before;
 //  - nothing is wider than the window, and a phone's actions are 44 px targets.
@@ -31,10 +32,11 @@ const base = { cwd: "/fixture", model: "test", color: "green", status: "idle", c
   unreadCount: 0, pendingCount: 0, lastSeq: 30, reviewedSeq: 30, harness: "claude", settings: {}, rev: 10 };
 const agents = [{ ...base, id: "desk", name: "Dev Lead", goal: "Front desk", projectId: PROJECT }];
 const projects = [{ id: PROJECT, name: "atlas-notes", defaultDirs: {}, archivedAt: null, createdAt: "", updatedAt: "" }];
-// R-72's follow-up #3 as Core composed it (project_requests.rs follow_up_head), and R-73 as a new request.
+// R-72's follow-up #3 as Core composed it before YN-260 (a stored record), and R-73 as a new request in
+// project_requests.rs request_head's words since.
 const followHead = `Follow-up #3 to request R-72 from the user, in the project atlas-notes ${where}. You reply for the project, where the user reads it: project_route with request R-72, your note as the reply and replyTo [3] (no title or routes needed); a card, result or report is no reply. A follow-up after R-72's work ended takes back what it delivered: Core makes it the user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer. Only if the user asks for it as a request of its own: project_route with request R-72, your note and splitFollowUp 3 opens it, in their words, as the next request. Its tasks and who answers for each now: YN-259 (Dev Lead); ask them yourself for what you need (task_comment with notifyAgentId, or peer_send), never send the user to them. The user's words travel as they are:`;
 const followWords = "所以你现在觉得 request 是不是算是 report/ask 的完全上位替代？是不是应该取消 report/ask 的形式，直接全部改用 request/followup/delivery？\n如果改用，这个 confirm done 的形态你觉得要不要允许 agent 直接提出几个 followup options 给用户？";
-const requestHead = `Request R-73 from the user to the project atlas-notes ${where}. Route or answer it with project_route; the user's words travel as they are:`;
+const requestHead = "Request R-73 from the user to project atlas-notes. Route or answer it with project_route. The user's words, verbatim:";
 const requestWords = "这套内容也要和其他回复到会话的 yuzuno 信息一样做一个 ui。";
 const sent = (head, words) => `${head}\n\n${words}`;
 const mark = (head, words, fields) => ({ projectId: PROJECT, workspaceId: WORKSPACE, projectName: "atlas-notes", ...fields,
@@ -46,7 +48,9 @@ const history = (marked) => ({ id: "t1", status: "completed", items: [
   { id: "r1", type: "agentMessage", phase: "final_answer", text: "收到，我会在 R-72 下回复这次追问。" },
 ] });
 const live = (marked) => ({ id: "t2", status: "inProgress", items: [message("i-request", requestHead, requestWords, { request: 73, kind: "request" }, marked)] });
-const detailOf = ({ marked, withLive }) => ({ agent: { ...agents[0], rev: withLive ? 11 : 10 }, turns: [history(marked), ...(withLive ? [live(marked)] : [])],
+// While R-73's Turn runs, its Agent is working: the app pins that Turn's request.
+const listed = ({ withLive }) => agents.map((agent) => ({ ...agent, status: withLive ? "working" : "idle" }));
+const detailOf = ({ marked, withLive }) => ({ agent: { ...listed({ withLive })[0], rev: withLive ? 11 : 10 }, turns: [history(marked), ...(withLive ? [live(marked)] : [])],
   pending: [], artifacts: [] });
 
 const report = { task: "YN-260", request: "R-73", dist, checks: [], failures: [], errors: [], writes: [], shots: [] };
@@ -74,7 +78,7 @@ const server = createServer(async (request, response) => {
       if (request.method !== "GET" && !repositories && !(request.method === "PUT" && url.pathname === "/api/agents/desk/reading"))
         report.writes.push(`${request.method} ${url.pathname}`);
       const body = url.pathname === "/api/workspace"
-        ? { workspace: { id: WORKSPACE }, projects, agents, runtime: { connected: true }, defaultCwd: "/fixture" }
+        ? { workspace: { id: WORKSPACE }, projects, agents: listed(state), runtime: { connected: true }, defaultCwd: "/fixture" }
         : url.pathname === "/api/home" ? emptyHome
           : url.pathname === "/api/updates" ? unmanagedUpdates
           : url.pathname === "/api/jobs" ? noJobs
@@ -108,7 +112,7 @@ const words = {
   zh: { source: (title) => `来自 Home·${title}·atlas-notes`, follow: "R-72 · 追问 #3", request: "R-73 · 新请求",
     actions: ["复制原话", "原始消息", "打开 R-72"], phoneActions: ["复制原话", "打开 R-72", "原始消息"], original: "原始消息" },
 };
-const protocol = [WORKSPACE, PROJECT, "project_route", "replyTo", "splitFollowUp", "task_comment", "travel as they are"];
+const protocol = [WORKSPACE, PROJECT, "project_route", "replyTo", "splitFollowUp", "task_comment", "travel as they are", "verbatim"];
 /** What a request card shows, read from the page. */
 const cardOf = (page, id) => page.evaluate((id) => {
   const card = document.querySelector(`.user-message[data-item-id="${id}"] .request-message`);
@@ -183,6 +187,10 @@ try {
           await page.locator('.user-message[data-item-id="i-request"] .request-message').waitFor({ timeout: 10_000 });
           const arrived = await cardOf(page, "i-request");
           ok(`${tag}: live: R-73 arrives as a request card`, arrived.card && arrived.source === t.source(t.request) && arrived.words === requestWords, arrived);
+          ok(`${tag}: live: R-73 shows no UUID or routing instructions by default`, protocol.every((word) => !arrived.text.includes(word)), arrived);
+          await page.locator(".current-turn-prompt .current-turn-excerpt").waitFor({ state: "attached", timeout: 10_000 }).catch(() => {});
+          const pin = await page.evaluate(() => document.querySelector(".current-turn-prompt .current-turn-excerpt")?.textContent ?? null);
+          ok(`${tag}: live: the running Turn's pin has the user's words, not Core's head`, pin === requestWords, pin);
           // A streamed copy without Core's marks, as Codex's item/completed sends one: still the card.
           push({ type: "agent.item", agentId: "desk", rev: 12, turnId: "t2", item: { ...live(false).items[0], _yuzunoInput: undefined } });
           await page.waitForTimeout(400);

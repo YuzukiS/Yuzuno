@@ -66,8 +66,9 @@ export function requestTitle(mark: ProjectRequestMark, t: ReturnType<typeof requ
  * the message's own size, and the message exactly as sent behind Original
  * message. All of it is placed by Core's mark (`_yuzunoRequest`), never read
  * from the text; a text the mark does not fit is shown as it is
- * (`requestWords` null, the caller's fallback). "Send to Agent" above still
- * sends the whole text, as for any message.
+ * (`requestWords` null, the caller's fallback). The Turn's lists, its pin,
+ * Copy turn and "Send to Agent" give the user's words too (`requestOwnWords`);
+ * Original message shows and copies the message as sent.
  */
 export function RequestMessage({ mark, item, agentId, turnId, fallback }: {
   mark: ProjectRequestMark; item: NativeItem; agentId: string; turnId: string; fallback: () => ReactNode;

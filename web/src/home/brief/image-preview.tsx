@@ -38,7 +38,7 @@ export function useKeptImagePreview(
     name: attachment.name,
     ownerId: at.ownerId,
     chooseWithoutOwner: true,
-    provenance: `the image “${attachment.name}” on the Home card “${at.title}” (project ${projectId}, section ${section.key}, version ${at.version}; snapshot taken ${at.takenAt})`,
+    provenance: `the image “${attachment.name}” on the Home card “${at.title}” (section ${section.key}, v${at.version})`,
     load: async (signal) => {
       const response = await fetch(at.url, { signal });
       if (!response.ok) throw new Error(`the snapshot cannot be read (HTTP ${response.status})`);

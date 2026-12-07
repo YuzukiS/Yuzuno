@@ -10,6 +10,7 @@ import { FileAttachments } from "./FileAttachments";
 import { ImageViewer } from "./ImageViewer";
 import { MailboxNotice } from "./MailboxNotice";
 import { userRequestText, userText } from "./message-content";
+import { requestOwnWords } from "./home-reply/request-message-model";
 import { messageImages } from "./image-input";
 import { messageSkills } from "./skill-refs";
 import { SkillChips } from "./SkillChips";
@@ -424,9 +425,15 @@ export function turnText(turn: NativeTurn) {
     ...(turn._yuzunoSource === "native" ? [nativeTurnLabel(turn)] : []),
     ...turn.items.map(
       (i) =>
-        `${i.type === "userMessage" ? (isPeerInput(turn, i, firstUser) ? "Workspace mailbox" : isBriefReminder(turn, i, firstUser) ? "Yuzuno reminder" : isScheduledRefresh(i) ? "Scheduled refresh" : "You") : i.type === "agentMessage" ? "Agent" : i.type === "exitedReviewMode" ? "Codex review" : i.type}\n${itemText(i)}`,
+        `${i.type === "userMessage" ? (isPeerInput(turn, i, firstUser) ? "Workspace mailbox" : isBriefReminder(turn, i, firstUser) ? "Yuzuno reminder" : isScheduledRefresh(i) ? "Scheduled refresh" : "You") : i.type === "agentMessage" ? "Agent" : i.type === "exitedReviewMode" ? "Codex review" : i.type}\n${turnItemText(i)}`,
     ),
   ].join("\n\n");
+}
+/** An Item as Copy turn gives it: a request from Home by the user's own
+ * words (YN-260), whose card keeps the message as sent; anything else whole. */
+function turnItemText(item: NativeItem) {
+  const own = item.type === "userMessage" ? requestOwnWords(item) : null;
+  return own ? userRequestText(item, own.words) : itemText(item);
 }
 export function isPeerInput(turn: NativeTurn, item: NativeItem, firstUser?: NativeItem) {
   return item._yuzunoSource === "peer" || (turn._yuzunoSource === "peer" && item === firstUser);
@@ -458,7 +465,10 @@ export function messageHandoff(
     itemId: item.id,
     author,
     at: item._yuzunoTime?.at ?? null,
-    text: selected ?? (item.type === "agentMessage" ? item.text || "" : reply ? item.review || "" : author.kind === "user" ? userText(item) : itemText(item)),
+    // A request from Home goes on as the user's own words (YN-260); its card's
+    // Original message still copies the message as sent.
+    text: selected ?? (item.type === "agentMessage" ? item.text || "" : reply ? item.review || ""
+      : author.kind === "user" ? requestOwnWords(item)?.words ?? userText(item) : itemText(item)),
     excerpt: selected !== undefined,
   };
 }
@@ -885,9 +895,8 @@ export function Turn({
   // live and unfold into place.
   const drawn = useRef(false);
   // Images in your messages can be marked up, the message named as their
-  // source (T-167, T-166).
+  // source (T-167; YN-260: by the Agent's name, a link opens nothing there).
   const pointFix = usePointFix();
-  const links = useMessageLinks();
   const target = useConversationTarget(turn.id);
   const reveal = useConversationReveal(turn.id);
   const windowed = useConversationWindowed();
@@ -1050,7 +1059,7 @@ export function Turn({
           <ImageAttachments images={messageImages(item.content)} onAnnotate={!pointFix ? undefined : ((image) => pointFix({
             name: image.name || "Image",
             ownerId: agent.id,
-            provenance: `an image in your message to ${agent.name}${links?.href(agent, turn.id, item.id) ? ` (${links.href(agent, turn.id, item.id)})` : ""}`,
+            provenance: `an image in your message to ${agent.name}`,
             load: async (signal) => {
               const response = await fetch(inputImageUrl(image.agentId, image.id), { signal });
               if (!response.ok) throw new Error(`HTTP ${response.status}`);

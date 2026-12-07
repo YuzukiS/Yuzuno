@@ -801,7 +801,7 @@ test("Mark up on a Brief image tells Point & Fix the image shown and its card, k
   assert.equal(source.ownerId, "agent-a", "the card's author is offered first");
   assert.equal(source.chooseWithoutOwner, true, "never another Agent in the author's place");
   assert.equal(source.provenance,
-    `the image “shot.png” on the Home card “Screens” (project ${PROJECT}, section shots, version 3; snapshot taken 2026-10-17T07:58:00Z)`);
+    "the image “shot.png” on the Home card “Screens” (section shots, v3)");
   const before = page.requests.length;
   const blob = await source.load(new AbortController().signal);
   assert.equal(await blob.text(), "png-bytes");

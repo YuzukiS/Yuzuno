@@ -1,5 +1,6 @@
 import { MessageContent } from "./MessageContent";
 import { userRequestText } from "./message-content";
+import { requestOwnWords } from "./home-reply/request-message-model";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { ChevronDown, Pin } from "lucide-react";
 import { isPeerInput } from "./components";
@@ -35,7 +36,13 @@ export function userRequests(turn: NativeTurn) {
       (item) =>
         item.type === "userMessage" && !isPeerInput(turn, item, firstUser),
     )
-    .map((item) => ({ id: item.id, text: userRequestText(item), blocks: item._yuzunoTextBlocks }))
+    .map((item) => {
+      // A request from Home by the user's own words, not Core's head (YN-260).
+      const own = requestOwnWords(item);
+      return own
+        ? { id: item.id, text: userRequestText(item, own.words), blocks: own.blocks }
+        : { id: item.id, text: userRequestText(item), blocks: item._yuzunoTextBlocks };
+    })
     .filter((item) => item.text);
 }
 
