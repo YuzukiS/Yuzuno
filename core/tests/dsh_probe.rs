@@ -415,6 +415,27 @@ async fn a_real_dsh_lists_its_models_takes_settings_and_an_image() {
     println!("probe: closed and deleted");
 }
 
+/// YN-263: a new Agent's list without a stand-in model, as a daily Core reads
+/// it. The catalog's dsh gets an address nothing answers in place of
+/// DeepSeek's, so it lists its built-in catalog at once and reaches no one.
+#[tokio::test]
+#[ignore = "needs a real dsh, named by YUZUNO_DSH_BIN, python3, and no network"]
+async fn a_real_dsh_lists_its_built_in_catalog_for_a_new_agent_without_deepseek() {
+    assert!(std::env::var_os("YUZUNO_DSH_BIN").is_some(), "YUZUNO_DSH_BIN names the dsh to probe");
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (data, work) = (root.join("data"), root.join("work"));
+    std::fs::create_dir(&work).unwrap();
+    std::env::remove_var("YUZUNO_DSH_BASE_URL");
+    let ws = open(&data, &work);
+    let started = std::time::Instant::now();
+    let catalog = ws.dsh_catalog().await.unwrap_or_else(|error| panic!("{error:#}"));
+    println!("probe: catalog without a stand-in model in {:?}: {catalog}", started.elapsed());
+    let listed: Vec<&str> = catalog["models"].as_array().unwrap().iter().map(|m| m["model"].as_str().unwrap()).collect();
+    assert!(listed.contains(&"deepseek-flash") && listed.contains(&"deepseek-v4-pro"), "{listed:?}");
+    assert!(std::fs::read_dir(data.join("dsh-catalog")).unwrap().next().is_none(), "the catalog's folder is removed");
+}
+
 fn turn_status(d: &AgentDetail, id: &str) -> String {
     d.turns.iter().find(|t| t["id"] == id).map_or_else(String::new, |t| t["status"].as_str().unwrap_or_default().to_owned())
 }

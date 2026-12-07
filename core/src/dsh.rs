@@ -358,8 +358,9 @@ pub struct Launch {
     pub instructions: String,
     /// The DeepSeek key, given to dsh as DEEPSEEK_API_KEY and nowhere else.
     pub key: Option<Secret>,
-    /// DEEPSEEK_BASE_URL: a stand-in model for tests and lab probes. None uses
-    /// dsh's own address for DeepSeek.
+    /// DEEPSEEK_BASE_URL: a stand-in model for tests and lab probes, or, for
+    /// the dsh that only lists models, an address nothing answers
+    /// (`dsh_agent::catalog_launch`). None uses dsh's own address for DeepSeek.
     pub endpoint: Option<String>,
 }
 

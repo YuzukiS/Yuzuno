@@ -173,9 +173,14 @@ finds without an update gets one reminder Turn, as a Codex Turn does.
 - **Models offered.** An Agent's models are those its dsh offers. Before it has
   a dsh, and for a new Agent (`GET /api/models?harness=dsh`), Core starts a dsh
   of its own in `<data>/dsh-catalog/`, with a placeholder key that no model is
-  asked with. It reads the models offered, stops that dsh and removes its
-  folder. That list is kept for 60 seconds; a read may take 20. A model is kept
-  and listed by its name (`deepseek-flash`, `deepseek-v4-pro`).
+  asked with. In place of DeepSeek's address, that dsh is given
+  `http://127.0.0.1:0/v1`, where nothing can answer, so it offers dsh's built-in
+  catalog without asking DeepSeek for its model listing. It reads the models
+  offered, stops that dsh and removes its folder, also when the read runs out
+  of time or is cancelled. That list is kept for 60 seconds; a read may take
+  20. An Agent's own dsh asks DeepSeek with the Agent's key, and may offer
+  other models than the built-in catalog. A model is kept and listed by its
+  name (`deepseek-flash`, `deepseek-v4-pro`).
 - **Images.** A message's images go to dsh after its text, each fitted as for
   OpenCode, but only to a dsh whose `initialize` says it takes images.
   Otherwise the message is refused before anything is recorded. dsh uploads an
@@ -194,8 +199,6 @@ counts no spend of dsh, and shows only the context use dsh reports.
 - `/api/workspace` waits for `dsh --version`, for at most 10 seconds, the first
   time each Core process answers it. Later answers use the reading of the last
   60 seconds, refreshed in the background.
-- A model list read that runs out its 20 seconds leaves its folder under
-  `<data>/dsh-catalog/`. Workspace backups don't copy that folder.
 - If setting the model on a live session succeeds and setting the effort then
   fails, the session runs the new model while the Agent still says the old one,
   until its next start or change.

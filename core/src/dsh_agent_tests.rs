@@ -39,6 +39,61 @@ fn a_prompts_end_follows_its_stop_reason_or_why_it_has_none() {
     assert!(message.unwrap().contains("dsh has ended"));
 }
 
+/// YN-263: the catalog's dsh is given an address nothing answers in place of
+/// DeepSeek's, so that it offers its built-in catalog without DeepSeek's
+/// listing; a stand-in model, for tests and lab probes, is kept.
+#[test]
+fn the_catalogs_dsh_reaches_no_deepseek_unless_a_stand_in_model_is_set() {
+    let launch = |endpoint: Option<&str>| catalog_launch("dsh".into(), "/f".into(), "/f/work".into(), endpoint.map(str::to_owned));
+    let own = launch(None);
+    assert_eq!(own.endpoint.as_deref(), Some(CATALOG_ENDPOINT));
+    assert_eq!(CATALOG_ENDPOINT, "http://127.0.0.1:0/v1", "loopback, port 0: nothing listens there");
+    assert_eq!((own.access, own.key.as_ref().map(|key| key.expose().to_owned())), (Access::Workspace, Some(CATALOG_KEY.to_owned())));
+    assert!(own.writable.is_empty() && own.instructions.is_empty());
+    assert_eq!(launch(Some("http://127.0.0.1:9/v1")).endpoint.as_deref(), Some("http://127.0.0.1:9/v1"));
+}
+
+/// YN-263: a catalog read that runs out of time, or is cancelled, still
+/// removes its folder; the stand-in here never answers `--version`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_catalog_read_that_runs_out_of_time_or_is_cancelled_leaves_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let silent = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dsh_silent.sh"));
+    let entries = |data: &Path| std::fs::read_dir(data.join("dsh-catalog")).map_or(0, |found| found.count());
+    async fn emptied(data: &Path, entries: impl Fn(&Path) -> usize, what: &str) {
+        for _ in 0..300 {
+            if entries(data) == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{what}: the catalog's folder is left");
+    }
+
+    let data = root.join("timed-out");
+    let error = catalog_read(&data, silent.clone(), None, Duration::from_millis(300)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("did not list its models"), "{error:#}");
+    emptied(&data, entries, "out of time").await;
+
+    let data = root.join("cancelled");
+    let read = tokio::spawn({
+        let (data, silent) = (data.clone(), silent.clone());
+        async move { catalog_read(&data, silent, None, Duration::from_secs(60)).await }
+    });
+    for _ in 0..500 {
+        if entries(&data) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(entries(&data), 1, "the read made its folder");
+    read.abort();
+    assert!(read.await.unwrap_err().is_cancelled());
+    emptied(&data, entries, "cancelled").await;
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_agents_own_folder_is_removed_never_what_a_link_names() {
