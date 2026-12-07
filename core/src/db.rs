@@ -261,9 +261,13 @@ pub async fn blocking<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send 
             IN_JOB.set(false);
         }
     }
-    // Its CPU under the asking future's label (runtime_diag.rs, YN-221 S7b).
+    // Its CPU under the asking future's label (runtime_diag.rs, YN-221 S7b),
+    // and listed as waiting for a thread, then running (YN-258).
     let label = crate::runtime_diag::current_label();
+    let mut tracked = crate::runtime_diag::Tracked::queued(label);
     let job = move || {
+        tracked.start();
+        let _tracked = tracked;
         IN_JOB.set(true);
         let _in_job = InJob;
         crate::runtime_diag::store_job(label, job)

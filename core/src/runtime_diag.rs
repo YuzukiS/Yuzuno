@@ -273,7 +273,16 @@ struct LabelCpu {
     polls: u64,
     store_ns: u64,
     store_jobs: u64,
+    /// How long its store jobs waited for a blocking thread (YN-258), in
+    /// all and by `QUEUE_MS` bucket, and how long they then ran, wall time.
+    queue_ns: u64,
+    queue: [u64; 5],
+    run_wall_ns: u64,
 }
+
+/// The upper bounds of a store job's wait for a blocking thread, in
+/// milliseconds; the last bucket is everything above.
+pub const QUEUE_MS: [u64; 4] = [1, 10, 100, 1000];
 
 /// The labels' CPU, process-wide: a label is a fixed string, at most
 /// LABELS_KEPT of them, the rest under `(other)`.
@@ -373,6 +382,132 @@ pub fn store_job<T>(label: &'static str, job: impl FnOnce() -> T) -> T {
     done
 }
 
+// ---- Store jobs waiting and running (YN-258) -----------------------------------
+//
+// Every `db::blocking` job is tracked from when it is asked for until it
+// ends: queued while no blocking thread has taken it, then running, with the
+// label it counts under. A job that never runs (its runtime shut down) leaves
+// when it is dropped. Tokio's own blocking-pool counts are unstable API, so
+// these are Core's, and cover store jobs only: other `spawn_blocking` work
+// (file scans, uploads, `tokio::fs`) shares the pool without being listed.
+
+#[derive(Default)]
+struct Pool {
+    next: u64,
+    jobs: HashMap<u64, Job>,
+}
+
+struct Job {
+    label: &'static str,
+    since: Instant,
+    running: bool,
+}
+
+fn pool() -> &'static Mutex<Pool> {
+    static POOL: std::sync::OnceLock<Mutex<Pool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(Mutex::default)
+}
+
+/// One store job, listed as queued from `queued` until `start`, then as
+/// running until dropped.
+pub struct Tracked {
+    id: u64,
+    label: &'static str,
+    started: Option<Instant>,
+}
+
+impl Tracked {
+    pub fn queued(label: &'static str) -> Self {
+        let mut pool = pool().lock().unwrap();
+        pool.next += 1;
+        let id = pool.next;
+        pool.jobs.insert(id, Job { label, since: Instant::now(), running: false });
+        Self { id, label, started: None }
+    }
+
+    /// A blocking thread took it: its wait is counted under its label.
+    pub fn start(&mut self) {
+        let now = Instant::now();
+        let waited = {
+            let mut pool = pool().lock().unwrap();
+            pool.jobs.get_mut(&self.id).map(|job| {
+                let waited = now.saturating_duration_since(job.since);
+                job.since = now;
+                job.running = true;
+                waited
+            })
+        };
+        self.started = Some(now);
+        // Counted under its label only with the clocks on, as its CPU is
+        // (`store_job`); the list of jobs above is kept either way.
+        if let Some(waited) = waited.filter(|_| cpu_enabled()) {
+            let millis = waited.as_millis() as u64;
+            add(self.label, |cpu| {
+                cpu.queue_ns = cpu.queue_ns.saturating_add(waited.as_nanos() as u64);
+                cpu.queue[QUEUE_MS.iter().position(|bound| millis <= *bound).unwrap_or(QUEUE_MS.len())] += 1;
+            });
+        }
+    }
+}
+
+impl Drop for Tracked {
+    fn drop(&mut self) {
+        pool().lock().unwrap().jobs.remove(&self.id);
+        if let Some(started) = self.started.filter(|_| cpu_enabled()) {
+            let ran = started.elapsed().as_nanos() as u64;
+            add(self.label, |cpu| cpu.run_wall_ns = cpu.run_wall_ns.saturating_add(ran));
+        }
+    }
+}
+
+/// At most this many labels are listed with their waiting and running jobs,
+/// those with the oldest first.
+pub const POOL_LABELS_LISTED: usize = 16;
+
+/// The store jobs queued and running now: how many, the oldest of each, and
+/// by label.
+pub fn pool_report() -> Value {
+    let now = Instant::now();
+    let pool = pool().lock().unwrap();
+    let mut by_label: HashMap<&'static str, (u64, u64, Duration)> = HashMap::new();
+    let (mut queued, mut running) = (0u64, 0u64);
+    let (mut oldest_queued, mut oldest_running): (Option<(&str, Duration)>, Option<(&str, Duration)>) = (None, None);
+    for job in pool.jobs.values() {
+        let age = now.saturating_duration_since(job.since);
+        let entry = by_label.entry(job.label).or_default();
+        let (count, oldest) = if job.running { (&mut running, &mut oldest_running) } else { (&mut queued, &mut oldest_queued) };
+        *count += 1;
+        if job.running { entry.1 += 1 } else { entry.0 += 1 }
+        entry.2 = entry.2.max(age);
+        if oldest.is_none_or(|(_, a)| age > a) {
+            *oldest = Some((job.label, age));
+        }
+    }
+    drop(pool);
+    let mut labels: Vec<_> = by_label.into_iter().collect();
+    labels.sort_by(|a, b| b.1 .2.cmp(&a.1 .2).then(a.0.cmp(b.0)));
+    let listed = labels.len().min(POOL_LABELS_LISTED);
+    let oldest = |o: Option<(&str, Duration)>| o.map(|(label, age)| json!({"label":label,"ms":age.as_millis() as u64}));
+    json!({
+        "queued": queued, "running": running,
+        "oldestQueued": oldest(oldest_queued), "oldestRunning": oldest(oldest_running),
+        "labels": labels[..listed].iter().map(|(label, (q, r, age))| json!({"label":label,"queued":q,"running":r,"oldestMs":age.as_millis() as u64})).collect::<Vec<_>>(),
+        "labelsNotListed": labels.len() - listed,
+    })
+}
+
+/// Tokio's own counts that are stable API: workers, live tasks and the
+/// global run queue's depth. From an async context only (the handler).
+pub fn tokio_report() -> Value {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let metrics = handle.metrics();
+            json!({"available":true,"workers":metrics.num_workers(),"aliveTasks":metrics.num_alive_tasks(),"globalQueueDepth":metrics.global_queue_depth()})
+        }
+        Err(_) => json!({"available":false}),
+    }
+}
+
 pin_project_lite::pin_project! {
     /// A stream whose polls are timed under `label` (the event stream: hyper
     /// polls it outside the handler's future).
@@ -417,7 +552,9 @@ fn labels_report() -> (Vec<Value>, u64) {
     let rows = names.into_iter().map(|name| {
         let cpu = &labels[*name];
         sum = sum.saturating_add(cpu.async_ns).saturating_add(cpu.store_ns);
-        json!({"label":name,"asyncNs":cpu.async_ns,"polls":cpu.polls,"storeNs":cpu.store_ns,"storeJobs":cpu.store_jobs})
+        json!({"label":name,"asyncNs":cpu.async_ns,"polls":cpu.polls,"storeNs":cpu.store_ns,"storeJobs":cpu.store_jobs,
+            "queueWaitNs":cpu.queue_ns,"queueWaitMs":{"le1":cpu.queue[0],"le10":cpu.queue[1],"le100":cpu.queue[2],"le1000":cpu.queue[3],"gt1000":cpu.queue[4]},
+            "storeWallNs":cpu.run_wall_ns})
     }).collect();
     (rows, sum)
 }
@@ -521,6 +658,7 @@ pub fn report(ws: &crate::workspace::Workspace) -> Value {
         "threads": {"available": threads.is_some(), "groups": threads.unwrap_or_default()},
         "http": ws.http_counts.report(),
         "events": ws.changes.counts(),
+        "storeJobs": pool_report(),
         "cpu": {
             "enabled": cpu_enabled(),
             "labels": labels,
@@ -531,7 +669,8 @@ pub fn report(ws: &crate::workspace::Workspace) -> Value {
         "note": "Counts since startedAt; read twice and subtract. Routes are templates: no path, query, header or body is kept. \
 bytesDeclared is what responses declared, bytesSent what their bodies sent; wallMs is time to the response head. \
 CPU is the process's and each thread name's; cpu.labels times each labelled poll and store job on its own thread, \
-the rest of the process's CPU is cpu.unattributedNs.",
+the rest of the process's CPU is cpu.unattributedNs. storeJobs is the store jobs waiting for a blocking thread and running now, \
+read on a thread of its own; cpu.labels' queueWait is how long each label's store jobs waited for one, storeWallNs how long they then ran.",
     })
 }
 

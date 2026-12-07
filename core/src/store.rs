@@ -735,6 +735,10 @@ pub struct Store {
     /// This opening of the Workspace, new each time Core starts. A service's
     /// automatic retry made under another one never starts (T-14).
     pub(crate) instance: String,
+    /// The Workspace's identifier, read once as it opens: it is written
+    /// once (`INSERT OR IGNORE` below) and never changed, so health answers
+    /// it without the database (YN-258).
+    workspace_id: String,
 }
 
 impl Drop for Store {
@@ -1437,6 +1441,7 @@ impl Store {
         db.execute_batch(UNREAD_INDEX)?;
         db.execute("INSERT OR IGNORE INTO workspace_meta(key,value) VALUES('workspaceId',?1)",
             [uuid::Uuid::new_v4().to_string()])?;
+        let workspace_id: String = db.query_row("SELECT value FROM workspace_meta WHERE key='workspaceId'", [], |r| r.get(0))?;
         let store = Self {
             db: crate::db::Db::new(path, db)?,
             home_snapshots: Default::default(),
@@ -1455,6 +1460,7 @@ impl Store {
             records: Mutex::new(HashMap::new()),
             workspace_lock: crate::older_cores::Guard::new(workspace_lock, path.with_extension("lock")),
             instance: uuid::Uuid::new_v4().to_string(),
+            workspace_id,
         };
         // Before any queue runs: a service retry an earlier Core queued never
         // starts (reservation refuses it too, should this fail).
@@ -1687,9 +1693,9 @@ impl Store {
         Ok(())
     }
 
+    /// The Workspace's identifier, as read when it opened.
     pub fn workspace_id(&self) -> Result<String> {
-        Ok(self.db.read()?.query_row(
-            "SELECT value FROM workspace_meta WHERE key='workspaceId'", [], |r| r.get(0))?)
+        Ok(self.workspace_id.clone())
     }
 
     pub fn add_machine(&self, machine: &RemoteMachine) -> Result<()> {
