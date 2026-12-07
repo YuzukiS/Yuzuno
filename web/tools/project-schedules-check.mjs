@@ -137,8 +137,8 @@ async function check(run) {
   state.api = [];
   const zh = run.language === "zh-Hans";
   const words = zh
-    ? { section: "定时任务", fold: "Jobs、GitHub 与定时任务", paused: "已暂停", none: "没有定时任务", weekly: "每周 一 09:00", next: "下次 " }
-    : { section: "Scheduled tasks", fold: "Jobs, GitHub & schedules", paused: "Paused", none: "No scheduled tasks", weekly: "Weekly Mon 09:00", next: "Next " };
+    ? { section: "定时任务", fold: "Jobs、GitHub 与定时任务", paused: "已暂停", none: "没有定时任务", weekly: "每周 一 09:00", next: "下次 ", nine: "09:00" }
+    : { section: "Scheduled tasks", fold: "Jobs, GitHub & schedules", paused: "Paused", none: "No scheduled tasks", weekly: "Weekly Mon 09:00", next: "Next ", nine: "09:00 AM" };
   const result = { run: run.name, checks: [], shots: [] };
   report.runs.push(result);
   const pass = (name, extra = {}) => {
@@ -275,9 +275,10 @@ async function check(run) {
     assert.deepEqual(shown.map((row) => row.id), [...onFirst, "300"], `the two on, soonest first, then the paused one: ${JSON.stringify(shown)}`);
     const byId = Object.fromEntries(shown.map((row) => [row.id, row]));
     assert.equal(byId["997"].title, WEEKLY);
-    // Its schedule as its card says it, and its next run, Monday 09:00 in the reader's zone (New York here).
+    // Its schedule as its card says it, and its next run, Monday 09:00 in the reader's zone (New York here), on the
+    // reader's clock: zh-CN's 24 hours, en-US's 12 (refreshDateTime, as the card's own).
     assert.ok(byId["997"].meta.startsWith(`${words.weekly} · ${words.next}`), byId["997"].meta);
-    assert.match(byId["997"].meta, /09:00$/);
+    assert.ok(byId["997"].meta.endsWith(` ${words.nine}`), byId["997"].meta);
     assert.equal(byId["997"].paused, null);
     assert.equal(byId["301"].title, "Seen digest · Dec 7", "the report marked seen keeps its schedule");
     assert.equal(byId["300"].paused, words.paused);
