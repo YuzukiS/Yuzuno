@@ -200,7 +200,13 @@ finds without an update gets one reminder Turn, as a Codex Turn does.
   folder above Core's data, say) is refused them: the message isn't sent and
   the draft is kept. At Full access nothing is sandboxed, as for every
   harness; Core checks each file again before a message names it. Files from
-  Home (a request, a follow-up, a reply) go to a dsh Agent too.
+  Home (a request, a follow-up, a reply) go to a dsh Agent too. A lab probe
+  of a real dsh 0.2.2-rc.5 at Ask you first (`core/tests/dsh_probe.rs`, a
+  stand-in model) saw its `cat` and `read` return a file's words, while its
+  bash could not append to the file, make it writable, create a file beside
+  it or remove it, and its `write` tool was refused both beside it and over
+  it. `web/tools/dsh-files-lab.mjs` checks the same with a file chosen in the
+  conversation, in a browser.
 
 ## What a dsh Agent doesn't have
 
