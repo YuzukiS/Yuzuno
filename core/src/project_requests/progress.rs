@@ -180,6 +180,9 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 ///   request was settled came after it, or null. While such a follow-up
 ///   stands, the request is not the user's to accept (YN-241, R-61), whatever
 ///   its state says;
+/// - `suggestedFollowUps`: what its newest delivery (`round`) suggests the
+///   user may follow up (suggested.rs, R-72), or null, as while `reopenedBy`
+///   stands;
 /// - `lines`: Core's lines in the conversation, one per fact: each Ask on
 ///   one of its cards (`ask`, with its state), and each card's task that
 ///   ended (`done`). A card several requests went to has its lines on the
@@ -268,6 +271,8 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
     let round = round(db, request, &rows, count)?;
     shown["deliveredAt"] = json!(round.delivered);
     shown["reopenedBy"] = json!(round.reopened_by);
+    // What its newest delivery suggests the user may follow up (R-72), as Needs you reads it.
+    shown["suggestedFollowUps"] = round.suggested;
     shown["progress"] = json!({"cards":count,"ended":ended});
     shown["cards"] = json!(cards);
     shown["lines"] = json!(lines);
@@ -358,13 +363,21 @@ pub(super) struct Round {
     /// The newest follow-up, by number, when one written while the request
     /// was settled came after `delivered`.
     pub reopened_by: Option<i64>,
+    /// What the delivery at `delivered` suggests the user may follow up
+    /// (suggested.rs, R-72), or null: none while `reopened_by` takes it back.
+    pub suggested: Value,
 }
 
 fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Result<Round> {
     let mut delivered: Option<String> = None;
-    let mut deliver = |at: Option<String>| {
+    // Each delivery with what it suggests: the newest one's are the round's (at the same time, one that suggests some).
+    let mut suggested = Value::Null;
+    let mut deliver = |at: Option<String>, with: Value| {
         if at.as_deref() > delivered.as_deref() {
             delivered = at;
+            suggested = with;
+        } else if at.is_some() && at == delivered && suggested.is_null() {
+            suggested = with;
         }
     };
     // The user's follow-ups, newest first, each with whether the request was settled when it came, as Core kept it
@@ -376,19 +389,17 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
         .query_map([request], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let latest = replies.first().map(|(m, _, _)| *m);
+    let followed = replies.first().map(|(_, at, _)| at.clone());
     let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER).peekable();
     if count == 0 && answers.peek().is_some() {
         if let Some(m) = latest {
-            deliver(db.query_row(
-                "SELECT MAX(at) FROM project_request_notes WHERE request_id=?1 AND reply_to IS NOT NULL
-                   AND EXISTS(SELECT 1 FROM json_each(reply_to) WHERE value=?2)",
-                params![request, m],
-                |r| r.get(0),
-            )?);
+            if let Some((at, with)) = super::suggested::reply_answer(db, request, m)? {
+                deliver(Some(at), with);
+            }
         }
     }
     for row in answers {
-        deliver(Some(row.at.clone()));
+        deliver(Some(row.at.clone()), super::suggested::of_answer(db, request, &row.at)?);
     }
     if count > 0 {
         for id in tasks(rows) {
@@ -396,9 +407,11 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             if !task.ended() {
                 continue;
             }
-            deliver(set_ended(db, &id, &task)?);
+            // Its result's, set done then or after: only one written after the user's newest follow-up.
+            let with = super::suggested::of_task(db, request, &id, &task.key, followed.as_deref())?;
+            deliver(set_ended(db, &id, &task)?, with.clone());
             if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
-                deliver(result["reportedAt"].as_str().map(str::to_owned));
+                deliver(result["reportedAt"].as_str().map(str::to_owned), with);
             }
         }
     }
@@ -417,7 +430,8 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             break;
         }
     }
-    Ok(Round { delivered, reopened_by })
+    let suggested = if reopened_by.is_some() { Value::Null } else { suggested };
+    Ok(Round { delivered, reopened_by, suggested })
 }
 
 /// Whether the request is settled now, as `show` says it: ended, answered or

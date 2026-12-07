@@ -1015,6 +1015,8 @@ mod route_confirm_tests;
 mod route_accept_tests;
 #[path = "route_deliverable_tests.rs"]
 mod route_deliverable_tests;
+#[path = "route_suggested_tests.rs"]
+mod route_suggested_tests;
 #[path = "route_pending_tests.rs"]
 mod route_pending_tests;
 #[path = "route_join_tests.rs"]

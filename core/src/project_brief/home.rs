@@ -289,7 +289,7 @@ impl<'a> Waiting<'a> {
                         let item = json!({"kind":"request","projectId":id,"projectName":name,"agentId":request.front_agent_id,
                             "agentName":desk,"n":request.n,"title":request.title.as_deref().unwrap_or(&request.hint),
                             "untitled":request.title.is_none(),"result":request.result,"since":request.since,
-                            "deliveredAt":request.delivered_at});
+                            "deliveredAt":request.delivered_at,"suggestedFollowUps":request.suggested});
                         needs.push((priority, time(&request.since), item));
                     }
                 }

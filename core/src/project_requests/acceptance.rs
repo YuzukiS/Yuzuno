@@ -34,6 +34,9 @@ pub(crate) struct Awaiting {
     pub delivered_at: Option<String>,
     /// What it delivered, in a line (`result`), or null.
     pub result: Value,
+    /// What its newest delivery suggests the user may follow up, as its page
+    /// reads it (suggested.rs, R-72), or null.
+    pub suggested: Value,
 }
 
 /// The hint's length in characters, as the page's (web/src/home/project-talk.ts `untitledHint`).
@@ -63,6 +66,7 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
             _ => delivered_line(db, project, if own.is_empty() { &standing.tasks } else { &own })?,
         };
         let delivered_at = standing.round.delivered.clone();
+        let suggested = standing.round.suggested.clone();
         found.push(Awaiting {
             n: request.n,
             title: request.title.clone().filter(|title| !title.trim().is_empty()),
@@ -74,6 +78,7 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
             },
             delivered_at,
             result,
+            suggested,
         });
     }
     Ok(found)

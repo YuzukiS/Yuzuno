@@ -100,6 +100,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if !has {
         db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN reply_to TEXT")?;
     }
+    // suggested (R-72): what an answer's note suggests the user may follow up,
+    // as a JSON list of its items (suggested.rs); NULL for none, as every note
+    // before it. Older Cores ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_notes') WHERE name='suggested')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN suggested TEXT")?;
+    }
     Ok(())
 }
 
@@ -126,6 +134,7 @@ pub(crate) fn tool_definition() -> Value {
                 files as the user wrote them, links the two both ways (on the user's page too), sends it to you as a request to route or \
                 answer, and keeps your note here as the reply to #m. #m then takes back nothing this request delivered. Goes with request \
                 and note alone; the same follow-up again finds the request it opened, never a second."},
+            "suggestedFollowUps":crate::collaboration_store::suggested_follow_ups::answer_schema(),
             "routes":{"type":"array","minItems":1,"maxItems":MAX_ROUTES,"description":"Required, with title, unless replyTo answers \
                 follow-ups alone, or splitFollowUp opens one as its own request.","items":{"type":"object","additionalProperties":false,"required":["kind","why"],"properties":{
                 "kind":{"type":"string","enum":[CARD,EXISTING,ANSWER]},
@@ -297,6 +306,10 @@ struct Call {
     /// The follow-up the user asked to be a request of its own (YN-248 ③,
     /// split.rs), whose answer the note is (`reply_to` names it alone).
     split: Option<i64>,
+    /// What this answer suggests the user may follow up (R-72), each item as
+    /// kept; None for none. Only with an answer route, or as the answer to
+    /// the newest follow-up of a request answered with no card (`record`).
+    suggested: Option<Vec<String>>,
 }
 
 /// A short line: not only blank, at most MAX_LINE characters once its
@@ -325,21 +338,33 @@ fn request_number(value: Option<&Value>) -> Result<i64> {
 
 fn parse(input: &Value) -> Result<Call> {
     let object = input.as_object().context("invalid_input: expected an object")?;
-    if let Some(key) = object.keys().find(|key| !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp")) {
+    if let Some(key) = object.keys().find(|key| {
+        !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp" | "suggestedFollowUps")
+    }) {
         bail!("invalid_input: unknown argument {key}");
     }
     let n = request_number(input.get("request"))?;
+    let suggested = match crate::collaboration_store::suggested_follow_ups::given(input.get("suggestedFollowUps"), "this answer")? {
+        None => None,
+        Some((request, items)) => {
+            if let Some(m) = request.filter(|m| *m != n) {
+                bail!("suggested_follow_ups_invalid: suggestedFollowUps.request is R-{m}; an answer's are for its own request, R-{n}: \
+                    leave request out. Nothing was routed");
+            }
+            (!items.is_empty()).then_some(items)
+        }
+    };
     // A follow-up opened as a request of its own (YN-248 ③): request, note
     // and splitFollowUp alone. The note answers that follow-up.
     if let Some(given) = input.get("splitFollowUp") {
         let m = given.as_i64().filter(|m| *m > 0)
             .with_context(|| format!("invalid_input: splitFollowUp is {given}; a follow-up's number is a whole number from 1"))?;
-        if let Some(key) = ["title", "routes", "replyTo"].into_iter().find(|key| input.get(*key).is_some()) {
+        if let Some(key) = ["title", "routes", "replyTo", "suggestedFollowUps"].into_iter().find(|key| input.get(*key).is_some()) {
             bail!("invalid_input: splitFollowUp goes with request and note alone, not {key}: route the new request with its own call once \
                 it is open. Nothing was opened");
         }
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m) });
+        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m), suggested: None });
     }
     let reply_to = reply_to(input.get("replyTo"))?;
     // An answer to follow-ups alone (R-45): request, note and replyTo, no
@@ -348,14 +373,20 @@ fn parse(input: &Value) -> Result<Call> {
         ensure!(input.get("title").is_none(),
             "invalid_input: an answer alone (replyTo without routes) keeps the request's title; leave title out, or send it with the routes");
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None });
+        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None, suggested });
     }
     let title = line(input, "title", "")?;
     let note = line(input, "note", "")?;
     let given = input.get("routes").and_then(Value::as_array).context("invalid_input: routes is a list of routes")?;
     ensure!((1..=MAX_ROUTES).contains(&given.len()), "invalid_input: routes has 1 to {MAX_ROUTES} routes, not {}", given.len());
     let routes = given.iter().enumerate().map(|(index, given)| route(index, given)).collect::<Result<Vec<_>>>()?;
-    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None })
+    // A card's task delivers with its result, which takes its own (task_submit_result); a call delivers only by an answer.
+    if suggested.is_some() && !routes.iter().any(|route| route["kind"] == ANSWER) {
+        bail!("suggested_follow_ups_invalid: these routes deliver nothing now, so no acceptance would show them: a card's task \
+            delivers with its result, which takes them (task_submit_result suggestedFollowUps). Here they go only with an answer \
+            route, or with replyTo naming the newest follow-up of a request answered with no card. Nothing was routed");
+    }
+    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None, suggested })
 }
 
 /// replyTo (R-45): absent, or one or more follow-up numbers, each a whole
@@ -559,6 +590,7 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
         }
     }
     let known = of_request(&tx, &request.id)?;
+    let new_answer = suggested_here(&tx, call, &request.id, &known)?;
     let at = crate::model::now();
     for (index, route) in call.routes.iter().enumerate() {
         match known.iter().find(|row| row.idx == Some(index as i64)) {
@@ -595,21 +627,44 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
     // was written; the same words for other follow-ups are a new answer.
     // No earlier note is changed: one written before replyTo stays one that
     // names none.
-    let last: Option<(i64, String)> = tx
-        .query_row("SELECT n,note FROM project_request_notes WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [&request.id],
-            |r| Ok((r.get(0)?, r.get(1)?)))
+    // An answer's suggestions (R-72) are its note's: the same words with other suggestions are a new note for a new answer
+    // route, and refused for an answer recorded before, which never changes; left out, a call sent again is the same as
+    // before.
+    let last: Option<(i64, String, Option<String>)> = tx
+        .query_row("SELECT n,note,suggested FROM project_request_notes WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [&request.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?;
     let reply_to = call.reply_to.as_ref().map(serde_json::to_string).transpose()?;
+    let suggested = call.suggested.as_ref().map(serde_json::to_string).transpose()?;
+    let same = |kept: &Option<String>| *kept == suggested || (suggested.is_none() && !new_answer);
     let said = match &reply_to {
-        None => last.as_ref().is_some_and(|(_, note)| *note == call.note),
-        Some(reply_to) => tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4)",
-            params![request.id, actor, call.note, reply_to], |r| r.get(0))?,
+        None => last.as_ref().is_some_and(|(_, note, kept)| *note == call.note && same(kept)),
+        Some(reply_to) => {
+            let kept: Option<Option<String>> = tx
+                .query_row(
+                    "SELECT suggested FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
+                     ORDER BY n DESC LIMIT 1",
+                    params![request.id, actor, call.note, reply_to],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match kept {
+                None => false,
+                Some(kept) if same(&kept) => true,
+                Some(_) if suggested.is_none() => false,
+                Some(kept) => bail!(
+                    "suggested_follow_ups_invalid: this answer to R-{} was recorded with {}, and a recorded answer never changes: \
+                     send it again as it was, or write a new answer. Nothing was routed",
+                    call.n,
+                    kept.map_or_else(|| "no suggestions".to_owned(), |kept| format!("the suggestions {kept}"))
+                ),
+            }
+        }
     };
     if !said {
         tx.execute(
-            "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![request.id, last.map_or(1, |(n, _)| n + 1), call.note, actor, at, reply_to],
+            "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to,suggested) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![request.id, last.map_or(1, |(n, ..)| n + 1), call.note, actor, at, reply_to, suggested],
         )?;
     }
     let todo = of_request(&tx, &request.id)?
@@ -619,6 +674,55 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
     let front = store.brief_in(&tx, actor)?.map(|brief| brief.agent.name).unwrap_or_default();
     tx.commit()?;
     Ok(Ctx { workspace, project, name, front, request, todo, given: call.routes.len() })
+}
+
+/// Where a call's suggested follow-ups (R-72) may go, checked before anything
+/// is written: with an answer route, which delivers; or, as an answer alone,
+/// with replyTo naming the newest follow-up of a request answered with no
+/// card, its answer for that round (progress.rs `round`). An answer route
+/// recorded before keeps what its note suggested: sent again, the same.
+/// Whether the call makes a new answer route.
+fn suggested_here(db: &Connection, call: &Call, request: &str, known: &[RouteRow]) -> Result<bool> {
+    let recorded = |index: usize| known.iter().find(|row| row.idx == Some(index as i64));
+    let new_answer = call.routes.iter().enumerate().any(|(index, route)| route["kind"] == ANSWER && recorded(index).is_none());
+    let Some(items) = &call.suggested else { return Ok(new_answer) };
+    if call.routes.is_empty() {
+        let cards = !super::progress::routed_tasks(db, request)?.is_empty();
+        let answered = known.iter().any(|row| row.state == DONE && row.kind == ANSWER);
+        let newest: Option<i64> = db.query_row(
+            &format!("SELECT MAX(n) FROM project_request_replies r WHERE r.request_id=?1 AND NOT {}", super::split::opened("r")),
+            [request],
+            |r| r.get(0),
+        )?;
+        let names = newest.is_some_and(|m| call.reply_to.as_ref().is_some_and(|given| given.contains(&m)));
+        ensure!(
+            !cards && answered && names,
+            "suggested_follow_ups_invalid: this note delivers nothing, so no acceptance would show them: {}. Nothing was routed",
+            if cards {
+                format!("R-{} has cards, whose tasks deliver with their results (task_submit_result suggestedFollowUps)", call.n)
+            } else if !answered {
+                format!("R-{} has no answer route yet; give them with the answer route that answers it", call.n)
+            } else {
+                match newest {
+                    Some(m) => format!("only an answer naming the newest follow-up, #{m}, is the answer to this round"),
+                    None => "the request has no follow-up for it to answer".to_owned(),
+                }
+            }
+        );
+        return Ok(false);
+    }
+    for (index, route) in call.routes.iter().enumerate().filter(|(_, route)| route["kind"] == ANSWER) {
+        let Some(row) = recorded(index) else { continue };
+        let kept = super::suggested::of_answer(db, request, &row.at)?;
+        ensure!(
+            kept["items"] == json!(items),
+            "suggested_follow_ups_invalid: R-{}'s answer (routes[{index}]) was recorded with {}, and a recorded answer never changes: \
+             send it again as it was, or answer anew. Nothing was routed",
+            call.n,
+            if kept.is_null() { "no suggestions".to_owned() } else { format!("the suggestions {}", kept["items"]) }
+        );
+    }
+    Ok(new_answer)
 }
 
 /// A route's worktree is a path on this Core host (YN-135, R1 a18614c4): it
