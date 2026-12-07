@@ -3273,9 +3273,11 @@ impl Store {
         self.record_event(id, kind, data, Sel::Turns(named), mutate)
     }
 
-    /// The Turn holding the newest Item with this ID, if any.
+    /// The Turn holding the newest Item with this ID, if any. Streamed output
+    /// only in memory is written first, the record lock waited for only so
+    /// long (`SnapshotWait`): a Claude permission request reads it (YN-258).
     pub fn item_turn(&self, id: &str, item: &str) -> Result<Option<String>> {
-        self.settle_unwritten(id)?;
+        self.settle_unwritten_within(id, Some(&SnapshotWait::new(id, 0)))?;
         record_rows::item_turn(&*self.db.read()?, id, item)
     }
 
