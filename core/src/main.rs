@@ -58,11 +58,6 @@ struct Options {
     restore_to: Option<PathBuf>,
 }
 
-/// Store work runs on Tokio's blocking pool (see `db`). It never needs more
-/// than a few threads at once; the bound keeps a burst of GUI reads from
-/// starting hundreds of threads, each with its own allocator state.
-const MAX_BLOCKING_THREADS: usize = 32;
-
 fn main() -> anyhow::Result<()> {
     limit_malloc_arenas();
     let mut options = Options::parse();
@@ -105,7 +100,7 @@ fn main() -> anyhow::Result<()> {
     // Threads named by role (YN-221 S7b): yz-async workers, yz-blocking pool.
     yuzuno_workspace::runtime_diag::name_threads(&mut tokio::runtime::Builder::new_multi_thread())
         .enable_all()
-        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .max_blocking_threads(yuzuno_workspace::db::MAX_BLOCKING_THREADS)
         .build()?
         .block_on(run(options, layout, bundle))
 }

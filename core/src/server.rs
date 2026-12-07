@@ -30,6 +30,17 @@ impl IntoResponse for ApiError {
             body["code"] = "record_busy".into();
             status = StatusCode::SERVICE_UNAVAILABLE;
         }
+        // A listed read that found no permit in time (reads.rs): retryable.
+        if self.0.downcast_ref::<crate::reads::ReadBusy>().is_some() {
+            body["code"] = "read_busy".into();
+            let retry = [(header::RETRY_AFTER, crate::reads::RETRY_AFTER_SECONDS.to_string())];
+            return (StatusCode::SERVICE_UNAVAILABLE, retry, Json(body)).into_response();
+        }
+        // Nobody reads this one: its client left before the read started.
+        if self.0.downcast_ref::<crate::reads::ClientLeft>().is_some() {
+            body["code"] = "client_left".into();
+            status = StatusCode::SERVICE_UNAVAILABLE;
+        }
         (status, Json(body)).into_response()
     }
 }
@@ -43,6 +54,17 @@ async fn stored_json<T: serde::Serialize>(
     job: impl FnOnce(&crate::store::Store) -> anyhow::Result<T> + Send + 'static,
 ) -> ApiResult<Response> {
     let bytes = ws.stored(move |store| Ok(serde_json::to_vec(&job(store)?)?)).await?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+}
+
+/// `stored_json` for a read a client may give up on (reads.rs): bounded,
+/// answered `read_busy` when no permit frees in time, skipped once its
+/// client left. Only for routes that are a view and nothing else.
+async fn read_json<T: serde::Serialize>(
+    ws: &Workspace,
+    job: impl FnOnce(&crate::store::Store) -> anyhow::Result<T> + Send + 'static,
+) -> ApiResult<Response> {
+    let bytes = ws.reads.read(ws, move |store| Ok(serde_json::to_vec(&job(store)?)?)).await?;
     Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
@@ -394,12 +416,19 @@ async fn collaboration(State(ws): State<Arc<Workspace>>, Path(operation): Path<S
 /// sent, an Agent deleted while its fork sources still point at it. Store
 /// work is awaited on the blocking pool, so every operation has such points.
 /// The live event stream and static files are not operations.
+///
+/// The handler is told when its client left (`reads::Client`): only the
+/// reads listed in reads.rs act on it, by not starting.
 async fn run_to_completion(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     if !path.starts_with("/api/") || path == "/api/events" {
         return next.run(req).await;
     }
-    match tokio::spawn(next.run(req)).await {
+    let client = crate::reads::Client::default();
+    let waiting = crate::reads::Waiting::new(client.clone());
+    let answer = tokio::spawn(crate::reads::serving(client, next.run(req))).await;
+    waiting.answered();
+    match answer {
         Ok(response) => response,
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":format!("请求处理失败：{error}")})))
             .into_response(),
@@ -664,7 +693,7 @@ async fn workspace(State(ws): State<Arc<Workspace>>, Query(query): Query<Workspa
     let (runtime, default_cwd) = (ws.runtime.lock().await.clone(), ws.default_cwd.clone());
     // The dsh this Core would start (YN-119 S2a): {available, version, label}.
     let dsh = crate::dsh_agent::status(&ws.data_dir).await;
-    stored_json(&ws, move |store| {
+    read_json(&ws, move |store| {
         let agents = store.agents()?;
         let agents = if slim {
             agents.into_iter().map(|agent| Ok(crate::workspace_listing::slim(serde_json::to_value(agent)?))).collect::<anyhow::Result<Vec<_>>>()?
@@ -1335,7 +1364,7 @@ async fn detail(
     let background_shells = crate::background_shells::shells(&ws, &id);
     let codex_plan = crate::codex_plan::shown(&ws, &id);
     let collaboration = ws.collaboration_status(&id).await;
-    let found = ws.stored(move |store| {
+    let found = ws.reads.read(&ws, move |store| {
         let (mut detail, conversation) = if query.view.is_some() {
             match store.client_window(&id, &query)? {
                 Ok(window) => (window.detail, Some(window.conversation)),
@@ -1374,13 +1403,13 @@ async fn turn_original(State(ws): State<Arc<Workspace>>, Path((id, turn_id)): Pa
 struct SearchQuery { q: String }
 async fn conversation_search(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Query(query): Query<SearchQuery>) -> ApiResult<Response> {
     if query.q.len() > 256 { return Ok((StatusCode::BAD_REQUEST, Json(json!({"error":"Search is limited to 256 bytes"}))).into_response()); }
-    stored_json(&ws, move |store| store.conversation_search(&id, &query.q)).await
+    read_json(&ws, move |store| store.conversation_search(&id, &query.q)).await
 }
 /// A page of the inputs a person wrote or may have, from the light index
 /// (T-6); an unknown `before` is a 404.
 async fn conversation_inputs(State(ws): State<Arc<Workspace>>, Path(id): Path<String>,
     Query(query): Query<crate::conversation_window::InputsQuery>) -> ApiResult<Response> {
-    let found = ws.stored(move |store| store.conversation_inputs(&id, &query)).await?;
+    let found = ws.reads.read(&ws, move |store| store.conversation_inputs(&id, &query)).await?;
     Ok(match found {
         Ok(page) => Json(page).into_response(),
         Err(missing) => (StatusCode::NOT_FOUND, Json(json!({"error":missing.message(),"code":missing.code()}))).into_response(),
@@ -1409,7 +1438,7 @@ async fn payload(
     read: impl FnOnce(&crate::model::AgentDetail) -> Result<Value, client_view::Missing> + Send + 'static,
 ) -> Response {
     enum Payload { Found(Vec<u8>), Missing(&'static str, String) }
-    let found = ws.stored(move |store| Ok(match store.payload_view(&id, turn.as_deref(), item.as_deref(),
+    let found = ws.reads.read(ws, move |store| Ok(match store.payload_view(&id, turn.as_deref(), item.as_deref(),
         |detail| (turn_sources.then(|| detail.agent.clone()), read(detail)))? {
         Some((agent, Ok(mut value))) => {
             // The original body still needs request-time mailbox provenance.
@@ -1655,7 +1684,7 @@ async fn events(
     Sse::new(crate::runtime_diag::measured_stream("sse", ws.changes.stream(last.as_deref())))
 }
 async fn catchup(State(ws): State<Arc<Workspace>>) -> ApiResult<Response> {
-    stored_json(&ws, |store| store.catchup()).await
+    read_json(&ws, |store| store.catchup()).await
 }
 
 #[derive(Deserialize)]

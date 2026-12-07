@@ -121,6 +121,8 @@ pub struct Workspace {
     pub runtime: Mutex<Value>,
     pub(crate) program: String,
     pub(crate) session_reads: tokio::sync::Semaphore,
+    /// Permits of the reads a client may give up on (reads.rs, YN-258).
+    pub(crate) reads: crate::reads::Reads,
     pub(crate) rpcs: std::sync::Mutex<HashMap<String, Connection>>,
     pub(crate) claudes: std::sync::Mutex<HashMap<String, crate::claude::Connection>>,
     /// Claude permission requests not shown yet because their Agent's record
@@ -236,6 +238,7 @@ impl Workspace {
             data_dir,
             program,
             session_reads: tokio::sync::Semaphore::new(1),
+            reads: Default::default(),
             runtime: Mutex::new(json!({"connected":false})),
             rpcs: std::sync::Mutex::new(HashMap::new()),
             claudes: std::sync::Mutex::new(HashMap::new()),
