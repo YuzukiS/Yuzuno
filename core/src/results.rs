@@ -187,7 +187,7 @@ pub fn max_description_length() -> usize {
 /// One short paragraph telling an Agent with the Yuzuno MCP how to show a
 /// result in a reply (a yuzuno-ui block, YN-14 A5), generated in the
 /// contract. Given once per session: Claude's system prompt append, Codex's
-/// developer instructions at start.
+/// developer instructions at start, dsh's AGENTS.md.
 pub fn capability_notice() -> &'static str {
     &contract().capability
 }

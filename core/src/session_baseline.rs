@@ -370,7 +370,7 @@ impl crate::workspace::Workspace {
     async fn start_text(&self, agent: &Agent) -> Option<String> {
         let mut parts = Vec::new();
         if matches!(agent.harness.as_str(), "claude" | "codex" | "dsh") {
-            parts.push(crate::guide::session_notice().to_owned());
+            parts.push(crate::guide::session_notice_for(&agent.harness).to_owned());
             match crate::brief_turns::start_hard_rules(self, &agent.id).await {
                 Ok(Some(rules)) => parts.push(rules),
                 Ok(None) => {}
