@@ -120,7 +120,7 @@ const CATALOG_KEY: &str = "sk-yuzuno-catalog-placeholder";
 /// 4.7 s to over 90 s (dsh 0.2.2-rc.5), past CATALOG_LIMIT: its listing's
 /// connection was still open when its first write of the session's log read
 /// a Node report, which looked up that connection's addresses (dsh.rs
-/// NODE_REPORT, now left out of every dsh's report). Here it offers the same
+/// NODE_START, now in every dsh Core starts). Here it offers the same
 /// built-in catalog at once, and connects nowhere.
 const CATALOG_ENDPOINT: &str = "http://127.0.0.1:0/v1";
 

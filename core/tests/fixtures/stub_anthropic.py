@@ -127,7 +127,7 @@ def decide(messages):
         return ("tool", "call-mcp", "mcp__yuzuno__brief_get", {})
     if "YUZUNO-ENV" in said:
         return ("tool", "call-env", "bash", {"description": "Environment",
-                                             "command": "if printenv DEEPSEEK_API_KEY >/dev/null; then echo key-visible; else echo key-hidden; fi; echo shell=$DSH_SHELL"})
+                                             "command": "if printenv DEEPSEEK_API_KEY >/dev/null; then echo key-visible; else echo key-hidden; fi; echo shell=$DSH_SHELL; echo \"node-options=[${NODE_OPTIONS-unset}]\""})
     path = linked(said)
     if path is not None and on_file(said, path) is not None:
         return on_file(said, path)

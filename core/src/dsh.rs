@@ -427,12 +427,14 @@ pub(crate) fn overlay_text(rows: &[Row]) -> String {
 pub(crate) struct Prepared {
     pub(crate) home: PathBuf,
     pub(crate) overlay: PathBuf,
+    /// NODE_START in the folder.
+    pub(crate) start: PathBuf,
     pub(crate) rows: Vec<Row>,
 }
 
 /// Writes the Agent's dsh folder for a start (§3.1): the folder and its
-/// `home/` (0700), the overlay and `home/AGENTS.md` (0600), each replaced
-/// whole.
+/// `home/` (0700), the overlay, NODE_START and `home/AGENTS.md` (0600), each
+/// replaced whole.
 pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     ensure!(launch.directory.is_absolute() && launch.directory.is_dir(), "The Agent's folder must be an existing absolute path");
     let root = std::fs::canonicalize(&launch.directory).context("The Agent's folder cannot be resolved")?;
@@ -447,8 +449,10 @@ pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     let rows = launch.rows(&root)?;
     let overlay = folder.join("overlay.yml");
     replace(&overlay, overlay_text(&rows).as_bytes())?;
+    let start = folder.join(NODE_START);
+    replace(&start, node_start(std::env::var_os("NODE_OPTIONS").as_deref()).as_bytes())?;
     replace(&home.join("AGENTS.md"), launch.instructions.as_bytes())?;
-    Ok(Prepared { home, overlay, rows })
+    Ok(Prepared { home, overlay, start, rows })
 }
 
 fn private(path: &Path, mode: u32) -> Result<()> {
@@ -539,12 +543,13 @@ impl Drop for Group {
 /// group of its own, with its environment (§3.1). Core's own environment is
 /// passed on without any DSH_* or DEEPSEEK_* of its own (its proxies stay:
 /// dsh reaches DeepSeek through them), then DSH_HOME, DSH_PERMISSION_MODE as
-/// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS with NODE_REPORT,
+/// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS loading NODE_START,
 /// and with `key` the Agent's key.
 /// No key or token is ever in its arguments.
 fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> Command {
     let mut command = bare(&launch.program, &launch.directory, &prepared.home);
     command.args(args).env("DSH_PERMISSION_MODE", launch.access.mode());
+    command.env("NODE_OPTIONS", node_options(std::env::var_os("NODE_OPTIONS"), &prepared.start));
     if let (true, Some(secret)) = (key, &launch.key) {
         command.env("DEEPSEEK_API_KEY", secret.expose());
     }
@@ -554,33 +559,48 @@ fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> 
     command
 }
 
-/// What Core adds to dsh's NODE_OPTIONS (YN-263): Node's diagnostic report
-/// without its network part. On its first write of a session's log, dsh's
-/// lock (`@deepseek-ai/node-addon-system/flock`) reads a report to tell
-/// glibc from musl, and a whole report looks up, there and then, the name of
-/// each address an open socket has. With dsh's connection to DeepSeek still
-/// open from its `/models` listing, `session/new` waited there 6 s to over
-/// 120 s (dsh 0.2.2-rc.5; such a report alone took 120 s, Job 122bdaf6).
-/// dsh needs Node 24.9 or later, and every Node from 22.0 (and 20.13) has the
-/// option. The commands dsh's tools run inherit it: a Node too old for it
-/// refuses to start, and every such line is past its end of life.
-pub(crate) const NODE_REPORT: &str = "--report-exclude-network";
+/// The file dsh's own Node loads before dsh (YN-263), in the Agent's dsh
+/// folder. On its first write of a session's log, dsh's lock
+/// (`@deepseek-ai/node-addon-system/flock`) reads a Node report to tell glibc
+/// from musl, and a whole report looks up, there and then, the name of each
+/// address an open socket has. With dsh's connection to DeepSeek still open
+/// from its `/models` listing, `session/new` waited there 6 s to over 120 s
+/// (dsh 0.2.2-rc.5; such a report alone took 120 s, Job 122bdaf6). The file
+/// leaves the network part out of dsh's reports, then sets NODE_OPTIONS back
+/// to Core's own: the commands dsh's tools run start from dsh's environment
+/// as it is then, so they never load it, whatever Node they use.
+pub(crate) const NODE_START: &str = "node-start.mjs";
 
-/// dsh's NODE_OPTIONS: Core's own, if any, then NODE_REPORT.
-pub(crate) fn node_options(inherited: Option<std::ffi::OsString>) -> std::ffi::OsString {
+/// NODE_START's text, `own` being Core's NODE_OPTIONS.
+pub(crate) fn node_start(own: Option<&OsStr>) -> String {
+    let restore = match own.filter(|own| !own.is_empty()) {
+        Some(own) => format!("process.env.NODE_OPTIONS = {};",
+            serde_json::to_string(&own.to_string_lossy()).expect("a string serializes")),
+        None => "delete process.env.NODE_OPTIONS;".to_owned(),
+    };
+    format!("// Yuzuno Core's start file for this Agent's dsh (YN-263), rewritten at each start.\n\
+        // A Node report without its network part looks up no names of open sockets' addresses.\n\
+        process.report.excludeNetwork = true;\n\
+        // What the commands dsh's tools run inherit: Core's own NODE_OPTIONS, not this file.\n\
+        {restore}\n")
+}
+
+/// dsh's NODE_OPTIONS at an Agent's start: Core's own, if any, then the
+/// import of `start` (NODE_START), whose path `prepare` checked is UTF-8.
+pub(crate) fn node_options(inherited: Option<std::ffi::OsString>, start: &Path) -> std::ffi::OsString {
+    let import = format!("--import={}", crate::input_files::file_uri(start.to_str().expect("checked UTF-8 in prepare")));
     match inherited.filter(|options| !options.is_empty()) {
         Some(mut options) => {
             options.push(" ");
-            options.push(NODE_REPORT);
+            options.push(import);
             options
         }
-        None => NODE_REPORT.into(),
+        None => import.into(),
     }
 }
 
 /// `program` in `directory`, in a group of its own, with Core's environment
-/// but its DSH_* and DEEPSEEK_*, DSH_HOME `home`, no telemetry and Node's
-/// report without its network part (`node_options`).
+/// but its DSH_* and DEEPSEEK_*, DSH_HOME `home` and no telemetry.
 fn bare(program: &Path, directory: &Path, home: &Path) -> Command {
     let mut command = Command::new(program);
     command.current_dir(directory);
@@ -591,7 +611,6 @@ fn bare(program: &Path, directory: &Path, home: &Path) -> Command {
         }
     }
     command.env("DSH_HOME", home).env("DSH_TELEMETRY_DISABLED", "1");
-    command.env("NODE_OPTIONS", node_options(std::env::var_os("NODE_OPTIONS")));
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
