@@ -154,6 +154,10 @@ export interface NativeItem {
   /** A reply from Home (T-9), from its receipt: the section and version it
    * answered and, when Core kept one, the reply as the user saw it then. */
   _yuzunoHome?: HomeReplyOrigin;
+  /** A request's message, a follow-up's or a route's hand-off (R-73), from
+   * its receipt and the words Core kept: which request it is, and where the
+   * user's words begin in its text. */
+  _yuzunoRequest?: ProjectRequestMark;
   /** On a `historyPreview`: the type of the Item it stands for, and that
    * Item's size as sent (conversation_window.rs `bounded_item`). */
   _yuzunoWindowPreview?: { type: string; bytes?: number };
@@ -328,6 +332,24 @@ export interface RunningCall {
 }
 export type RunningSubAgent = RunningCall;
 export type InputOrigin = "you" | "home" | "form" | "answer" | "unconfirmed" | "peer" | "reminder" | "resume" | "schedule" | "update" | "native";
+/** A message Core sent for a request to a Project (R-73,
+ * project_requests/conversation.rs `mark`): Core's head, then the user's
+ * words as they are. `wordsAt` and `wordsLength` place the words in the
+ * message's text, in UTF-16 code units; both are absent only for a
+ * hand-off that did not carry them (they went to its task's description
+ * or the front desk's mail). `projectName` is the Project's name now. */
+export interface ProjectRequestMark {
+  projectId: string;
+  workspaceId: string | null;
+  projectName?: string;
+  request: number;
+  kind: "request" | "followUp" | "handOff";
+  followUp?: number;
+  task?: string;
+  opened?: { from: "proposal"; request: number } | { from: "split"; request: number; followUp: number };
+  wordsAt?: number;
+  wordsLength?: number;
+}
 /** Where a Home reply came from, as its receipt names it (T-9). `key` and
  * `version` are null for a reply to the whole Project; `workspaceId` is null
  * on receipts written before Core kept it. `snapshot` is absent on older

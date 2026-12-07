@@ -46,7 +46,10 @@ pub(crate) fn navigable(by: &str) -> bool {
 ///
 /// A reply from Home also gets `_yuzunoHome` (T-9): the Project, section,
 /// version and Workspace its receipt names, and `snapshot`, the reply as the
-/// user saw it then, when the receipt has one of this format and shape.
+/// user saw it then, when the receipt has one of this format and shape. A
+/// request's message, a follow-up's or a route's hand-off gets
+/// `_yuzunoRequest` instead (R-73, project_requests::conversation `mark`):
+/// the request it is, and where the user's words begin in it.
 pub(crate) fn annotate(db: &Connection, agent: &str, conversation: &mut [Value]) -> Result<()> {
     let clients: Vec<&str> = conversation.iter().flat_map(|turn| turn["items"].as_array().into_iter().flatten())
         .filter(|item| item["type"] == "userMessage").filter_map(|item| item["clientId"].as_str()).collect();
@@ -55,10 +58,11 @@ pub(crate) fn annotate(db: &Connection, agent: &str, conversation: &mut [Value])
     if !clients.is_empty() {
         let mut query = db.prepare_cached("SELECT client_id, json_extract(data,'$.origin.kind'),
             json_extract(data,'$.input.clarification') IS NOT NULL, json_extract(data,'$.input.question') IS NOT NULL,
-            CASE WHEN json_extract(data,'$.origin.kind')='home' THEN json_extract(data,'$.origin') END
+            CASE WHEN json_extract(data,'$.origin.kind') IN ('home','project_request') THEN json_extract(data,'$.origin') END,
+            CASE WHEN json_extract(data,'$.origin.kind')='project_request' THEN json_extract(data,'$.input.text') END
             FROM agent_receipts WHERE agent_id=?1 AND client_id IN (SELECT value FROM json_each(?2))")?;
         for row in query.query_map(params![agent, json!(clients).to_string()], |r| {
-            Ok((r.get::<_, String>(0)?, Receipt { origin: r.get(1)?, form: r.get(2)?, answer: r.get(3)?, home: r.get(4)? }))
+            Ok((r.get::<_, String>(0)?, Receipt { origin: r.get(1)?, form: r.get(2)?, answer: r.get(3)?, home: r.get(4)?, sent: r.get(5)? }))
         })? {
             let (client, receipt) = row?;
             receipts.insert(client, receipt);
@@ -101,9 +105,21 @@ pub(crate) fn annotate(db: &Connection, agent: &str, conversation: &mut [Value])
             item["_yuzunoInput"] = by.into();
             if let Some(object) = item.as_object_mut() {
                 object.remove("_yuzunoHome");
+                object.remove(REQUEST);
             }
-            if let Some(home) = receipt.filter(|_| by == "home").and_then(|r| r.home.as_deref()).and_then(home_reply) {
-                item["_yuzunoHome"] = home;
+            match receipt.filter(|_| by == "home") {
+                Some(Receipt { origin: Some(kind), home: Some(origin), sent: Some(sent), .. }) if kind == crate::project_requests::ORIGIN => {
+                    let origin = serde_json::from_str::<Value>(origin).unwrap_or_default();
+                    if let Some(request) = crate::project_requests::conversation::mark(db, &origin, sent)? {
+                        item[REQUEST] = request;
+                    }
+                }
+                Some(Receipt { origin: Some(kind), home: Some(origin), .. }) if kind == "home" => {
+                    if let Some(home) = home_reply(origin) {
+                        item["_yuzunoHome"] = home;
+                    }
+                }
+                _ => {}
             }
             first = false;
         }
@@ -115,9 +131,14 @@ struct Receipt {
     origin: Option<String>,
     form: bool,
     answer: bool,
-    /// A Home reply's whole origin, as JSON.
+    /// A Home reply's or a request message's whole origin, as JSON.
     home: Option<String>,
+    /// A request message's text as sent (`input.text`).
+    sent: Option<String>,
 }
+
+/// The key of a request message's mark (`annotate`).
+pub(crate) const REQUEST: &str = "_yuzunoRequest";
 
 /// A Home reply's `_yuzunoHome`, from its receipt's origin: none when the
 /// origin does not name a Project, or names its section otherwise than Core

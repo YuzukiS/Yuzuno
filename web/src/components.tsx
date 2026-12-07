@@ -74,6 +74,7 @@ import { htmlFile } from "./portal/html-file";
 import { formatBytes, fullTurn, isTruncated, useFullItem, type FullItemView } from "./item-payload";
 import { copyText } from "./clipboard";
 import { HomeReply, homeReplyOf } from "./home-reply/HomeReply";
+import { RequestMessage, requestMarkOf } from "./home-reply/RequestMessage";
 import { useStreamReveal } from "./stream-reveal";
 import { useToolMotion } from "./tool-motion";
 import { callFacts, callWords, toolOverview } from "./tool-call";
@@ -898,8 +899,8 @@ export function Turn({
   const [planOpen, setPlanOpen] = useConversationDisclosure(`plan:${turn.id}`, false);
   const revealingPlan = reveal?.itemId === planSourceId;
   useLayoutEffect(() => { if (revealingPlan) setPlanOpen(true); }, [revealingPlan]);
-  // A Home reply too large to send whole opens its Turn as any message does (YN-201).
-  const firstUser = turn.items.find((item) => item.type === "userMessage" || !!homeReplyOf(item));
+  // A Home reply or a request message too large to send whole opens its Turn as any message does (YN-201, R-73).
+  const firstUser = turn.items.find((item) => item.type === "userMessage" || !!homeReplyOf(item) || !!requestMarkOf(item));
   const ordered = conversationBlocks(turn.items);
   const firstAgent = ordered.findIndex((block) => block.kind !== "user");
   const userPrefix = firstAgent < 0 ? ordered : ordered.slice(0, firstAgent);
@@ -964,12 +965,25 @@ export function Turn({
     const home = homeReplyOf(item);
     if (home)
       return <div className="user-text user-home-reply"><HomeReply origin={home} item={item} agentId={agent.id} turnId={turn.id} /></div>;
-    const answer = formAnswer(text, receiptOf(item));
-    return answer ? (
-      <div className="user-text user-form-answer"><SentFormAnswer agentId={agent.id} answer={answer} text={text} /></div>
-    ) : (
-      <div className="user-text"><MessageContent text={text} blocks={item._yuzunoTextBlocks} /></div>
-    );
+    const plain = () => {
+      const answer = formAnswer(text, receiptOf(item));
+      return answer ? (
+        <div className="user-text user-form-answer"><SentFormAnswer agentId={agent.id} answer={answer} text={text} /></div>
+      ) : (
+        <div className="user-text"><MessageContent text={text} blocks={item._yuzunoTextBlocks} /></div>
+      );
+    };
+    // A request's message, a follow-up's or a hand-off, as Core's mark names it (R-73); never from its text.
+    const request = requestMarkOf(item);
+    if (request)
+      return (
+        <div className="user-text user-home-reply">
+          <RequestMessage mark={request} item={item} agentId={agent.id} turnId={turn.id} fallback={item.type === "userMessage" ? plain : () => (
+            <HistoryPreview item={item} agentId={agent.id} turnId={turn.id} />
+          )} />
+        </div>
+      );
+    return plain();
   };
   const userMessage = (item: NativeItem) => (
     <div

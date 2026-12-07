@@ -95,10 +95,13 @@ pub fn bounded_item(item: &Value) -> Value {
 /// them, in their own forms only (`input_origin::MARKS`,
 /// `conversation_time::item_time`), so both are small; any other value is
 /// left out. A reply from Home keeps its `_yuzunoHome` too (YN-201): the
-/// reply as the user saw it, which the web draws in place of its text. Each
+/// reply as the user saw it, which the web draws in place of its text; a
+/// request's message its `_yuzunoRequest` (R-73), a few small fields, which
+/// the web draws as its request card around the preview's start. Each
 /// step down is measured again, as sent, against the bound the web holds
 /// that preview to (`fits`): past it the reply's snapshot goes, then its
-/// identity, then who and when, leaving the plain preview.
+/// identity and the request's mark, then who and when, leaving the plain
+/// preview.
 fn keep_origin(item: &Value, out: &mut Value) {
     if let Some(by) = item["_yuzunoInput"].as_str().filter(|by| crate::input_origin::MARKS.contains(by)) {
         out["_yuzunoInput"] = by.into();
@@ -109,13 +112,20 @@ fn keep_origin(item: &Value, out: &mut Value) {
     if out["_yuzunoInput"] == "home" && item["_yuzunoHome"]["projectId"].is_string() {
         out["_yuzunoHome"] = item["_yuzunoHome"].clone();
     }
+    let request = crate::input_origin::REQUEST;
+    if out["_yuzunoInput"] == "home" && item[request]["projectId"].is_string() {
+        out[request] = item[request].clone();
+    }
     let without = |out: &mut Value, key: &str| {
         if let Some(fields) = out.as_object_mut() { fields.remove(key); }
     };
     if !fits(out) {
         if let Some(home) = out.get_mut("_yuzunoHome").and_then(Value::as_object_mut) { home.remove("snapshot"); }
     }
-    if !fits(out) { without(out, "_yuzunoHome"); }
+    if !fits(out) {
+        without(out, "_yuzunoHome");
+        without(out, request);
+    }
     if !fits(out) {
         without(out, "_yuzunoInput");
         without(out, crate::conversation_time::ITEM_TIME);
@@ -791,6 +801,27 @@ mod tests {
             "_yuzunoInput":"home","_yuzunoHome":yours["_yuzunoHome"].clone(),"_yuzunoTime":yours["_yuzunoTime"].clone()});
         let shown = bounded_item(&tool);
         assert!(["_yuzunoInput", "_yuzunoHome", "_yuzunoTime"].iter().all(|key| shown.get(*key).is_none()));
+    }
+    /// R-73: a request's message over MAX_ITEM_BYTES is sent as its preview,
+    /// which keeps the request's mark, so the web still draws it as its
+    /// request card around the preview's start; one the person typed, or
+    /// any other Item, keeps none.
+    #[test]
+    fn a_large_request_message_keeps_its_mark() {
+        let mark = json!({"projectId":"p1","workspaceId":"w1","projectName":"atlas-notes","request":7,"kind":"followUp","followUp":2,
+            "wordsAt":40,"wordsLength":MAX_ITEM_BYTES});
+        let words = format!("Follow-up #2 to request R-7 (synthetic):\n\n{}", "长".repeat(MAX_ITEM_BYTES / 3 + 1));
+        let mut item = json!({"id":"r","type":"userMessage","status":"completed","clientId":"c-r","content":[{"type":"text","text":words}],
+            "_yuzunoInput":"home","_yuzunoRequest":mark});
+        let shown = bounded_item(&item);
+        assert_eq!((shown["type"].clone(), shown["_yuzunoRequest"].clone()), (json!("historyPreview"), item["_yuzunoRequest"].clone()));
+        assert!(shown["text"].as_str().unwrap().starts_with("Follow-up #2 to request R-7"), "the preview's start is the message's");
+        assert!(serde_json::to_vec(&shown).unwrap().len() <= MAX_ITEM_BYTES);
+        item["_yuzunoInput"] = "you".into();
+        assert!(bounded_item(&item).get("_yuzunoRequest").is_none());
+        item["type"] = "agentMessage".into();
+        item["_yuzunoInput"] = "home".into();
+        assert!(bounded_item(&item).get("_yuzunoRequest").is_none());
     }
     /// YN-201: who sent a large user message and when are kept only in the
     /// forms Core writes them in, rebuilt from those forms, so a preview's
