@@ -47,7 +47,7 @@ import {
   type CiOpen,
   type Run,
 } from "./CiJobs";
-import { WorkDock, WorkDockGroup, WorkDockItem, WorkDockMore, useWorkActivity, type WorkEntry } from "./WorkDock";
+import { StatusMark, WorkDock, WorkDockGroup, WorkDockItem, WorkDockMore, useWorkActivity, type WorkEntry } from "./WorkDock";
 import { jobWork, runWork } from "./work-activity.ts";
 import { useAppearance } from "./appearance";
 import { useDocumentVisible } from "./document-visible";
@@ -57,6 +57,7 @@ import { jobsText, type JobsText } from "./jobs-text";
 import { TASK_KEY } from "./intelligent-ui/task-key";
 import {
   clock,
+  FOLDED,
   JobCard,
   JobDetailHeading,
   JobRow,
@@ -289,6 +290,69 @@ function stateOf(job: Job, t: JobsText = en) {
   const name =
     pause.state === "failed" && pause.intent === "resume" ? t.resumeFailed : t.pause[pause.state];
   return { name, mark: pause.state === "paused" ? "paused" : job.status };
+}
+/** Order of the entry tip's rows, the badge's order: holding a slot, queued, then waiting. */
+const unfinishedRank = (job: Job) => (job.reserved ? 0 : job.status === "queued" ? 1 : 2);
+/**
+ * This host's unfinished Jobs from a list answer, as the badge counts them:
+ * Core's live rows first, in its order (holding a reservation, then oldest),
+ * then any only on the history page; a Job on an SSH machine or Windows is
+ * not this host's (job_budget_view). Sorted stably into the badge's order.
+ */
+function hostUnfinished(page: Page): Job[] {
+  return uniqueJobs([...(page.liveJobs || []), ...page.jobs])
+    .filter((job) => active(job) && (!job.executor || job.executor.kind === "mac"))
+    .map((job, index) => ({ job, index }))
+    .sort((a, b) => unfinishedRank(a.job) - unfinishedRank(b.job) || a.index - b.index)
+    .map(({ job }) => job);
+}
+/**
+ * The Jobs entry's one tip (YN-44): its name, the badge's counts in words,
+ * then each unfinished Job of this host by name with its state in the Jobs
+ * list's words and marks, at most as many as that list shows before folding,
+ * and the sources the panel holds. The rows wait for their first read.
+ */
+function JobsEntryTip({
+  label,
+  sources,
+  budget,
+  rows,
+  t,
+}: {
+  label: string;
+  sources: string;
+  budget: Budget | null;
+  rows: Job[] | null;
+  t: JobsText;
+}) {
+  const upstream = budget ? waitingOf(budget) : undefined;
+  const counted = budget ? budget.activeCount + budget.queuedCount + (upstream ?? 0) : 0;
+  const shown = counted > 0 && rows ? rows.slice(0, FOLDED) : [];
+  const more = Math.max(counted, rows?.length ?? 0) - shown.length;
+  return (
+    <>
+      <span className="tip-head">
+        <strong className="tip-title">{label}</strong>
+      </span>
+      {budget && <span className="tip-status">{t.countsTitle(budget.activeCount, budget.queuedCount, upstream)}</span>}
+      {shown.length > 0 && (
+        <ul className="jobs-entry-list" aria-label={t.entryList}>
+          {shown.map((job) => {
+            const state = stateOf(job, t);
+            return (
+              <li key={job.id} className="jobs-entry-job" data-state={state.mark}>
+                <StatusMark status={state.mark} />
+                <span className="jobs-entry-name">{job.name}</span>
+                <span className="jobs-entry-state">{state.name}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {shown.length > 0 && more > 0 && <small className="tip-meta jobs-entry-more">{t.entryMore(more)}</small>}
+      <span className="tip-body">{sources}</span>
+    </>
+  );
 }
 /** When the timeout stops it: wall-clock time from its start, pauses included. */
 const deadline = (job: Job) =>
@@ -637,6 +701,9 @@ export function Jobs({
     nextBefore: null,
   });
   const [budget, setBudget] = useState<Budget | null>(null);
+  // This host's unfinished Jobs for the entry's tip, read with the budget
+  // while the panel is closed; null before the first read.
+  const [unfinished, setUnfinished] = useState<Job[] | null>(null);
   // Why this Core gave no budget, e.g. its host cannot run local Jobs.
   const [budgetRefusal, setBudgetRefusal] = useState("");
   const [selected, setSelected] = useState("");
@@ -898,11 +965,16 @@ export function Jobs({
   useEffect(() => {
     if (disabled || open) return;
     const controller = new AbortController();
-    void api<Budget>("/jobs/budget", { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted && validBudget(value)) setBudget(value);
-      })
-      .catch(() => {});
+    const { signal } = controller;
+    void (async () => {
+      const value = await api<Budget>("/jobs/budget", { signal });
+      if (signal.aborted || !validBudget(value)) return;
+      setBudget(value);
+      // The list only while the badge counts something: its tip names them.
+      if (!value.activeCount && !value.queuedCount && !waitingOf(value)) return setUnfinished([]);
+      const list = await api<Page>("/jobs", { signal });
+      if (!signal.aborted && Array.isArray(list?.jobs)) setUnfinished(hostUnfinished(list));
+    })().catch(() => {});
     return () => controller.abort();
   }, [revision, disabled, open]);
   // A macOS Core runs this host's Jobs on This Mac, in the limited mode.
@@ -1103,8 +1175,12 @@ export function Jobs({
       }}
     >
       <DialogExitGhost open={open} parts={[overlay, box]} />
-      {/* One tip for the entry and its counts (YN-44): two would stack. */}
-      <Tip side="bottom" content={<TipText title={entry.label} status={budget ? t.countsTitle(budget.activeCount, budget.queuedCount, upstream) : null} body={entry.title} />}>
+      {/* One tip for the entry, its counts and the Jobs they count (YN-44): two would stack. */}
+      <Tip
+        side="bottom"
+        size="wide"
+        content={<JobsEntryTip label={entry.label} sources={entry.title} budget={budget} rows={unfinished} t={t} />}
+      >
       <Dialog.Trigger asChild>
         <button
           type="button"

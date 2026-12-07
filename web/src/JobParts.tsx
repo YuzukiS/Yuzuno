@@ -20,8 +20,9 @@ const text = strings({
   finished: "已结束",
   more: (count) => `再显示 ${count} 个`,
 });
-/** Finished rows shown before the rest fold behind "Show N more". */
-const FOLDED = 10;
+/** Finished rows shown before the rest fold behind "Show N more"; the Jobs
+ * entry's tip lists as many unfinished ones. */
+export const FOLDED = 10;
 
 /** A moment as a clock time, with its date when it is not today. */
 export function clock(at: string | null | undefined, now = new Date()) {

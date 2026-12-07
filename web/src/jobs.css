@@ -958,6 +958,36 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+/* The entry tip's Jobs, each on its row as the list draws it: its mark, its
+   name (two lines at most; the panel has it whole) and its state. */
+.jobs-entry-list {
+  display: grid;
+  gap: 3px;
+  margin: 3px 0 1px;
+  padding: 0;
+  list-style: none;
+}
+.jobs-entry-job {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px;
+}
+.jobs-entry-job > .status-mark {
+  width: 1.45em;
+  height: 1.45em;
+}
+.jobs-entry-name {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--ink);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.jobs-entry-state {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
 /* The panel scrolls as one where scrolling a region inside it is hard or
    there is no room for two of them: a finger cannot flick a pane nested in a
    dialog, and a short window leaves each pane too little to be worth its own
