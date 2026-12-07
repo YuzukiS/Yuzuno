@@ -557,6 +557,24 @@ impl Drop for Rewrite<'_> {
     }
 }
 
+/// A write held open by a test (`Store::busy_for_test`); dropping it ends
+/// the write.
+#[cfg(test)]
+pub(crate) struct BusyForTest {
+    release: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(test)]
+impl Drop for BusyForTest {
+    fn drop(&mut self) {
+        drop(self.release.take());
+        if let Some(thread) = self.thread.take() {
+            thread.join().unwrap();
+        }
+    }
+}
+
 /// How long a snapshot read of an Agent's rows (`Store::view`,
 /// `client_window`, `update_readiness`) waits for a write of them to end,
 /// its waits for the record lock included: as long as a Store connection
@@ -2883,6 +2901,25 @@ impl Store {
         if let Some(listed) = listed {
             memory.briefs.insert(id.into(), listed);
         }
+    }
+
+    /// Keeps the Agent's record busy as a write in progress does, until the
+    /// guard is dropped: its record lock held and its version odd, from
+    /// another thread (YN-258).
+    #[cfg(test)]
+    pub(crate) fn busy_for_test(self: &Arc<Self>, id: &str) -> BusyForTest {
+        let (store, id) = (self.clone(), id.to_owned());
+        let (held, holding) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let lock = store.record_lock(&id);
+            let _record = lock.lock();
+            let _write = store.rewrite(&id);
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holding.recv().unwrap();
+        BusyForTest { release: Some(release), thread: Some(thread) }
     }
 
     /// Makes the Agent active (its slice held, as an event does), for a test.

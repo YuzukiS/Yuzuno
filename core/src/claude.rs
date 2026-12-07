@@ -1935,6 +1935,19 @@ impl Workspace {
     }
 }
 
+/// How long Core waits before it reads an Agent's busy record again for a
+/// Claude permission request it could not show yet: doubled for each of
+/// `PERMISSION_RETRIES` tries, 15 s in all, then the request is denied. Each
+/// read waits for the record itself only so long (`store::SnapshotWait`).
+const PERMISSION_RETRY_FIRST: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(1) };
+const PERMISSION_RETRIES: u32 = 4;
+
+/// What Claude is told of a permission request Core could not show. The
+/// bridge passes it on as a denial (`respond`), as a remote host's is
+/// (`remote-host.mjs` `DENY_MESSAGE`): not approved, and the action may be
+/// tried again.
+const PERMISSION_UNSHOWN: &str = "Yuzuno could not show this request to the user, so it was not approved. Try the action again shortly.";
+
 /// The user's saved effort, if it is one the SDK accepts. None leaves Claude
 /// Code's own setting (the user's Claude settings, else the model default).
 fn saved_effort(agent: &Agent) -> Option<&str> {
