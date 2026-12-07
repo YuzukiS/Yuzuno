@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { House, ListOrdered, LoaderCircle } from "lucide-react";
+import { House, LayoutGrid, ListOrdered, LoaderCircle } from "lucide-react";
 import { errorText } from "../api";
 import { langTag, useLanguage } from "../i18n";
 import { shellText } from "../shell-text";
@@ -28,7 +28,7 @@ import { ProjectList } from "./ProjectList";
 import { PinNotes, PinnedSection } from "./PinnedSection";
 import { previewHome, previewProjectAgents } from "./preview-home";
 import type { HomeData, NeedsYouItem, Section } from "./types";
-import { PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, visiblePinKeys, type PinControl } from "./widget-layout";
+import { chosenLayout, PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, visiblePinKeys, type PinControl, type WidgetLayout } from "./widget-layout";
 import { DeckSizes, sizable, useHeldSizes } from "./card-sizes";
 import { cardContent, shownSize, type CardSize } from "./card-preview";
 import { SummaryCard } from "./SummaryCard";
@@ -51,6 +51,8 @@ type HomeError = { kind: "unavailable" | "order" | "read"; reason: string };
 /** Brief changes have no event of their own yet; this catches what the
  * Agent and Job events do not. */
 const SAFETY_NET_MS = 30_000;
+/** The design preview's widgets: Machines put on show, with its sample machines; it has no pins. */
+const PREVIEW_LAYOUT: WidgetLayout = { order: ["machines"], hidden: [], pins: [] };
 
 /** Core's order, with any project it did not place kept after, in its list order. */
 function displayOrder(data: HomeData, local: string[] | null) {
@@ -223,6 +225,8 @@ export function Home({
   const readFailed = homeRead.failed;
   const [tick, setTick] = useState(0);
   const [reordering, setReordering] = useState(false);
+  // Organize My widgets: opened from its column, or from the header while no widget is on show (R-70).
+  const [organizing, setOrganizing] = useState(false);
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
   const [saving, setSaving] = useState(false);
   // Each jump Home makes to a place on itself, numbered: the effect below takes the newest.
@@ -916,7 +920,9 @@ export function Home({
   // Home's own jumps (YN-86): the open Asks Needs you lists, and My widgets as arranged (none it hides). Only while an
   // Ask waits (R-70): with nothing for the user, Home has no bar to say so.
   const asks = data ? waitingAsks(data.needsYou) : [];
-  const arranged = readOnly ? (layout ?? { order: [], hidden: [], pins: [] }) : layout;
+  // Machines shows once the user puts it on show (R-70); the design preview shows it as one put on show, with its
+  // sample machines.
+  const arranged = readOnly ? (layout ?? PREVIEW_LAYOUT) : layout && chosenLayout(layout);
   const widgetsOnShow = arranged ? arrangeWidgets(widgets, arranged).shown.length : 0;
   const toAsk = () => {
     const item = nextAsk(asks, lastAsk.current);
@@ -977,12 +983,19 @@ export function Home({
                 {reordering ? t.reorderDone : t.reorder}
               </button>
             )}
+            {/* With no widget on show My widgets is not drawn (R-70): Organize opens from here, to show one again. */}
+            {data && !readOnly && layout && widgetsOnShow === 0 && (
+              <button type="button" className="quiet-button home-widgets-open" aria-haspopup="dialog" onClick={() => setOrganizing(true)}>
+                <LayoutGrid size={13} />
+                {t.widgets}
+              </button>
+            )}
             {!readOnly && <RefreshHome busy={refreshing} onRefresh={explicitRefresh} />}
           </span>
         </header>
       )}
       {!project && data && asks.length > 0 && (
-        <HomeJumps asks={asks.length} widgets={widgetsOnShow} onAsk={toAsk} onWidgets={toWidgets} />
+        <HomeJumps asks={asks.length} widgets={widgetsOnShow || undefined} onAsk={toAsk} onWidgets={toWidgets} />
       )}
       {banner.shown && bannerError && (
         <div className="home-error-slot">
@@ -1038,7 +1051,8 @@ export function Home({
           onExit={() => onCloseProject?.()}
         />
       ) : (
-        // What needs you, answered here, while anything does; then the projects; then My widgets (YN-86 §2.1, R-70).
+        // What needs you, answered here, while anything does; then the projects; then My widgets, while the user keeps
+        // one on show (YN-86 §2.1, R-70).
         <div className="home-layout">
           <div className="home-needs-area" id="home-current-needs" tabIndex={-1}>
             <NeedsYou
@@ -1071,6 +1085,8 @@ export function Home({
             layout={arranged}
             onChange={layout ? widgetLayout.change : undefined}
             onResetSizes={layout ? resetSizes : undefined}
+            organizing={organizing}
+            onOrganizing={setOrganizing}
           />
         </div>
       )}

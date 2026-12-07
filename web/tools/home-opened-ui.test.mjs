@@ -110,7 +110,7 @@ function core(state) {
   };
 }
 
-function mount(state, { visible = true } = {}) {
+function mount(state, { visible = true, storage = {} } = {}) {
   const fake = core(state);
   const errors = [];
   const requests = [];
@@ -121,6 +121,7 @@ function mount(state, { visible = true } = {}) {
     url: "https://opened.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
   });
   const { window } = dom;
+  for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
   window.matchMedia = (query) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   window.HTMLElement.prototype.scrollIntoView = function (options) { scrolls.push({ how: "intoView", el: this, options }); };
@@ -363,7 +364,8 @@ test("Home's jumps stay above Needs you and the projects while an Ask waits: the
       { kind: "ask", projectId: "p1", agentId: "a", agentName: "Mori", sectionKey: "paging", title: "Ask paging", since: "2026-11-10T00:20:00Z" },
     ],
   };
-  const p = await openHome(state, undefined, {}, null);
+  // Machines put on show in Organize: My widgets is on Home only while a widget is (R-70).
+  const p = await openHome(state, { storage: { "yuzuno.homeWidgets.ws-1": JSON.stringify({ order: ["machines"], hidden: [], pins: [] }) } }, {}, null);
   t.after(p.close);
   const bar = p.document.querySelector(".home-view > .home-jumps");
   assert.ok(bar, "in Home's own scroller, not the app's toolbar");

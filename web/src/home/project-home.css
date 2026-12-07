@@ -315,6 +315,20 @@
 .project-team .home-widgets {
   padding-top: 0;
 }
+/* Run details (R-70): the release this Core runs, opened when wanted, last in the team's column. */
+.project-run-details > summary {
+  cursor: pointer;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-run-details > summary:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+.project-run-details[open] > summary {
+  margin-bottom: 6px;
+}
 /* A card narrower than its rows need (R-28): the side column is 300 px, and a
    phone's folded card about 340. Below 380 a Job line puts its name on the
    state's line and its Agent under them, and the repositories' Manage goes

@@ -806,13 +806,13 @@
   }
 }
 
-/* R-38 S5: Core's line about the release, now in the team and its running work (R-70), and Needs you with nothing in
-   it, each quiet; nothing here is a to-do. */
+/* R-38 S5: Core's line about the release, now in the team's run details (R-70), and Needs you with nothing in it,
+   each quiet; nothing here is a to-do. */
 .project-installed {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 12px;
-  margin: 0 0 10px;
+  margin: 0;
   color: var(--home-ink-2);
   font-size: calc(9px + var(--font-adjust, 3px));
 }

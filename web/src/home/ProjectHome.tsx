@@ -554,17 +554,6 @@ export function ProjectHome({
   const release = installed?.release ?? null;
   const teamFacts = (
     <>
-      {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, not the page's lead (R-70). */}
-      {(release || installed?.mergedAfter) && (
-        <p className="project-installed">
-          {release && (
-            <Tip content={<TipText title={`${release.releaseId} · ${release.gitSha.slice(0, 12)}`} />} describe={false}>
-              <span className="project-installed-release">{t.runningRelease(release.version || release.releaseId)}</span>
-            </Tip>
-          )}
-          {installed?.mergedAfter ? <span>{t.waitingRelease(installed.mergedAfter)}</span> : null}
-        </p>
-      )}
       <ul className="project-team-members">
         {members.map((agent) => (
           <li key={agent.id}>
@@ -585,6 +574,21 @@ export function ProjectHome({
       </ul>
       <ProjectFacts panel={panel} onNavigate={onNavigate} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
+      {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, opened when wanted, never
+          on the page's first view (R-70). */}
+      {(release || installed?.mergedAfter) && (
+        <details className="project-run-details">
+          <summary>{t.runDetails}</summary>
+          <p className="project-installed">
+            {release && (
+              <Tip content={<TipText title={`${release.releaseId} · ${release.gitSha.slice(0, 12)}`} />} describe={false}>
+                <span className="project-installed-release">{t.runningRelease(release.version || release.releaseId)}</span>
+              </Tip>
+            )}
+            {installed?.mergedAfter ? <span>{t.waitingRelease(installed.mergedAfter)}</span> : null}
+          </p>
+        </details>
+      )}
     </>
   );
   const viewChanges = (request: PendingRequest) => () =>
