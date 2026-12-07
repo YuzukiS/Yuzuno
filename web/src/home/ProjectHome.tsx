@@ -203,8 +203,11 @@ export function ProjectHome({
     setView(next);
     saveView(workspaceId, projectId, next);
   };
+  // A request's block, by the page as it is when asked (its view may have changed since talkLink was made).
+  const showBlockNow = useRef<(n: number) => void>(() => {});
   const talkLink = useMemo<TalkLink>(
-    () => ({ requests, reveal: (n) => setReveal((was) => ({ n, seq: (was?.seq ?? 0) + 1 })), showCard }),
+    () => ({ requests, reveal: (n) => setReveal((was) => ({ n, seq: (was?.seq ?? 0) + 1 })), showCard,
+      showRequest: (n) => showBlockNow.current(n) }),
     // showCard reads the page when called.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [requests, id],
@@ -403,6 +406,7 @@ export function ProjectHome({
     showView(`r${n}`, "cards");
     setLanding((was) => ({ key: null, block: `r${n}`, seq: (was?.seq ?? 0) + 1 }));
   }
+  showBlockNow.current = showBlock;
   /**
    * Shows request `n`'s conversation (R-45 §3.4): the requests shown, its block opened at its conversation; with
    * `focus`, landed on that follow-up (RequestThread), it and the lines named with it marked.

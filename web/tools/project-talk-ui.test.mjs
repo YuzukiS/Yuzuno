@@ -31,6 +31,7 @@ import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {ProjectTalk} from ${JSON.stringify(path.join(root, "src/home/ProjectTalk.tsx"))};
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
+import {ProjectTalkLink} from ${JSON.stringify(path.join(root, "src/home/talk-link.ts"))};
 import {ProjectMembers} from ${JSON.stringify(path.join(root, "src/ProjectLeads.tsx"))};
 const root=createRoot(document.getElementById('root'));
 window.navigated=[];
@@ -40,7 +41,9 @@ window.busy=null;
 window.read=null;
 window.arrivals=[];
 window.dismissed=0;
-window.renderTalk=(props={})=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}><ProjectTalk projectId="p1" projectName="Atlas" workspaceId="ws" readOnly={false} revision={0} leadCount={1} onArrival={(arrival)=>window.arrivals.push(arrival)} onDismissNotice={()=>window.dismissed++} onNavigate={(target)=>window.navigated.push(target)} onShowRequest={(n)=>window.shownRequests.push(n)} onShowChat={()=>window.chats++} onBusy={(busy)=>{window.busy={confirming:[...busy.confirming],resending:[...busy.resending],errors:[...busy.errors]};}} onRequests={(requests)=>{window.read=requests.map((r)=>r.n);}} {...props}/></CardAgents.Provider>));
+window.mentioned=[];
+const linked=(talk)=>window.linkRequests?<ProjectTalkLink.Provider value={{requests:window.linkRequests,reveal(){},showCard(){},showRequest:(n)=>window.mentioned.push(n)}}>{talk}</ProjectTalkLink.Provider>:talk;
+window.renderTalk=(props={})=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>{linked(<ProjectTalk projectId="p1" projectName="Atlas" workspaceId="ws" readOnly={false} revision={0} leadCount={1} onArrival={(arrival)=>window.arrivals.push(arrival)} onDismissNotice={()=>window.dismissed++} onNavigate={(target)=>window.navigated.push(target)} onShowRequest={(n)=>window.shownRequests.push(n)} onShowChat={()=>window.chats++} onBusy={(busy)=>{window.busy={confirming:[...busy.confirming],resending:[...busy.resending],errors:[...busy.errors]};}} onRequests={(requests)=>{window.read=requests.map((r)=>r.n);}} {...props}/>)}</CardAgents.Provider>));
 window.renderMembers=(props)=>flushSync(()=>root.render(<ProjectMembers {...props}/>));`,
   );
   const result = await build({
@@ -268,6 +271,50 @@ test("a request's links in the conversation show its block; a card's See words s
   await tick();
   assert.equal(page.window.chats, 1);
   assert.equal(page.document.activeElement, page.words(1));
+  assert.deepEqual(page.errors, []);
+});
+
+// R-70: a recap the front desk gives names the requests it rests on; on a Project's page each R-n of another request the
+// page has read opens that request's block. Its own number, one the page has no request of, and "PR-2" stay words.
+test("R-70 an R-n in the front desk's words opens that request's block on a Project's page; elsewhere the words are words", async (t) => {
+  const words = "Recap: R-1 compared the formats and R-2 sped up the backup (PR-2). R-3 is this one; R-9 is not here.";
+  const recap = (page) => {
+    page.state.requests = page.state.requests.map((r) => (r.n === 3 ? { ...r, notes: [{ ...r.notes[0], note: words }] } : r));
+  };
+  const note = (page) => [...page.talk().querySelectorAll(".project-talk-project")].find((li) => li.textContent.includes("Recap:"));
+  // Off a Project's page (no link to its requests): the words as they are.
+  const off = mount();
+  t.after(off.close);
+  recap(off);
+  off.window.renderTalk();
+  await until(() => off.window.read?.length && note(off), "the recap");
+  assert.equal(note(off).querySelectorAll(".request-mention").length, 0);
+  // On its page: R-1 and R-2 open their blocks, in the words' place.
+  const page = mount();
+  t.after(page.close);
+  recap(page);
+  page.window.linkRequests = page.state.requests;
+  page.window.renderTalk();
+  await until(() => page.window.read?.length && note(page), "the recap");
+  const mentions = [...note(page).querySelectorAll(".request-mention")];
+  assert.deepEqual(mentions.map((m) => [m.textContent, m.dataset.mention, m.getAttribute("aria-label")]), [["R-1", "1", "Show R-1"], ["R-2", "2", "Show R-2"]]);
+  assert.match(note(page).querySelector("p").textContent, /^Recap: R-1 compared the formats and R-2 sped up the backup \(PR-2\)\. R-3 is this one; R-9 is not here\. /,
+    "the words read as written");
+  mentions[1].click();
+  mentions[0].click();
+  assert.deepEqual(plain(page.window.mentioned), [2, 1]);
+  assert.deepEqual(plain(page.window.shownRequests), [], "its own Request → is still the way to R-3");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-70 in Chinese, an R-n in the front desk's words says where it goes", async (t) => {
+  const page = mount({ lang: "zh" });
+  t.after(page.close);
+  page.state.requests = page.state.requests.map((r) => (r.n === 3 ? { ...r, notes: [{ ...r.notes[0], note: "回顾：见R-1，导出格式已比较。" }] } : r));
+  page.window.linkRequests = page.state.requests;
+  page.window.renderTalk();
+  await until(() => page.document.querySelector(".request-mention"), "the mention");
+  assert.equal(page.document.querySelector(".request-mention").getAttribute("aria-label"), "查看 R-1");
   assert.deepEqual(page.errors, []);
 });
 

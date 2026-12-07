@@ -38,6 +38,7 @@ import {
   type RequestPage,
   type InstalledRelease,
 } from "./project-talk-api";
+import { NoteText } from "./NoteText";
 import { talkText } from "./talk-text";
 import "./project-talk.css";
 
@@ -659,7 +660,7 @@ export function ProjectTalk({
           <li key={itemKey(entry)} className="project-talk-project">
             {speaker(entry.note.by.agentId)}
             <p>
-              {entry.note.note}{" "}
+              <NoteText text={entry.note.note} own={n} />{" "}
               <button
                 type="button"
                 className="project-talk-chip"

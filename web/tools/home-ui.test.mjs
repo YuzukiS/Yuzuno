@@ -625,6 +625,35 @@ test("Follow up on a request to accept opens its block on its project's page, in
   }
 });
 
+// R-70: asked about past work, the front desk answers in the conversation naming the requests it rests on; each R-n
+// there shows that request's block on the Project's page, from the Conversation view too (the page's view as it is
+// when the R-n is pressed).
+test("R-70 an R-n the front desk names lands on that request's block, from a request's first look and from the Conversation view", async () => {
+  const recap = { ...acceptRequest, id: "q4", n: 4, text: "What came of the exports?", title: "Exports recap", messageId: "m4", createdAt: at(30),
+    notes: [{ note: "R-3 shipped CSV export in 0.4; nothing else touched exports this month.", by: { agentId: "b", name: "Hana" }, at: at(10) }] };
+  const p = await mount({ open: "p-app", requests: [recap, acceptRequest] });
+  try {
+    const page = () => p.panel("p-app");
+    await waitFor(() => page()?.querySelector('[data-block-key="r3"]'), "the requests");
+    // In the Requests view, R-4's first look says the front desk's answer, its R-3 one step to that block.
+    const inBlock = page().querySelector('[data-block-key="r4"] .request-mention');
+    assert.deepEqual([inBlock?.textContent, inBlock?.dataset.mention], ["R-3", "3"]);
+    assert.match(inBlock.closest(".request-look-line, [data-look]")?.textContent ?? "", /The project answered: R-3 shipped CSV export in 0\.4/);
+    inBlock.click();
+    await waitFor(() => p.doc.activeElement === page().querySelector('[data-block-key="r3"]'), "landed on R-3's block from R-4's");
+    page().querySelector('[data-tab="chat"]').click();
+    await waitFor(() => page().querySelector(".project-home-body")?.hidden && page().querySelector(".project-talk-project .request-mention"), "the recap in the conversation");
+    const mention = page().querySelector(".project-talk-project .request-mention");
+    assert.deepEqual([mention.textContent, mention.getAttribute("aria-label")], ["R-3", "Show R-3"]);
+    mention.click();
+    await waitFor(() => !page().querySelector(".project-home-body")?.hidden, "the Requests view");
+    await waitFor(() => p.doc.activeElement === page().querySelector('[data-block-key="r3"]'), "landed on R-3's block");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("in Chinese: the request card's own words, and its title opens its block", async () => {
   const home = homeFixture();
   home.needsYou.push(acceptItem({ untitled: true, title: "把导出做成 CSV", result: null }));

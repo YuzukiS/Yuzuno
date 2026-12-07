@@ -1070,3 +1070,12 @@ test("a proposal bound to no task is its request's, answered or resolved too; op
   const later = pageBlocks(requests, [card, answered, { ...doneOpen, ask: { ...doneOpen.ask, state: "replied", repliedAt: at(0), replyText: "先记下" } }]);
   assert.equal(later.blocks.find((b) => b.request.n === 11).group, "done");
 });
+
+test("R-70 each R-n in a front desk's words: alone, before punctuation, in Chinese; never inside a word, R-0 or too long", async () => {
+  const { mentions } = await import("../src/home/note-mentions.ts");
+  const found = (text) => mentions(text).map((m) => [m.n, text.slice(m.at, m.end)]);
+  assert.deepEqual(found("R-12 and R-3, then (R-40). R-5's result."), [[12, "R-12"], [3, "R-3"], [40, "R-40"], [5, "R-5"]]);
+  assert.deepEqual(found("见R-7，和R-8。"), [[7, "R-7"], [8, "R-8"]]);
+  assert.deepEqual(found("PR-12, R-12a, R-0, xR-4, R-4-2, R-1234567890123456"), []);
+  assert.deepEqual(found("no request here"), []);
+});
