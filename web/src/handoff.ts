@@ -140,17 +140,19 @@ export function sameMachine(machine: JobMachine, target: Agent) {
 export function handoffText(source: HandoffSource, target: Agent, now: Date): string {
   if (source.kind === "message") {
     const of = source.at === null ? "" : ` of ${utc(source.at)}`;
+    // Who wrote it (an Agent, the user, or Yuzuno), when, and whether it is an
+    // excerpt; the conversation's Turn and Item IDs open nothing for the reader.
+    const excerpt = source.excerpt ? "an excerpt of " : "";
     const what =
       source.author.kind === "agent"
-        ? `${source.excerpt ? "an excerpt of " : ""}${source.agentName}’s reply${of}. ${source.agentName} wrote it; I am passing it on.`
+        ? `${excerpt}${source.agentName}’s reply${of}`
         : source.author.kind === "user"
-          ? `${source.excerpt ? "an excerpt of " : ""}my message to ${source.agentName}${of}.`
+          ? `${excerpt}my message to ${source.agentName}${of}`
           : source.author.kind === "mailbox"
-            ? `${source.excerpt ? "an excerpt of " : ""}a Workspace mailbox notice ${source.agentName} received${of}. Yuzuno wrote it; I am passing it on.`
-            : `${source.excerpt ? "an excerpt of " : ""}a Yuzuno reminder to ${source.agentName}${of}. Yuzuno wrote it; I am passing it on.`;
+            ? `${excerpt}a Workspace mailbox notice from Yuzuno to ${source.agentName}${of}`
+            : `${excerpt}a Yuzuno reminder to ${source.agentName}${of}`;
     return [
-      `Forwarded from ${source.agentName}’s conversation: ${what}`,
-      `(Turn ${source.turnId}, item ${source.itemId}. You cannot open that conversation; the quote below is what I am sending.)`,
+      `Forwarded from ${source.agentName}’s conversation: ${what}.`,
       "",
       quote(bounded(source.text, MESSAGE_LIMIT, "characters")),
     ].join("\n");
