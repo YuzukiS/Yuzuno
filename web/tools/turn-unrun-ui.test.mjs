@@ -181,7 +181,7 @@ test("the reply and each call have their own link, reached by keyboard, opening 
   }
   anchors[1].click();
   await tick();
-  assert.deepEqual(page.window.opened.map((link) => link.itemId), ["toolu_unchecked"], "opened in the app, not by the browser");
+  assert.deepEqual(Array.from(page.window.opened, (link) => link.itemId), ["toolu_unchecked"], "opened in the app, not by the browser");
   // Where the app offers no links, the same words are shown as text.
   page.window.renderTurn({ turn: turn([sources[3], reply]), agent: agent(), linked: false });
   await tick();
