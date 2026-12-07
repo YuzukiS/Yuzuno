@@ -151,6 +151,14 @@ export function patchDetail(
         : event.item;
     if (previous?._yuzunoMailbox && !item._yuzunoMailbox)
       item = { ...item, _yuzunoMailbox: previous._yuzunoMailbox };
+    // So are who sent a user message and the Home reply or request it is
+    // (T-6, T-9, R-73): read from its receipt, the same for the same message,
+    // which a streamed copy of it (Codex's item/completed) lacks until the
+    // detail is read again.
+    if (previous?.type === "userMessage" && item.type === "userMessage" && previous._yuzunoInput && !item._yuzunoInput) {
+      const { _yuzunoInput, _yuzunoHome, _yuzunoRequest } = previous;
+      item = { ...item, _yuzunoInput, ...(_yuzunoHome ? { _yuzunoHome } : {}), ...(_yuzunoRequest ? { _yuzunoRequest } : {}) };
+    }
     items = at < 0 ? [...turn.items, item] : replaceAt(turn.items, at, item);
   } else {
     const at = turn.items.findIndex((item) => item.id === event.itemId);

@@ -234,6 +234,7 @@ import { followVisualViewport } from "./keyboard-viewport";
 import { readServiceWorker } from "./push-client";
 import type { HomeReplyOrigin, NativeTurn, QuestionSource } from "./types";
 import { HomeReplyLinks, homeReplyText, type HomeReplyLinksApi } from "./home-reply/HomeReply";
+import { RequestLinks, requestMessageText, type RequestLinksApi } from "./home-reply/RequestMessage";
 import { reportText } from "./home/report/report-text";
 import { Home, type HomeTarget } from "./home/Home";
 import {
@@ -2913,6 +2914,16 @@ export function App() {
     goHome();
   };
   const homeReplyLinks = useMemo<HomeReplyLinksApi>(() => ({ open: (origin, from) => openHomeReply.current(origin, from) }), []);
+  // A request card's "Open R-n" (R-73): the request's block on its Project's page, in this Workspace only.
+  const openRequestCard = useRef<RequestLinksApi["open"]>(() => {});
+  openRequestCard.current = (mark) => {
+    if (mark.workspaceId && mark.workspaceId !== workspaceId) {
+      setNotice(requestMessageText(language).otherWorkspace);
+      return;
+    }
+    openRequest(mark.projectId, mark.request);
+  };
+  const requestLinks = useMemo<RequestLinksApi>(() => ({ open: (mark) => openRequestCard.current(mark) }), []);
   // Leaving Home ends the arrival: opening it again some other way is not one.
   useEffect(() => {
     if (!homeOpen) {
@@ -3766,6 +3777,7 @@ export function App() {
     <PointFixOpen.Provider value={previewMode ? null : openPointFix}>
     <MessageLinks.Provider value={messageLinks}>
     <HomeReplyLinks.Provider value={previewMode || !workspaceId ? null : homeReplyLinks}>
+    <RequestLinks.Provider value={previewMode || !workspaceId ? null : requestLinks}>
     <WorkActivityProvider>
     <div
       className={`app ${isNative ? "native" : "web"} ${railOpen || phone ? "" : "rail-hidden"} ${inspectorShown && !phone ? "with-inspector" : ""}${phone ? ` phone${listShown ? " phone-list" : ""}${inspectorShown ? " phone-inspector" : ""}` : ""}`}
@@ -5697,6 +5709,7 @@ export function App() {
       <HandoffDropStrip />
     </div>
     </WorkActivityProvider>
+    </RequestLinks.Provider>
     </HomeReplyLinks.Provider>
     </MessageLinks.Provider>
     </PointFixOpen.Provider>

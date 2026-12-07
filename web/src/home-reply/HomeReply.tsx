@@ -223,7 +223,7 @@ export function HomeReply({ origin, item, agentId, turnId }: { origin: HomeReply
  * Workspace's Agent, Turn and Item only (`originalKey`). What it says is
  * never where the reply came from: that is Core's marking on the preview.
  */
-function useSentText(agentId: string, turnId: string, item: NativeItem, open: boolean) {
+export function useSentText(agentId: string, turnId: string, item: NativeItem, open: boolean) {
   const preview = messagePreview(item);
   const full = useFullItem(agentId, turnId, item);
   const { expand, truncated, expanded } = full;

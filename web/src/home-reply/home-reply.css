@@ -255,6 +255,23 @@
   margin-left: -0.5rem;
   font-size: 1em;
 }
+/* A request's message, a follow-up's or a hand-off (R-73): the user's words
+   as plain text, as Home's request thread shows them, their line breaks
+   kept; pasted blocks are chips (MessageContent). */
+.request-message-words {
+  margin: 0;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* What the card does not show and why: secondary text, readable at 4.5:1. */
+.request-message-note {
+  margin: 0.35rem 0 0;
+  color: var(--text-secondary);
+  font-size: 0.85em;
+  line-height: 1.6;
+}
+
 /* An earlier reply: one small line and its actions. */
 .home-reply.earlier {
   padding: 0.55rem 0.8rem 0.35rem;
