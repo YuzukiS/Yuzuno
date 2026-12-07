@@ -421,7 +421,10 @@ function FollowLine({ follow, block, replyInConversation, onResend, resending, r
       }
       sub={latest.state === "answered" && !replyInConversation ? (
         <details className="request-follow-disclosure">
-          <summary title={p.follow.deskTip(nameOf(latest.note.by))}>{t.project.answered}</summary>
+          {/* Who at the front desk replied, as the app's one tooltip (YN-44), on hover and keyboard focus. */}
+          <Tip content={<TipText title={p.follow.deskTip(nameOf(latest.note.by))} />}>
+            <summary>{t.project.answered}</summary>
+          </Tip>
           <div className="request-look-reply">{latest.note.note}</div>
         </details>
       ) : latest.state === "later" && (
