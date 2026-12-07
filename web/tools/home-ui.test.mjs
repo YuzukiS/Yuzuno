@@ -195,6 +195,11 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
       return respond({ input: { ...request.body, expectedTurnId: null, question: null }, status: replyStatus, turnId: "t10", error: null });
     }
     if (/\/api\/requests\/[^/]+\/respond$/.test(url)) return respond({ ok: true });
+    // R-70: a request read by number (?before=&limit=), as p.w.requestPages(url) answers it ([status, body]), else none.
+    if (/\/api\/projects\/[^/]+\/requests\?/.test(url)) {
+      const [status, value] = w.requestPages?.(url) ?? [200, { requests: [], hasMore: false }];
+      return respond(value, status);
+    }
     // Talking to a project (YN-86 §4.2): b is its front desk; what is said is kept as request R-1.
     if (/\/api\/projects\/[^/]+\/front-desk$/.test(url)) return respond({ version: 1, agentId: "b", effectiveAgentId: "b" });
     if (/\/api\/projects\/[^/]+\/requests$/.test(url)) {
@@ -632,6 +637,82 @@ test("Follow up on a request to accept opens its block on its project's page, in
     assert.ok(block, "its block on App's page");
     assert.equal(block.closest(".request-group")?.dataset.group, "needs", "in Needs you there too");
     assert.equal(p.posts(/\/confirm$/).length, 0, "following up confirms nothing");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-70: asked about past work, the front desk answers in the conversation naming the requests it rests on; each R-n
+// there shows that request's block on the Project's page, from the Conversation view too (the page's view as it is
+// when the R-n is pressed).
+test("R-70 an R-n the front desk names lands on that request's block, from a request's first look and from the Conversation view", async () => {
+  const recap = { ...acceptRequest, id: "q4", n: 4, text: "What came of the exports?", title: "Exports recap", messageId: "m4", createdAt: at(30),
+    notes: [{ note: "R-3 shipped CSV export in 0.4; nothing else touched exports this month.", by: { agentId: "b", name: "Hana" }, at: at(10) }] };
+  const p = await mount({ open: "p-app", requests: [recap, acceptRequest] });
+  try {
+    const page = () => p.panel("p-app");
+    await waitFor(() => page()?.querySelector('[data-block-key="r3"]'), "the requests");
+    // In the Requests view, R-4's first look says the front desk's answer, its R-3 one step to that block.
+    const inBlock = page().querySelector('[data-block-key="r4"] .request-mention');
+    assert.deepEqual([inBlock?.textContent, inBlock?.dataset.mention], ["R-3", "3"]);
+    assert.match(inBlock.closest(".request-look-line, [data-look]")?.textContent ?? "", /The project answered: R-3 shipped CSV export in 0\.4/);
+    inBlock.click();
+    await waitFor(() => p.doc.activeElement === page().querySelector('[data-block-key="r3"]'), "landed on R-3's block from R-4's");
+    page().querySelector('[data-tab="chat"]').click();
+    await waitFor(() => page().querySelector(".project-home-body")?.hidden && page().querySelector(".project-talk-project .request-mention"), "the recap in the conversation");
+    const mention = page().querySelector(".project-talk-project .request-mention");
+    assert.deepEqual([mention.textContent, mention.getAttribute("aria-label")], ["R-3", "Show R-3"]);
+    mention.click();
+    await waitFor(() => !page().querySelector(".project-home-body")?.hidden, "the Requests view");
+    await waitFor(() => p.doc.activeElement === page().querySelector('[data-block-key="r3"]'), "landed on R-3's block");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-70: what a recap rests on is often older than the requests the page has read. Its R-n reads that request when pressed,
+// alone, and lands on its block; nothing older is read ahead, and a number the Project has none of lands nowhere.
+test("R-70 an R-n of an older request the page has not read is read when pressed, alone, and lands on its block in Done; none such, or a failed read, says so and lands nowhere", async () => {
+  const older = { ...acceptRequest, id: "q1", n: 1, text: "Compare the export formats", title: "Export formats", messageId: "m1", createdAt: at(600),
+    state: "done", notes: [{ note: "CSV and JSON compared.", by: { agentId: "b", name: "Hana" }, at: at(590) }] };
+  const recap = { ...acceptRequest, id: "q4", n: 4, text: "What did we decide on exports?", title: "Exports recap", messageId: "m4", createdAt: at(30),
+    notes: [{ note: "R-1 compared the formats; R-2 asked nothing of exports; R-3 shipped CSV export. R-99 is no request.", by: { agentId: "b", name: "Hana" }, at: at(10) }] };
+  const p = await mount({ open: "p-app", requests: [recap, acceptRequest] });
+  try {
+    const page = () => p.panel("p-app");
+    const block = () => page().querySelector('[data-block-key="r4"]');
+    await waitFor(() => block()?.querySelector(".request-mention"), "the recap in R-4's first look");
+    assert.deepEqual([...block().querySelectorAll(".request-mention")].map((m) => m.dataset.mention), ["1", "2", "3"], "R-99, above the newest, stays words");
+    const reads = () => p.calls.filter((c) => c.method === "GET" && /\/api\/projects\/p-app\/requests\?/.test(c.url)).map((c) => c.url.replace(/^.*\?/, ""));
+    assert.deepEqual(reads(), [], "nothing older is read ahead");
+    // R-2: the read fails, then Core has none; neither draws a block or moves the focus.
+    let answer = () => [503, { error: "Core is busy" }];
+    p.w.requestPages = (url) => answer(url);
+    const mention = (n) => block().querySelector(`.request-mention[data-mention="${n}"]`);
+    const said = (n) => block().querySelector(`[data-mention-note="${n}"]`);
+    mention(2).focus();
+    mention(2).click();
+    await waitFor(() => said(2)?.getAttribute("role") === "alert", "why R-2 could not be read");
+    assert.match(said(2).textContent, /R-2 could not be read: .+\. Press R-2 to try again\./);
+    answer = () => [200, { requests: [older], hasMore: false }];
+    mention(2).click();
+    await waitFor(() => said(2)?.textContent.trim() === "This project has no R-2.", "none such");
+    assert.deepEqual(reads().slice(0, 2), ["before=3&limit=1", "before=3&limit=1"], "R-2 alone, each time");
+    assert.equal(page().querySelector('[data-block-key="r1"], [data-block-key="r2"]'), null, "no block drawn");
+    assert.equal(p.doc.activeElement, mention(2), "the focus stays where it was");
+    // R-1, pressed in the Conversation view: read alone, drawn in Done, opened, and landed on in the Requests view.
+    page().querySelector('[data-tab="chat"]').click();
+    const inChat = () => page().querySelector('.project-talk-project .request-mention[data-mention="1"]');
+    await waitFor(() => page().querySelector(".project-home-body")?.hidden && inChat(), "the recap in the conversation");
+    inChat().click();
+    await waitFor(() => !page().querySelector(".project-home-body")?.hidden, "the Requests view");
+    await waitFor(() => p.doc.activeElement === page().querySelector('[data-block-key="r1"]'), "landed on R-1's block");
+    assert.equal(reads()[2], "before=2&limit=1", "R-1 alone");
+    const done = page().querySelector('.request-group[data-group="done"]');
+    assert.ok(done.open && done.contains(page().querySelector('[data-block-key="r1"]')), "in Done, opened");
+    assert.equal(page().querySelectorAll('[data-block-key="r1"]').length, 1);
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

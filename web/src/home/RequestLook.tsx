@@ -6,6 +6,7 @@ import { useTimeDisplay } from "../time-preferences";
 import { absolute, relative } from "./format";
 import { useReportOpen } from "./report/report-open";
 import { CardAgents } from "./card-responsible";
+import { NoteText } from "./NoteText";
 import { reportOpens, withoutTask, type BlockFollowUp, type FollowUpItem, type LookResult, type RequestBlock, type StaleFact } from "./request-blocks";
 import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
 
@@ -404,7 +405,7 @@ function FollowLine({ follow, block, onResend, resending, readOnly }: {
       sub={note && (
         <span className="request-look-answer" data-state={latest.state}>
           <ProjectWord tip={p.follow.deskTip(nameOf(note.by))}>{t.project[latest.state as "answered" | "later"]}</ProjectWord>
-          <span className="request-look-reply">{note.note}</span>
+          <span className="request-look-reply"><NoteText text={note.note} own={block.request.n} /></span>
           <span className="request-look-meta">
             <span className="request-look-tag" data-state={latest.state}>{state}</span>
             {!settled && <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>}
