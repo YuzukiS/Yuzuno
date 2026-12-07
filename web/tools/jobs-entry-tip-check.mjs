@@ -84,6 +84,21 @@ assert.deepEqual(report.errors, [], "no page errors");
 assert.deepEqual(report.posts, [], "nothing but reads");
 console.log(`jobs-entry-tip-check: ${report.runs.length} runs, ${report.runs.reduce((n, run) => n + run.checks.length, 0)} checks`);
 
+// A pointer leaving the card and the entry as a mouse does: in steps, to rest
+// off both and off the way between them, then once more. (One jump would
+// leave the entry at its landing point, which then lies on the way to the
+// card, where the card rightly stays.)
+async function leaveCard(page, tip, entry) {
+  const [card, trigger] = [await tip.boundingBox(), await entry.boundingBox()];
+  const view = page.viewportSize();
+  const left = Math.min(card.x, trigger.x), right = Math.max(card.x + card.width, trigger.x + trigger.width);
+  const x = left >= 60 ? left - 40 : Math.min(view.width - 10, right + 40);
+  const y = Math.min(view.height - 10, Math.max(card.y + card.height, trigger.y + trigger.height) + 40);
+  await page.mouse.move(x, y, { steps: 12 });
+  await page.mouse.move(x + 4, y + 4, { steps: 2 });
+  return { x, y };
+}
+
 async function check(run) {
   const result = { run: run.name, checks: [], shots: [] };
   report.runs.push(result);
@@ -136,6 +151,10 @@ async function check(run) {
       // What an open stream has the page read as well: who waits on what, and Needs you.
       "/api/jobs/live": noLiveJobs, "/api/ci/live": noLiveCi, "/api/waits/live": { agents: {} },
       "/api/home/needs": { generatedAt: home.generatedAt, needsYou: home.needsYou },
+      // The Codex Agent's plan use and tools, unknown and none.
+      "/api/agents/a/codex/usage": { revision: 1, status: "unknown", account: null, accountId: null, source: { generation: "fixture", label: "Codex", machineId: null, runtimeId: null },
+        checkedAt: null, observedAt: null, ordinaryUsageAllowed: null, error: null, buckets: [] },
+      "/api/agents/a/codex/mcp": { state: "observed", reason: "", generation: 1, more: 0, servers: [] },
       "/api/jobs/runs": { runs: [] },
       "/api/ci": { runs: [], subscriptions: [], hasMore: false, nextBefore: null },
       "/api/reviews": { reviews: [], hasMore: false, nextBefore: null },
@@ -246,8 +265,9 @@ async function check(run) {
     assert.ok(wheeled.visible.includes(names.at(-1)), "down to the last Job");
     pass("the pointer rests on the card and scrolls to the last Job", { scrollTop: wheeled.scrollTop });
     await shot("hover-scrolled");
-    await page.mouse.move(640, 700);
+    const rest = await leaveCard(page, tip, entry);
     await tip.waitFor({ state: "detached", timeout: 5_000 });
+    pass("the pointer leaving the card and the entry closes it", rest);
     // The keyboard: focus moved by a key opens the card at once; keys on the
     // entry page through it.
     await page.keyboard.press("Shift");
