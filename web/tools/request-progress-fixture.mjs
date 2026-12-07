@@ -32,6 +32,16 @@ const plan70 = { id: 702, key: "yn-300", kind: "status", title: "YN-300 · 实�
   } },
   attachments: [], refs: {}, seen: null, history: false,
   card: { task: { id: "YN-300", title: "YN-300", shortName: null, status: "doing", archived: false }, responsible: executor } };
+const projectStatus = {
+  id: 703, key: "project-status", kind: "status", title: "Project sampling update", version: 1,
+  owner: lead, updatedAt: at(5), status: { asOf: at(5), validFor: 86_400, stale: false },
+  body: { root: "body", elements: {
+    body: node("BriefBody", {}, ["lead", "tasks"]),
+    lead: node("Markdown", { text: "Waiting for a comparable sample." }),
+    tasks: node("LiveRefs", { items: [{ kind: "task", id: "YN-197" }] }),
+  } },
+  attachments: [], refs: {}, seen: null, history: false,
+};
 const sections = [status14, plan70];
 const pull = (number, title) => ({ number, title, url: `https://example.test/pull/${number}`, repository: "o/r", state: "merged",
   mergedAt: at(600), installed: true });
@@ -54,8 +64,8 @@ const home = () => ({
   projects: [{
     project: { id: "p-dev", name: "Atlas dev" }, agents: { working: 1, idle: 1, waiting: 0, error: 0, offline: 0, total: 2 },
     contentEditors: { version: 1, editorAgentIds: ["l"] }, errors: [], pending: [], jobs: [], unseen: 0, missing: [],
-    brief: { version: 9, history: [], sections },
+    brief: { version: 9, history: [], sections: [projectStatus, ...sections] },
   }],
 });
 
-export { agents, at, BLOCKER, home, projects, requests, sections };
+export { agents, at, BLOCKER, home, projects, projectStatus, requests, sections };

@@ -233,10 +233,8 @@ export type BlockCommon = {
    * this visit, where it was until the next visit. Each Ask is drawn there only, never again in the folded part.
    */
   upFront: (section: Section) => boolean;
-  /** The tasks the lead's card names as common items (R-38 §2.4): a request waiting on one points to that card. */
-  commonTasks?: ReadonlySet<string>;
-  /** Shows the card the project's page leads with, its common items. */
-  onShowNow?: () => void;
+  /** The project status and the task references that link a waiting request to it. */
+  projectStatus?: { section: Section; tasks: ReadonlySet<string> };
 };
 
 /**

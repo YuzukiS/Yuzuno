@@ -3,6 +3,7 @@ import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
 import { relative } from "./format";
+import { useReportOpen } from "./report/report-open";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
 import type { BlockCommon } from "./RequestBlocks";
@@ -61,7 +62,7 @@ export const progressText = strings(
     nextAccept: "Confirm it done, or follow up",
     nextElsewhere: (task: string, home: number) => `${task} has one for you ↑ under R-${home}`,
     show: "Show →",
-    common: "depends on a project-wide item ↗",
+    common: "View project status",
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
     related: "Related requests",
@@ -123,7 +124,7 @@ export const progressText = strings(
     nextAccept: "你确认完成，或继续跟进",
     nextElsewhere: (task, home) => `${task}有一项等你 ↑ 在 R-${home} 下`,
     show: "查看 →",
-    common: "依赖共同事项 ↗",
+    common: "查看项目状态",
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
     related: "相关请求",
@@ -231,6 +232,8 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
 export function NextLine({ next, onShowBlock, common, showLabel = true }: { next: BlockNext; onShowBlock: (n: number) => void; common?: BlockCommon; showLabel?: boolean }) {
   const t = progressText(useLanguage());
   const agents = useContext(CardAgents);
+  const openStatus = useReportOpen();
+  const status = common?.projectStatus;
   const name = (who: Who | null) => (who ? agents.get(who.agentId)?.name || who.name : "");
   if (next.kind === "ask") return null;
   let text: string;
@@ -257,9 +260,9 @@ export function NextLine({ next, onShowBlock, common, showLabel = true }: { next
           {t.show}
         </button>
       )}
-      {/* R-38 §2.2: the condition is one of the project's common items, said once in the lead's card. */}
-      {next.kind === "condition" && common?.commonTasks?.has(next.task) && common.onShowNow && (
-        <button type="button" className="talk-link request-next-common" onClick={common.onShowNow}>
+      {next.kind === "condition" && common && status?.tasks.has(next.task) && openStatus && (
+        <button type="button" className="talk-link request-next-common"
+          onClick={(event) => openStatus(common.projectId, status.section, event.currentTarget)}>
           {t.common}
         </button>
       )}

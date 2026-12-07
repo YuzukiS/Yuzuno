@@ -563,7 +563,7 @@ export function ProjectHome({
   };
   // R-38 §2.4: what the lead's card names as common items, by task; a request waiting on one points to it.
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront,
-    commonTasks: new Set(commonTasks(line)), onShowNow: () => jumpTo(root.current?.querySelector<HTMLElement>(".now-hero") ?? null, "start") };
+    projectStatus: line ? { section: line, tasks: new Set(commonTasks(line)) } : undefined };
   const teamFacts = (
     <>
       <ul className="project-team-members">

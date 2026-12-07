@@ -1,7 +1,7 @@
 // In Chromium, a passive request leads with its condition. Its progress is available in Details,
 // while an active request keeps its seven-step plan visible at desktop and phone widths.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-progress-visible-check.mjs
-import { agents, at, BLOCKER, home, projects, requests } from "./request-progress-fixture.mjs";
+import { agents, at, BLOCKER, home, projects, projectStatus, requests } from "./request-progress-fixture.mjs";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
@@ -145,10 +145,21 @@ async function check(run) {
     assert.equal(l.body, null);
     assert.equal(l.bars, 0);
     assert.ok(l.look.seen && l.look.bottom <= l.foot.top);
-    assert.equal(await text(r14.locator("[data-wait-summary]")), BLOCKER);
+    assert.equal(await text(r14.locator("[data-wait-summary] .request-next-text")), BLOCKER);
     assert.equal(await text(r14.locator('.request-block-more[data-view="cards"]')), w.details);
     await shot("r14-folded", r14);
     pass("R-14 folded: the wait is visible without its progress history", l);
+
+    const link = r14.getByRole("button", { name: run.language === "en" ? "View project status" : "查看项目状态" });
+    if (run.phone) await link.tap();
+    else await link.press("Enter");
+    const heading = page.locator(".report-head h1");
+    await heading.waitFor();
+    assert.equal(await text(heading), projectStatus.title);
+    await press(page.locator(".report-back"));
+    await page.locator(".home-report").waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-request-block="14"] .request-next-common'));
+    pass("The condition opens the referenced project status and Back focuses the original link");
 
     // R-70 folded: a Plan of seven, five a row.
     l = await layout(70);
@@ -179,7 +190,7 @@ async function check(run) {
     await r14.locator('.request-block-body[data-view="thread"]').waitFor();
     l = await layout(14);
     assert.equal(l.bars, 0);
-    assert.equal(await text(r14.locator("[data-wait-summary]")), BLOCKER);
+    assert.equal(await text(r14.locator("[data-wait-summary] .request-next-text")), BLOCKER);
     await shot("r14-conversation", r14);
     pass("R-14 at its conversation: just the condition above the thread", l);
 
