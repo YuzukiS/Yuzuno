@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, API_BASE, errorText, HttpError, post } from "./api";
+import { readSnapshot } from "./snapshot-request";
 import {
   DiskSpace,
   GpuDevices,
@@ -774,9 +775,13 @@ export function Jobs({
   const settled = useRef<{ id: string; status: string; attempt?: string } | null>(null);
   const visible = useDocumentVisible();
   const load = useCallback(
-    async (before?: number) => {
+    async (before?: number, signal: AbortSignal = new AbortController().signal) => {
       const stamp = generation.current;
       const read = ++reads.current;
+      // Each read ends within its deadline (`readSnapshot`), even on a
+      // connection that never answers, so the polls waiting for this load
+      // go on (YN-258).
+      const get = <T,>(path: string) => readSnapshot<T>(path, signal);
       // An "Earlier" read adds one older page to the live list; it never
       // replaces the list or the budget, so a poll read that started later
       // must not discard it (the merge uses the rows shown now).
@@ -792,10 +797,10 @@ export function Jobs({
         const query = new URLSearchParams(scope);
         if (before) query.set("before", String(before));
         const [next, capacity] = await Promise.all([
-          api<Page>(`/jobs?${query}`),
+          get<Page>(`/jobs?${query}`),
           // A refused budget leaves the list: Jobs on registered machines and
           // the history are still this Core's to show.
-          api<Budget>("/jobs/budget").catch((e: unknown) => {
+          get<Budget>("/jobs/budget").catch((e: unknown) => {
             if (e instanceof HttpError) return errorText(e);
             throw e;
           }),
@@ -888,8 +893,8 @@ export function Jobs({
         // job's details has all of it, so only that read settles the job.
         // Read side by side, the output could be from before it finished
         // (T-60, #642 R2 1e487ee9).
-        const job = await api<Job>(`/jobs/${selected}`);
-        const output = await api<Log>(`/jobs/${selected}/logs`);
+        const job = await get<Job>(`/jobs/${selected}`);
+        const output = await get<Log>(`/jobs/${selected}/logs`);
         if (ownsDetail()) {
           detailedAt.current = read;
           setDetail(job);
@@ -952,21 +957,24 @@ export function Jobs({
     generation.current++;
     // Not while the page is hidden: shown again, it reads at once (T-60).
     if (!open || disabled || source !== "local" || !visible) return;
-    void load();
+    const reads = new AbortController();
+    void load(undefined, reads.signal);
     // A poll is skipped while the last one is still on its way: a slow Core
-    // gets the next read after it, not one more beside it (YN-258). A read
-    // that takes longer than the interval still shows once it answers.
+    // gets the next read after it, not one more beside it (YN-258). Its
+    // reads end within their deadline, so one that never answers holds the
+    // polls back no longer; a read slower than the interval still shows.
     let polling = false;
     const timer = setInterval(() => {
       if (polling) return;
       polling = true;
-      void load().finally(() => {
+      void load(undefined, reads.signal).finally(() => {
         polling = false;
       });
     }, 3000);
     return () => {
       generation.current++;
       clearInterval(timer);
+      reads.abort();
     };
   }, [open, disabled, load, revision, source, visible]);
   useEffect(() => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, errorText } from "./api";
+import { readSnapshot } from "./snapshot-request";
 import type { GitHubLink } from "./GitHubLinks";
 import { describeRead, type ContextRead } from "./review-reads";
 import { reviewConclusionsIn, reviewReasons } from "./review-outcome";
@@ -227,6 +228,8 @@ export function PrReviews({
   const pendingStarts = useRef(new Map<string, string>());
   const mounted = useRef(false);
   const controllers = useRef(new Set<AbortController>());
+  // A poll's list read still on its way (YN-258).
+  const polling = useRef(false);
   const revisionKey = links
     .map(
       (l) =>
@@ -234,15 +237,20 @@ export function PrReviews({
     )
     .join("|");
   const request = useCallback(
-    async <T,>(path: string, options?: RequestInit): Promise<T | null> => {
+    async <T,>(path: string, options?: RequestInit, read?: "read"): Promise<T | null> => {
       const stamp = generation.current;
       const controller = new AbortController();
       controllers.current.add(controller);
       try {
-        const value = await api<T>(path, {
-          ...options,
-          signal: controller.signal,
-        });
+        // The list read ends within its deadline (`readSnapshot`), even on
+        // a connection that never answers, so the polls waiting for it go
+        // on (YN-258).
+        const value = read
+          ? await readSnapshot<T>(path, controller.signal)
+          : await api<T>(path, {
+              ...options,
+              signal: controller.signal,
+            });
         return mounted.current && stamp === generation.current ? value : null;
       } catch (e) {
         if (
@@ -262,6 +270,8 @@ export function PrReviews({
     async (before?: number | null) => {
       const value = await request<Page>(
         `/pr-reviews?taskId=${encodeURIComponent(taskId)}${before ? `&before=${before}` : ""}`,
+        undefined,
+        "read",
       );
       if (!value || !Array.isArray(value.reviews)) return;
       for (const r of value.reviews) {
@@ -320,9 +330,15 @@ export function PrReviews({
   useEffect(() => {
     const timer = window.setInterval(
       () => {
-        // Not while a read is still on its way: a slow Core gets the next
-        // one after it, not one more beside it (YN-258).
-        if (document.visibilityState !== "hidden" && !controllers.current.size) void load();
+        // Not while the last poll is still on its way: a slow Core gets the
+        // next read after it, not one more beside it (YN-258). That read
+        // ends within its deadline, so one that never answers holds the
+        // polls back no longer.
+        if (document.visibilityState === "hidden" || polling.current) return;
+        polling.current = true;
+        void load().finally(() => {
+          polling.current = false;
+        });
       },
       page?.reviews.some(active) ? 1500 : 5000,
     );
