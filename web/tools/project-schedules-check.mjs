@@ -76,7 +76,7 @@ const papers = schedule({ cadence: { every: "hours", at: "00:00", hours: 6 }, we
 const section = (key, id, title, by, extra = {}) => ({ id, key, kind: "report", title, version: 1, owner: by, updatedAt: at(-30),
   updatedTurnId: "t1", body: spec(`${title}: this issue's conclusion.`), attachments: [], refs: {}, seen: null, history: false, ...extra });
 const lead = owner("l", "Dev Lead");
-const state = { nightly: nightly, reads: 0 };
+const state = { nightly: nightly, reads: 0, api: [] };
 const home = () => ({
   generatedAt: at(0), order: ["p1", "p2", "p3"], needsYou: [],
   projects: [
@@ -134,6 +134,7 @@ console.log(`project-schedules-check: ${report.runs.length} runs, ${report.runs.
 async function check(run) {
   state.nightly = nightly;
   state.reads = 0;
+  state.api = [];
   const zh = run.language === "zh-Hans";
   const words = zh
     ? { section: "定时任务", fold: "Jobs、GitHub 与定时任务", paused: "已暂停", none: "没有定时任务", weekly: "每周 一 09:00", next: "下次 " }
@@ -154,8 +155,12 @@ async function check(run) {
     // open (Core sends one every 15 s): without them the page reconnects, and a reconnect reads again.
     window.EventSource = class {
       constructor() {
+        window.coreSources = (window.coreSources ?? 0) + 1;
         window.coreEvents = this;
-        setTimeout(() => this.onopen?.(), 50);
+        setTimeout(() => {
+          window.coreOpenedAt = performance.now();
+          this.onopen?.();
+        }, 50);
         this.beat = setInterval(() => this.onmessage?.({ data: JSON.stringify({ type: "heartbeat" }), lastEventId: "" }), 2000);
       }
       close() { clearInterval(this.beat); }
@@ -169,6 +174,7 @@ async function check(run) {
       report.unexpected.push(request.url());
       return route.abort();
     }
+    if (path.startsWith("/api/")) state.api.push({ at: Date.now(), method, path });
     if (path === "/api/workspace") return route.fulfill({ json: { workspace: { id: WS }, agents, projects, runtime: { connected: true }, defaultCwd: "/w" } });
     if (path === "/api/home") return route.fulfill({ json: home() });
     if (path === "/api/brief-refreshes") {
@@ -295,9 +301,20 @@ async function check(run) {
     if (run.phone) await column().scrollIntoViewIfNeeded();
 
     // 3. No read while nothing changes; Core's event says the nightly one is on again, and the row follows.
+    // The page reads everything once more when its stream has opened and Core did not say it resumed (800 ms after
+    // it opens, useWorkspaceEvents): that read is the stream's, not a timer's, so the wait starts after it.
+    await page.waitForFunction(() => window.coreOpenedAt !== undefined && performance.now() - window.coreOpenedAt > 2000);
+    const settled = state.reads, from = Date.now(), streams = await page.evaluate(() => window.coreSources);
+    const read = () => state.api.filter((entry) => entry.path === "/api/brief-refreshes").map((entry) => entry.at - state.api[0].at);
+    // One when the section first drew (not two: the page moves its column as it measures itself), and one when the
+    // stream started if the section was there by then.
+    assert.ok(settled === 1 || settled === 2, `one read when the section drew, one when the stream started (ms): ${read()}`);
     // Longer than the page's 5 s poll, which reads nothing while the stream is open.
-    const settled = state.reads;
     await page.waitForTimeout(6500);
+    if (state.reads !== settled) {
+      const seen = state.api.filter((entry) => entry.at >= from - 1000).map((entry) => `${entry.at - from} ${entry.method} ${entry.path}`);
+      console.log(`[${run.name}] streams opened ${streams} -> ${await page.evaluate(() => window.coreSources)}; requests from the wait (ms):\n${seen.join("\n")}`);
+    }
     assert.equal(state.reads, settled, "no read on a timer");
     state.nightly = schedule({ cadence: { every: "hours", at: "02:00", hours: 8 }, weeklyRuns: 21,
       nextAt: new Date(Math.min(Date.parse(weekly.nextAt), Date.parse(digest.nextAt)) - 60 * 60_000).toISOString() });

@@ -59,7 +59,11 @@ function useRefreshList(workspaceId: string, revision: number, enabled: boolean)
     };
   }, [workspaceId, enabled]);
   useEffect(() => {
-    request.current();
+    // After the render that asked for it, as RepoActivity does: the page measures itself as it first draws and may
+    // move its column from the narrow page's fold to beside the requests at once, which mounts this anew. Only the
+    // one that stays reads.
+    const timer = window.setTimeout(() => request.current(), 0);
+    return () => window.clearTimeout(timer);
   }, [workspaceId, enabled, revision]);
   return enabled && read?.workspaceId === workspaceId ? read.items : null;
 }

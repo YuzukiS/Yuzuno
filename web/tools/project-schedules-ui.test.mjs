@@ -21,17 +21,21 @@ const fixture = await mkdtemp(path.join(cache, "project-schedules-ui-"));
 let bundle;
 try {
   const entry = path.join(fixture, "entry.tsx");
-  // As ProjectHome draws it: one per Project's page, its key the Project's id.
+  // As ProjectHome draws it: one per Project's page, its key the Project's id, first in the narrow page's fold and,
+  // once the page has measured itself wide (a layout effect), beside the requests: mounted anew there.
   await writeFile(
     entry,
-    `import React, {useState} from 'react';
+    `import React, {useLayoutEffect, useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {ProjectSchedules} from ${JSON.stringify(path.join(root, "src/home/ProjectSchedules.tsx"))};
 function Page() {
   const [state, setState] = useState(window.initial);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => setWide(true), []);
   window.setPage = (change) => setState((was) => ({...was, ...change}));
-  return <ProjectSchedules key={state.projectId} projectId={state.projectId} workspaceId={state.workspaceId}
+  const section = <ProjectSchedules key={state.projectId} projectId={state.projectId} workspaceId={state.workspaceId}
     revision={state.revision} live={state.live} readOnly={state.readOnly} onReport={(link) => window.opened.push(link)} />;
+  return wide ? <aside>{section}</aside> : <details>{section}</details>;
 }
 createRoot(document.getElementById('root')).render(<Page />);`,
   );
@@ -114,7 +118,7 @@ const reads = (page) => page.requests.filter((r) => r === "GET /api/brief-refres
 // The links the page opened, as plain values (they are the page's own objects).
 const opened = (page) => JSON.parse(JSON.stringify(page.window.opened));
 
-test("the Project's own schedules, the ones on first, its archived one left out; one read (YN-264)", async () => {
+test("the Project's own schedules, the ones on first, its archived one left out; one read, though the page moves its column as it first draws (YN-264)", async () => {
   const page = await mount({ projectId: "p1", live: [liveSection] },
     (method, route) => (route === "/api/brief-refreshes" ? { body: list([...theirs, ...ours]) } : undefined));
   await until(() => page.doc.querySelector(".home-schedule"), "the rows", page);
