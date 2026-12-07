@@ -15,7 +15,7 @@
 // A permission card dsh shows is declined in the page and said in the report.
 //   YUZUNO_CORE_BIN=<yuzuno-workspace> YUZUNO_UI_DIST=<isolated build>
 //   YUZUNO_DSH_BIN=<dsh> YUZUNO_LAB_DIR=<new folder, not under TMPDIR or /tmp>
-//   YUZUNO_BROWSER_OUTPUT=<dir> node tools/dsh-files-lab.mjs
+//   YUZUNO_BROWSER_OUTPUT=<dir> [YUZUNO_BROWSER_TMPDIR=<short folder>] node tools/dsh-files-lab.mjs
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -103,6 +103,8 @@ try {
   check("a dsh Agent at Ask you first connects to the lab Core", { dshVersion: ready.agent.dshVersion });
 
   const { workspace } = await api("/workspace");
+  // Chromium's singleton socket lives in its TMPDIR and must fit a socket path: a short one for the browser only.
+  if (process.env.YUZUNO_BROWSER_TMPDIR) process.env.TMPDIR = process.env.YUZUNO_BROWSER_TMPDIR;
   browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.addInitScript(([key, agent]) => localStorage.setItem(key, agent), [`yuzuno.selected.${workspace.id}`, id]);
