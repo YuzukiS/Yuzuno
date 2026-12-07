@@ -150,7 +150,13 @@ fn sent_text(receipt: &MessageReceipt) -> String {
 
 /// The files a message attached, each with the path its Agent reads it at.
 fn shown_files(receipt: &MessageReceipt) -> Value {
-    Value::Array(receipt.files.iter().zip(receipt.file_paths.iter()).map(|(file, path)| json!({
+    files_shown(&receipt.files, &receipt.file_paths)
+}
+
+/// `files`, each read at the path of `paths` in its place, as a message's
+/// bubble shows them (`FILES`).
+pub(crate) fn files_shown(files: &[crate::input_files::FileRef], paths: &[String]) -> Value {
+    Value::Array(files.iter().zip(paths).map(|(file, path)| json!({
         "id": file.id, "name": file.name, "bytes": file.bytes, "path": path,
     })).collect())
 }

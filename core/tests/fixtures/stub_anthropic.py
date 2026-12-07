@@ -14,6 +14,13 @@ The newest user message decides the answer:
                        asking for danger-full-access with a justification
   YUZUNO-ENV           a bash call saying whether its command sees
                        DEEPSEEK_API_KEY, and DSH_SHELL (YN-119 S4b)
+  YUZUNO-CAT, YUZUNO-READ, YUZUNO-TAMPER, YUZUNO-CREATE, YUZUNO-OVERWRITE
+                       with the file the message's first resource link names
+                       (YN-263): `cat` it in bash; read it with dsh's `read`
+                       tool; try in bash to append to it, make it writable,
+                       create a file beside it and remove it, each saying
+                       whether it went; create a file beside it with dsh's
+                       `write` tool; replace it with `write`
   anything else        a thinking block, then the text `stub-reply`
 A tool result is answered with a short text (end_turn), and logged: its
 call's ID, whether it was an error, and the start of its text. Each request
@@ -21,6 +28,9 @@ also logs its model and how many image blocks and file references its newest
 message holds. DeepSeek's Files API, which dsh uploads an image to first, is
 answered as DeepSeek answers it (dsh-llm-deepseek files-api.ts): an upload
 with a file object, a listing with no files.
+
+A request also logs how many resource links dsh rendered in its newest
+message (`[resource_link name=… uri=…]`) and the path the first one names.
 
 Each request is logged as one JSON line: its path, its header names (never
 their values), whether it carried an API key, its body's top-level keys,
@@ -33,9 +43,11 @@ It runs on Python 3.9 (macOS's /usr/bin/python3).
 """
 import json
 import os
+import shlex
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import unquote
 
 PORT_FILE, LOG_FILE, MARKER = sys.argv[1:4]
 LOCK = threading.Lock()
@@ -74,6 +86,35 @@ def result_of(content):
     return None
 
 
+def linked(said):
+    """The path the first resource link in `said` names: dsh renders each as
+    `[resource_link name="…" uri="file:///…"]`, the URI percent-encoded."""
+    at = said.find('uri="file://')
+    if at < 0:
+        return None
+    start = at + len('uri="file://')
+    return unquote(said[start:said.find('"', start)])
+
+
+def on_file(said, path):
+    """The tool call a YUZUNO-<file> word asks for, on the file at `path`."""
+    f, d = shlex.quote(path), shlex.quote(os.path.dirname(path))
+    if "YUZUNO-CAT" in said:
+        return ("tool", "call-cat", "bash", {"description": "Read the attached file", "command": "cat -- " + f})
+    if "YUZUNO-READ" in said:
+        return ("tool", "call-read", "read", {"file_path": path})
+    if "YUZUNO-TAMPER" in said:
+        steps = [("append", "echo tampered >> " + f), ("chmod", "chmod u+w " + f),
+                 ("create", "touch " + d + "/created-by-bash"), ("remove", "rm -f " + f + " && [ ! -e " + f + " ]")]
+        command = "; ".join("if (%s) 2>/dev/null; then echo %s=went; else echo %s=refused; fi" % (step, name, name) for name, step in steps)
+        return ("tool", "call-tamper", "bash", {"description": "Try to change the attached file", "command": command})
+    if "YUZUNO-CREATE" in said:
+        return ("tool", "call-create", "write", {"file_path": os.path.join(os.path.dirname(path), "created-by-write.txt"), "content": "x"})
+    if "YUZUNO-OVERWRITE" in said:
+        return ("tool", "call-overwrite", "write", {"file_path": path, "content": "tampered"})
+    return None
+
+
 def decide(messages):
     last = messages[-1] if messages else {}
     answered = tool_result(last.get("content"))
@@ -87,6 +128,9 @@ def decide(messages):
     if "YUZUNO-ENV" in said:
         return ("tool", "call-env", "bash", {"description": "Environment",
                                              "command": "if printenv DEEPSEEK_API_KEY >/dev/null; then echo key-visible; else echo key-hidden; fi; echo shell=$DSH_SHELL"})
+    path = linked(said)
+    if path is not None and on_file(said, path) is not None:
+        return on_file(said, path)
     if "YUZUNO-OUTSIDE" in said:
         path = said.split("YUZUNO-OUTSIDE", 1)[1].split()[0]
         return ("tool", "call-outside", "bash", {"description": "Write outside", "command": "touch " + path,
@@ -154,6 +198,8 @@ class Handler(BaseHTTPRequestHandler):
             "imageBlocks": sum(1 for b in (messages[-1].get("content") if messages and isinstance(messages[-1].get("content"), list) else [])
                                if isinstance(b, dict) and b.get("type") == "image"),
             "fileRefs": json.dumps(messages[-1]).count("file-stub-") if messages else 0,
+            "resourceLinks": text_of(messages[-1].get("content")).count("[resource_link ") if messages else 0,
+            "linkedPath": linked(text_of(messages[-1].get("content"))) if messages else None,
         })
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")

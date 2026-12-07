@@ -827,6 +827,145 @@ async fn a_hand_off_to_a_dsh_that_takes_no_images_is_refused_them_as_images() {
     lab.ws.close_agent(ID).await.unwrap();
 }
 
+/// YN-263: `name` holding `bytes`, saved as Core saves an attached file in
+/// `agent`'s folder (input_files): `<id>/<name>`, the folder 0700 and the
+/// file 0400.
+#[cfg(unix)]
+fn saved_file(data: &Path, agent: &str, name: &str, bytes: &[u8]) -> crate::input_files::FileRef {
+    use std::os::unix::fs::PermissionsExt;
+    let id = sha256_bytes(bytes);
+    let folder = crate::input_files::agent_dir(data, agent).unwrap().join(&id);
+    crate::input_files::make_private(&folder).unwrap();
+    std::fs::write(folder.join(name), bytes).unwrap();
+    std::fs::set_permissions(folder.join(name), std::fs::Permissions::from_mode(0o400)).unwrap();
+    crate::input_files::FileRef { id, name: name.into(), bytes: bytes.len() as u64 }
+}
+
+/// YN-263: a message's files go to dsh as Codex's do, the notice naming each
+/// path in its text, then as a `resource_link` each, its URI percent-encoded;
+/// the conversation shows the user's words and the files. A dsh whose
+/// sandbox could write Core's folder of them (an Agent's folder above Core's
+/// data, here) is refused them at Ask you first, nothing recorded; at Full
+/// access, which sandboxes nothing for any harness, they go. A request's
+/// files from Home are copied to a dsh Agent as to any.
+#[cfg(unix)]
+#[tokio::test]
+async fn files_go_to_dsh_as_the_notice_and_resource_links_where_its_sandbox_cant_write_them() {
+    let lab = Lab::new();
+    let data = lab.root.join("data");
+    let with = |client: &str| serde_json::from_value::<crate::model::MessageInput>(json!({"clientMessageId": client, "text": "read it"})).unwrap();
+    // An Agent's folder above Core's data: at Ask you first its sandbox could write the files.
+    lab.agent(ID, Some("ask"), Some("deepseek"), json!({}), json!({}));
+    lab.ws.store.update(ID, "test/cwd", &json!({}), |d| d.agent.cwd = lab.root.to_string_lossy().into()).unwrap();
+    let file = saved_file(&data, ID, "季度 report#1.txt", b"quarterly numbers");
+    let refused = lab.ws.send_message_from(ID, with("c1"), Vec::new(), vec![file.clone()], None).await.unwrap_err();
+    assert!(refused.to_string().contains("would not be read-only"), "{refused}");
+    assert!(!lab.log(ID).iter().any(|r| r["kind"] == "prompt"), "nothing was sent");
+    let d = lab.ws.store.detail(ID).unwrap();
+    assert!(d.turns.is_empty() && d.message_receipts.is_empty(), "no Turn or receipt was recorded");
+    // Words alone still go.
+    let plain = lab.send("c2", "hello").await.unwrap().turn_id.unwrap();
+    assert_eq!(lab.turn_ended(&plain).await["status"], "completed");
+    lab.ws.close_agent(ID).await.unwrap();
+    // So is an Agent's folder inside Core's folder of its files.
+    const INSIDE: &str = "dsh-inside";
+    lab.agent(INSIDE, Some("ask"), Some("deepseek"), json!({}), json!({}));
+    let inner = saved_file(&data, INSIDE, "inner.txt", b"inner");
+    let folder = crate::input_files::agent_dir(&data, INSIDE).unwrap().join(&inner.id);
+    lab.ws.store.update(INSIDE, "test/cwd", &json!({}), |d| d.agent.cwd = folder.to_string_lossy().into()).unwrap();
+    let refused = lab.ws.send_message_from(INSIDE, with("i1"), Vec::new(), vec![inner], None).await.unwrap_err();
+    assert!(refused.to_string().contains("would not be read-only"), "{refused}");
+    assert!(!lab.log(INSIDE).iter().any(|r| r["kind"] == "prompt"), "nothing was sent");
+    lab.ws.close_agent(INSIDE).await.unwrap();
+
+    // At Full access the same files go: the notice in the text, then a link each.
+    const FULL: &str = "dsh-full";
+    lab.agent(FULL, Some("full"), Some("deepseek"), json!({}), json!({}));
+    lab.ws.store.update(FULL, "test/cwd", &json!({}), |d| d.agent.cwd = lab.root.to_string_lossy().into()).unwrap();
+    let files = vec![saved_file(&data, FULL, "季度 report#1.txt", b"quarterly numbers"), saved_file(&data, FULL, "b.csv", b"a,b\n")];
+    let receipt = lab.ws.send_message_from(FULL, with("c3"), Vec::new(), files.clone(), None).await.unwrap();
+    assert_eq!(receipt.status, "accepted");
+    let paths = receipt.file_paths.clone();
+    assert!(paths[0].ends_with("/季度 report#1.txt") && paths[0].starts_with(&data.to_string_lossy().to_string()), "{paths:?}");
+    let turn = receipt.turn_id.clone().unwrap();
+    let mut ended = Value::Null;
+    for _ in 0..1500 {
+        ended = lab.ws.store.detail(FULL).unwrap().turns.into_iter().find(|t| t["id"] == turn.as_str()).unwrap();
+        if ended["status"] != "inProgress" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(ended["status"], "completed");
+    let prompt = lab.log(FULL).into_iter().find(|r| r["kind"] == "prompt").unwrap();
+    let blocks = prompt["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3, "{prompt}");
+    assert_eq!(blocks[0]["text"], crate::input_files::with_notice("read it", &paths, &files));
+    let encoded = format!("file://{}/%E5%AD%A3%E5%BA%A6%20report%231.txt", Path::new(&paths[0]).parent().unwrap().display());
+    assert_eq!((&blocks[1]["type"], &blocks[1]["name"], &blocks[1]["uri"], &blocks[1]["size"]),
+        (&json!("resource_link"), &json!("季度 report#1.txt"), &json!(encoded), &json!(17)));
+    assert_eq!((&blocks[2]["type"], &blocks[2]["uri"]), (&json!("resource_link"), &json!(crate::input_files::file_uri(&paths[1]))));
+    // Shown as Codex's: the user's words, each file at the path dsh was given.
+    let shown = item(&ended, "userMessage")[0].clone();
+    assert_eq!(shown["_yuzunoInputText"], "read it");
+    assert_eq!(shown[crate::message_content::FILES], crate::message_content::files_shown(&files, &paths));
+    assert_eq!(shown["clientId"], "c3");
+    // The same message again is the same receipt: nothing sent twice.
+    let again = lab.ws.send_message_from(FULL, with("c3"), Vec::new(), files.clone(), None).await.unwrap();
+    assert_eq!((again.turn_id, lab.log(FULL).iter().filter(|r| r["kind"] == "prompt").count()), (receipt.turn_id, 1));
+    // A file changed since it was saved is refused before anything is recorded.
+    let changed = crate::input_files::FileRef { bytes: 99, ..files[1].clone() };
+    let refused = lab.ws.send_message_from(FULL, with("c4"), Vec::new(), vec![changed], None).await.unwrap_err();
+    assert!(refused.to_string().contains("changed; attach it again"), "{refused}");
+    assert!(lab.ws.store.detail(FULL).unwrap().message_receipts.iter().all(|r| r.input.client_message_id != "c4"));
+    // After Core starts again its dsh is not running: a message with files starts it, resuming the session.
+    lab.ws.dsh_stop_all().await;
+    let later = lab.ws.send_message_from(FULL, with("c5"), Vec::new(), files.clone(), None).await.unwrap();
+    assert_eq!(later.status, "accepted");
+    assert_eq!(lab.acp_runs(FULL).len(), 2, "its dsh started again");
+    assert!(lab.log(FULL).iter().any(|r| r["kind"] == "resumed"), "its session resumed");
+    let turn = later.turn_id.unwrap();
+    for _ in 0..1500 {
+        if lab.ws.store.detail(FULL).unwrap().turns.iter().any(|t| t["id"] == turn.as_str() && t["status"] != "inProgress") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lab.log(FULL).iter().filter(|r| r["kind"] == "prompt").count(), 2);
+    lab.ws.close_agent(FULL).await.unwrap();
+
+    // From Home: a request's files are copied to a dsh Agent's own folder.
+    let project = "p-files";
+    let staged = crate::input_files::home_dir(&data, project).unwrap();
+    let id = sha256_bytes(b"from home");
+    crate::input_files::make_private(&staged.join(&id)).unwrap();
+    std::fs::write(staged.join(&id).join("home.txt"), b"from home").unwrap();
+    let home = crate::input_files::FileRef { id: id.clone(), name: "home.txt".into(), bytes: 9 };
+    crate::project_requests::adopt_files(&lab.ws, project, FULL, std::slice::from_ref(&home)).await.unwrap();
+    assert!(crate::input_files::agent_dir(&data, FULL).unwrap().join(&id).join("home.txt").is_file(), "its own copy");
+}
+
+/// YN-263: what a dsh at `workspace-write` may write, by dsh's own account:
+/// its folder and Git's, `/tmp` and Node's temporary folder, which is
+/// TMPDIR, else TMP, else TEMP, else `/tmp`.
+#[cfg(unix)]
+#[test]
+fn a_sandboxed_dshs_writable_folders_are_its_own_gits_and_the_temporary_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    std::fs::create_dir(root.join("work")).unwrap();
+    let mut launch = catalog_launch("dsh".into(), root.join("f"), root.join("work"), None);
+    launch.writable = vec![root.join("repo/.git")];
+    let writes = sandbox_writes(&launch);
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap();
+    assert_eq!(writes, [root.join("work"), root.join("repo/.git"), resolved(Path::new("/tmp")), resolved(&node_tmpdir())]);
+    let node = std::env::var_os("TMPDIR").filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os("TMP").filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var_os("TEMP").filter(|v| !v.is_empty()))
+        .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
+    assert_eq!(node_tmpdir(), node);
+}
+
 /// The user's disconnect (§3.8): only while idle; its dsh stopped, nothing
 /// starts it again until they reconnect, and that resumes the session.
 #[cfg(unix)]

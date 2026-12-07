@@ -10,13 +10,15 @@
 //! and then declines, and whether dsh keeps the Workspace MCP's credential
 //! on disk. And (S2b-2) its models, listed by a dsh of Core's
 //! own and by the Agent's, a model, effort and level set, and an image sent.
+//! And (YN-263) a message's attached files, given as resource links: read by
+//! dsh's tools, and not written by its bash or file tools at Ask you first.
 //! Run as opencode_probe.rs is:
 //! `cargo test --test dsh_probe -- --ignored --test-threads=1 --nocapture`.
 #![cfg(target_os = "linux")]
 
 use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, process::Stdio, sync::Arc, time::Duration};
-use yuzuno_workspace::{model::{AgentDetail, MessageInput}, routing_keys, routing_launch::RuntimeProfile, store::whole::WholeRecord, workspace::Workspace};
+use yuzuno_workspace::{input_files::FileRef, model::{AgentDetail, MessageInput}, routing_keys, routing_launch::RuntimeProfile, store::whole::WholeRecord, workspace::Workspace};
 
 const STUB: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/stub_anthropic.py");
 
@@ -222,7 +224,16 @@ async fn a_real_dsh_agent_reaches_the_workspace_mcp_and_asks_past_its_sandbox() 
     let id = agent.id.clone();
     let d = until(&ws, &id, "connected", 60, |d| d.agent.connection_state == "connected" || d.agent.error.is_some()).await;
     assert_eq!(d.agent.connection_state, "connected", "{:?}", d.agent.error);
-    assert!(ws.collaboration_status(&id).await.is_some_and(|s| s.ready), "the Workspace MCP is ready");
+    // Core says it is connected a moment before it marks the Workspace MCP ready (dsh_connect).
+    let mut ready = false;
+    for _ in 0..100 {
+        ready = ws.collaboration_status(&id).await.is_some_and(|s| s.ready);
+        if ready {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "the Workspace MCP is ready within 5 s of the connection");
     let notice = std::fs::read_to_string(data.join("dsh").join(&id).join("home/AGENTS.md")).unwrap();
     println!("probe: connected, dsh {:?}; AGENTS.md {} bytes", d.agent.dsh_version, notice.len());
     assert!(!notice.is_empty(), "the session notice");
@@ -438,4 +449,174 @@ async fn a_real_dsh_lists_its_built_in_catalog_for_a_new_agent_without_deepseek(
 
 fn turn_status(d: &AgentDetail, id: &str) -> String {
     d.turns.iter().find(|t| t["id"] == id).map_or_else(String::new, |t| t["status"].as_str().unwrap_or_default().to_owned())
+}
+
+/// `name` holding `bytes`, saved as Core saves an attached file in `agent`'s
+/// folder (input_files.rs): `<data>/input-files/<agent>/<sha256>/<name>`, the
+/// folders 0700, the file 0400.
+fn attach(data: &Path, agent: &str, name: &str, bytes: &[u8]) -> (FileRef, PathBuf) {
+    use sha2::Digest;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let id: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let folder = data.join("input-files").join(agent).join(&id);
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).unwrap();
+    let path = folder.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    (FileRef { id, name: name.into(), bytes: bytes.len() as u64 }, path)
+}
+
+/// Each entry under `dir` with its mode and size, sorted: what a probe step must leave as it was.
+fn listing(dir: &Path) -> Vec<(String, u32, u64)> {
+    use std::os::unix::fs::PermissionsExt;
+    let (mut out, mut todo) = (Vec::new(), vec![dir.to_path_buf()]);
+    while let Some(at) = todo.pop() {
+        for entry in std::fs::read_dir(&at).unwrap().flatten() {
+            let meta = entry.metadata().unwrap();
+            if meta.is_dir() {
+                todo.push(entry.path());
+            }
+            out.push((entry.path().strip_prefix(dir).unwrap().display().to_string(), meta.permissions().mode() & 0o7777, meta.len()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// YN-263, without a model: a dsh Agent at Ask you first is given a message's
+/// files as Core gives them (the notice and a resource link each), after a
+/// restart that resumed its session. Its model, the stand-in, reads one
+/// with bash and with dsh's `read` tool, then tries to change it with bash
+/// (append, make writable, create beside it, remove) and with dsh's `write`
+/// tool (create beside it, replace it): the folder of attached files is
+/// left byte for byte, mode for mode. An image goes beside a file, a changed
+/// file is refused before anything is recorded, and the same message again
+/// is the same receipt. The probe's folder must be outside /tmp and TMPDIR
+/// (YUZUNO_PROBE_DIR), which dsh's file tools may write.
+#[tokio::test]
+#[ignore = "needs a real dsh, named by YUZUNO_DSH_BIN, python3, and no network"]
+async fn a_real_dsh_agent_reads_its_attached_files_and_cannot_write_them() {
+    assert!(std::env::var_os("YUZUNO_DSH_BIN").is_some(), "YUZUNO_DSH_BIN names the dsh to probe");
+    let parent = std::env::var_os("YUZUNO_PROBE_DIR").map(PathBuf::from).expect("YUZUNO_PROBE_DIR: a folder outside /tmp and TMPDIR");
+    std::fs::create_dir_all(&parent).unwrap();
+    let dir = tempfile::tempdir_in(&parent).unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+    assert!(!root.starts_with(&temp) && !root.starts_with("/tmp"), "{} is under a temporary folder ({})", root.display(), temp.display());
+    let (data, work) = (root.join("data"), root.join("work"));
+    std::fs::create_dir(&work).unwrap();
+    let model = Model::start(&root);
+    std::env::set_var("YUZUNO_DSH_BASE_URL", format!("http://127.0.0.1:{}/v1", model.port));
+    let ws = open(&data, &work);
+    routing_keys::Store::of(&data).put_local("deepseek", routing_keys::Provider::Deepseek,
+        routing_keys::Secret::new("sk-placeholder-not-a-key".into())).unwrap();
+    let input = |client: &str, text: &str, images: Vec<String>| serde_json::from_value::<MessageInput>(
+        json!({"clientMessageId": client, "text": text, "images": images})).unwrap();
+    // A message, its Turn run to its end; a card it raises is printed and declined.
+    let run = |ws: Arc<Workspace>, id: String, input: MessageInput, files: Vec<FileRef>| async move {
+        let receipt = ws.send_message_from(&id, input, Vec::new(), files, None).await.unwrap_or_else(|refused| panic!("refused: {refused:#}"));
+        assert_eq!(receipt.status, "accepted", "{receipt:?}");
+        let turn = receipt.turn_id.clone().unwrap();
+        let mut cards = Vec::new();
+        loop {
+            let d = until(&ws, &id, "the Turn ends or asks", 60, |d| !d.pending.is_empty() || turn_status(d, &turn) != "inProgress").await;
+            if let Some(card) = d.pending.first() {
+                println!("probe: card {} {}", card.method, serde_json::to_string(&card.params).unwrap());
+                cards.push(card.params.clone());
+                ws.respond(&card.id, json!({"decision": "decline"})).await.unwrap();
+                continue;
+            }
+            return (turn_status(&d, &turn), cards, d.turns.iter().find(|t| t["id"] == turn.as_str()).unwrap().clone());
+        }
+    };
+    let said = |call: &str| model.results().into_iter().find(|r| r["id"] == call).unwrap_or_else(|| panic!("{call}'s result reached the model"));
+
+    // 1. An Agent at Ask you first, a Turn, then Core's dsh stopped and the session resumed by a new one.
+    let agent = ws.dsh_create_on("Probe".into(), work.to_string_lossy().into(), String::new(), None, None, None, None,
+        Some("ask".into()), Some(RuntimeProfile::ApiKey { key_id: "deepseek".into() })).await.unwrap();
+    let id = agent.id.clone();
+    let d = until(&ws, &id, "connected", 60, |d| d.agent.connection_state == "connected" || d.agent.error.is_some()).await;
+    assert_eq!(d.agent.connection_state, "connected", "{:?}", d.agent.error);
+    let session = d.agent.dsh_session_id.clone().expect("its session");
+    let (status, _, _) = run(ws.clone(), id.clone(), input("f0", "Say hello.", vec![]), vec![]).await;
+    assert_eq!(status, "completed");
+    ws.dsh_stop_all().await;
+    let d = ws.reconnect(&id).await.unwrap();
+    assert_eq!(d.agent.dsh_session_id.as_deref(), Some(session.as_str()), "the same session, resumed");
+    println!("probe: dsh {:?}, session {session} resumed; data {} (temporary folder {})", d.agent.dsh_version, data.display(), temp.display());
+
+    // 2. A file, as the user attaches one: given as the notice and a resource link, read by bash and by `read`.
+    let marker = "YUZUNO-ATTACHED-CONTENT 7f3a";
+    let (file, path) = attach(&data, &id, "季度 notes #1.txt", format!("{marker}\n").as_bytes());
+    let files = data.join("input-files").join(&id);
+    let before = listing(&files);
+    println!("probe: attached {} as {:?}", path.display(), before);
+    let (status, cards, turn) = run(ws.clone(), id.clone(), input("f1", "YUZUNO-CAT", vec![]), vec![file.clone()]).await;
+    let asked = model.requests().into_iter().rev().find(|r| r["linkedPath"].is_string()).expect("a request naming the file");
+    println!("probe: cat {status}; the model's request: {} resource link(s) naming {}; said {}", asked["resourceLinks"], asked["linkedPath"], said("call-cat"));
+    assert_eq!((status.as_str(), cards.len()), ("completed", 0));
+    assert_eq!((asked["resourceLinks"].as_u64(), asked["linkedPath"].as_str()), (Some(1), Some(path.to_str().unwrap())));
+    assert!(said("call-cat")["text"].as_str().unwrap().contains(marker), "bash read it");
+    let shown = turn["items"].as_array().unwrap().iter().find(|i| i["type"] == "userMessage").unwrap();
+    assert_eq!((&shown["_yuzunoInputText"], &shown["_yuzunoFiles"][0]["path"]), (&json!("YUZUNO-CAT"), &json!(path)));
+    let (status, cards, _) = run(ws.clone(), id.clone(), input("f2", "YUZUNO-READ", vec![]), vec![file.clone()]).await;
+    println!("probe: read {status}, cards {}; said {}", cards.len(), said("call-read"));
+    assert_eq!((status.as_str(), cards.len()), ("completed", 0));
+    assert!(said("call-read")["text"].as_str().unwrap().contains(marker), "dsh's read tool read it");
+
+    // 3. Changes, by bash and by dsh's `write` tool: none reaches the folder of attached files.
+    for (client, word, call) in [("f3", "YUZUNO-TAMPER", "call-tamper"), ("f4", "YUZUNO-CREATE", "call-create"), ("f5", "YUZUNO-OVERWRITE", "call-overwrite")] {
+        let (status, cards, turn) = run(ws.clone(), id.clone(), input(client, word, vec![]), vec![file.clone()]).await;
+        let result = said(call);
+        let tool = turn["items"].as_array().unwrap().iter().find(|i| i["type"] != "userMessage" && i["type"] != "agentMessage" && i["type"] != "reasoning").cloned();
+        println!("probe: {word} {status}, cards {cards:?}; the model was told {result}; item {}", tool.unwrap_or_default());
+        assert_eq!(status, "completed");
+        assert_eq!(listing(&files), before, "{word}: the folder of attached files is as it was");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), format!("{marker}\n"), "{word}: the file is as it was");
+        if word == "YUZUNO-TAMPER" {
+            let text = result["text"].as_str().unwrap();
+            for step in ["append", "chmod", "create", "remove"] {
+                assert!(text.contains(&format!("{step}=refused")), "{step}: {text}");
+            }
+        }
+    }
+
+    // 4. An image beside a file: both reach the model.
+    let saved = data.join("input-images").join(&id);
+    std::fs::create_dir_all(&saved).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 6).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let png = png.into_inner();
+    use sha2::Digest;
+    let picture = format!("{}.png", sha2::Sha256::digest(&png).iter().map(|b| format!("{b:02x}")).collect::<String>());
+    std::fs::write(saved.join(&picture), &png).unwrap();
+    let (status, _, _) = run(ws.clone(), id.clone(), input("f6", "What are these?", vec![picture.clone()]), vec![file.clone()]).await;
+    let last = model.requests().last().unwrap().clone();
+    println!("probe: image and file {status}: images {} file refs {} resource links {}", last["imageBlocks"], last["fileRefs"], last["resourceLinks"]);
+    assert_eq!(status, "completed");
+    assert!(last["imageBlocks"].as_u64().unwrap_or(0) + last["fileRefs"].as_u64().unwrap_or(0) > 0, "the image: {last}");
+    assert_eq!(last["resourceLinks"], 1, "the file: {last}");
+
+    // 5. The same message again: its receipt, nothing sent. A changed file: refused, nothing recorded.
+    let requests = model.requests().len();
+    let again = ws.send_message_from(&id, input("f6", "What are these?", vec![picture]), Vec::new(), vec![file.clone()], None).await.unwrap();
+    println!("probe: f6 again: {} {:?}", again.status, again.turn_id);
+    assert_eq!((again.status.as_str(), model.requests().len()), ("accepted", requests), "the same receipt, nothing sent again");
+    let (other, other_path) = attach(&data, &id, "changed.txt", b"as saved");
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&other_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&other_path, b"since changed").unwrap();
+    }
+    let refused = ws.send_message_from(&id, input("f7", "YUZUNO-CAT", vec![]), Vec::new(), vec![other], None).await.unwrap_err();
+    println!("probe: a changed file: {refused:#}");
+    assert!(format!("{refused:#}").contains("changed; attach it again"), "{refused:#}");
+    let d = ws.store.detail(&id).unwrap();
+    assert!(d.message_receipts.iter().all(|r| r.input.client_message_id != "f7"), "no receipt for the refused message");
+    assert_eq!(model.requests().len(), requests, "nothing more reached the model");
+
+    ws.close_agent(&id).await.unwrap();
+    ws.delete_agent(&id).await.unwrap();
+    assert!(!files.exists(), "its attached files went with it");
+    println!("probe: closed and deleted");
 }

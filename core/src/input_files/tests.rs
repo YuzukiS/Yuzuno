@@ -92,8 +92,8 @@ fn a_saved_name_is_one_path_segment_no_hidden_file_no_option_and_keeps_its_exten
 }
 
 #[test]
-fn only_codex_claude_and_opencode_take_files_and_owners_are_plain_ids() {
-    assert!(["codex", "claude", "opencode"].iter().all(|harness| takes_files(harness)));
+fn only_codex_claude_opencode_and_dsh_take_files_and_owners_are_plain_ids() {
+    assert!(["codex", "claude", "opencode", "dsh"].iter().all(|harness| takes_files(harness)));
     assert!(!takes_files("deepseek") && !takes_files(""));
     let root = FsPath::new("/data");
     assert_eq!(agent_dir(root, "agent-1").unwrap(), PathBuf::from("/data/input-files/agent-1"));
@@ -312,7 +312,7 @@ async fn the_users_page_uploads_and_downloads_an_agents_files_and_an_agents_cred
     // A harness that takes no files is refused before anything is read.
     agent(&ws.store, "d", "deepseek");
     let (status, _, body) = call(&app, "POST", "/api/agents/d/files?name=x", Body::from("x"), &[]).await;
-    assert_eq!((status, error(&body)), (StatusCode::BAD_REQUEST, "Agent d can't receive files; Codex, Claude and OpenCode Agents can".into()));
+    assert_eq!((status, error(&body)), (StatusCode::BAD_REQUEST, "Agent d can't receive files; Codex, Claude, OpenCode and dsh Agents can".into()));
     assert!(!ws.data_dir.join("input-files/d").exists());
 }
 
@@ -416,4 +416,13 @@ async fn a_projects_files_are_kept_adopted_once_and_removed_with_the_project() {
     let folder = home_dir(&ws.data_dir, &project).unwrap();
     ws.delete_project(&project).await.unwrap();
     assert!(!folder.exists(), "the Project's staging folder goes with it");
+}
+
+/// YN-263: a dsh Agent's resource link names its file by a `file:` URI,
+/// every byte but the unreserved ones and `/` percent-encoded.
+#[test]
+fn a_file_uri_names_the_same_path_whatever_its_name_holds() {
+    assert_eq!(file_uri("/data/input-files/a/0f/report.pdf"), "file:///data/input-files/a/0f/report.pdf");
+    assert_eq!(file_uri("/d/季度 report#1?.txt"), "file:///d/%E5%AD%A3%E5%BA%A6%20report%231%3F.txt");
+    assert_eq!(file_uri("/d/a%b&c'(1)~_-.x"), "file:///d/a%25b%26c%27%281%29~_-.x");
 }
