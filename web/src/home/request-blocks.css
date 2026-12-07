@@ -1058,6 +1058,8 @@
   grid-area: auto;
   min-width: 0;
 }
+.request-block-body > .request-look,
+.request-block-body > .request-block-now,
 .request-block-body > .request-block-asks {
   padding: 0;
 }

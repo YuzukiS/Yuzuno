@@ -20,7 +20,7 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  authorOf, followMarks, openAsk, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
+  authorOf, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
   type LookResult, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
@@ -502,7 +502,7 @@ function ProposalAsk({ section, request, common, onShowBlock }: {
 /**
  * One request (YN-212 §3.2, YN-237 ②): its number and title, then, folded, four lines that say what goes on now and
  * since when, what needs the user, its newest result and its newest follow-up, each one step from the whole of it
- * (LookLines), under them its progress bar and next step whenever it has a bar (R-68), and its one action. Unfolded:
+ * (LookLines), its progress and its action. A passive request leads with its conditions and keeps this history in Details. Unfolded:
  * its Asks (answerable there) and, under one Details, everything else, one level deep: what it has and lacks, its
  * tasks one line each, its PRs and deliverables, the decisions the user made and its earlier cards. Its own
  * conversation is the other view (R-45 §3.4).
@@ -673,6 +673,36 @@ export function RequestBlockView({
       )}
     </div>
   );
+  const conditions = passiveConditions(block);
+  const passive = conditions.length > 0 && upFront.length === 0;
+  const firstLook = (
+    <LookLines
+      block={block}
+      projectId={common.projectId}
+      fact={factLine}
+      acceptActions={action === "confirm" ? actionRow : null}
+      reply={replyNow}
+      askCard={inline && (inline.ask?.proposal ? (
+        <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
+      ) : (
+        <AskCard section={inline} common={common} inRequest />
+      ))}
+      askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
+      onDecide={decide}
+      onElsewhere={(home, key) => onAction("answer", home, key)}
+      onResult={openResult}
+      onShowBlock={onShowBlock}
+      onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
+      resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
+      readOnly={common.readOnly}
+    />
+  );
+  const progress = bar && (
+    <div className="request-block-now" data-track={plan ? undefined : ""}>
+      <ProgressBar now={bar} dim={!!plan && !!block.stale} />
+      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
+    </div>
+  );
   return (
     <article
       className="request-block"
@@ -693,31 +723,14 @@ export function RequestBlockView({
         {SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />}
         <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
       </header>
-      <LookLines
-        block={block}
-        projectId={common.projectId}
-        fact={factLine}
-        acceptActions={action === "confirm" ? actionRow : null}
-        reply={replyNow}
-        askCard={inline && (inline.ask?.proposal ? (
-          <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
-        ) : (
-          <AskCard section={inline} common={common} inRequest />
-        ))}
-        askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
-        onDecide={decide}
-        onElsewhere={(home, key) => onAction("answer", home, key)}
-        onResult={openResult}
-        onShowBlock={onShowBlock}
-        onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
-        resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
-        readOnly={common.readOnly}
-      />
-      {bar && (
-        <div className="request-block-now" data-track={plan ? undefined : ""}>
-          <ProgressBar now={bar} dim={!!plan && !!block.stale} />
-          {next && <NextLine next={next} onShowBlock={onShowBlock} common={common} />}
+      {passive ? (
+        <div className="request-look" data-wait-summary="">
+          {conditions.map((condition) => (
+            <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} common={common} showLabel={false} />
+          ))}
         </div>
+      ) : (
+        <>{firstLook}{progress}</>
       )}
       {action !== "confirm" && actionRow}
       {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
@@ -764,6 +777,7 @@ export function RequestBlockView({
         <div className="request-block-body" id={bodyId} data-view={shown}>
           {shown === "cards" ? (
             <>
+              {passive && <>{firstLook}{progress}</>}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
                   {asks.map((ask) => ask.ask?.proposal ? (

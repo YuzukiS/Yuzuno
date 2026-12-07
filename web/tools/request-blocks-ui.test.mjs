@@ -964,10 +964,7 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
   }
 });
 
-// R-68 (Point & Fix on R-14): a request's bar (its count, each outcome with its name) and its next step, the condition
-// its task waits on included, show under its first look while it is folded, before its ways in; unfolded at its
-// Details or its conversation, still once, and Details keeps the rest. R-14 as the user saw it: Core's bar from its
-// task's three PRs, installed, the task blocked. Synthetic data.
+// A passive request with three installed PRs.
 const R14_BLOCKER = "Old CPU peak not reproduced; continue once a comparable sample exists.";
 const r14 = () => {
   const pull = (number, title) => ({ number, title, url: `https://example.test/pull/${number}`, repository: "o/r", state: "merged",
@@ -978,57 +975,58 @@ const r14 = () => {
   return { requests: [request(14, 900, "doing", [routedCard])], sections: [card] };
 };
 
-test("R-68 folded, R-14 shows its bar, each outcome's name and its next step under the first look; unfolded, still once", async () => {
+test("R-68 passive requests show the condition while Details keeps the full record", async () => {
   for (const lang of ["en", "zh"]) {
-    const t = (en, zh) => (lang === "en" ? en : zh);
     const page = mount({ lang });
     page.window.renderPage(r14());
     await tick();
     const b = page.block(14);
-    assert.equal(b.querySelector(".request-block-body"), null, "folded");
-    assert.equal(page.text(b.querySelector(".request-state")), t("Waiting on a condition", "等条件"));
-    const now = b.querySelector(":scope > .request-block-now[data-track]");
-    assert.ok(now, "Core's bar, a row of the block itself");
-    const rows = [...b.children];
-    const at = (selector) => rows.findIndex((el) => el.matches(selector));
-    assert.ok(at(".request-look") < at(".request-block-now") && at(".request-block-now") < at(".request-block-foot"),
-      "under the first look, above its ways in");
-    assert.equal(page.text(now.querySelector(".request-bar-label")), t("Done 3/3 · usable 3", "完成 3/3 · 可用 3"));
-    assert.deepEqual([...now.querySelectorAll(".request-bar-name")].map((el) => page.text(el)),
+    const summary = () => page.text(b.querySelector("[data-wait-summary]"));
+    assert.equal(summary(), R14_BLOCKER);
+    assert.equal(b.querySelector(".request-bar, [data-look]"), null);
+    b.querySelector('[data-view="cards"]').click();
+    await tick();
+    const details = b.querySelector(".request-block-body");
+    assert.equal(summary(), R14_BLOCKER);
+    assert.equal(b.querySelectorAll(".request-next").length, 1);
+    assert.deepEqual([...details.querySelectorAll(".request-bar-name")].map((el) => page.text(el)),
       ["#1040 Deliver once", "#1042 Read state once", "#1047 Continue after the list"]);
-    assert.deepEqual([...now.querySelectorAll(".request-bar-seg")].map((s) => s.dataset.state), ["available", "available", "available"]);
-    assert.equal(page.text(now.querySelector(".request-next")), `${t("Next", "下一步")}${R14_BLOCKER}`, "the condition it waits on");
-    const details = b.querySelector('.request-block-more[data-view="cards"]');
-    const count = page.text(details);
-    const once = (where) => {
-      assert.equal(b.querySelectorAll(".request-block-now").length, 1, where);
-      assert.equal(b.querySelectorAll(".request-bar").length, 1, where);
-      assert.equal(b.querySelectorAll(".request-next").length, 1, where);
-      assert.ok(b.querySelector(":scope > .request-block-now"), where);
-    };
-    once("folded");
-    // Details: the bar stays where it was, once; Details keeps its PRs and its count.
-    details.click();
+    assert.ok(details.querySelector("[data-look]"));
+    assert.ok(details.querySelector(".request-task-line"));
+    b.querySelector('[data-view="thread"]').click();
     await tick();
-    const body = b.querySelector(".request-block-body");
-    assert.equal(body.dataset.view, "cards");
-    once("at Details");
-    assert.equal(body.querySelector(".request-bar, .request-next"), null, "nothing of it again under Details");
-    assert.equal(page.text(body.querySelector('.request-block-details .request-evidence section[data-evidence="installed"] h4')),
-      t("Installed (commit verified) 3", "已装（提交已核实） 3"));
-    assert.ok(body.querySelector(".request-block-details .request-task-line"), "its task's line stays under Details");
-    assert.equal(page.text(details), count, "Details counts what it did before");
-    // Its conversation, then folded again: still the one bar.
-    b.querySelector('.request-block-more[data-view="thread"]').click();
-    await tick();
-    assert.equal(b.querySelector(".request-block-body").dataset.view, "thread");
-    once("at its conversation");
-    b.querySelector('.request-block-more[data-view="thread"]').click();
-    await tick();
-    assert.equal(b.querySelector(".request-block-body"), null);
-    once("folded again");
+    assert.equal(summary(), R14_BLOCKER);
+    assert.equal(b.querySelector(".request-bar"), null);
     assert.deepEqual(page.errors, []);
   }
+});
+
+test("R-68 lists distinct blockers without PRs and preserves active work and unanswered follow-ups", async () => {
+  const page = mount();
+  const data = r14();
+  const req = data.requests[0];
+  req.cards[0].prs.items = [];
+  const extra = routed(null, "YN-198", "blocked");
+  extra.task.blocker = "Waiting for an export sample.";
+  req.cards.push(extra);
+  page.window.renderPage(data);
+  await tick();
+  const b = () => page.block(14);
+  assert.deepEqual([...b().querySelectorAll("[data-wait-summary] .request-next-text")].map((el) => page.text(el)),
+    [R14_BLOCKER, extra.task.blocker]);
+  const mixed = structuredClone(data);
+  mixed.requests[0].cards[1].task = { id: "YN-198", status: "doing", archived: false };
+  page.window.renderPage(mixed);
+  await tick();
+  assert.equal(b().querySelector("[data-wait-summary]"), null);
+  assert.ok(b().querySelector("[data-look]"));
+  const pending = structuredClone(data);
+  pending.requests[0].replies = r44("waiting").requests[0].replies;
+  page.window.renderPage(pending);
+  await tick();
+  assert.ok(b().querySelector('[data-look="follow"]'));
+  assert.equal(b().querySelector("[data-wait-summary]"), null);
+  assert.deepEqual(page.errors, []);
 });
 
 // R-68: an author's Plan shows folded the same, dimmed as before when written before what came after (YN-245); a

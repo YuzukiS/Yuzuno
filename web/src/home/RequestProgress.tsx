@@ -228,7 +228,7 @@ export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim
 }
 
 /** The one next step (§2.3); an open Ask is the first look itself, so it has no line. */
-export function NextLine({ next, onShowBlock, common }: { next: BlockNext; onShowBlock: (n: number) => void; common?: BlockCommon }) {
+export function NextLine({ next, onShowBlock, common, showLabel = true }: { next: BlockNext; onShowBlock: (n: number) => void; common?: BlockCommon; showLabel?: boolean }) {
   const t = progressText(useLanguage());
   const agents = useContext(CardAgents);
   const name = (who: Who | null) => (who ? agents.get(who.agentId)?.name || who.name : "");
@@ -250,7 +250,7 @@ export function NextLine({ next, onShowBlock, common }: { next: BlockNext; onSho
   }
   return (
     <p className="request-next" data-kind={next.kind}>
-      <span className="request-next-label">{t.next}</span>
+      {showLabel && <span className="request-next-label">{t.next}</span>}
       <span className="request-next-text">{text}</span>
       {next.kind === "elsewhere" && (
         <button type="button" className="talk-link" onClick={() => onShowBlock(next.home)}>
