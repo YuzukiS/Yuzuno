@@ -190,16 +190,22 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn host(&self, fresh: bool) -> Host {
+    /// This computer as last detected, or detected now when `fresh` or
+    /// never yet. Detection runs with no lock held (YN-258): a slow
+    /// `wslinfo` holds no other caller, and none waits past its limit.
+    async fn host(&self, fresh: bool) -> Host {
         #[cfg(test)]
         if let Some(host) = self.test_host.get() {
             return host.clone();
         }
-        let mut cached = self.host.lock().unwrap();
-        if fresh || cached.is_none() {
-            *cached = Some(Host::detect());
+        if !fresh {
+            if let Some(host) = self.host.lock().unwrap().clone() {
+                return host;
+            }
         }
-        cached.clone().unwrap()
+        let host = Host::detect().await;
+        *self.host.lock().unwrap() = Some(host.clone());
+        host
     }
 }
 
@@ -634,7 +640,7 @@ async fn view(ws: &Arc<Workspace>) -> Result<Value> {
     // An unreadable record reads as none here; startup said why, and the next
     // apply keeps it aside and starts again.
     let saved = read(&path(ws)).unwrap_or_default();
-    let host = state.host(false);
+    let host = state.host(false).await;
     let listening = state.current.lock().unwrap().as_ref().map(|(entry, since, source, _)| json!({
         "port": entry.port, "origin": entry.origin, "login": entry.login, "since": since, "source": source,
     }));
@@ -742,7 +748,7 @@ async fn start(ws: &Arc<Workspace>, request: ApplyRequest) -> Result<Value> {
     let ws = ws.clone();
     let mut running = op.clone();
     tokio::spawn(async move {
-        let host = ws.remote_access.host(true);
+        let host = ws.remote_access.host(true).await;
         let outcome = if running.request.enabled {
             enable(&ws, &host, &mut running).await
         } else {
@@ -1099,7 +1105,7 @@ async fn get_view(AppState(ws): AppState<Arc<Workspace>>) -> Result<Json<Value>,
 }
 
 async fn post_check(AppState(ws): AppState<Arc<Workspace>>) -> Result<Json<Value>, ApiError> {
-    let host = ws.remote_access.host(true);
+    let host = ws.remote_access.host(true).await;
     let saved = read(&path(&ws)).unwrap_or_default();
     let result = check(&ws, &host, current(&ws), planned(&saved)).await;
     observe(&ws, &result);
