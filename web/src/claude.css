@@ -47,8 +47,10 @@
 .codex-plan .tool-content .claude-plan-text { margin-bottom: 4px; }
 /* Why Claude Code asks (YN-267): its own words, above the action. */
 .claude-permission-why { margin: .5rem 0 .25rem; overflow-wrap: anywhere; }
-.claude-permission-why > p { margin: 0 0 .35rem; }
-.claude-permission-why dl { display: grid; gap: .25rem; margin: 0; }
+.pending-card .claude-permission-why > p { margin: 0 0 .35rem; }
+/* The card's own text sizes (styles.css .pending-card p and pre). */
+.claude-permission-why dl { display: grid; gap: .25rem; margin: 0; font-size: calc(11px + var(--font-adjust, 3px)); line-height: 1.7; }
+.claude-permission-why code { font: calc(10px + var(--font-adjust, 3px))/1.6 "SFMono-Regular", Consolas, monospace; }
 .claude-permission-why dl > div { display: grid; grid-template-columns: minmax(6rem, max-content) minmax(0, 1fr); gap: .5rem; }
 .claude-permission-why dt { color: var(--muted); }
 .claude-permission-why dd { margin: 0; min-width: 0; }

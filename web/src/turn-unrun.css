@@ -5,7 +5,7 @@
   padding: 10px 12px;
   border: 1px dashed color-mix(in srgb, var(--accent-ink, #786637) 46%, transparent);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: calc(10px + var(--font-adjust, 3px));
   min-width: 0;
 }
 .turn-unrun-heading {
@@ -13,7 +13,7 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  font-size: 13px;
+  font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 600;
   color: var(--accent-ink, #786637);
 }
@@ -53,7 +53,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-  font-size: 12px;
+  font-size: calc(9px + var(--font-adjust, 3px));
 }
 .turn-unrun-why {
   color: var(--text-secondary);

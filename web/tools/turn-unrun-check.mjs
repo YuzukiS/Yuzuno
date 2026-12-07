@@ -90,7 +90,7 @@ async function open({ width, height, touch, theme, language }) {
       return route.fulfill({ json: {} });
     }
     if (url.pathname === "/api/workspace")
-      return route.fulfill({ json: { agents: [agent], runtime: { connected: true }, defaultCwd: "/work/fixture" } });
+      return route.fulfill({ json: { workspace: { id: "11111111-0000-4000-8000-000000000001", name: "Fixture" }, agents: [agent], runtime: { connected: true }, defaultCwd: "/work/fixture" } });
     if (url.pathname === "/api/agents/a") return route.fulfill({ json: detail });
     if (url.pathname === "/api/updates") return route.fulfill({ json: unmanagedUpdates });
     if (url.pathname === "/api/catchup")
