@@ -321,9 +321,9 @@ fn refuse_files(db: &Connection, to: &[String], files: &[crate::input_files::Fil
             .unwrap_or_default();
         if !crate::input_files::takes_files(harness.as_deref().unwrap_or("codex")) {
             return Err(not_submitted(format!(
-                "files_unsupported: {} answers for this request and can't receive files; Codex, Claude and OpenCode Agents can. \
+                "files_unsupported: {} answers for this request and can't receive files; {}. \
                  Nothing was sent, and your message is kept.",
-                name.unwrap_or_else(|| agent.clone())
+                name.unwrap_or_else(|| agent.clone()), crate::input_files::TAKERS
             )));
         }
     }

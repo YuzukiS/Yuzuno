@@ -1682,7 +1682,7 @@ impl Workspace {
         // A dsh Agent's own path (a Brief reminder Turn, brief_turns): not Codex's.
         if self.listed(id).await?.harness == "dsh" {
             anyhow::ensure!(skills.is_empty(), "dsh Agent 不接收 skill 引用。A dsh Agent takes no skill references.");
-            return self.dsh_send_locked(id, text, client_id, images).await;
+            return self.dsh_send_locked(id, text, client_id, images, &[], &[]).await;
         }
         self.ensure_rewind_settled(id).await?;
         // Its checks read the metadata, receipts and Turn statuses: the open
@@ -1882,7 +1882,7 @@ impl Workspace {
             let claude = detail.agent.harness == "claude";
             anyhow::ensure!(files.len() <= crate::input_files::MAX_FILES, "Attach at most 8 files per message");
             anyhow::ensure!(files.is_empty() || crate::input_files::takes_files(&detail.agent.harness),
-                "{} can't receive files; Codex, Claude and OpenCode Agents can", detail.agent.name);
+                "{} can't receive files; {}", detail.agent.name, crate::input_files::TAKERS);
             anyhow::ensure!(files.is_empty() || (input.question.is_none() && input.clarification.is_none()),
                 "Attach files to a message, not to an answer or form reply");
             anyhow::ensure!(files.is_empty() || detail.agent.remote.is_none()
@@ -1929,6 +1929,9 @@ impl Workspace {
                 self.stored(move |store| store.activate_codex_import(&agent)).await?;
             }
             self.admit_message(id, &input, &detail).await?;
+            if !files.is_empty() && detail.agent.harness == "dsh" {
+                self.dsh_admit_files(id).await?;
+            }
             if !skills.is_empty() {
                 // On the connection the message goes out on, for the Agent's
                 // own folder: each skill as chosen, still listed and on.
@@ -1993,7 +1996,8 @@ impl Workspace {
             }
         } else if detail.agent.harness == "dsh" {
             // A new message only (`dsh_admit`); a form's answers are one too.
-            self.dsh_send_locked(id, input.text.clone(), Some(&input.client_message_id), &input.images).await
+            // Its files go as the notice in its text and as resource links.
+            self.dsh_send_locked(id, input.text.clone(), Some(&input.client_message_id), &input.images, &files, &file_paths).await
         } else if claude && (input.clarification.is_some() || input.expected_turn_id.is_none()) {
             // The same input, with the words the Agent reads: its files are
             // kept, its images and pasted blocks unchanged.

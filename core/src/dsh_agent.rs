@@ -49,7 +49,13 @@
 //! resumes the session (§3.6, §3.9, `dsh_settings`). What it may choose is
 //! what its dsh offers (`model_rows`), or, before it has one, what a dsh of
 //! Core's own lists (`dsh_catalog`). Images go as ACP image blocks, to a dsh
-//! that says it takes them.
+//! that says it takes them. Attached files (YN-263) go as Codex's do, the
+//! notice naming each path in the prompt's text, and as ACP `resource_link`
+//! blocks naming the same paths, which dsh gives its model as references to
+//! open with its own tools; dsh reads none itself. Its sandbox writes only in
+//! the Agent's folder, Git's for a worktree and temporary folders, so they are
+//! read-only to it unless Core's folder of them is in one of those
+//! (`dsh_admit_files`).
 use crate::{
     backlog::{Backlog, EventSender},
     dsh::{self, Access, Dsh},
@@ -72,6 +78,10 @@ use tokio::sync::mpsc;
 pub(crate) const NO_KEY: &str = "dsh 需要一个 DeepSeek 密钥：设置 → 路由密钥。dsh needs a DeepSeek key: Settings → Routing keys.";
 /// Why a message is not sent while a Turn runs (§3.5): ACP takes one prompt at a time.
 const BUSY: &str = "dsh 一轮结束前不能追加，请等它结束或先中断；草稿保留。dsh takes no message until its Turn ends: wait, or interrupt it first. The draft is kept.";
+/// Why a message's files are not sent (YN-263): its dsh's sandbox could write them.
+const FILES_WRITABLE: &str = "这个 dsh Agent 的沙箱能写 Core 保存附件的文件夹（它在 Agent 的文件夹或临时文件夹里），附件不会是只读的，消息未发送；草稿保留。\
+This dsh Agent's sandbox can write the folder Core keeps its attached files in (it is inside the Agent's folder or a temporary folder), \
+so they would not be read-only: the message was not sent. The draft is kept.";
 /// Why a message's images are not sent: its dsh's initialize said it takes none (§3.9).
 const NO_IMAGES: &str = "这个 dsh 不接收图片，消息未发送；草稿保留。This dsh takes no images: the message was not sent.";
 /// How long an interrupt waits for dsh's answer before its Turn's end is
@@ -169,6 +179,11 @@ pub(crate) struct Connection {
     options: Arc<Mutex<Value>>,
     /// Whether this dsh takes images in a prompt: `promptCapabilities.image` at its initialize (§3.9).
     images: bool,
+    /// The folders its sandbox lets its tools write, canonical (YN-263): the
+    /// Agent's folder, `Launch::writable` and the temporary folders dsh's file
+    /// tools may write (`/tmp`, the TMPDIR it inherits). None at Full access,
+    /// where nothing is sandboxed.
+    writes: Option<Arc<Vec<PathBuf>>>,
     /// Into this connection's own event queue (`PROMPT_ENDED`, `STOP_UNCONFIRMED`).
     events: EventSender,
     /// The Turn whose prompt dsh has not answered yet.
@@ -564,6 +579,32 @@ pub(crate) fn model_rows(options: &Value) -> Vec<Value> {
     }).collect()
 }
 
+/// A message's files as ACP `resource_link` blocks (YN-263), each the file
+/// at the path of `paths` in its place: its name, its `file:` URI and its
+/// size. dsh gives its model `[resource_link name=… uri=…]` for each, to open
+/// with its own tools (dsh-acp content.ts, the same from 0.2.2-rc.1 to rc.5).
+fn resource_links(files: &[crate::input_files::FileRef], paths: &[String]) -> Vec<Value> {
+    files.iter().zip(paths).map(|(file, path)| json!({
+        "type": "resource_link", "name": file.name, "uri": crate::input_files::file_uri(path), "size": file.bytes,
+    })).collect()
+}
+
+/// The folders a dsh at `workspace-write` lets its tools write, canonical
+/// where they can be resolved (YN-263): its working folder and
+/// `additionalWritableRoots`, which its bash and file tools write, and `/tmp`
+/// and the TMPDIR it inherits from Core, which its file tools may write too
+/// (dsh-fs-sandbox README, 0.2.2-rc.5; its bash gets a /tmp of its own).
+fn sandbox_writes(launch: &dsh::Launch) -> Vec<PathBuf> {
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let mut folders = vec![resolved(&launch.directory)];
+    for path in &launch.writable {
+        folders.push(resolved(path));
+    }
+    folders.push(resolved(Path::new("/tmp")));
+    folders.push(resolved(&std::env::temp_dir()));
+    folders
+}
+
 /// The dsh that lists the models for a new Agent (§3.9): at Ask you first,
 /// with no instructions, the placeholder key, and as DeepSeek's address the
 /// stand-in model's, else CATALOG_ENDPOINT.
@@ -862,8 +903,12 @@ impl Workspace {
         }
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let images = dsh.initialized()["agentCapabilities"]["promptCapabilities"]["image"] == true;
-        let c = Connection { generation, dsh: dsh.clone(), session: session.clone(), level, options: Arc::new(Mutex::new(options)), images, events,
-            prompt: Arc::default(), native: Arc::default() };
+        let writes = match launch.access {
+            Access::Workspace => Some(Arc::new(sandbox_writes(&launch))),
+            Access::Full => None,
+        };
+        let c = Connection { generation, dsh: dsh.clone(), session: session.clone(), level, options: Arc::new(Mutex::new(options)), images, writes,
+            events, prompt: Arc::default(), native: Arc::default() };
         let owned = self.owner(id).await;
         self.dshs.lock().unwrap().insert(id.into(), c.clone());
         self.backlogs.track(id, generation, backlog.clone());
@@ -1188,6 +1233,21 @@ impl Workspace {
         self.require_collaboration(id).await
     }
 
+    /// Before a receipt is recorded, for a message with files (YN-263): they
+    /// go only where its dsh's sandbox can't write them, so a dsh at Ask you
+    /// first or Auto-approve whose writable folders hold Core's folder of its
+    /// files (an Agent's folder above Core's data, say) is refused them. At
+    /// Full access nothing is sandboxed, as for every harness: Core checks
+    /// each file again before a message names it (`input_files::check`).
+    pub(crate) async fn dsh_admit_files(&self, id: &str) -> Result<()> {
+        let c = self.dshs.lock().unwrap().get(id).cloned().context("dsh 连接已断开，附件未发送；草稿保留。dsh is not connected: the files were not sent.")?;
+        let Some(writes) = c.writes.clone() else { return Ok(()) };
+        let (root, agent) = (self.data_dir.clone(), id.to_owned());
+        let files = tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??;
+        ensure!(!writes.iter().any(|folder| Path::new(&files).starts_with(folder)), FILES_WRITABLE);
+        Ok(())
+    }
+
     /// `send` for a dsh Agent.
     pub(crate) async fn dsh_send(self: &Arc<Self>, id: &str, text: String) -> Result<Value> {
         let _permit = self.admission.enter_work()?;
@@ -1200,12 +1260,16 @@ impl Workspace {
         if d.message_receipts.iter().any(|r| matches!(r.status.as_str(), "sending" | "uncertain")) {
             bail!("上一条消息的发送结果尚未确认，请先重连核对；不会自动重复发送");
         }
-        self.dsh_send_locked(id, text, None, &[]).await
+        self.dsh_send_locked(id, text, None, &[], &[], &[]).await
     }
 
     /// Under the Agent gate: one new prompt while dsh is idle (§3.4), its Turn
     /// recorded before it is sent. Ok once it is sent; dsh's answer ends it.
-    pub(crate) async fn dsh_send_locked(self: &Arc<Self>, id: &str, text: String, client_id: Option<&str>, images: &[String]) -> Result<Value> {
+    /// `files` were checked at `paths` (`input_files::send_paths`): the text
+    /// dsh is given carries their notice, then a `resource_link` names each.
+    pub(crate) async fn dsh_send_locked(self: &Arc<Self>, id: &str, words: String, client_id: Option<&str>, images: &[String],
+        files: &[crate::input_files::FileRef], paths: &[String]) -> Result<Value> {
+        let text = crate::input_files::with_notice(&words, paths, files);
         self.ensure_rewind_settled(id).await?;
         let d = self.send_view(id).await?;
         ensure_agent_open(&d.agent)?;
@@ -1222,17 +1286,24 @@ impl Workspace {
                 crate::input_images::history_images(&root, &agent, &images)))).await??
         };
         let turn = uuid::Uuid::new_v4().to_string();
-        let (requested, client, words) = (turn.clone(), client_id.map(str::to_owned), text.clone());
-        self.record_update(id, "dsh/turnRequested", json!({"turnId": turn, "clientMessageId": client_id, "text": text, "images": images}),
+        // Shown as a Codex message with files is (message_content::restore):
+        // the user's words, and each file at the path dsh was given.
+        let attached = crate::message_content::files_shown(files, paths);
+        let (requested, client, sent, said) = (turn.clone(), client_id.map(str::to_owned), text.clone(), words.clone());
+        self.record_update(id, "dsh/turnRequested", json!({"turnId": turn, "clientMessageId": client_id, "text": text, "images": images, "files": attached}),
             Sel::Turns(vec![turn.clone()]), move |d| {
             let entry = d.turn_mut(&requested);
             entry["status"] = "inProgress".into();
             if let Some(client) = &client {
                 entry["_dshClient"] = client.clone().into();
             }
-            let mut content = vec![json!({"type": "text", "text": words})];
+            let mut content = vec![json!({"type": "text", "text": sent})];
             content.extend(shown);
             entry["items"] = json!([{"id": format!("{requested}:input"), "type": "userMessage", "content": content}]);
+            if attached.as_array().is_some_and(|files| !files.is_empty()) {
+                entry["items"][0][crate::message_content::FILES] = attached;
+                entry["items"][0]["_yuzunoInputText"] = said.into();
+            }
             let started = entry["_yuzunoStartedAt"].as_i64();
             crate::conversation_time::stamp_message(&mut entry["items"][0], started, "core");
             if let Some(receipt) = client.and_then(|client| d.message_receipts.iter_mut().find(|r| r.input.client_message_id == client)) {
@@ -1245,6 +1316,7 @@ impl Workspace {
         *c.prompt.lock().unwrap() = Some(turn.clone());
         *c.native.lock().unwrap() = None;
         let mut prompt = vec![json!({"type": "text", "text": text})];
+        prompt.extend(resource_links(files, paths));
         prompt.extend(blocks);
         let call = match c.dsh.call("session/prompt", json!({"sessionId": c.session, "prompt": prompt})).await {
             Ok(call) => call,
