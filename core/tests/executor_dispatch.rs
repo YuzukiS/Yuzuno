@@ -75,7 +75,7 @@ async fn a_template_dispatch_creates_one_executor_that_gets_its_mail_once_connec
     // delivered once it is connected.
     until("the mail reaches the executor", || !prompts(Path::new(&work)).is_empty()).await;
     let prompt = prompts(Path::new(&work))[0].to_string();
-    assert!(prompt.contains("mailbox delivery from Yuzuno Core"), "the mail reaches the executor: {prompt}");
+    assert!(prompt.contains("[Yuzuno Core · automatic normal mail]"), "the mail reaches the executor: {prompt}");
     assert_eq!(ws.store.agent(&executor).unwrap().connection_state, "connected");
     let mail = ws.store.collaboration_call(Some(&executor), "peer_read", json!({})).unwrap();
     let dispatched = mail["messages"].as_array().unwrap().iter().find(|m| m["taskId"] == json!(first)).expect("the dispatch's mail");
@@ -295,7 +295,7 @@ async fn executors_past_the_slots_wait_their_turn_and_start_when_a_slot_is_free(
     until("the third gets its mail", || !prompts(Path::new(&folders[2])).is_empty()).await;
     assert_eq!(ws.store.agent(&executors[2]).unwrap().connection_state, "connected");
     let first = prompts(Path::new(&folders[2]))[0].to_string();
-    assert!(first.contains("mailbox delivery from Yuzuno Core"), "its first turn is its mail: {first}");
+    assert!(first.contains("[Yuzuno Core · automatic normal mail]"), "its first turn is its mail: {first}");
     let read = ws.store.collaboration_call(Some(&executors[2]), "peer_read", json!({})).unwrap();
     let read = read["messages"].as_array().unwrap();
     assert!(read.iter().any(|m| m["taskId"] == json!(tasks[2]) && m["materialsRef"]["dispatchId"].is_string()),

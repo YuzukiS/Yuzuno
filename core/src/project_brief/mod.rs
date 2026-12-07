@@ -586,14 +586,12 @@ impl HomeAdvice {
         }
     }
 
-    /// The same advice as lines appended to a message.
+    /// What a result's mail adds for the editor it reaches: the user's
+    /// preference as a line, when they set one; nothing else. The hint is
+    /// the Brief rules of the MCP server's instructions and brief_get's
+    /// `homeHint` again (YN-260), so the mail leaves it out.
     pub fn lines(&self) -> String {
-        let mut lines = format!("\n{}", self.hint);
-        if let Some(preference) = &self.preference {
-            lines.push('\n');
-            lines.push_str(preference);
-        }
-        lines
+        self.preference.as_ref().map(|preference| format!("\n{preference}")).unwrap_or_default()
     }
 }
 
