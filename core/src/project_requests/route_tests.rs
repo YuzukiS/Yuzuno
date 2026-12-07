@@ -636,6 +636,15 @@ async fn a_join_sends_the_words_to_who_answers_for_the_card_and_why_by_the_front
     assert_eq!(utf16(&sent.input.text, moved.start, moved.end), "PASTED\r\nTWO");
     assert_eq!(sent.origin, Some(json!({"kind":"project_request","projectId":lab.project,"requestId":lab.request(second)["id"],"request":2,"route":0,
         "workspaceId":lab.workspace})));
+    // Its conversation shows it as R-2 handed to the card's task, the words
+    // where they begin (R-73); with only a head, as a hand-off whose words
+    // went elsewhere does, without them.
+    let mut turns = vec![json!({"id":"t1","items":[{"id":"u","type":"userMessage","clientId":client,"content":[{"type":"text","text":sent.input.text}]}]})];
+    crate::input_origin::annotate(&lab.ws.store.db.read().unwrap(), "lead", &mut turns).unwrap();
+    assert_eq!(turns[0]["items"][0]["_yuzunoRequest"], json!({"projectId":lab.project,"workspaceId":lab.workspace,"projectName":"Code",
+        "request":2,"kind":"handOff","task":key,"wordsAt":head.encode_utf16().count() + 2,"wordsLength":text.encode_utf16().count()}));
+    let without = crate::project_requests::conversation::mark(&lab.ws.store.db.read().unwrap(), sent.origin.as_ref().unwrap(), &head).unwrap().unwrap();
+    assert!(without["kind"] == "handOff" && without.get("wordsAt").is_none() && without.get("wordsLength").is_none(), "{without}");
     let why = lab.mail("lead").into_iter().filter(|m| m["sender"]["id"] == "desk" && m["dispatchId"].is_null()).collect::<Vec<_>>();
     assert_eq!(why.len(), 1, "why, by the front desk's mail");
     assert!(why[0]["body"].as_str().unwrap().ends_with("Why, in the front desk's words: 和导出 CSV 是同一件事的补充"), "{}", why[0]);

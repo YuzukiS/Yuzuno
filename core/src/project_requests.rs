@@ -11,6 +11,7 @@
 //! (reassign.rs), and the user alone confirms a request done (`confirm`,
 //! YN-184).
 mod acceptance;
+pub(crate) mod conversation;
 mod front_desk;
 mod owed;
 pub(crate) mod pending;

@@ -437,6 +437,8 @@ async fn another_messages_client_id_is_not_taken_for_this_one() {
     assert_eq!(request["delivery"], json!(receipt(&ws, "b", "m1").unwrap().status), "the request's own message");
 }
 
+#[path = "conversation_tests.rs"]
+mod conversation_tests;
 #[path = "image_tests.rs"]
 mod image_tests;
 #[path = "file_tests.rs"]
