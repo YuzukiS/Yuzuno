@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
-import { unmanagedUpdates } from "./browser-fixtures.mjs";
+import { noLiveCi, noLiveJobs, unmanagedUpdates } from "./browser-fixtures.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -133,7 +133,9 @@ async function check(run) {
       "/api/agents/a": { agent, pending: [], messageReceipts: [], artifacts: [], turns: [] },
       "/api/home": home, "/api/machines": { machines: [] }, "/api/updates": unmanagedUpdates, "/api/jobs/budget": budget,
       "/api/jobs": { jobs: [...left, ...live.slice(0, 3)], liveJobs: live, hasMore: false, nextBefore: null },
-      "/api/jobs/live": { agents: {} },
+      // What an open stream has the page read as well: who waits on what, and Needs you.
+      "/api/jobs/live": noLiveJobs, "/api/ci/live": noLiveCi, "/api/waits/live": { agents: {} },
+      "/api/home/needs": { generatedAt: home.generatedAt, needsYou: home.needsYou },
       "/api/jobs/runs": { runs: [] },
       "/api/ci": { runs: [], subscriptions: [], hasMore: false, nextBefore: null },
       "/api/reviews": { reviews: [], hasMore: false, nextBefore: null },
@@ -151,6 +153,8 @@ async function check(run) {
   const started = Date.now();
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(`${run.name}: ${error.message}`));
+  // Kept to explain a failure (an error screen logs its cause here), not checked.
+  page.on("console", (message) => message.type() === "error" && (report.console ??= []).push(`${run.name}: ${message.text().slice(0, 400)}`));
   const shot = async (name) => {
     const file = `${run.name}-${name}.png`;
     await page.screenshot({ path: join(output, file) });
