@@ -17,3 +17,17 @@ export function resultLine(result: NeedsYouResult | null | undefined, data: Home
     ?? sections.find((s) => s.key === report.key && s.version === report.version && !s.bodyOmitted);
   return (section ? reportLine(section) : null) || report.title || null;
 }
+
+/**
+ * The name of what a request delivered (R-70), the words that open it from its acceptance: a report's title, a PR's or a
+ * release's title (else its address). An answer or a note has none: its words are its line, and there is nothing to open.
+ */
+export function deliverableName(result: NeedsYouResult | null | undefined): string | null {
+  if (!result) return null;
+  if (result.kind === "report") return result.title || null;
+  if (result.kind === "pr" || result.kind === "release") return result.title || result.url || null;
+  return null;
+}
+
+/** A PR's or a release's address, only as an https link: anything else is said, never opened. */
+export const deliverableHref = (url: string | null | undefined): string | null => (url && /^https:\/\//i.test(url) ? url : null);

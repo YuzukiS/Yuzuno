@@ -400,6 +400,19 @@ test("what a request delivered, in a line: a report as its page says it, else it
   assert.equal(accept.resultLine(null, null, "p1"), null);
 });
 
+test("what a request delivered, by name, and where it opens (R-70): a report's title; a PR's or a release's, else its address; only https", () => {
+  assert.equal(accept.deliverableName({ kind: "report", task: "YN-7", title: "Export formats", key: "export", sectionId: 4, version: 1 }), "Export formats");
+  assert.equal(accept.deliverableName({ kind: "pr", task: "YN-7", title: "Export as CSV", url: "https://example.test/pull/7" }), "Export as CSV");
+  assert.equal(accept.deliverableName({ kind: "release", task: "YN-7", url: "https://example.test/r/1" }), "https://example.test/r/1");
+  assert.equal(accept.deliverableName({ kind: "answer", task: "YN-7", text: "Done." }), null, "an answer's words are its line");
+  assert.equal(accept.deliverableName({ kind: "note", text: "Answered." }), null);
+  assert.equal(accept.deliverableName(null), null);
+  assert.equal(accept.deliverableHref("https://example.test/pull/7"), "https://example.test/pull/7");
+  for (const url of ["http://example.test/pull/7", "javascript:alert(1)", "data:text/html,x", "", null, undefined]) {
+    assert.equal(accept.deliverableHref(url), null, `${url} opens nothing`);
+  }
+});
+
 test("an executor you dispatched, new in Needs you, notifies once and opens Home (T-43 S4a)", () => {
   const need = (agentId, state, reason = null) => ({ kind: "executor", projectId: "p1", agentId, agentName: `YN-${agentId}`, state, taskId: `YN-${agentId}`,
     title: "Work", reason, since: "" });

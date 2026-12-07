@@ -649,6 +649,61 @@ test("in Chinese: the request card's own words, and its title opens its block", 
   }
 });
 
+// R-70: what a request delivered is named on its card in Needs you, and the name opens it, so the user looks at it and
+// confirms or follows up there: a report over Home at the version delivered, Back returning to the name; a PR or a
+// release on GitHub, in a new tab; an address that is no https link, said and never opened.
+test("R-70 a request to accept names what it delivered, and the name opens it: a report over Home, Back returning to it; a PR on GitHub", async () => {
+  const home = homeFixture();
+  const notes = home.projects[0].brief.sections[1];
+  assert.equal(notes.key, "notes");
+  notes.id = 101;
+  home.needsYou.push(
+    acceptItem({ result: { kind: "report", task: "YN-3", title: "Notes", key: "notes", sectionId: 101, version: 2 } }),
+    acceptItem({ n: 4, title: "Import CSV", result: { kind: "pr", task: "YN-4", title: "Import CSV files", url: "https://github.com/example/app/pull/12" } }),
+    acceptItem({ n: 5, title: "Ship 0.5", result: { kind: "release", task: "YN-5", title: "App 0.5", url: "javascript:alert(1)" } }),
+  );
+  const p = await mount({ home });
+  try {
+    const card = (n) => p.doc.querySelector(`.home-needs-you [data-needs-you="request:p-app:${n}"]`);
+    await waitFor(() => card(3) && card(4) && card(5), "three requests to accept");
+    const open = () => card(3).querySelector(".home-request-accept-open");
+    assert.equal(open().dataset.result, "report");
+    assert.equal(open().tagName, "BUTTON");
+    assert.equal(open().textContent, "Notes");
+    assert.equal(open().getAttribute("aria-label"), "Open the report “Notes”");
+    // Its kind, its name, then its first sentence under it.
+    assert.deepEqual([...card(3).querySelector(".home-request-accept-result").children].map((el) => el.textContent), ["Report", "Notes", "Notes body"]);
+    open().click();
+    await waitFor(() => p.doc.querySelector(".home-report .report-head h1"), "the report over Home");
+    assert.equal(p.doc.querySelector(".home-report .report-head h1").textContent, "Notes");
+    assert.equal(p.posts(/\/confirm$/).length, 0, "looking at it confirms nothing");
+    await closeReport(p);
+    await waitFor(() => card(3) && p.doc.activeElement === open(), "Back returns to its name");
+    assert.ok(p.button("Confirm done", card(3)) && p.button("Follow up", card(3)), "then Confirm done or Follow up, there");
+    // A PR: its title, a link to GitHub in a new tab.
+    const pr = card(4).querySelector("a.home-request-accept-open");
+    assert.deepEqual([pr.textContent, pr.getAttribute("href"), pr.getAttribute("target"), pr.getAttribute("rel"), pr.dataset.result],
+      ["Import CSV files", "https://github.com/example/app/pull/12", "_blank", "noopener noreferrer", "pr"]);
+    assert.equal(pr.getAttribute("aria-label"), "Open the PR “Import CSV files” on GitHub");
+    assert.equal(card(4).querySelector(".home-request-accept-line"), null, "its name is its line: said once");
+    // An address that is no https link: the name is said, nothing opens.
+    assert.equal(card(5).querySelector(".home-request-accept-open"), null);
+    assert.equal(card(5).querySelector(".home-request-accept-name").textContent, "App 0.5");
+    // An answer has no name: its words are its line, with nothing to open.
+    assert.equal(p.doc.querySelectorAll(".home-needs-you .home-request-accept-open").length, 2);
+    // In Chinese.
+    p.w.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
+    p.w.dispatchEvent(new p.w.StorageEvent("storage", { key: "yuzuno.language" }));
+    await waitFor(() => p.button("确认完成", card(3)), "in Chinese");
+    assert.equal(open().getAttribute("aria-label"), "打开报告「Notes」");
+    assert.equal(card(4).querySelector(".home-request-accept-open").getAttribute("aria-label"), "在 GitHub 打开 PR「Import CSV files」");
+    assert.match(card(3).querySelector(".home-request-accept-result").textContent, /^报告Notes/);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("with Home closed, a task's change reads Needs you again: a request settled meanwhile is counted", async () => {
   const p = await mount();
   const count = () => p.doc.querySelector(".catchup-nav .nav-count")?.textContent ?? null;
