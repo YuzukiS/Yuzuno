@@ -514,7 +514,7 @@ mod tests {
         assert!(found.executable.is_some() && found.error.is_none());
         with(Some(serde_json::json!({"version": "0.2.9"})));
         let newer = dsh_check_of(&program, &data).await;
-        assert_eq!(newer.version.as_deref(), Some("0.2.9 (newer than the verified 0.2.2-rc.3)"), "{newer:?}");
+        assert_eq!(newer.version, Some(format!("0.2.9 (newer than the verified {})", crate::dsh::VERIFIED)), "{newer:?}");
         for (control, why) in [(serde_json::json!({"version": "0.2.2-rc.0"}), "npm i -g @deepseek-ai/dsh@latest"),
             (serde_json::json!({"versionExit": 2}), "--version")] {
             with(Some(control));

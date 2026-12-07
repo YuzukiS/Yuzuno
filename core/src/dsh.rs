@@ -55,8 +55,10 @@ use crate::rpc::{OutcomeUnknown, RpcError};
 /// minor may break (semver 2.0.0 §4; its upgrade guide is per version), so
 /// `0.2` counts as a major. The line of probe cf6d119a.
 pub const LINE: &str = "0.2";
-/// The newest release checked (probe cf6d119a: npm `next` at the design).
-pub const VERIFIED: &str = "0.2.2-rc.3";
+/// The newest release checked: npm `latest` and `next` at YN-263, through the
+/// contract probe (tools/dsh_contract_probe.py) and Core's own lab probe
+/// (tests/dsh_probe.rs).
+pub const VERIFIED: &str = "0.2.2-rc.5";
 /// The oldest release checked (probe cf6d119a: npm `latest` at the design).
 /// An older one, or one whose version cannot be read, is refused.
 pub const MIN: &str = "0.2.2-rc.1";

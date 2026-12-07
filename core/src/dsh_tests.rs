@@ -50,12 +50,12 @@ fn text_that_is_not_semver_is_no_version() {
 /// verified; newer in LINE, and a later line, start and say so.
 #[test]
 fn a_version_older_than_min_or_unreadable_is_refused_and_a_newer_one_noted() {
-    for verified in [MIN, "0.2.2-rc.2", VERIFIED] {
+    for verified in [MIN, "0.2.2-rc.3", "0.2.2-rc.4", VERIFIED] {
         let (_, standing) = standing(verified).unwrap();
         assert_eq!(standing, Standing::Verified, "{verified}");
         assert_eq!(standing.note(), None);
     }
-    for newer in ["0.2.2-rc.4", "0.2.2", "0.2.9"] {
+    for newer in ["0.2.2-rc.6", "0.2.2", "0.2.9"] {
         let (version, standing) = standing(newer).unwrap();
         assert_eq!((version.to_string().as_str(), standing), (newer, Standing::Newer));
         assert!(standing.note().unwrap().contains(VERIFIED));
@@ -662,7 +662,7 @@ async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
     use sha2::Digest;
     let rig = Rig::new(json!({}));
     let (dsh, _events) = rig.start().await;
-    assert_eq!((dsh.version().to_string().as_str(), dsh.standing()), (VERIFIED, Standing::Verified));
+    assert_eq!((dsh.version().to_string().as_str(), dsh.standing()), ("0.2.2-rc.3", Standing::Verified), "the stand-in is rc.3");
     assert_eq!(dsh.initialized()["protocolVersion"], 1);
     assert!(dsh.is_running() && dsh.pid().is_some());
     let overlay = rig.overlay();

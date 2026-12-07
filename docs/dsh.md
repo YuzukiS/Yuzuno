@@ -25,8 +25,8 @@ reads `dsh --version` at each start and judges it by its version line
 | dsh | What Core does |
 |---|---|
 | Unreadable, or older than **0.2.2-rc.1** (`MIN`) | Refuses to start it, and says to update: `npm i -g @deepseek-ai/dsh@latest` |
-| In line **0.2**, up to **0.2.2-rc.3** (`VERIFIED`) | Starts it |
-| In line 0.2, newer than 0.2.2-rc.3 | Starts it, and notes that it is newer than the verified one |
+| In line **0.2**, up to **0.2.2-rc.5** (`VERIFIED`) | Starts it |
+| In line 0.2, newer than 0.2.2-rc.5 | Starts it, and notes that it is newer than the verified one |
 | A newer line (0.3, 1.x) | Starts it only if every start check below passes, and notes that it is an unverified new line |
 
 `/api/workspace` says whether this Core can start dsh, as
@@ -72,7 +72,8 @@ Agent's key as `DEEPSEEK_API_KEY`. The key goes to that process only, and
 the commands dsh's tools run don't see it. dsh leaves credential-shaped
 variables (`*KEY*`, `*PASSWORD*`, `*SECRET*`, `*TOKEN*`) out of their
 environment, by name. That is dsh's own rule, and a lab probe saw a command
-at Full access run without `DEEPSEEK_API_KEY` on 0.2.2-rc.3 and 0.2.2-rc.1.
+at Full access run without `DEEPSEEK_API_KEY` on 0.2.2-rc.5, 0.2.2-rc.3 and
+0.2.2-rc.1.
 
 **What Core sets, and checks at every start.** The overlay writes each of
 these as a literal, and Core reads it back:
@@ -149,9 +150,9 @@ Each start names the Workspace MCP to dsh in `session/new` and
 `session/resume`: an HTTP server at `http://127.0.0.1:<port>/mcp/<agent>`, with
 the Agent's credential as an `Authorization: Bearer` header. The credential is
 only in that request on dsh's standard input. It is not in dsh's arguments,
-environment, overlay or `AGENTS.md`. On dsh 0.2.2-rc.3 and 0.2.2-rc.1, dsh kept
-it in no file of the Agent's folder, its compressed session included (lab
-probe, `core/tests/dsh_probe.rs`).
+environment, overlay or `AGENTS.md`. On dsh 0.2.2-rc.5, 0.2.2-rc.3 and
+0.2.2-rc.1, dsh kept it in no file of the Agent's folder, its compressed
+session included (lab probe, `core/tests/dsh_probe.rs`).
 
 With the Workspace MCP, `home/AGENTS.md` holds the session notice, and for a
 Project's Agent the Brief check applies to, the Brief's rules: what Claude
@@ -192,7 +193,11 @@ No rewind (dsh keeps no checkpoints Core could return to), no manual
 `/compact` (dsh compacts its context by itself), no fork or session import,
 no SSH machines, no sub-agent panel (only its parent's tool calls show), no
 slash commands or skills picker, and no reading of spend or quota: Core
-counts no spend of dsh, and shows only the context use dsh reports.
+counts no spend of dsh, and shows only the context use dsh reports. From dsh
+0.2.2-rc.5, its web search on a DeepSeek model is one more DeepSeek request
+with the Agent's key, billed as model tokens rather than per search (dsh's
+upgrade guide, `web-search-deepseek-model-default`); Core doesn't count that
+either.
 
 ## Known limits
 
