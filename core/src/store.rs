@@ -3579,3 +3579,6 @@ mod needs_you_tests;
 #[cfg(test)]
 #[path = "store/composition_tests.rs"]
 mod composition_tests;
+#[cfg(test)]
+#[path = "store/snapshot_tests.rs"]
+mod snapshot_tests;
