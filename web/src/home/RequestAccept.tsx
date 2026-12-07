@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { LoaderCircle, Send } from "lucide-react";
+import { FileText, GitPullRequest, LoaderCircle, Send, Tag } from "lucide-react";
 import { errorText } from "../api";
+import { useMessageLinks } from "../deep-link";
 import { strings, useLanguage } from "../i18n";
 import { relative } from "./format";
 import { confirmRequest } from "./project-talk-api";
-import { resultLine } from "./request-accept";
+import { deliverableHref, deliverableName, resultLine } from "./request-accept";
 import { StateMark } from "./RequestProgress";
 import type { HomeData, NeedsYouItem, NeedsYouResult } from "./types";
 import "./request-blocks.css";
@@ -19,6 +20,9 @@ const text = strings(
     follow: "Follow up",
     action: (action: string, n: number) => `${action}: R-${n}`,
     failed: (error: string) => `Not confirmed: ${error}`,
+    openReport: (title: string) => `Open the report “${title}”`,
+    openPr: (title: string) => `Open the PR “${title}” on GitHub`,
+    openRelease: (title: string) => `Open the release “${title}” on GitHub`,
   },
   {
     untitled: (hint) => `等待标题 · ${hint}`,
@@ -29,13 +33,18 @@ const text = strings(
     follow: "继续跟进",
     action: (action, n) => `${action}：R-${n}`,
     failed: (error) => `没能确认：${error}`,
+    openReport: (title) => `打开报告「${title}」`,
+    openPr: (title) => `在 GitHub 打开 PR「${title}」`,
+    openRelease: (title) => `在 GitHub 打开发布「${title}」`,
   },
 );
 
 /**
  * A request that waits for the user to accept it, in Home's Needs you (YN-241): its number, its title and what it
  * delivered in a line, with the same two ways as its block on its project's page: Confirm done, here, and Follow up,
- * which opens it there with the composer following it up. Its title opens it there too.
+ * which opens it there with the composer following it up. Its title opens it there too. What it delivered is named, and
+ * the name opens it (R-70): a report over Home at the version delivered, Back returning here; a PR or a release on
+ * GitHub. So the user can look at it, then confirm or follow up, without going to the project's page first.
  */
 export function RequestAccept({
   item,
@@ -59,7 +68,10 @@ export function RequestAccept({
   const [error, setError] = useState<string | null>(null);
   const n = item.n ?? 0;
   const title = item.untitled ? t.untitled(item.title) : item.title;
-  const line = resultLine(item.result, data, item.projectId);
+  const result = item.result ?? null;
+  const line = resultLine(result, data, item.projectId);
+  const name = deliverableName(result);
+  const links = useMessageLinks();
   async function confirm() {
     if (!item.projectId) return;
     setBusy(true);
@@ -73,6 +85,36 @@ export function RequestAccept({
       setBusy(false);
     }
   }
+  /** The name of what it delivered, the way to it where there is one; else the name alone. A call, not a component of
+   * its own, so a new read of Home keeps the button (and the focus Back returns to). */
+  function deliverable() {
+    if (!result || !name) return null;
+    if (result.kind === "report") {
+      const projectId = item.projectId;
+      if (!projectId || !links) return <span className="home-request-accept-name">{name}</span>;
+      return (
+        <button type="button" className="home-request-accept-open" data-result="report" aria-label={t.openReport(name)}
+          onClick={(event) => {
+            // Focus first, where a browser does not focus a clicked button (Safari): Back from the report returns here.
+            event.currentTarget.focus({ preventScroll: true });
+            links.openReport({ workspaceId, projectId, key: result.key, version: result.version, sectionId: result.sectionId });
+          }}>
+          <FileText size={12} aria-hidden="true" />
+          <span>{name}</span>
+        </button>
+      );
+    }
+    if (result.kind !== "pr" && result.kind !== "release") return null;
+    const href = deliverableHref(result.url);
+    if (!href) return <span className="home-request-accept-name">{name}</span>;
+    return (
+      <a className="home-request-accept-open" data-result={result.kind} href={href} target="_blank" rel="noopener noreferrer"
+        aria-label={result.kind === "pr" ? t.openPr(name) : t.openRelease(name)}>
+        {result.kind === "pr" ? <GitPullRequest size={12} aria-hidden="true" /> : <Tag size={12} aria-hidden="true" />}
+        <span>{name}</span>
+      </a>
+    );
+  }
   return (
     <article className="home-request-accept" data-request-accept={n}>
       <header className="home-request-accept-head">
@@ -85,10 +127,11 @@ export function RequestAccept({
         <span className="home-request-accept-time">{relative(item.since, language)}</span>
       </header>
       <p className="home-request-accept-result">
-        {line && item.result ? (
+        {result && (name || line) ? (
           <>
-            <span className="home-request-accept-kind">{t.kinds[item.result.kind]}</span>
-            <span className="home-request-accept-line">{line}</span>
+            <span className="home-request-accept-kind">{t.kinds[result.kind]}</span>
+            {name && deliverable()}
+            {line && line !== name && <span className="home-request-accept-line">{line}</span>}
           </>
         ) : (
           <span className="home-request-accept-line">{t.none}</span>
