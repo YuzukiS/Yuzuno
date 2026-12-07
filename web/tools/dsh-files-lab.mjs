@@ -110,7 +110,7 @@ try {
   await context.addInitScript(([key, agent]) => localStorage.setItem(key, agent), [`yuzuno.selected.${workspace.id}`, id]);
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(error.message));
-  page.on("console", (m) => m.type() === "error" && report.console.push(m.text()));
+  page.on("console", (m) => m.type() === "error" && report.console.push({ text: m.text(), at: m.location().url }));
   await page.goto(base);
   const composer = page.locator("[data-composer-input]");
   await composer.waitFor();
@@ -182,8 +182,14 @@ try {
   assert.ok(cat.text.includes("YUZUNO-ATTACHED-CONTENT 9c41"), JSON.stringify(cat));
   const command = first.items.find((i) => i.type === "commandExecution");
   assert.ok(command?.aggregatedOutput?.includes("YUZUNO-ATTACHED-CONTENT 9c41"), JSON.stringify(command));
-  await page.locator(`#item-${command.id} > summary`).click();
-  const shownOutput = await page.locator(`#item-${command.id} pre`).first().innerText();
+  // Opened as a user opens it: the Turn's tool activity, whose calls mount once it is open, then the call.
+  const item = page.locator(`[id="item-${command.id}"]`);
+  if (!(await item.count())) await page.locator("details.tool-activity").last().locator("summary").first().click();
+  await item.waitFor();
+  if (!(await item.evaluate((el) => el.open))) await item.locator("summary").first().click();
+  const catShown = page.locator(`[id="item-${command.id}"] pre`).filter({ hasText: "YUZUNO-ATTACHED-CONTENT 9c41" }).first();
+  await catShown.waitFor({ state: "visible" });
+  const shownOutput = await catShown.innerText();
   assert.ok(shownOutput.includes("YUZUNO-ATTACHED-CONTENT 9c41"), "the page shows what cat read");
   await shot("1-cat");
 
