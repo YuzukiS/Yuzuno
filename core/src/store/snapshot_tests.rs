@@ -319,3 +319,102 @@ fn the_attempt_cap_is_what_the_pauses_fit_into_the_wait() {
     assert!(paused <= wait && paused + snapshot_pause_ms(SNAPSHOT_ATTEMPTS + 1) > wait, "{paused} ms");
     assert_eq!((1..=12).map(snapshot_pause_ms).collect::<Vec<_>>(), [0, 0, 1, 2, 4, 8, 16, 32, 64, 100, 100, 100]);
 }
+
+/// A change of an Agent not held in memory makes room for it, which may
+/// write another Agent's streamed output. That write is not part of this
+/// Agent's: here it is held up behind another writer, and reads of the
+/// changed Agent still answer at once (YN-258 r13).
+#[test]
+fn making_room_for_a_changed_agent_never_keeps_its_reads_waiting() {
+    let (_dir, store) = lab();
+    for n in 0..MAX_STREAMS {
+        let id = format!("streaming-{n}");
+        store.insert(&detail(&id)).unwrap();
+        super::tests::stream(&store, &id, "item/agentMessage/delta", &json!({"turnId":"t","itemId":"reply","delta":"streamed "}));
+    }
+    store.insert(&detail("a")).unwrap();
+    assert_eq!(store.streamed_records(), MAX_STREAMS);
+    assert!(store.hot("a").is_none());
+    let store = Arc::new(store);
+    let (held, holding) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let changing = {
+        let store = store.clone();
+        std::thread::spawn(move || {
+            let other = store.clone();
+            let mut once = Some((held, released));
+            AFTER_COMMIT.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                let Some((held, released)) = once.take() else { return };
+                // Another writer asks for the writer this change still
+                // holds, and so has it next.
+                let other = other.clone();
+                std::thread::spawn(move || {
+                    let _writer = other.db.write().unwrap();
+                    held.send(()).unwrap();
+                    let _ = released.recv();
+                });
+                std::thread::sleep(Duration::from_millis(200));
+            })));
+            store.record_event("a", "test/idle", &json!({}), Sel::Meta, |d| d.agent.status = "idle".into()).unwrap();
+        })
+    };
+    holding.recv_timeout(WITHIN).expect("the other writer never had the writer");
+    let at = Instant::now();
+    let answer = read(&store, "view", "a");
+    let waited = at.elapsed();
+    release.send(()).unwrap();
+    changing.join().unwrap();
+    assert_eq!(answer.map_err(|error| format!("{error:#}")).unwrap(), "idle");
+    assert!(waited < Duration::from_secs(1), "the read waited {waited:?}");
+    assert_eq!(store.streamed_records(), MAX_STREAMS);
+    assert!(store.hot("a").is_some());
+}
+
+/// A closed Agent deleted while another thread was given its record lock
+/// (it asked during the delete): that lock stays the Agent's one lock, and
+/// whoever asks next waits for that thread rather than taking a second lock
+/// of its own (YN-258 r14). Once nobody holds it, it goes.
+#[test]
+fn a_record_lock_given_out_during_a_delete_stays_the_agents_one_lock() {
+    let (_dir, store) = lab();
+    let mut closed = detail("a");
+    closed.agent.status = "offline".into();
+    closed.agent.closed_at = Some(now());
+    store.insert(&closed).unwrap();
+    let store = Arc::new(store);
+    let given = store.record_lock("a");
+    let holding = given.lock();
+    let deleting = {
+        let store = store.clone();
+        std::thread::spawn(move || store.delete_closed_agent("a"))
+    };
+    // The map's, this thread's and the delete's.
+    let deadline = Instant::now() + WITHIN;
+    while Arc::strong_count(&given) < 3 {
+        assert!(Instant::now() < deadline, "the delete never asked for the record lock");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(holding);
+    deleting.join().unwrap().unwrap();
+    // The thread that was given the lock goes on with it.
+    let again = given.lock();
+    let next = store.record_lock("a");
+    assert!(Arc::ptr_eq(&next, &given), "a second record lock for the same Agent");
+    assert!(next.try_lock().is_none());
+    drop(again);
+    drop((next, given));
+    assert!(store.stream_tick(Duration::ZERO).failed.is_empty());
+    assert!(!store.records.lock().unwrap().contains_key("a"));
+}
+
+/// A delete that nobody waits on leaves no record lock behind.
+#[test]
+fn a_deleted_agents_record_lock_goes_with_it() {
+    let (_dir, store) = lab();
+    let mut closed = detail("a");
+    closed.agent.closed_at = Some(now());
+    store.insert(&closed).unwrap();
+    drop(store.record_lock("a"));
+    store.delete_closed_agent("a").unwrap();
+    assert!(!store.records.lock().unwrap().contains_key("a"));
+}
