@@ -158,7 +158,7 @@ pub(super) async fn open(ws: &Arc<Workspace>, actor: &str, n: i64, m: i64) -> Re
 pub(super) async fn deliver(ws: &Arc<Workspace>, opened: Opened) -> Result<MessageReceipt> {
     let Opened { request, new, project, workspace, name, from, m } = opened;
     let origin = json!({"kind":ORIGIN,"projectId":project,"requestId":request.id,"request":request.n,"workspaceId":workspace});
-    let head = split_head(&workspace, &name, &project, request.n, from, m);
+    let head = split_head(&name, request.n, from, m);
     let sent = send(ws, &project, &request.front_agent_id, &request.message_id, &request.files, false, origin, |turn| {
         message(&request.message_id, &head, &request.text, request.text_blocks.as_deref(), &request.images, turn)
     })

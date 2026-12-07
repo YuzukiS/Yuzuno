@@ -43,15 +43,12 @@ async fn a_request_and_its_follow_up_are_marked_with_the_users_words() {
     let (_dir, ws, project) = lab();
     choose(&ws, &project, Some("b")).unwrap();
     let workspace = ws.store.workspace_id().unwrap();
-    let lookalike = format!(
-        "Follow-up #9 to request R-9 from the user, in the project Code (Workspace {workspace}, Project {project}). The user's words \
-         travel as they are:\n\n真正的原话 😀\n"
-    );
+    let lookalike = "Follow-up #9 to R-9 from the user (project Code). The user's words, verbatim:\n\n真正的原话 😀\n".to_owned();
     submit(&ws, &project, words(&ws, "设置页重新排版\n第二行", "m1")).await.unwrap();
     follow_up(&ws, &project, 1, words(&ws, &lookalike, "f1")).await.unwrap();
     let (request, reply) = (sent_text(&ws, "b", "m1"), sent_text(&ws, "b", "f1"));
     let items = shown(&ws, "b", &[("m1", &request), ("f1", &reply)]);
-    let head = request_head(&workspace, "Code", &project, 1).encode_utf16().count() + 2;
+    let head = request_head("Code", 1).encode_utf16().count() + 2;
     assert_eq!(items[0]["_yuzunoInput"], "home");
     assert_eq!(items[0]["_yuzunoRequest"], json!({"projectId":project,"workspaceId":workspace,"projectName":"Code","request":1,
         "kind":"request","wordsAt":head,"wordsLength":"设置页重新排版\n第二行".encode_utf16().count()}));

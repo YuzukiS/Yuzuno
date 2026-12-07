@@ -56,8 +56,8 @@ fn shown(lab: &Lab, n: i64, index: usize) -> Value {
     lab.request(n)["routes"].as_array().unwrap().iter().find(|r| r["index"] == index as i64).cloned().unwrap()
 }
 
-fn head(lab: &Lab, what: &str, n: i64, words: &str) -> String {
-    format!("The {what} the user attached to R-{n} of the project Code on Home (Workspace {}, Project {}); {words}", lab.workspace, lab.project)
+fn head(what: &str, n: i64, words: &str) -> String {
+    format!("The {what} the user attached to R-{n} of project Code on Home; {words}")
 }
 
 /// A new executor's card: owed while it waits and before its first Turn,
@@ -82,7 +82,7 @@ async fn a_new_executor_gets_the_requests_images_and_files_once_it_has_started()
     lab.ws.deliver_owed_attachments().await.unwrap();
     let sent = lab.receipt(&executor, &format!("route-{}", lab.route_id(n, 0))).expect("its images and files, as a message from Home");
     assert_eq!((sent.input.images.clone(), sent.files.clone(), sent.input.expected_turn_id.clone()), (images.clone(), files.clone(), Some("t1".into())));
-    assert_eq!(sent.input.text, head(&lab, "images and files", 1, &format!("the request's words are in the description of task {key}, whose card \
+    assert_eq!(sent.input.text, head("images and files", 1, &format!("the request's words are in the description of task {key}, whose card \
         you answer for.")));
     assert_eq!(sent.origin.as_ref().unwrap()["kind"], ORIGIN);
     assert!(images.iter().all(|id| images_dir(&lab, &executor).join(id).is_file()), "its own copies of the images");
@@ -119,7 +119,7 @@ async fn a_queued_executor_gets_the_words_by_mail_and_the_attachments_once_it_ha
     lab.ws.deliver_owed_attachments().await.unwrap();
     let sent = lab.receipt(&executor, &format!("route-{}", lab.route_id(second, 0))).expect("its attachments, as a message from Home");
     assert_eq!((sent.input.images.clone(), sent.files.clone()), (images, files));
-    assert_eq!(sent.input.text, head(&lab, "images and files", 2, &format!("the request's words reached you in the front desk's mail about task \
+    assert_eq!(sent.input.text, head("images and files", 2, &format!("the request's words reached you in the front desk's mail about task \
         {key}, whose card you answer for.")));
     // What the route recorded and the mail said before it started.
     assert_eq!(joined["routes"][0]["attachments"], json!({"state":"owed"}), "{joined}");
@@ -157,7 +157,7 @@ async fn an_executor_whose_folders_are_full_gets_what_fits_and_a_line_for_each_t
         reached the 256 MiB limit.";
     let sent = lab.receipt(&executor(0), &format!("route-{}", lab.route_id(n, 0))).expect("its file still goes");
     assert_eq!((sent.input.images.clone(), sent.files.clone()), (vec![], files.clone()));
-    assert_eq!(sent.input.text, format!("{images_full}\n{}", head(&lab, "files", 1,
+    assert_eq!(sent.input.text, format!("{images_full}\n{}", head("files", 1,
         &format!("the request's words are in the description of task {}, whose card you answer for.", key(0)))));
     let sent = lab.receipt(&executor(1), &format!("route-{}", lab.route_id(n, 1))).expect("the lines still go");
     assert!(sent.input.images.is_empty() && sent.files.is_empty());
@@ -232,8 +232,8 @@ async fn owed_attachments_follow_the_card_and_end_with_its_task() {
     lab.ws.deliver_owed_attachments().await.unwrap();
     let sent = lab.receipt("lead", &format!("route-{}", lab.route_id(second, 0))).expect("to who answers for the card now");
     assert_eq!(sent.input.images, images);
-    assert!(sent.input.text.starts_with(&format!("Request R-2 from the user to the project Code (Workspace {}, Project {}), routed by the front \
-        desk Desk to task {}", lab.workspace, lab.project, key(0))), "{}", sent.input.text);
+    assert!(sent.input.text.starts_with(&format!("Request R-2 from the user (project Code), routed by the front desk Desk to task {}", key(0))),
+        "{}", sent.input.text);
     assert!(sent.input.text.ends_with(&format!("\n\n{words}")), "the words, which Lead never had: {}", sent.input.text);
     assert_eq!(lab.sent(&executor), 0);
     assert_eq!(shown(&lab, second, 1)["attachments"], json!({"state":"gone"}));
@@ -315,8 +315,8 @@ fn a_hand_offs_opening_keeps_what_still_goes_after_each_line_saying_what_cant() 
     let opening = Opening::Attachments { task: "COD-1", words: Carrier::Description, first: false };
     let files = not_sent(1, 0, 1, "dsh can't receive files");
     assert_eq!(files, "The user also attached 1 file to R-1 on Home, which could not be sent to you: dsh can't receive files.");
-    assert_eq!(opening_text(&ctx, opening, std::slice::from_ref(&files), 2, 0), format!("{files}\nThe images the user attached to R-1 of the \
-        project Code on Home (Workspace w, Project p); the request's words are in the description of task COD-1, whose card you answer for."));
+    assert_eq!(opening_text(&ctx, opening, std::slice::from_ref(&files), 2, 0), format!("{files}\nThe images the user attached to R-1 of \
+        project Code on Home; the request's words are in the description of task COD-1, whose card you answer for."));
     let images = not_sent(1, 2, 0, "Saved image is missing; attach it again");
     assert_eq!(opening_text(&ctx, opening, &[images.clone(), files.clone()], 0, 0), format!("{images}\n{files}"));
     let first = Opening::Attachments { task: "COD-1", words: Carrier::Mail, first: true };

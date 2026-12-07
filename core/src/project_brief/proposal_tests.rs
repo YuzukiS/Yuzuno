@@ -77,7 +77,8 @@ async fn a_leads_proposal_opens_a_request_only_on_new_once_linked_both_ways() {
     assert!(ws.store.receipt("a", &format!("proposal:{identity}:1")).unwrap().is_none(), "R-2 is not sent before the reply");
     assert_eq!(requests(&ws, &project).len(), 1, "a reply not delivered opens nothing");
     let to_lead = said(&ws, "a", "r1");
-    assert!(to_lead.contains("as the Project's next request linked to R-1 both ways") && to_lead.contains("Resolve this ask only then")
+    assert!(to_lead.contains("Core opens it once this reply reaches you, linked to R-1,")
+        && to_lead.contains("Resolve this ask once `ask.proposal.opened` shows its number")
         && !to_lead.contains("Core opened"), "never says it is open before it is: {to_lead}");
     assert_eq!(section(&brief(&ws, "a"), "yn-1/split")["ask"]["proposal"]["opened"], Value::Null);
     // Delivered, its retry opens R-2, linked both ways, marks the ask replied and sends R-2 to the front desk.
@@ -93,7 +94,7 @@ async fn a_leads_proposal_opens_a_request_only_on_new_once_linked_both_ways() {
     assert_eq!(under["proposals"], json!([{"n":2,"key":"yn-1/split","sectionId":identity,"version":1,"at":opened["createdAt"]}]));
     assert_eq!(under["from"], Value::Null);
     let to_desk = said(&ws, "a", &format!("proposal:{identity}:1"));
-    assert!(to_desk.starts_with("Request R-2 to the project Code") && to_desk.contains("on the proposal `yn-1/split` made under R-1")
+    assert!(to_desk.starts_with("Request R-2 to project Code") && to_desk.contains("on proposal `yn-1/split` under R-1")
         && to_desk.ends_with("每次访问只读一遍阶段 Job，按同一负载测前后。不影响原请求的验收。"), "{to_desk}");
     assert_eq!(section(&brief(&ws, "a"), "yn-1/split")["ask"]["state"], "replied");
     assert_eq!(section(&brief(&ws, "a"), "yn-1/split")["ask"]["proposal"]["opened"], 2, "its lead reads the number on its ask");

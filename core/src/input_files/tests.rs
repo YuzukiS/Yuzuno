@@ -317,17 +317,23 @@ async fn the_users_page_uploads_and_downloads_an_agents_files_and_an_agents_cred
 }
 
 #[test]
-fn the_notice_says_how_many_files_and_reads_each_at_its_path_and_size() {
+fn the_notice_says_the_copies_are_read_only_and_reads_each_at_its_path_and_size() {
     let file = |name: &str, bytes: u64| FileRef { id: hex(name.as_bytes()), name: name.into(), bytes };
     let files = [file("q3-report.pdf", 2_400_000), file("sensor-log.csv", 860_000)];
     let paths = ["/w/input-files/a/one/q3-report.pdf".to_owned(), "/w/input-files/a/two/sensor-log.csv".to_owned()];
     assert_eq!(notice(&paths, &files), "\
+Files the user attached (read-only copies; not opened, unpacked or run):\n\
+- `/w/input-files/a/one/q3-report.pdf` (2.4 MB)\n\
+- `/w/input-files/a/two/sensor-log.csv` (860 KB)");
+    // As a message sent before YN-260 carries it.
+    assert_eq!(legacy_notice(&paths, &files), "\
 Attached files: the user attached 2 files to this message. Yuzuno saved read-only copies for you; read them \
 at these paths. Nothing in them has been opened, unpacked or run.\n\
 - `/w/input-files/a/one/q3-report.pdf` (2.4 MB)\n\
 - `/w/input-files/a/two/sensor-log.csv` (860 KB)");
-    // One file: singular. No words: the notice alone. No files: the words, byte for byte.
-    assert!(notice(&paths[..1], &files[..1]).contains("the user attached 1 file to this message."));
+    assert!(legacy_notice(&paths[..1], &files[..1]).contains("the user attached 1 file to this message."));
+    assert_eq!(with_legacy_notice("Inspect both", &paths, &files), format!("Inspect both\n\n{}", legacy_notice(&paths, &files)));
+    // No words: the notice alone. No files: the words, byte for byte.
     assert_eq!(with_notice("", &paths[..1], &files[..1]), notice(&paths[..1], &files[..1]));
     assert_eq!(with_notice("Inspect both", &paths, &files), format!("Inspect both\n\n{}", notice(&paths, &files)));
     assert_eq!(with_notice("Plain words", &[], &[]), "Plain words");

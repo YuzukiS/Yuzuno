@@ -626,8 +626,8 @@ async fn a_join_sends_the_words_to_who_answers_for_the_card_and_why_by_the_front
         (json!("existing"), json!("done"), json!("lead"), json!(card)), "{answer}");
     let client = format!("route-{}", lab.route_id(second, 0));
     let sent = lab.receipt("lead", &client).expect("the words reached the card's responsible Agent");
-    let head = format!("Request R-2 from the user to the project Code (Workspace {}, Project {}), routed by the front desk Desk to task {key}, \
-        whose card you answer for; the user's words travel as they are:", lab.workspace, lab.project);
+    let head = format!("Request R-2 from the user (project Code), routed by the front desk Desk to task {key}, whose card you answer for. \
+        The user's words, verbatim:");
     assert_eq!(sent.input.text, format!("{head}\n\n{text}"), "Core's head and the words, byte for byte");
     for agents_text in ["和导出 CSV 是同一件事的补充", "导出 JSON", "这是同一件事", &card] {
         assert!(!head.contains(agents_text), "no Agent's text in the user's message: {agents_text}");
@@ -691,9 +691,8 @@ async fn a_join_to_a_card_whose_executor_waits_for_its_slot_goes_by_the_front_de
     assert_eq!(lab.sent(&executor), 0, "no message from Home");
     let mail: Vec<_> = lab.mail(&executor).into_iter().filter(|m| m["dispatchId"].is_null()).collect();
     assert_eq!((mail.len(), mail[0]["sender"]["id"].clone()), (1, json!("desk")), "{mail:?}");
-    let head = format!("Request R-2 from the user to the project Code (Workspace {}, Project {}), routed by the front desk Desk to task {key}, \
-        whose card you answer for. You had not started yet, so it comes by the front desk's mail; the user's words, exactly as written:",
-        lab.workspace, lab.project);
+    let head = format!("Request R-2 from the user (project Code), routed by the front desk Desk to task {key}, whose card you answer for. \
+        You had not started yet, so it comes by the front desk's mail; the user's words, exactly as written:");
     assert_eq!(mail[0]["body"], format!("{head}\n\n{words}\n\nWhy, in the front desk's words (not the user's): 同一张设置页"));
     assert_eq!(lab.request(second)["cards"][0]["task"]["id"], key);
     // More than a mail holds: refused, nothing recorded on the card.
@@ -745,8 +744,8 @@ async fn a_new_executors_task_holds_the_words_up_to_the_limit_and_one_byte_more_
 
 // §4.2: the head of the words' message to a card's Agent fits beside the
 // longest words in one message, at the longest a head has: a Project and a
-// front desk named in 100 bytes each (projects.rs, workspace.rs), IDs
-// longer than Core's and a long task key. And words_fit counts Core's
+// front desk named in 100 bytes each (projects.rs, workspace.rs) and a long
+// task key. And words_fit counts Core's
 // head, the blank line and the words, to the byte.
 #[test]
 fn the_longest_hand_off_head_fits_and_words_fit_counts_the_head_and_the_blank_line() {
@@ -818,7 +817,7 @@ async fn a_follow_up_goes_to_the_front_desk_with_the_requests_tasks_and_who_answ
     let sent = lab.receipt("desk", "f2").unwrap().input.text;
     assert!(sent.ends_with(&format!("\n\n{text}")), "{sent}");
     let executor = made["routes"][2]["to"]["name"].as_str().unwrap().to_owned();
-    assert!(sent.contains(&format!("Its tasks and who answers for each now: {} (Lead), {} (Member), {} ({executor});", key(0), key(1), key(2))),
+    assert!(sent.contains(&format!("R-{n}'s tasks now: {} (Lead), {} (Member), {} ({executor});", key(0), key(1), key(2))),
         "{sent}");
     assert!(sent.contains("never send the user to them"), "{sent}");
     assert!(lab.receipt("lead", "f2").is_none() && lab.receipt("member", "f2").is_none());

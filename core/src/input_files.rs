@@ -317,12 +317,22 @@ pub fn readable_agent_dir(root: &FsPath, agent: &str) -> Result<String> {
 /// file. `paths` are the file's paths as the Agent sees them, in the order
 /// of `files`.
 pub fn notice(paths: &[String], files: &[FileRef]) -> String {
+    listed("Files the user attached (read-only copies; not opened, unpacked or run):".into(), paths, files)
+}
+
+/// The notice as Core wrote it before YN-260 shortened it, which a message
+/// sent then carries (`message_content` still finds its receipt by it).
+pub fn legacy_notice(paths: &[String], files: &[FileRef]) -> String {
     let (count, noun) = (files.len(), if files.len() == 1 { "file" } else { "files" });
-    let mut text = format!(
+    listed(format!(
         "Attached files: the user attached {count} {noun} to this message. \
 Yuzuno saved read-only copies for you; read them at these paths. \
 Nothing in them has been opened, unpacked or run."
-    );
+    ), paths, files)
+}
+
+/// `opening`, then a line a file: its path and size.
+fn listed(mut text: String, paths: &[String], files: &[FileRef]) -> String {
     for (path, file) in paths.iter().zip(files) {
         text.push_str(&format!("\n- `{path}` ({})", size(file.bytes)));
     }
@@ -333,10 +343,19 @@ Nothing in them has been opened, unpacked or run."
 /// a blank line and the notice (`notice`). Without files, the words
 /// themselves, byte for byte; with no words, the notice alone.
 pub fn with_notice(text: &str, paths: &[String], files: &[FileRef]) -> String {
+    joined(text, files, || notice(paths, files))
+}
+
+/// `with_notice` with the notice a message sent before YN-260 carried.
+pub fn with_legacy_notice(text: &str, paths: &[String], files: &[FileRef]) -> String {
+    joined(text, files, || legacy_notice(paths, files))
+}
+
+fn joined(text: &str, files: &[FileRef], notice: impl FnOnce() -> String) -> String {
     if files.is_empty() {
         return text.to_owned();
     }
-    let notice = notice(paths, files);
+    let notice = notice();
     if text.is_empty() {
         notice
     } else {

@@ -1226,10 +1226,12 @@ async fn a_reply_quotes_its_section_joins_the_running_turn_and_marks_the_ask_onl
     assert_eq!(home::choice(&row, "up"), None);
     let message = home::compose("Code", Some(&row), home::choice(&row, "left").as_ref(), "Because it is shorter");
     assert!(message.contains("`decide`") && message.contains("> Which way?") && message.contains("Chose: Left (left)"), "{message}");
-    assert!(message.contains("Because it is shorter") && message.contains("resolve it with brief_update"));
-    // How the owner closes it: when, and what the reply never authorizes.
-    assert!(message.contains(r#"{op:"resolve", key:"decide"}"#) && message.contains("only after that action is done"), "{message}");
-    assert!(message.contains("keep the ask replied") && message.contains("infer no retry, merge or wider permission that it does not grant"), "{message}");
+    assert!(message.contains("Because it is shorter") && message.contains("Resolve with brief_update"), "{message}");
+    // How the owner closes it: when, and that the reply authorizes no more than it
+    // says. The whole rule (keep it replied while it runs, infer no retry, merge or
+    // permission) is the Brief's hard rule 4, which brief-contract.test.mjs pins.
+    assert!(message.contains(r#"{op:"resolve", key:"decide"}"#) && message.contains("once handled (an action: once done, with its result recorded)"), "{message}");
+    assert!(message.ends_with("This reply authorizes only what it says."), "{message}");
     assert!(home::compose("Code", None, None, " Hi ").ends_with("Code:\n\nHi"));
     // A pick that also sends its label as text says it once.
     let picked = home::compose("Code", Some(&row), home::choice(&row, "safe").as_ref(), "Safe path");
@@ -1281,19 +1283,25 @@ async fn a_card_reply_names_the_version_on_screen_and_never_another() {
     // Core's own Workspace, whatever a client might say.
     let workspace = ws.store.workspace_id().unwrap();
     assert!(!workspace.is_empty());
-    let message = home::compose_card(&workspace, "Code", &project, "news", 1, "About news", " Looks good \n");
-    assert_eq!(message, format!("Reply from the user on Home, to version 1 of the Project Brief section `news` (\"About news\") \
-        of Code (Workspace {workspace}, Project {project}):\n\nLooks good"));
-    // A message already sent under this id: its retry returns it, though the card changed since.
-    let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], origin: None, status: "accepted".into(), turn_id: Some("t1".into()), error: None,
-        input: crate::model::MessageInput { client_message_id: "r1".into(), text: message.clone(), text_blocks: None, images: vec![],
-            expected_turn_id: Some("t1".into()), question: None, clarification: None } };
-    let kept = sent.clone();
-    ws.store.update_meta("b", "message/requested", &json!({}), move |m| m.message_receipts.push(kept)).unwrap();
+    let message = home::compose_card("Code", "news", 1, "About news", " Looks good \n");
+    assert_eq!(message, "Reply from the user on Home to card `news` v1 (\"About news\") in Code:\n\nLooks good");
+    // A message already sent under this id: its retry returns it, though the card changed since; so does one sent
+    // before YN-260 shortened the head, which opens with the longer one.
+    let legacy = format!("{}\n\nLooks good", home::legacy_card_head(&workspace, "Code", &project, "news", 1, "About news"));
+    for (id, text) in [("r1", &message), ("r0", &legacy)] {
+        let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], origin: None, status: "accepted".into(), turn_id: Some("t1".into()), error: None,
+            input: crate::model::MessageInput { client_message_id: id.into(), text: text.clone(), text_blocks: None, images: vec![],
+                expected_turn_id: Some("t1".into()), question: None, clarification: None } };
+        ws.store.update_meta("b", "message/requested", &json!({}), move |m| m.message_receipts.push(sent)).unwrap();
+    }
     accept(&ws, "a", input("c2", 1, vec![put("news", "report")])).await;
     assert_eq!(section(&brief(&ws, "a"), "news")["version"], 2);
     let again = home::reply(&ws, project.clone(), reply("news", 1, "About news", "Looks good", "r1")).await.unwrap();
     assert_eq!((again.status.as_str(), again.input.text.as_str()), ("accepted", message.as_str()));
+    let before = home::reply(&ws, project.clone(), reply("news", 1, "About news", "Looks good", "r0")).await.unwrap();
+    assert_eq!((before.status.as_str(), before.input.text.as_str()), ("accepted", legacy.as_str()), "sent as it was then");
+    let other = home::reply(&ws, project.clone(), reply("news", 1, "About news", "Something else", "r0")).await.unwrap_err();
+    assert!(other.to_string().contains("already used for another message"), "{other}");
     let other = home::reply(&ws, project.clone(), reply("news", 1, "About news", "Something else", "r1")).await.unwrap_err();
     assert!(other.to_string().contains("already used for another message"), "{other}");
     // A new message to version 1, now gone: kept by the client, sent nowhere.
@@ -1357,7 +1365,7 @@ async fn a_long_reply_from_home_is_handed_to_the_agent_whole() {
         let result = home::reply(&ws, project.clone(), reply).await;
         let receipt = ws.store.receipt("b", id).unwrap();
         assert!(receipt.is_some(), "{id}: a reply of {} bytes is handed to the Agent, not refused: {:?}", words.len(), result.err());
-        let message = home::compose_card(&workspace, "Code", &project, "news", 1, "About news", &words);
+        let message = home::compose_card("Code", "news", 1, "About news", &words);
         assert_eq!(receipt.unwrap().input.text, message, "{id}: the whole reply, as composed");
     }
 }
@@ -1398,7 +1406,7 @@ async fn a_reply_over_the_limit_is_refused_and_says_its_bytes() {
 fn the_longest_quote_fits_beside_the_longest_reply() {
     let wide = |n: usize| "😀".repeat(n);
     let words = longest_reply();
-    let (workspace, project_id, name) = ("w".repeat(64), "p".repeat(64), "n".repeat(100));
+    let (project_id, name) = ("p".repeat(64), "n".repeat(100));
     let key = format!("{}/{}", "k".repeat(48), "s".repeat(48));
     let choice = ("c".repeat(64), wide(160));
     for question in [wide(500), "😀\n".repeat(250), "\n".repeat(500)] {
@@ -1414,12 +1422,12 @@ fn the_longest_quote_fits_beside_the_longest_reply() {
         };
         let report = sections::Row { kind: "report".into(), ..row.clone() };
         for message in [
-            home::compose_ask(&workspace, &name, &project_id, &row, Some(&choice), &words),
+            home::compose_ask(&name, &row, Some(&choice), &words),
             home::compose(&name, Some(&report), None, &words),
-            home::compose_card(&workspace, &name, &project_id, &key, i64::MAX, &wide(120), &words),
+            home::compose_card(&name, &key, i64::MAX, &wide(120), &words),
             // A card bound to a task (YN-86 S2a) says so in one more line;
             // a task key is a Project key of at most 10 characters and a number (task_keys.rs).
-            home::compose_bound_card(&workspace, &name, &project_id, &key, i64::MAX, &wide(120), Some(&format!("{}-{}", "K".repeat(10), i64::MAX)), &words),
+            home::compose_bound_card(&name, &key, i64::MAX, &wide(120), Some(&format!("{}-{}", "K".repeat(10), i64::MAX)), &words),
             home::compose(&name, None, None, &words),
         ] {
             assert!(message.contains(&words), "the reply whole");
@@ -1465,12 +1473,13 @@ async fn an_ask_reply_is_bound_to_the_version_on_screen_and_marks_only_that_vers
     assert!(home::reply(&ws, project.clone(), both).await.is_err());
     assert!(receipt("m0").is_none());
 
-    // The message names the version, Project and Workspace it answers.
+    // The message names the ask, its version and the Project it answers; the Project and Workspace IDs are on its
+    // origin (below).
     let row = sections::live_key(&ws.store.db.read().unwrap(), &project, "decide").unwrap().unwrap();
-    let message = home::compose_ask(&workspace, "Code", &project, &row, home::choice(&row, "left").as_ref(), "Go");
-    assert!(message.starts_with(&format!("Reply from the user on Home, to version 1 of the Project Brief section `decide` (\"About decide\") \
-        of Code (Workspace {workspace}, Project {project}):\n> Which way?")), "{message}");
+    let message = home::compose_ask("Code", &row, home::choice(&row, "left").as_ref(), "Go");
+    assert!(message.starts_with("Reply from the user on Home to ask `decide` v1 (\"About decide\") in Code:\n> Which way?"), "{message}");
     assert!(message.contains("Chose: Left (left)") && message.contains("\nGo\n") && message.contains(r#"{op:"resolve", key:"decide"}"#), "{message}");
+    assert!(message.ends_with("This reply authorizes only what it says."), "{message}");
 
     // A reply to version 1 already sent under m1: its retry returns it and marks version 1.
     let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], status: "accepted".into(), turn_id: Some("t1".into()), error: None,
@@ -1549,7 +1558,7 @@ async fn a_delivered_form_reply_keeps_its_answers_by_id_with_the_version_it_answ
     };
     // Home's first send was accepted (as in the test above): its retry marks the ask.
     let row = sections::live_key(&ws.store.db.read().unwrap(), &project, "setup").unwrap().unwrap();
-    let message = home::compose_ask(&workspace, "Code", &project, &row, None, &text);
+    let message = home::compose_ask("Code", &row, None, &text);
     let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], status: "accepted".into(), turn_id: Some("t1".into()), error: None,
         origin: Some(json!({"kind":"home","projectId":project,"key":"setup","version":1,"workspaceId":workspace,
             "reply":home::reply_digest(None, &text, Some(&form), &[], &[])})),
@@ -1819,7 +1828,7 @@ async fn a_form_reply_takes_a_long_pasted_answer_whole() {
     let digest = home::reply_digest(None, &text, round_reply(&workspace, &text, &review, "f2").form.as_ref(), &[], &[]);
     let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], status: "accepted".into(), turn_id: Some("t1".into()), error: None,
         origin: Some(json!({"kind":"home","projectId":project,"key":"after","version":1,"workspaceId":workspace,"reply":digest})),
-        input: crate::model::MessageInput { client_message_id: "f2".into(), text: home::compose_ask(&workspace, "Code", &project, &row, None, &text),
+        input: crate::model::MessageInput { client_message_id: "f2".into(), text: home::compose_ask("Code", &row, None, &text),
             text_blocks: None, images: vec![], expected_turn_id: Some("t1".into()), question: None, clarification: None } };
     ws.store.update_meta("b", "message/requested", &json!({}), move |m| m.message_receipts.push(sent)).unwrap();
     home::reply(&ws, project.clone(), round_reply(&workspace, &text, &review, "f2")).await.unwrap();
@@ -2353,7 +2362,7 @@ async fn home_shows_a_replied_asks_reply_as_the_user_gave_it_to_that_version() {
     accept(&ws, "a", input("q1", 0, vec![put("decide", "ask")])).await;
     let workspace = ws.store.workspace_id().unwrap();
     let row = sections::live_key(&ws.store.db.read().unwrap(), &project, "decide").unwrap().unwrap();
-    let message = home::compose_ask(&workspace, "Code", &project, &row, home::choice(&row, "left").as_ref(), "Go");
+    let message = home::compose_ask("Code", &row, home::choice(&row, "left").as_ref(), "Go");
     // Home's first send was accepted: its retry marks version 1.
     let sent = crate::model::MessageReceipt { binding: None, files: vec![], file_paths: vec![], skills: vec![], status: "accepted".into(), turn_id: Some("t1".into()), error: None,
         origin: Some(json!({"kind":"home","projectId":project,"key":"decide","version":1,"workspaceId":workspace,
@@ -2380,7 +2389,7 @@ async fn home_shows_a_replied_asks_reply_as_the_user_gave_it_to_that_version() {
         origin: Some(json!({"kind":"home","projectId":project,"key":"decide","version":1,"workspaceId":workspace,
             "reply":home::reply_digest(Some(choice), text, None, &[], &[])})),
         input: crate::model::MessageInput { client_message_id: client.into(),
-            text: home::compose_ask(&workspace, "Code", &project, &row, Some(&(choice.to_owned(), label.to_owned())), text), text_blocks: None,
+            text: home::compose_ask("Code", &row, Some(&(choice.to_owned(), label.to_owned())), text), text_blocks: None,
             images: vec![], expected_turn_id: Some("t1".into()), question: None, clarification: None } };
     let again = |client: &str, choice: &str, text: &str| home::ReplyInput { key: Some("decide".into()), agent_id: "b".into(), text: text.into(),
         client_message_id: client.into(), choice: Some(choice.into()), version: None, title: None, ask_version: Some(1),

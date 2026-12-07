@@ -161,17 +161,20 @@ async fn a_follow_ups_head_numbers_it_and_tells_the_front_desk_how_to_reply() {
     assert_eq!((to.as_array().unwrap().len(), to[0]["agentId"].clone(), to[0]["name"].clone()), (1, json!("desk"), json!("Desk")), "{to}");
     assert!(to[0]["delivery"].is_string() && to[0].get("closed").is_none(), "how its message stands, and its name only: {to}");
     let text = lab.receipt("desk", "f1").unwrap().input.text;
-    assert!(text.starts_with("Follow-up #1 to request R-1 from the user"), "{text}");
-    assert!(text.contains("project_route with request R-1, your note as the reply and replyTo [1] (no title or routes needed)"), "{text}");
-    assert!(text.contains("A follow-up after R-1's work ended takes back what it delivered"), "R-61: {text}");
-    assert!(text.contains(&format!("Its tasks and who answers for each now: {} (Lead);", made["routes"][0]["task"].as_str().unwrap())), "{text}");
+    assert!(text.starts_with("Follow-up #1 to R-1 from the user (project Code)."), "{text}");
+    assert!(text.contains("Reply with project_route request R-1, your note, replyTo [1];"), "{text}");
+    // R-61 is said once, in the tool a reply is made with, not again in each head (YN-260).
+    let reply_to = tool_definition()["inputSchema"]["properties"]["replyTo"]["description"].as_str().unwrap().to_owned();
+    assert!(reply_to.contains("A follow-up after the request's work ended takes back what it delivered"), "R-61: {reply_to}");
+    assert!(text.contains(&format!("R-1's tasks now: {} (Lead); ask them yourself, never send the user to them.",
+        made["routes"][0]["task"].as_str().unwrap())), "{text}");
     assert!(lab.receipt("lead", "f1").is_none(), "not to who answers for the card");
     let plain = lab.say("README 做完了吗", "m2").await;
     follow(&lab, plain, "英文版呢？", "f2").await;
     follow(&lab, plain, "还有日文版", "f3").await;
     let text = lab.receipt("desk", "f3").unwrap().input.text;
-    assert!(text.starts_with("Follow-up #2 to request R-2 from the user"), "{text}");
-    assert!(text.contains("replyTo [2]") && !text.contains("Its tasks"), "{text}");
+    assert!(text.starts_with("Follow-up #2 to R-2 from the user"), "{text}");
+    assert!(text.contains("replyTo [2]") && !text.contains("tasks now"), "{text}");
     // Kept from before R-45, to the Agent then answering for the card: sent again there, with its number only.
     let request: String = lab.ws.store.db.read().unwrap()
         .query_row("SELECT id FROM project_requests WHERE project_id=?1 AND n=?2", params![lab.project, carded], |r| r.get(0)).unwrap();
@@ -180,7 +183,7 @@ async fn a_follow_ups_head_numbers_it_and_tells_the_front_desk_how_to_reply() {
          VALUES(?1,2,'旧的追问',NULL,?2,'old','[\"lead\"]',NULL,NULL)", params![request, crate::model::now()]).unwrap();
     follow_up(&lab.ws, &lab.project, carded, lab.words("旧的追问", "old")).await.unwrap();
     let text = lab.receipt("lead", "old").unwrap().input.text;
-    assert!(text.starts_with("Follow-up #2 to request R-1 from the user") && !text.contains("project_route"), "{text}");
+    assert!(text.starts_with("Follow-up #2 to R-1 from the user") && !text.contains("project_route"), "{text}");
     assert!(lab.receipt("desk", "old").is_none());
 }
 
