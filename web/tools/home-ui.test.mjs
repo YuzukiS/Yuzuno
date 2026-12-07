@@ -701,7 +701,7 @@ test("Follow up on a request to accept opens its block on its project's page, in
     await waitFor(() => card(), "R-3's card in Needs you");
     p.button("Follow up", card()).click();
     await waitFor(() => p.doc.querySelector(".project-talk-quoting"), "the composer quotes R-3");
-    assert.equal(p.doc.querySelector(".project-talk-quoting span").textContent, "Follow-up to “Export as CSV”");
+    assert.equal(p.doc.querySelector(".project-talk-quoting span").textContent, "Follow-up to R-3 “Export as CSV”");
     const block = p.panel("p-app")?.querySelector('[data-request-block="3"]');
     assert.ok(block, "its block on App's page");
     assert.equal(block.closest(".request-group")?.dataset.group, "needs", "in Needs you there too");
@@ -861,6 +861,106 @@ test("R-70 a request to accept names what it delivered, and the name opens it: a
     assert.equal(open().getAttribute("aria-label"), "打开报告「Notes」");
     assert.equal(card(4).querySelector(".home-request-accept-open").getAttribute("aria-label"), "在 GitHub 打开 PR「Import CSV files」");
     assert.match(card(3).querySelector(".home-request-accept-result").textContent, /^报告Notes/);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-72: a request's newest delivery may suggest up to two follow-ups, under Confirm done and Follow up, the same in
+// Needs you and on its block. Picking one opens its follow-up on its project's page with those words in the composer,
+// to change or not send; it sends nothing, confirms nothing, and the request still waits for the user. Words of the
+// user's own in the draft are never replaced unasked. An older Core, or a delivery with none, shows none.
+const suggested = { task: "YN-3", resultId: "res-1", reportedAt: at(20), items: ["Add an offline recovery test", "Try it on a phone too"] };
+const talkDraft = (p) => Object.values(JSON.parse(p.w.localStorage.getItem("yuzuno.project-talk-drafts.v1") || "{}"))[0] ?? null;
+const talkField = (p) => p.doc.querySelector(".project-talk-compose [data-composer-input]");
+
+test("R-72 a delivery's suggested follow-ups, the same in Needs you and on its block: picked, the composer follows it up with those words, nothing sent", async () => {
+  const home = homeFixture();
+  const deliveredAt = at(20);
+  home.needsYou.push(acceptItem({ deliveredAt, suggestedFollowUps: suggested }));
+  const p = await mount({ home, requests: [{ ...acceptRequest, deliveredAt, suggestedFollowUps: suggested }] });
+  try {
+    const card = () => p.doc.querySelector('.home-needs-you [data-needs-you="request:p-app:3"]');
+    await waitFor(() => card()?.querySelector(".accept-suggestions"), "R-3's suggestions in Needs you");
+    const picks = (root) => [...root.querySelectorAll(".accept-suggestion")];
+    assert.deepEqual(picks(card()).map((b) => b.textContent), suggested.items);
+    assert.equal(card().querySelector(".accept-suggestions-label").textContent, "Suggested follow-ups");
+    assert.equal(card().querySelector(".accept-suggestions").getAttribute("aria-label"), "Suggested follow-ups for R-3");
+    assert.equal(picks(card())[0].getAttribute("aria-label"), "Follow up R-3 with “Add an offline recovery test”: fills the follow-up, sends nothing");
+    assert.ok(p.button("Confirm done", card()) && p.button("Follow up", card()), "Confirm done and Follow up stay as they were");
+
+    picks(card())[0].click();
+    await waitFor(() => p.doc.querySelector(".project-talk-quoting") && talkField(p) && composerText(talkField(p)) === suggested.items[0],
+      "the composer follows R-3 up, the suggestion written");
+    assert.equal(p.doc.querySelector(".project-talk-quoting span").textContent, "Follow-up to R-3 “Export as CSV”");
+    assert.deepEqual([talkDraft(p)?.text, talkDraft(p)?.quote], [suggested.items[0], 3], "kept as the draft, to change or not send");
+    assert.deepEqual(p.posts(/\/requests/), [], "nothing sent, nothing confirmed");
+    const block = () => p.panel("p-app")?.querySelector('[data-request-block="3"]');
+    assert.equal(block().closest(".request-group")?.dataset.group, "needs", "still waiting for the user");
+    assert.deepEqual(picks(block()).map((b) => b.textContent), suggested.items, "its block shows the same two");
+
+    // The user changes the words: theirs. The second suggestion now asks first (replace, add after, keep).
+    setComposerText(talkField(p), "Add an offline recovery test with the Wi-Fi off");
+    await pause();
+    picks(block())[1].click();
+    await waitFor(() => p.doc.querySelector(".project-talk-offer"), "asked first, the draft having words of its own");
+    assert.equal(composerText(talkField(p)), "Add an offline recovery test with the Wi-Fi off", "unchanged until they choose");
+    assert.match(p.doc.querySelector(".project-talk-offer").textContent, /Your draft already has words\. Use the suggestion for R-3\?Suggested: “Try it on a phone too”/);
+    await waitFor(() => p.doc.activeElement?.dataset.offer === "replace", "the choice has the focus");
+    p.doc.querySelector('.project-talk-offer [data-offer="add"]').click();
+    await waitFor(() => composerText(talkField(p)) === "Add an offline recovery test with the Wi-Fi off\nTry it on a phone too", "added after");
+    assert.equal(p.doc.querySelector(".project-talk-offer"), null);
+    // Kept: nothing changes. Escape keeps it too.
+    picks(block())[0].click();
+    await waitFor(() => p.doc.querySelector(".project-talk-offer"), "asked again");
+    p.doc.querySelector('.project-talk-offer [data-offer="keep"]').click();
+    await waitFor(() => !p.doc.querySelector(".project-talk-offer"), "kept");
+    assert.equal(composerText(talkField(p)), "Add an offline recovery test with the Wi-Fi off\nTry it on a phone too");
+    picks(block())[0].click();
+    await waitFor(() => p.doc.querySelector(".project-talk-offer"), "asked again");
+    p.doc.querySelector('.project-talk-offer [data-offer="replace"]').dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await waitFor(() => !p.doc.querySelector(".project-talk-offer"), "Escape keeps it");
+    assert.equal(composerText(talkField(p)), "Add an offline recovery test with the Wi-Fi off\nTry it on a phone too");
+    // Replaced: the suggestion alone.
+    picks(block())[1].click();
+    await waitFor(() => p.doc.querySelector(".project-talk-offer"), "asked again");
+    p.doc.querySelector('.project-talk-offer [data-offer="replace"]').click();
+    await waitFor(() => composerText(talkField(p)) === "Try it on a phone too", "replaced");
+    assert.deepEqual(p.posts(/\/requests/), [], "still nothing sent");
+
+    // Confirm done is its own, whatever was picked.
+    p.button("Confirm done", block()).click();
+    await waitFor(() => p.posts(/\/requests\/3\/confirm$/).length === 1, "confirmed");
+    assert.deepEqual(p.posts(/\/requests\/3\/confirm$/)[0].body, { workspaceId: "ws-home", deliveredAt });
+    assert.equal(p.posts(/\/replies$/).length, 0, "and no follow-up sent with it");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-72 no suggestions from an older Core or for a delivery with none, at most two, and in Chinese", async () => {
+  const home = homeFixture();
+  home.needsYou.push(
+    acceptItem(),
+    acceptItem({ n: 4, title: "Import CSV", suggestedFollowUps: null }),
+    acceptItem({ n: 5, title: "Ship 0.5", suggestedFollowUps: { task: "YN-5", items: [" Write the release notes ", "", "Write the release notes", "Tag it", "A third"] } }),
+  );
+  const p = await mount({ home });
+  try {
+    const card = (n) => p.doc.querySelector(`.home-needs-you [data-needs-you="request:p-app:${n}"]`);
+    await waitFor(() => card(3) && card(4) && card(5), "three requests to accept");
+    assert.equal(card(3).querySelector(".accept-suggestions"), null, "an older Core: none");
+    assert.equal(card(4).querySelector(".accept-suggestions"), null, "a delivery with none");
+    assert.deepEqual([...card(5).querySelectorAll(".accept-suggestion")].map((b) => b.textContent), ["Write the release notes", "Tag it"],
+      "trimmed, the blank and the repeated left out, at most two");
+    p.w.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
+    p.w.dispatchEvent(new p.w.StorageEvent("storage", { key: "yuzuno.language" }));
+    await waitFor(() => p.button("确认完成", card(5)), "in Chinese");
+    assert.equal(card(5).querySelector(".accept-suggestions-label").textContent, "建议追问");
+    assert.equal(card(5).querySelector(".accept-suggestions").getAttribute("aria-label"), "R-5 的建议追问");
+    assert.equal(card(5).querySelector(".accept-suggestion").getAttribute("aria-label"), "用「Write the release notes」追问 R-5：只填进追问框，不发送");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

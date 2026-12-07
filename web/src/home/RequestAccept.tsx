@@ -6,6 +6,7 @@ import { strings, useLanguage } from "../i18n";
 import { relative } from "./format";
 import { confirmRequest } from "./project-talk-api";
 import { deliverableHref, deliverableName, resultLine } from "./request-accept";
+import { AcceptSuggestions } from "./AcceptSuggestions";
 import { StateMark } from "./RequestProgress";
 import type { HomeData, NeedsYouItem, NeedsYouResult } from "./types";
 import "./request-blocks.css";
@@ -44,7 +45,8 @@ const text = strings(
  * delivered in a line, with the same two ways as its block on its project's page: Confirm done, here, and Follow up,
  * which opens it there with the composer following it up. Its title opens it there too. What it delivered is named, and
  * the name opens it (R-70): a report over Home at the version delivered, Back returning here; a PR or a release on
- * GitHub. So the user can look at it, then confirm or follow up, without going to the project's page first.
+ * GitHub. So the user can look at it, then confirm or follow up, without going to the project's page first. Under them,
+ * the follow-ups its delivery suggests (R-72), the same as its block shows.
  */
 export function RequestAccept({
   item,
@@ -58,8 +60,8 @@ export function RequestAccept({
   data: HomeData | null;
   workspaceId: string;
   readOnly: boolean;
-  /** Its block on its project's page; `follow`: with the composer following it up. */
-  onOpen: (n: number, follow?: boolean) => void;
+  /** Its block on its project's page; `follow`: with the composer following it up, `words` written there (R-72). */
+  onOpen: (n: number, follow?: boolean, words?: string) => void;
   onChanged: () => void;
 }) {
   const language = useLanguage();
@@ -151,6 +153,9 @@ export function RequestAccept({
           </button>
         </div>
       )}
+      {/* What its delivery suggests following up (R-72): picked, its follow-up on its project's page, those words in
+          the composer and nothing sent, as Follow up does with none. */}
+      {!readOnly && <AcceptSuggestions n={n} suggested={item.suggestedFollowUps} disabled={busy} onPick={(words) => onOpen(n, true, words)} />}
       {error && (
         <p className="inline-error home-request-accept-error" role="alert">
           {t.failed(error)}

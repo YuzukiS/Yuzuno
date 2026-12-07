@@ -102,8 +102,9 @@ export function NeedsYou({
   onSeen: (projectId: string, marks: SeenMark[]) => Promise<void>;
   onChanged: () => void;
   onNavigate: (target: HomeTarget) => void;
-  /** A request's block on its project's page (YN-241); `follow`: with the composer following it up. */
-  onOpenRequest?: (projectId: string, n: number, follow?: boolean) => void;
+  /** A request's block on its project's page (YN-241); `follow`: with the composer following it up, `words` written
+   * there (R-72). */
+  onOpenRequest?: (projectId: string, n: number, follow?: boolean, words?: string) => void;
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -183,7 +184,7 @@ export function NeedsYou({
                     data={data}
                     workspaceId={workspaceId}
                     readOnly={readOnly}
-                    onOpen={(n, follow) => onOpenRequest?.(entry.projectId, n, follow)}
+                    onOpen={(n, follow, words) => onOpenRequest?.(entry.projectId, n, follow, words)}
                     onChanged={onChanged}
                   />
                 </div>

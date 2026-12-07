@@ -96,9 +96,9 @@ function fixture() {
 }
 
 const words = {
-  en: { confirm: "Confirm done", follow: "Follow up", from: "Request", quoting: "Follow-up to “Settings page layout”", kind: "A request is ready for you to accept",
+  en: { confirm: "Confirm done", follow: "Follow up", from: "Request", quoting: "Follow-up to R-1 “Settings page layout”", kind: "A request is ready for you to accept",
     report: "Report", answer: "Answer" },
-  "zh-Hans": { confirm: "确认完成", follow: "继续跟进", from: "请求", quoting: "补充「Settings page layout」", kind: "请求待验收", report: "报告", answer: "答复" },
+  "zh-Hans": { confirm: "确认完成", follow: "继续跟进", from: "请求", quoting: "补充 R-1「Settings page layout」", kind: "请求待验收", report: "报告", answer: "答复" },
 };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });

@@ -156,8 +156,8 @@ export function ProjectHome({
   onSeen: (projectId: string, marks: SeenMark[]) => Promise<void>;
   /** A card to show, or the top of the page: another jump is another `n`. */
   /** A jump to the page (`n`, each its own): to a card (`key`), or to request `request`'s block (YN-241), `follow`
-   * with the composer following it up. */
-  focus?: { key?: string; n: number; request?: number; follow?: boolean } | null;
+   * with the composer following it up, `words` (a suggested follow-up, R-72) written there. */
+  focus?: { key?: string; n: number; request?: number; follow?: boolean; words?: string } | null;
   /** Where a reply's "Open on Home" landed on this page (T-9): the note in the card it answered, or above the
    * requests when that card is gone. */
   arrival?: { key: string; inCard: boolean; note: ReactNode } | null;
@@ -436,11 +436,12 @@ export function ProjectHome({
     if (card) jumpTo(card);
     else if (task) openTask(task);
   }
-  // A block's action (§3.2): Answer goes to its Ask; the rest run where the draft and Core's answers are kept.
-  function blockAction(action: BlockAction, n: number, focusKey?: string) {
+  // A block's action (§3.2): Answer goes to its Ask; the rest run where the draft and Core's answers are kept. A
+  // follow-up may come with `words`, a suggestion picked (R-72), for the composer.
+  function blockAction(action: BlockAction, n: number, focusKey?: string, words?: string) {
     if (action === "answer" && focusKey && showSection(focusKey)) return;
     if (action === "answer") return showBlock(n);
-    setCommand((was) => ({ kind: action, n, seq: (was?.seq ?? 0) + 1 }));
+    setCommand((was) => ({ kind: action, n, ...(action === "follow" && words ? { words } : {}), seq: (was?.seq ?? 0) + 1 }));
   }
   /** The composer took focus following up request `n` (§4.4): its block stays in view above the dock and keyboard. */
   const keepTarget = useCallback((n: number) => {
@@ -521,7 +522,7 @@ export function ProjectHome({
     // A request from Home's Needs you (YN-241): its block, opened at its cards; Follow up as its own button does.
     if (focus.request !== undefined) {
       showBlock(focus.request);
-      if (focus.follow) blockAction("follow", focus.request);
+      if (focus.follow) blockAction("follow", focus.request, undefined, focus.words);
       return;
     }
     if (!focus.key) return toTop();

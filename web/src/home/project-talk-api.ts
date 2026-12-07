@@ -13,6 +13,7 @@ import type { MessageReceipt } from "../types";
 import { outboxKey } from "./home-api";
 import type { HomeFile } from "./home-files";
 import { draftStore } from "./reply-drafts";
+import type { SuggestedFollowUps } from "./types";
 
 /** A Project's front desk (front_desk.rs): the lead chosen, and who requests go to now. */
 export type FrontDesk = { version: number; agentId: string | null; effectiveAgentId: string | null };
@@ -165,6 +166,8 @@ export type ProjectRequest = {
    */
   deliveredAt?: string | null;
   reopenedBy?: number | null;
+  /** What its newest delivery suggests the user may follow up (R-72), as Needs you lists it; null or none otherwise. */
+  suggestedFollowUps?: SuggestedFollowUps | null;
   progress: { cards: number; ended: number };
   lines: RequestLine[];
   /** The proposal it was opened from (YN-237 ④): the request it was made under, and the Ask; null for the user's own. */

@@ -40,8 +40,9 @@ import {
   type InstalledRelease,
 } from "./project-talk-api";
 import { NoteText } from "./NoteText";
-import { talkText } from "./talk-text";
+import { talkText, type DraftHeld } from "./talk-text";
 import "./project-talk.css";
+import "./accept-suggestions.css";
 
 const reducedMotion = () =>
   typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -50,6 +51,25 @@ const reducedMotion = () =>
  * with the images attached (YN-134), by their place in the Project's images, and the files (YN-145). */
 type Draft = { text: string; blocks?: TextBlock[]; images?: HomeImage[]; files?: HomeFile[]; quote?: number; at: string };
 const drafts = draftStore<Draft>("yuzuno.project-talk-drafts.v1");
+
+/**
+ * What the draft holds that Follow up of R-`n`, or its suggestion `suggested` (R-72), would change: a follow-up of
+ * another request, a new request's words or attachments, or (for a suggestion) this request's follow-up with words
+ * other than it or attachments alone; with what it has. Null when there is nothing to keep: an empty draft, or R-n's
+ * own with nothing a suggestion would replace.
+ */
+function heldBy(draft: Draft, n: number, suggested?: string): { held: DraftHeld; hasWords: boolean; hasFiles: boolean } | null {
+  const text = draft.text.trim();
+  const hasWords = !!text || !!draft.blocks?.length;
+  const hasFiles = !!draft.images?.length || !!draft.files?.length;
+  const has = { hasWords, hasFiles };
+  if (draft.quote !== undefined && draft.quote !== n) return { held: { kind: "other", m: draft.quote }, ...has };
+  if (draft.quote === undefined) return hasWords || hasFiles ? { held: { kind: "new" }, ...has } : null;
+  if (suggested === undefined) return null;
+  if (hasWords && (text !== suggested || !!draft.blocks?.length)) return { held: { kind: "words" }, ...has };
+  if (!hasWords && hasFiles) return { held: { kind: "files" }, ...has };
+  return null;
+}
 
 /** A kept draft as read back: images and files that are not what this page keeps are left out. */
 function loadDraft(slot: string): Draft {
@@ -124,9 +144,9 @@ function trimmed(words: ReplyWords): { text: string; textBlocks?: TextBlock[] } 
 }
 
 /** What a request's block asks of "Talk to the project" (YN-212 §3.2), which keeps the draft and Core's answers:
- * follow it up in the composer, confirm it done, or send its words again, or its follow-up `reply` (R-45 §3.2);
- * another `seq` is another. */
-export type TalkCommand = { kind: "follow" | "confirm" | "resend"; n: number; reply?: number; seq: number };
+ * follow it up in the composer, with `words` when a suggested follow-up was picked (R-72), confirm it done, or send
+ * its words again, or its follow-up `reply` (R-45 §3.2); another `seq` is another. */
+export type TalkCommand = { kind: "follow" | "confirm" | "resend"; n: number; reply?: number; words?: string; seq: number };
 
 /** What the page's blocks show of the actions under way here: a confirmation, a send again (of a request's words, or
  * of its follow-ups by request and number), and their errors. */
@@ -490,6 +510,8 @@ export function ProjectTalk({
     if (!canSend) return;
     // The draft as it goes: what the user writes, attaches or chooses meanwhile stays (afterSent).
     const sent = draft;
+    // A suggestion still offered was for the draft before: what went is the user's choice.
+    setOffer(null);
     setBusy(true);
     setSendError("");
     onDismissNotice?.();
@@ -531,8 +553,32 @@ export function ProjectTalk({
       setBusy(false);
     }
   }
-  function followUp(n: number) {
-    write({ quote: n });
+  // Follow up, or a suggested follow-up (`words`, R-72), of R-n while the draft holds something else: a follow-up of
+  // another request, a new request, or this one's with words or attachments of the user's own. Nothing changes, not
+  // its words, attachments or what it follows up, until the user chooses above the composer: take the suggestion in
+  // their words' place or after them, move the draft to R-n, or keep it as it was. Nothing is sent here.
+  const [offer, setOffer] = useState<{ n: number; words?: string; held: DraftHeld; hasWords: boolean; hasFiles: boolean } | null>(null);
+  function followUp(n: number, words?: string) {
+    const suggested = words?.trim() || undefined;
+    const held = heldBy(draftNow.current, n, suggested);
+    if (held) {
+      setOffer({ n, words: suggested, ...held });
+      requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>(".project-talk-offer button")?.focus());
+      return;
+    }
+    setOffer(null);
+    write(suggested ? { quote: n, text: suggested, blocks: undefined } : { quote: n });
+    requestAnimationFrame(() => composer.current?.focusEnd());
+  }
+  function takeOffer(how: "replace" | "add" | "move" | "keep") {
+    if (!offer) return;
+    setOffer(null);
+    // Its attachments stay with it, whichever is chosen.
+    if (how === "replace" && offer.words) write({ quote: offer.n, text: offer.words, blocks: undefined });
+    else if (how === "add" && offer.words) {
+      const was = draftNow.current.text;
+      write({ quote: offer.n, text: `${was}${!was || was.endsWith("\n") ? "" : "\n"}${offer.words}` });
+    } else if (how === "move") write({ quote: offer.n });
     requestAnimationFrame(() => composer.current?.focusEnd());
   }
   // A request or follow-up Core keeps that did not reach its Agent: sent again as it was.
@@ -593,7 +639,7 @@ export function ProjectTalk({
   useEffect(() => {
     if (!command || ran.current === command.seq) return;
     ran.current = command.seq;
-    if (command.kind === "follow") followUp(command.n);
+    if (command.kind === "follow") followUp(command.n, command.words);
     else if (command.kind === "confirm") void confirm(command.n);
     else {
       const request = byN.get(command.n);
@@ -797,9 +843,43 @@ export function ProjectTalk({
           </span>
         ) : null}
       </div>
+      {offer && (
+        <div
+          className="project-talk-offer"
+          role="group"
+          aria-label={t.offerAsk(offer.held, offer.n, !!offer.words)}
+          data-held={offer.held.kind}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            takeOffer("keep");
+          }}
+        >
+          <p className="project-talk-offer-text">
+            <span>{t.offerAsk(offer.held, offer.n, !!offer.words)}</span>
+            {offer.words && <span className="project-talk-offer-words">{t.suggestionWords(offer.words)}</span>}
+            {offer.hasFiles && <span className="project-talk-offer-words">{t.offerFiles}</span>}
+          </p>
+          <span className="project-talk-offer-actions">
+            {offer.words && offer.hasWords && (
+              <>
+                <button type="button" className="talk-link" data-offer="replace" onClick={() => takeOffer("replace")}>{t.suggestionReplace}</button>
+                <button type="button" className="talk-link" data-offer="add" onClick={() => takeOffer("add")}>{t.suggestionAdd}</button>
+              </>
+            )}
+            {offer.words && !offer.hasWords && (
+              <button type="button" className="talk-link" data-offer="replace" onClick={() => takeOffer("replace")}>{t.suggestionUse}</button>
+            )}
+            {!offer.words && (
+              <button type="button" className="talk-link" data-offer="move" onClick={() => takeOffer("move")}>{t.followMove(offer.n)}</button>
+            )}
+            <button type="button" className="talk-link" data-offer="keep" onClick={() => takeOffer("keep")}>{t.suggestionKeep}</button>
+          </span>
+        </div>
+      )}
       {quote && (
         <p className="project-talk-quoting">
-          <span>{t.followUpOf(quote.title)}</span>
+          <span>{t.followUpTo(quote.n, quote.title)}</span>
           <button type="button" className="icon-button" aria-label={t.cancelFollowUp} onClick={() => write({ quote: undefined })}>
             <X size={13} aria-hidden="true" />
           </button>
@@ -809,7 +889,7 @@ export function ProjectTalk({
         <HomeComposer
           ref={composer}
           slot={draftSlot}
-          label={quote ? t.followUpLabel(quote.title) : t.field(projectName)}
+          label={quote ? t.followUpLabel(quote.n, quote.title) : t.field(projectName)}
           placeholder={quote ? t.followUpPlaceholder : t.placeholder(projectName)}
           words={words}
           oneLine

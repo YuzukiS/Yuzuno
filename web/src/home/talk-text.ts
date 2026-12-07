@@ -1,5 +1,9 @@
 import { strings } from "../i18n";
 
+/** What a draft already is when a request's Follow up or suggestion would change it (R-72): a follow-up of another
+ * request, a new request, or this request's follow-up with words or only attachments. */
+export type DraftHeld = { kind: "other"; m: number } | { kind: "new" } | { kind: "words" } | { kind: "files" };
+
 /**
  * The words of "Talk to the project" (YN-86 §4.1, §4.3–4.5) and its
  * handoffs, in English and Simplified Chinese. The user sees the front desk
@@ -34,7 +38,10 @@ export const talkText = strings(
     cards: (n: number, ended: number) => (n === 1 ? "1 card" : `${n} cards · ${ended}/${n} done`),
     merged: (title: string) => `Joined “${title}”`,
     followUp: "Follow up",
-    followUpLabel: (title: string) => `Follow up “${title}”`,
+    // The composer following request n up (R-72 #6): its number, then its title when it has one (an untitled one's is
+    // its number already).
+    followUpLabel: (n: number, title: string) => (title === `R-${n}` ? `Follow up R-${n}` : `Follow up R-${n} “${title}”`),
+    followUpTo: (n: number, title: string) => (title === `R-${n}` ? `Follow-up to R-${n}` : `Follow-up to R-${n} “${title}”`),
     // What a card's task delivered (YN-208). History keeps a report 30 days: Core's HISTORY_DAYS
     // (core/src/project_brief/mod.rs), which reads a version older than that as gone.
     deliverables: (title: string) => `What “${title}” delivered`,
@@ -81,6 +88,23 @@ export const talkText = strings(
     placeholder: (project: string) => `Tell ${project}…`,
     followUpPlaceholder: "Add to this request… (it goes straight to its cards' responsible Agents)",
     cancelFollowUp: "Not a follow-up",
+    /** Follow up or a suggested follow-up of R-n while the draft holds something (R-72): nothing changes until the user
+     * chooses. `suggestion`: a suggestion was picked; else Follow up. */
+    offerAsk: (held: DraftHeld, n: number, suggestion: boolean) =>
+      held.kind === "words"
+        ? `Your draft already has words. Use the suggestion for R-${n}?`
+        : held.kind === "files"
+          ? `Your draft already has attachments. Use the suggestion for R-${n}?`
+          : `${held.kind === "other" ? `Your draft follows up R-${held.m}.` : "Your draft is a new request."} ${
+              suggestion ? `Use the suggestion for R-${n} instead?` : `Follow up R-${n} with it instead?`
+            }`,
+    offerFiles: "Its attachments stay with it.",
+    suggestionReplace: "Replace",
+    suggestionAdd: "Add after",
+    suggestionUse: "Use it",
+    followMove: (n: number) => `Move it to R-${n}`,
+    suggestionKeep: "Keep my draft",
+    suggestionWords: (words: string) => `Suggested: “${words}”`,
     hint: (desk: string) =>
       `The project (front desk ${desk}) passes it to the right responsible Agent or opens a card; your words go as they are.`,
     send: "Send",
@@ -169,7 +193,8 @@ export const talkText = strings(
     cards: (n, ended) => (n === 1 ? "1 张卡" : `${n} 张卡 · 已完成 ${ended}/${n}`),
     merged: (title) => `并入「${title}」`,
     followUp: "补充",
-    followUpLabel: (title) => `补充「${title}」`,
+    followUpLabel: (n, title) => (title === `R-${n}` ? `补充 R-${n}` : `补充 R-${n}「${title}」`),
+    followUpTo: (n, title) => (title === `R-${n}` ? `补充 R-${n}` : `补充 R-${n}「${title}」`),
     deliverables: (title) => `「${title}」的交付`,
     reportVersion: (n) => `报告 · 第 ${n} 版`,
     reportInHistory: (n, now) => (now ? `报告 · 第 ${n} 版在 History · 现为第 ${now} 版` : `报告 · 第 ${n} 版 · 在 History`),
@@ -213,6 +238,21 @@ export const talkText = strings(
     placeholder: (project) => `对 ${project} 说…`,
     followUpPlaceholder: "补充这条需求…（直接转给它的卡片负责人）",
     cancelFollowUp: "不补充了",
+    offerAsk: (held, n, suggestion) =>
+      held.kind === "words"
+        ? `草稿里已有文字。要用 R-${n} 的建议吗？`
+        : held.kind === "files"
+          ? `草稿里已有附件。要用 R-${n} 的建议吗？`
+          : `${held.kind === "other" ? `草稿是对 R-${held.m} 的追问。` : "草稿是一条新请求。"}${
+              suggestion ? `改用 R-${n} 的建议吗？` : `改为追问 R-${n} 吗？`
+            }`,
+    offerFiles: "附件会一起保留。",
+    suggestionReplace: "替换",
+    suggestionAdd: "加在后面",
+    suggestionUse: "使用建议",
+    followMove: (n) => `改到 R-${n}`,
+    suggestionKeep: "保留草稿",
+    suggestionWords: (words) => `建议：「${words}」`,
     hint: (desk) => `项目（前台 ${desk}）会转给合适的负责人或新开卡片，你的原话原样带过去`,
     send: "发送",
     kept: "还没收到 Core 的回答。再发一次发的是同一条消息，不会发两遍。",
