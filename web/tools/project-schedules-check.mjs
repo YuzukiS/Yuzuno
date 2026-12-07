@@ -267,11 +267,15 @@ async function check(run) {
     await page.waitForFunction(() => document.querySelectorAll(".project-team .home-schedule").length === 3);
     const shown = await rows();
     assert.deepEqual(shown.map((row) => row.id), [...onFirst, "300"], `the two on, soonest first, then the paused one: ${JSON.stringify(shown)}`);
-    assert.equal(shown[0].title, WEEKLY);
-    assert.ok(shown[0].meta.startsWith(`${words.weekly} · ${words.next}`), shown[0].meta);
-    assert.equal(shown[0].paused, null);
-    assert.equal(shown[2].paused, words.paused);
-    assert.ok(shown[2].meta.endsWith(zh ? "连续失败 3 次，已自动暂停" : "Paused after 3 failures in a row"), shown[2].meta);
+    const byId = Object.fromEntries(shown.map((row) => [row.id, row]));
+    assert.equal(byId["997"].title, WEEKLY);
+    // Its schedule as its card says it, and its next run, Monday 09:00 in the reader's zone (New York here).
+    assert.ok(byId["997"].meta.startsWith(`${words.weekly} · ${words.next}`), byId["997"].meta);
+    assert.match(byId["997"].meta, /09:00$/);
+    assert.equal(byId["997"].paused, null);
+    assert.equal(byId["301"].title, "Seen digest · Dec 7", "the report marked seen keeps its schedule");
+    assert.equal(byId["300"].paused, words.paused);
+    assert.ok(byId["300"].meta.endsWith(zh ? "连续失败 3 次，已自动暂停" : "Paused after 3 failures in a row"), byId["300"].meta);
     assert.equal(shown.filter((row) => row.title === WEEKLY).length, 1, "the archived one of the same title is not listed");
     const box = await fits();
     assert.deepEqual(box.offenders, [], `nothing past the column's border: ${JSON.stringify(box)}`);
