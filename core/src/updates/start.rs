@@ -920,17 +920,27 @@ pub(super) fn probe(client: &reqwest::blocking::Client, port: u16, workspace_id:
     let Ok(response) = client.get(format!("http://127.0.0.1:{port}/api/health")).send() else {
         return Answer::Silent;
     };
-    if !response.status().is_success() {
-        // A definite answer, and not a Core's health.
+    // A Core whose storage is not ready, or not known to be, answers 503
+    // with its identity and `storageReady:false` (health.rs, YN-258): this
+    // Core, not ready. Any other failure is a definite answer, and not a
+    // Core's health.
+    let not_ready = response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE;
+    if !response.status().is_success() && !not_ready {
         return Answer::Other;
     }
     let mut body = Vec::new();
     if response.take(64 * 1024).read_to_end(&mut body).is_err() {
         return Answer::Silent;
     }
-    let Ok(health) = serde_json::from_slice::<Value>(&body) else {
+    let Ok(mut health) = serde_json::from_slice::<Value>(&body) else {
         return Answer::Other;
     };
+    if not_ready {
+        if health["storageReady"] != false {
+            return Answer::Other;
+        }
+        health["apiReady"] = Value::Bool(false);
+    }
     // As the desktop recognizes a Core (desktop/src/health.rs).
     let core = match health["product"].as_str() {
         Some(product) => product == crate::server::PRODUCT,
@@ -1142,6 +1152,38 @@ http.server.HTTPServer(("127.0.0.1", port), Health).serve_forever()
         assert_eq!(outcome["code"], "portInUse", "{outcome}");
         assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
         assert!(starts_seen(&notes).is_empty(), "nothing was started");
+    }
+
+    /// A Core whose storage is not ready, or not known to be, answers 503
+    /// with its identity (health.rs, YN-258): this Core, not ready, so a stop
+    /// still finds it. A 503 without that, or another failure, is not a Core.
+    #[test]
+    fn a_core_that_says_it_is_not_ready_is_still_this_core() {
+        let client = client().unwrap();
+        for (status, body, expected) in [
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":false,"apiReady":false,"storage":{"state":"unanswered"}}"#, Some((false, Some("a")))),
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1","storageReady":false,"apiReady":true}"#, Some((false, None))),
+            ("200 OK", r#"{"product":"yuzuno","workspaceId":"workspace-1","releaseId":"a","storageReady":true,"apiReady":true}"#, Some((true, Some("a")))),
+            ("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-1"}"#, None),
+            ("503 Service Unavailable", r#"{"error":"busy"}"#, None),
+            ("400 Bad Request", r#"{"product":"yuzuno","workspaceId":"workspace-1","storageReady":false}"#, None),
+        ] {
+            let (port, stop) = answer_with(status, body);
+            let answer = probe(&client, port, Some(WORKSPACE));
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            match (expected, answer) {
+                (Some((ready, release)), Answer::Ours { ready: was, release: said, workspace }) => {
+                    assert_eq!((was, said.as_deref(), workspace.as_str()), (ready, release, WORKSPACE), "{status} {body}");
+                }
+                (None, Answer::Other) => {}
+                (expected, answer) => panic!("{status} {body}: expected {expected:?}, got {}", match answer {
+                    Answer::Free => "free", Answer::Ours { .. } => "ours", Answer::Workspace => "workspace", Answer::Other => "other", Answer::Silent => "silent",
+                }),
+            }
+        }
+        let (port, stop) = answer_with("503 Service Unavailable", r#"{"product":"yuzuno","workspaceId":"workspace-2","storageReady":false}"#);
+        assert!(matches!(probe(&client, port, Some(WORKSPACE)), Answer::Workspace));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     #[test]

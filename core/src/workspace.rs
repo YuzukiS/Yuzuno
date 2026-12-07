@@ -116,6 +116,8 @@ pub struct Workspace {
     pub changes: Arc<crate::events::Events>,
     /// What both entries served since this process started (YN-221 S7a).
     pub http_counts: Arc<crate::runtime_diag::Http>,
+    /// `/api/health`'s storage check in flight (health.rs, YN-258).
+    pub(crate) health: crate::health::StorageCheck,
     pub default_cwd: String,
     pub data_dir: PathBuf,
     pub runtime: Mutex<Value>,
@@ -229,6 +231,7 @@ impl Workspace {
             store,
             changes: Arc::new(crate::events::Events::new()),
             http_counts: Arc::default(),
+            health: Default::default(),
             default_cwd: cwd,
             backups: Arc::new(crate::workspace_backup::online::Backups::open(&data_dir)),
             backup_schedule: Arc::new(crate::workspace_backup::schedule::Planner::open(&data_dir)),

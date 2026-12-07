@@ -69,6 +69,8 @@ pub mod project_requests;
 pub(crate) mod task_keys;
 pub mod github;
 pub mod guide;
+pub mod health;
+pub mod lane;
 pub(crate) mod https;
 pub mod pr_review;
 pub mod pr_operations;

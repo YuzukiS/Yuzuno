@@ -126,33 +126,7 @@ impl Runtime for WorkspaceRuntime {
         Ok(sessions)
     }
     fn health(&self) -> Result<Value> {
-        let db = self.0.store.db.read()?;
-        let schema: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(
-            schema == super::package::STORAGE,
-            "Workspace schema differs from this release"
-        );
-        // Real critical-table reads, not a static 200 or a probe against some
-        // other service that happens to own the expected TCP port.
-        let workspace: String = db.query_row(
-            "SELECT value FROM workspace_meta WHERE key='workspaceId'",
-            [],
-            |r| r.get(0),
-        )?;
-        ensure!(!workspace.is_empty(), "Workspace identity is missing");
-        for table in ["agents", "journal"] {
-            let _: i64 = db.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)"),
-                [],
-                |r| r.get(0),
-            )?;
-        }
-        // Public connectivity and frequent private Inspect probes must remain
-        // independent of history size and Damaged Agent records. A fresh,
-        // bounded verifier process proves records at each update boundary.
-        Ok(
-            json!({"storageReady":true,"apiReady":true,"schema":schema}),
-        )
+        storage_ready(&self.0.store)
     }
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         self.0.flush_for_update().boxed()
@@ -422,6 +396,42 @@ impl Workspace {
             .await;
         self.changed(id);
     }
+}
+
+
+/// Whether the Workspace's storage is ready, from real reads: its schema is
+/// this release's, its identity row is there and is the one it opened with,
+/// and its agents and journal tables answer. Not a static 200, nor a probe
+/// that some other service on the expected port could pass. It reads no
+/// record: public connectivity and frequent private Inspect probes must stay
+/// independent of history size and Damaged Agent records; a fresh, bounded
+/// verifier process proves records at each update boundary. `/api/health`
+/// runs it on its own lane (health.rs).
+pub fn storage_ready(store: &crate::store::Store) -> Result<Value> {
+    let db = store.db.read()?;
+    let schema: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    ensure!(
+        schema == super::package::STORAGE,
+        "Workspace schema differs from this release"
+    );
+    let workspace: String = db.query_row(
+        "SELECT value FROM workspace_meta WHERE key='workspaceId'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(!workspace.is_empty(), "Workspace identity is missing");
+    ensure!(
+        workspace == store.workspace_id()?,
+        "Workspace identity changed while Core was running"
+    );
+    for table in ["agents", "journal"] {
+        let _: i64 = db.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)"),
+            [],
+            |r| r.get(0),
+        )?;
+    }
+    Ok(json!({"storageReady":true,"apiReady":true,"schema":schema}))
 }
 
 #[cfg(test)]

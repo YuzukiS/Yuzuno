@@ -292,24 +292,49 @@ async fn memory_history(State(ws): State<Arc<Workspace>>) -> ApiResult<Json<Valu
     Ok(Json(report))
 }
 
+/// How long a diagnostics report may take on its lane before the request
+/// is answered without it: below the 2 s the diagnostics page waits for
+/// each read (web/src/diagnostics.ts `READ_MS`), so the page is told why.
+const DIAGNOSTICS_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A diagnostics report its lane did not give within `DIAGNOSTICS_WAIT`.
+fn diagnostics_unanswered(unanswered: crate::lane::Unanswered) -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "1")], Json(json!({
+        "error": format!("Core did not finish this report within {} ms; it is not read from the shared blocking pool, so another read may answer", DIAGNOSTICS_WAIT.as_millis()),
+        "code": unanswered.code(),
+    }))).into_response()
+}
+
 /// This process's memory and its heap maintenance, read only when asked
 /// (T-140): counters, never record contents, and not part of /api/health.
-async fn memory_diagnostics(State(ws): State<Arc<Workspace>>, updates: Option<Extension<Arc<crate::updates::controller::Controller>>>) -> ApiResult<Json<Value>> {
+async fn memory_diagnostics(State(ws): State<Arc<Workspace>>, updates: Option<Extension<Arc<crate::updates::controller::Controller>>>) -> Response {
     // With an update controller, `update_admission` holds this request's permit.
     let own_permit = updates.is_some();
-    // Off the async workers: allocator counts lock its arenas briefly. Not
-    // `stored`, whose own permit would be counted as another request.
-    let report = tokio::task::spawn_blocking(move || {
+    // On the diagnostics lane, not the blocking pool it may be asked about
+    // (YN-258); off the async workers, as allocator counts lock its arenas
+    // briefly. Not `stored`, whose own permit would be counted as another
+    // request.
+    match crate::lane::DIAGNOSTICS.run(DIAGNOSTICS_WAIT, move || {
         crate::heap::diagnostics(&ws.store, &ws.admission, own_permit, ws.stream_ticker_started())
-    }).await?;
-    Ok(Json(report))
+    }).await {
+        Ok(report) => Json(report).into_response(),
+        Err(unanswered) => diagnostics_unanswered(unanswered),
+    }
 }
 
 /// What this process served and sent since it started (YN-221 S7a), read
-/// only when asked; see runtime_diag.rs. Off the async workers: it reads
-/// /proc.
-async fn runtime_diagnostics(State(ws): State<Arc<Workspace>>) -> ApiResult<Json<Value>> {
-    Ok(Json(tokio::task::spawn_blocking(move || crate::runtime_diag::report(&ws)).await?))
+/// only when asked; see runtime_diag.rs. On the diagnostics lane: it reads
+/// /proc, and must answer while the blocking pool it reports on is full.
+async fn runtime_diagnostics(State(ws): State<Arc<Workspace>>) -> Response {
+    let tokio = crate::runtime_diag::tokio_report();
+    match crate::lane::DIAGNOSTICS.run(DIAGNOSTICS_WAIT, move || {
+        let mut report = crate::runtime_diag::report(&ws);
+        report["tokio"] = tokio;
+        report
+    }).await {
+        Ok(report) => Json(report).into_response(),
+        Err(unanswered) => diagnostics_unanswered(unanswered),
+    }
 }
 
 /// What /api/health says this is: `product` names it.
@@ -319,18 +344,29 @@ pub const PRODUCT: &str = "yuzuno";
 /// Core can see which desktops are installed (T-137).
 pub const LEGACY_APPLICATION: &str = "yuzuno-next";
 
-async fn health(State(ws): State<Arc<Workspace>>, updates: Option<Extension<Arc<crate::updates::controller::Controller>>>) -> ApiResult<Json<Value>> {
-    if let Some(Extension(controller)) = updates {
-        let mut status = controller.runtime_read(|runtime| runtime.health()).await?;
-        status["product"] = json!(PRODUCT);
-        status["application"] = json!(LEGACY_APPLICATION);
-        status["workspaceId"] = json!(controller.runtime_read(|runtime| runtime.workspace_id()).await?);
-        status["releaseId"] = json!(controller.running.as_ref().map(|b| b.manifest.release_id.as_str()).unwrap_or("development"));
-        status["version"] = json!(controller.running.as_ref().map(|b| b.manifest.version.as_str()).unwrap_or(env!("CARGO_PKG_VERSION")));
-        return Ok(Json(status));
+/// Core's identity, from memory, and whether its storage is ready, checked
+/// on a lane of its own; see health.rs (YN-258) for what each status says.
+async fn health(State(ws): State<Arc<Workspace>>, updates: Option<Extension<Arc<crate::updates::controller::Controller>>>) -> Response {
+    let mut identity = json!({"product":PRODUCT,"application":LEGACY_APPLICATION,
+        "workspaceId":ws.store.workspace_id().unwrap_or_default()});
+    let storage = match updates {
+        Some(Extension(controller)) => {
+            identity["releaseId"] = json!(controller.running.as_ref().map(|b| b.manifest.release_id.as_str()).unwrap_or("development"));
+            identity["version"] = json!(controller.running.as_ref().map(|b| b.manifest.version.as_str()).unwrap_or(env!("CARGO_PKG_VERSION")));
+            let runtime = controller.runtime.clone();
+            ws.health.check(move || runtime.health()).await
+        }
+        None => {
+            identity["version"] = json!(env!("CARGO_PKG_VERSION"));
+            let store = ws.store.clone();
+            ws.health.check(move || crate::updates::lifecycle::storage_ready(&store)).await
+        }
+    };
+    match crate::health::answer(identity, storage) {
+        (true, body) => Json(body).into_response(),
+        (false, body) => (StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, crate::health::RETRY_AFTER_SECONDS.to_string())], Json(body)).into_response(),
     }
-    Ok(Json(json!({"product":PRODUCT,"application":LEGACY_APPLICATION,"version":env!("CARGO_PKG_VERSION"),
-        "workspaceId":ws.stored(|store| store.workspace_id()).await?})))
 }
 
 /// Where this Core is installed, in WSL or on macOS (`platform`), which a
