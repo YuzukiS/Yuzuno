@@ -127,15 +127,29 @@ async fn calls_that_did_not_run_stay_apart_from_the_reply_from_bridge_to_record_
     assert_eq!(t["unrun"][0]["toolUseId"], "toolu_fixture_mixed_6");
     assert_eq!(d.agent.status, "error");
 
-    // A restart reads back the same turns Core held when it stopped. The
-    // bridge's tasks hold the Workspace until the Agent is closed and they end.
+    // A restart shows the same: read as the app reads them (GET
+    // /api/agents/{id} is `client_detail`, then the rail's list and the
+    // inbox), before and after reopening. The bridge's tasks hold the
+    // Workspace until the Agent is closed and they end.
     let ids = [&unchecked, &optout, &rule, &ask, &plain, &mixed];
-    assert_eq!(ids.iter().map(|t| turn(&d, t)["unrun"].clone()).filter(|u| !u.is_null()).count(), 5);
-    let closed = ws.close_agent(id).await.unwrap();
-    let before: Vec<Value> = ids.iter().map(|t| turn(&closed, t).clone()).collect();
-    // Closing changes none of them: how each ended, its reply and its unrun calls.
+    let seen = |ws: &Workspace| {
+        let shown = ws.store.client_detail(id).unwrap();
+        let turns: Vec<Value> = ids.iter().map(|t| turn(&shown, t).clone()).collect();
+        let summary = ws.store.agents().unwrap().into_iter().find(|a| a.id == id).unwrap().work_summary
+            .map(|s| (s.kind, s.text, s.unrun));
+        let inbox = ws.store.catchup().unwrap();
+        let entries: Vec<Value> = inbox["items"].as_array().unwrap().iter()
+            .filter(|i| ids.iter().any(|t| i["turnId"] == t.as_str()))
+            .map(|i| json!({"kind":i["kind"],"turnId":i["turnId"],"body":i["body"],"unrun":i["unrun"]}))
+            .collect();
+        (turns, summary, entries)
+    };
+    // Closing changes none of the Turns: how each ended, its reply and its
+    // unrun calls. What is read once it is closed is what a restart must show.
     let said = |d: &AgentDetail| ids.iter().map(|t| { let t = turn(d, t); (t["status"].clone(), t["unrun"].clone(), final_answer(t)) }).collect::<Vec<_>>();
+    let closed = ws.close_agent(id).await.unwrap();
     assert_eq!(said(&closed), said(&d));
+    let (before, summary_before, inbox_before) = seen(&*ws);
     drop(ws);
     let started = std::time::Instant::now();
     let ws = loop {
@@ -145,7 +159,19 @@ async fn calls_that_did_not_run_stay_apart_from_the_reply_from_bridge_to_record_
             Err(e) => panic!("the Workspace was not released: {e:#}"),
         }
     };
-    let d = ws.store.detail(id).unwrap();
-    let after: Vec<Value> = ids.iter().map(|t| turn(&d, t).clone()).collect();
+    let (after, summary_after, inbox_after) = seen(&*ws);
+    // What the user reads, field by field first, so a difference names itself.
+    for (b, a) in before.iter().zip(&after) {
+        let id = b["id"].as_str().unwrap();
+        assert_eq!((&a["status"], &a["error"]), (&b["status"], &b["error"]), "{id}: how it ended");
+        assert_eq!(final_answer(a), final_answer(b), "{id}: its reply");
+        assert_eq!(a["unrun"], b["unrun"], "{id}: its calls that did not run, with their IDs and reasons");
+        let calls = |t: &Value| items(t, "claudeToolUse").into_iter().map(|i| (i["id"].clone(), i["permission"].clone(), i["status"].clone())).collect::<Vec<_>>();
+        assert_eq!(calls(a), calls(b), "{id}: each call's record");
+    }
+    assert_eq!(summary_after, summary_before, "the rail's line");
+    assert_eq!(inbox_after, inbox_before, "the inbox's entries and counts");
+    assert!(inbox_after.iter().any(|i| i["turnId"] == unchecked.as_str() && i["unrun"] == 1), "{inbox_after:#?}");
+    // And the whole of each Turn as the app gets it.
     assert_eq!(after, before);
 }
