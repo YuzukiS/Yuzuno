@@ -39,6 +39,61 @@ fn a_prompts_end_follows_its_stop_reason_or_why_it_has_none() {
     assert!(message.unwrap().contains("dsh has ended"));
 }
 
+/// YN-263: the catalog's dsh is given an address nothing answers in place of
+/// DeepSeek's, so that it offers its built-in catalog without DeepSeek's
+/// listing; a stand-in model, for tests and lab probes, is kept.
+#[test]
+fn the_catalogs_dsh_reaches_no_deepseek_unless_a_stand_in_model_is_set() {
+    let launch = |endpoint: Option<&str>| catalog_launch("dsh".into(), "/f".into(), "/f/work".into(), endpoint.map(str::to_owned));
+    let own = launch(None);
+    assert_eq!(own.endpoint.as_deref(), Some(CATALOG_ENDPOINT));
+    assert_eq!(CATALOG_ENDPOINT, "http://127.0.0.1:0/v1", "loopback, port 0: nothing listens there");
+    assert_eq!((own.access, own.key.as_ref().map(|key| key.expose().to_owned())), (Access::Workspace, Some(CATALOG_KEY.to_owned())));
+    assert!(own.writable.is_empty() && own.instructions.is_empty());
+    assert_eq!(launch(Some("http://127.0.0.1:9/v1")).endpoint.as_deref(), Some("http://127.0.0.1:9/v1"));
+}
+
+/// YN-263: a catalog read that runs out of time, or is cancelled, still
+/// removes its folder; the stand-in here never answers `--version`.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_catalog_read_that_runs_out_of_time_or_is_cancelled_leaves_no_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let silent = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dsh_silent.sh"));
+    let entries = |data: &Path| std::fs::read_dir(data.join("dsh-catalog")).map_or(0, |found| found.count());
+    async fn emptied(data: &Path, entries: impl Fn(&Path) -> usize, what: &str) {
+        for _ in 0..300 {
+            if entries(data) == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("{what}: the catalog's folder is left");
+    }
+
+    let data = root.join("timed-out");
+    let error = catalog_read(&data, silent.clone(), None, Duration::from_millis(300)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("did not list its models"), "{error:#}");
+    emptied(&data, entries, "out of time").await;
+
+    let data = root.join("cancelled");
+    let read = tokio::spawn({
+        let (data, silent) = (data.clone(), silent.clone());
+        async move { catalog_read(&data, silent, None, Duration::from_secs(60)).await }
+    });
+    for _ in 0..500 {
+        if entries(&data) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(entries(&data), 1, "the read made its folder");
+    read.abort();
+    assert!(read.await.unwrap_err().is_cancelled());
+    emptied(&data, entries, "cancelled").await;
+}
+
 #[cfg(unix)]
 #[test]
 fn only_the_agents_own_folder_is_removed_never_what_a_link_names() {
@@ -668,6 +723,32 @@ async fn models_come_from_the_agents_dsh_or_a_dsh_of_cores_own() {
     chosen[1].2 = true;
     assert_eq!(names(&live), chosen, "its live dsh's, the one it set the default");
     assert_eq!(lab.ws.dsh_catalog().await.unwrap()["models"], catalog["models"], "a new Agent's list");
+    lab.ws.close_agent(ID).await.unwrap();
+}
+
+/// YN-263: with no stand-in model, the address given to the dsh that lists
+/// models (CATALOG_ENDPOINT) stays its own. An Agent's dsh gets no
+/// DEEPSEEK_BASE_URL, so it reaches DeepSeek at dsh's own address with the
+/// Agent's key, when it starts and when it resumes.
+#[cfg(unix)]
+#[tokio::test]
+async fn without_a_stand_in_model_an_agents_dsh_reaches_deepseek_at_its_own_address() {
+    let lab = Lab::new();
+    *lab.ws.dsh_test.lock().unwrap() = Some((lab.root.join("dsh"), None));
+    lab.agent(ID, Some("ask"), Some("deepseek"), json!({}), json!({}));
+    let catalog = lab.ws.dsh_agent_models(ID).await.unwrap();
+    assert_eq!(catalog["models"].as_array().map(Vec::len), Some(2), "{catalog}");
+    assert!(std::fs::read_dir(lab.root.join("data/dsh-catalog")).unwrap().next().is_none(), "the catalog's folder is removed");
+    let first = lab.send("c1", "hello").await.unwrap().turn_id.unwrap();
+    lab.turn_ended(&first).await;
+    lab.ws.dsh_settings(ID, "deepseek-flash".into(), None, Some("full".into())).await.unwrap();
+    assert!(lab.log(ID).iter().any(|r| r["kind"] == "resumed"), "resumed at another level");
+    let runs = lab.acp_runs(ID);
+    assert_eq!(runs.len(), 2, "started, then started again to resume: {runs:#?}");
+    for run in &runs {
+        assert_eq!(run["env"]["DEEPSEEK_BASE_URL"], Value::Null, "DeepSeek's own address: {run}");
+        assert_eq!(run["keySha256"], sha256(KEY), "with the Agent's key");
+    }
     lab.ws.close_agent(ID).await.unwrap();
 }
 

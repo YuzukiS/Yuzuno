@@ -101,6 +101,15 @@ const CATALOG_LIMIT: Duration = Duration::from_secs(20);
 /// The key a dsh started only to list its models is given: dsh needs one to
 /// start, and lists its models without calling any.
 const CATALOG_KEY: &str = "sk-yuzuno-catalog-placeholder";
+/// DeepSeek's address for that dsh when no stand-in model is set (YN-263): a
+/// local one nothing can answer, as no socket listens on port 0 (reserved in
+/// IANA's port registry). dsh follows DeepSeek's `/models` listing only at
+/// DeepSeek's own address with its built-in catalog (llm-deepseek-api-key
+/// `config.ts`). There the placeholder key's listing is refused (HTTP 401)
+/// and dsh offers its built-in catalog, but its `session/new` then took
+/// 4.7 s to over 90 s (dsh 0.2.2-rc.5), past CATALOG_LIMIT. Here it offers
+/// the same built-in catalog at once, and connects nowhere.
+const CATALOG_ENDPOINT: &str = "http://127.0.0.1:0/v1";
 
 /// The permission levels dsh keeps (§3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -555,18 +564,27 @@ pub(crate) fn model_rows(options: &Value) -> Vec<Value> {
     }).collect()
 }
 
+/// The dsh that lists the models for a new Agent (§3.9): at Ask you first,
+/// with no instructions, the placeholder key, and as DeepSeek's address the
+/// stand-in model's, else CATALOG_ENDPOINT.
+fn catalog_launch(program: PathBuf, folder: PathBuf, directory: PathBuf, endpoint: Option<String>) -> dsh::Launch {
+    dsh::Launch {
+        program, folder, directory, access: Level::Ask.access(), writable: Vec::new(), instructions: String::new(),
+        key: Some(crate::routing_keys::Secret::new(CATALOG_KEY.into())),
+        endpoint: Some(endpoint.unwrap_or_else(|| CATALOG_ENDPOINT.into())),
+    }
+}
+
 /// dsh's models for a new Agent (§3.9): a dsh of Core's own in a new folder
-/// of `<data>/dsh-catalog`, with a placeholder key, through initialize (the
-/// five start checks) and `session/new`; then stopped, and its folder removed.
-async fn catalog_read(data: &Path, program: PathBuf, endpoint: Option<String>) -> Result<Value> {
-    let folder = data.join("dsh-catalog").join(uuid::Uuid::new_v4().to_string());
-    let directory = folder.join("work");
+/// of `<data>/dsh-catalog` (`catalog_launch`), through initialize (the five
+/// start checks) and `session/new`, within `limit`; then stopped. Its folder
+/// goes however the read ends (`CatalogFolder`).
+async fn catalog_read(data: &Path, program: PathBuf, endpoint: Option<String>, limit: Duration) -> Result<Value> {
+    let folder = CatalogFolder(data.join("dsh-catalog").join(uuid::Uuid::new_v4().to_string()));
+    let directory = folder.0.join("work");
     let read = async {
         std::fs::create_dir_all(&directory)?;
-        let launch = dsh::Launch {
-            program, folder: folder.clone(), directory: directory.clone(), access: Level::Ask.access(), writable: Vec::new(),
-            instructions: String::new(), key: Some(crate::routing_keys::Secret::new(CATALOG_KEY.into())), endpoint,
-        };
+        let launch = catalog_launch(program, folder.0.clone(), directory.clone(), endpoint);
         // What it says as the session opens is read by nobody.
         let (tx, _rx) = mpsc::channel(256);
         let dsh = Dsh::start(&launch, EventSender::observed(tx, Arc::new(Backlog::default()))).await?;
@@ -574,11 +592,44 @@ async fn catalog_read(data: &Path, program: PathBuf, endpoint: Option<String>) -
         let _ = dsh.shutdown().await;
         let answer = answer?;
         dsh::check_session(&answer)?;
-        Ok(json!({"models": model_rows(&answer["configOptions"]), "version": dsh.version().to_string()}))
+        anyhow::Ok(json!({"models": model_rows(&answer["configOptions"]), "version": dsh.version().to_string()}))
     };
-    let result = read.await;
-    let _ = std::fs::remove_dir_all(&folder);
-    result
+    // Past `limit`, the read is dropped, and with it its dsh (its group sent SIGKILL).
+    match tokio::time::timeout(limit, read).await {
+        Err(_) => bail!("dsh 没有在 {0} 秒内列出它的模型。dsh did not list its models within {0} s.", limit.as_secs()),
+        Ok(read) => read.context("dsh 的模型目录读不到。dsh's models could not be read"),
+    }
+}
+
+/// A catalog read's folder, removed however the read ends: after its dsh has
+/// stopped, and also when the read runs out of time or is cancelled. The dsh
+/// is ended first then (its group is sent SIGKILL as it is dropped) but may
+/// not have let go of the folder yet, so the removal is tried again for up to
+/// dsh::CLOSE_GRACE.
+struct CatalogFolder(PathBuf);
+
+impl Drop for CatalogFolder {
+    fn drop(&mut self) {
+        fn removed(folder: &Path) -> bool {
+            match std::fs::remove_dir_all(folder) {
+                Ok(()) => true,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            }
+        }
+        if removed(&self.0) {
+            return;
+        }
+        let folder = std::mem::take(&mut self.0);
+        std::thread::spawn(move || {
+            let until = Instant::now() + dsh::CLOSE_GRACE;
+            while Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+                if removed(&folder) {
+                    return;
+                }
+            }
+        });
+    }
 }
 
 // ---------------------------------------------------------------- the Agent's folder
@@ -1478,18 +1529,17 @@ impl Workspace {
 
     /// dsh's models for a new Agent (`GET /api/models?harness=dsh`, §3.9),
     /// read by `catalog_read` within CATALOG_LIMIT, one read at a time, and
-    /// kept CATALOG_FRESH for the dsh this Core starts.
+    /// kept CATALOG_FRESH for the dsh and stand-in model this Core starts.
     pub async fn dsh_catalog(&self) -> Result<Value> {
-        static CATALOG: tokio::sync::Mutex<Option<(PathBuf, Instant, Value)>> = tokio::sync::Mutex::const_new(None);
-        let (program, endpoint) = self.dsh_program();
+        type Kept = Option<((PathBuf, Option<String>), Instant, Value)>;
+        static CATALOG: tokio::sync::Mutex<Kept> = tokio::sync::Mutex::const_new(None);
+        let of = self.dsh_program();
         let mut kept = CATALOG.lock().await;
-        if let Some((_, _, value)) = kept.as_ref().filter(|(of, at, _)| *of == program && at.elapsed() < CATALOG_FRESH) {
+        if let Some((_, _, value)) = kept.as_ref().filter(|(read, at, _)| *read == of && at.elapsed() < CATALOG_FRESH) {
             return Ok(value.clone());
         }
-        let value = tokio::time::timeout(CATALOG_LIMIT, catalog_read(&self.data_dir, program.clone(), endpoint)).await
-            .map_err(|_| anyhow::anyhow!("dsh 没有在 20 秒内列出它的模型。dsh did not list its models within 20 s."))?
-            .context("dsh 的模型目录读不到。dsh's models could not be read")?;
-        *kept = Some((program, Instant::now(), value.clone()));
+        let value = catalog_read(&self.data_dir, of.0.clone(), of.1.clone(), CATALOG_LIMIT).await?;
+        *kept = Some((of, Instant::now(), value.clone()));
         Ok(value)
     }
 
