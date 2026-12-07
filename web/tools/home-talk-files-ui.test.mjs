@@ -65,7 +65,7 @@ const base = { model: "m", color: "sage", cwd: "/w/atlas", goal: "", createdAt: 
   unreadCount: 0, pendingCount: 0, lastSeq: 1, reviewedSeq: 1, projectId: "p1", status: "idle" };
 const agents = [
   { ...base, id: "d", name: "Dev Lead", kind: "lead", harness: "codex" },
-  // A harness that takes no files (none of today's three): the page says so before Core would.
+  // A harness that takes no files (none of today's four): the page says so before Core would.
   { ...base, id: "z", name: "Lab Lead", kind: "lead", harness: "other" },
   // On another machine, where Core copies files to a Codex or Claude Agent (F4).
   { ...base, id: "far", name: "Far Lead", kind: "lead", harness: "claude",
@@ -320,7 +320,7 @@ test("nothing is sent with files the front desk can't take, nor while they save;
   await until(() => page.chips().length === 1, "saved");
   const note = () => page.document.querySelector('.project-talk-field .home-composer-note[role="status"]');
   assert.equal(note().textContent,
-    "Lab Lead, the project's front desk, can't receive files; Codex, Claude and OpenCode Agents can. Remove the files, or choose another front desk in settings.");
+    "Lab Lead, the project's front desk, can't receive files; Codex, Claude, OpenCode and DeepSeek Harness Agents can. Remove the files, or choose another front desk in settings.");
   assert.equal(page.send().disabled, true, "not with files the front desk can't take");
   page.document.querySelector('.project-talk-field button[aria-label="Remove plan.pdf"]').click();
   await until(() => !page.chips().length, "removed");

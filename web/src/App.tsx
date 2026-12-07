@@ -1713,8 +1713,8 @@ export function App() {
   const hasDraft = hasDraftContent(draft);
   const imageSupported = (agent?.harness === "codex" || agent?.harness === "claude" || agent?.harness === "opencode" || agent?.harness === "dsh");
   // Files go to the harnesses whose own slice reads them (core/src/input_files.rs,
-  // takes_files); dsh cannot, and on another machine only Codex and Claude can
-  // (YN-145 §2.5, F4). The rule is Home's too (file-input.ts).
+  // takes_files; dsh's since YN-263), and on another machine only Codex and
+  // Claude can (YN-145 §2.5, F4). The rule is Home's too (file-input.ts).
   const fileSupported = agentTakesFiles(agent);
   // What happens to an image on its way to this Agent, said beside the image button.
   const imageNote = agent?.harness === "claude" ? shell.claudeImages : agent?.harness === "opencode" ? shell.openCodeImages
