@@ -58,7 +58,7 @@ pub const MAX_ATTEMPTS: i64 = 3;
 /// The client ID of a continue: this prefix and its `claude_quota_resumes` ID.
 pub(crate) const RESUME_CLIENT_PREFIX: &str = "quota-resume-";
 
-pub const CONTINUE_TEXT: &str = "[Yuzuno · automatic continue] Claude's usage limit has reset. Automatic continue is on for this agent, so Yuzuno sent this one message. Continue the task you were working on when the limit stopped you. First check what already finished; don't repeat completed steps or tool calls that already ran.";
+pub const CONTINUE_TEXT: &str = "[Yuzuno · automatic continue] Claude's usage limit has reset (automatic continue is on). Continue the stopped task; check what already finished first and don't repeat completed steps or tool calls.";
 
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(

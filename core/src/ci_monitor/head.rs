@@ -6,6 +6,7 @@
 //! on, since the watch keeps its commit and goes quiet, and once when no run
 //! has appeared NO_RUN_SECONDS after it subscribed. A subscription without
 //! notify keeps its mail per run and hears neither.
+use super::NOT_A_VERDICT;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
@@ -124,7 +125,7 @@ pub(super) fn settled(db: &Connection, id: &str) -> Result<bool> {
         }
         let again = if told.is_empty() { "" } else { " Runs on it were told before; those marked new were not." };
         let body = format!(
-            "GitHub Actions {label}: every run seen on commit {} has completed: {status} ({}). {}.{again} Watched for {}. A run that starts on this commit later is mailed the same way once every run on it has completed again. Read ci_get(runKey=github:{}:<run>:<attempt>) for a run's jobs and steps. This result does not mean PR merge, review approval, or task completion.",
+            "GitHub Actions {label}: every run seen on commit {} has completed: {status} ({}). {}.{again} Watched for {}. A run that starts on this commit later is mailed the same way once every run on it has completed again. Read ci_get(runKey=github:{}:<run>:<attempt>) for a run's jobs and steps. {NOT_A_VERDICT}",
             w["expectedSha"].as_str().unwrap_or(""), tally.join(", "), listed.join("; "), sub["taskRef"].as_str().unwrap_or(""),
             w["repositoryId"]);
         let detail: Vec<Value> = shown.iter().map(|r| json!({"runId":r["runId"],"attempt":r["attempt"],"name":r["name"],

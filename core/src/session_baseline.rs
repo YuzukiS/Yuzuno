@@ -242,12 +242,9 @@ fn notice(changes: &Changes, start_text: Option<&str>) -> Option<String> {
     }
     let release = crate::guide::release();
     let mut text = format!(
-        "[Yuzuno Core: what this conversation was given has changed]\nThis Core ({}) attached this conversation again. \
-         Since it was last attached here, the following changed. Your client may keep what it loaded earlier for the rest \
-         of this conversation (Claude Code keeps the tool definitions it loaded until the conversation is compacted, and \
-         the text it started with across a resume): where this notice and an earlier definition differ, this notice \
-         is current. Core accepts the current parameters, even ones an earlier definition lacks. Nothing needs doing \
-         now; no reply is needed.",
+        "[Yuzuno Core: what this conversation was given has changed]\nThis Core ({}) attached this conversation again; \
+         since last time, the following changed. Where an earlier definition your client keeps differs, this notice is \
+         current, and Core accepts the current parameters. Nothing to do; no reply needed.",
         release["releaseId"].as_str().unwrap_or("development"),
     );
     if !changes.is_empty() {

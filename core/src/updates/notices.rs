@@ -14,6 +14,13 @@ pub(super) mod tests;
 
 pub(super) use store::Starter;
 
+/// The pause request an Agent reads: fixed apart from the operation's names.
+pub(crate) fn pause_text(release: &str, operation: &str, deadline: &str, turn: &str) -> String {
+    format!(
+        "Workspace update {release} (operation {operation}) waits for your current Turn to finish, until {deadline}. At your next safe native opportunity, save progress and references on the existing task and end this Turn; start nothing else, don't poll, no receipt-only reply. Don't kill long-running tools, shells or Jobs for it. Only while updateWait.active is true, and only for Turn {turn}. Then stay idle: Yuzuno Core sends one message to continue once the update ends. Cancellation or expiry releases this and never replays earlier user input."
+    )
+}
+
 fn active_turn(detail: &AgentDetail) -> Option<&str> {
     detail
         .turns

@@ -145,3 +145,32 @@ fn an_unknown_start_text_is_never_taken_for_a_change() {
     assert_eq!(attach(&db, &agent, Some("without rules")).unwrap(), None, "unknown before: no change to tell");
     assert_eq!(start(), sha256("without rules"));
 }
+
+/// YN-260: Core's notices that carry none of the user's words, for the
+/// before/after count; measured here, where the session notice's builder is
+/// visible.
+mod length_tests {
+    use super::*;
+
+    #[test]
+    fn cores_notices_stay_short() {
+        let whole = notice(&Changes::default(), Some("")).unwrap();
+        let (release, operation) = ("2026.12.07-core.1", "op-0f3a");
+        let lines = [
+            ("sessionNoticeHead", whole.split_once("\n\n").map_or(whole.as_str(), |(head, _)| head).to_owned(), 320),
+            ("ciTail", crate::ci_monitor::NOT_A_VERDICT.to_owned(), 60),
+            ("reviewTail", crate::pr_review::store::GRANTS.to_owned(), 60),
+            ("prOperationTail", crate::pr_operations::store::NOT_A_VERDICT.to_owned(), 60),
+            ("updatePause", crate::updates::notices::pause_text(release, operation, "2026-12-07T10:20:00+00:00", "turn-1"), 580),
+            ("updateContinue", crate::updates::resume::continue_text(release, operation, "release 2026.12.07-core.1 is installed"), 380),
+            ("quotaContinue", crate::claude_quota::CONTINUE_TEXT.to_owned(), 200),
+        ];
+        // Printed whole first, so one over its budget hides none of the others.
+        for (id, text, _) in &lines {
+            println!("YN260 {}", serde_json::json!({"id":id,"text":text,"user":""}));
+        }
+        for (id, text, budget) in &lines {
+            assert!(text.chars().count() <= *budget, "{id}: {} > {budget}: {text}", text.chars().count());
+        }
+    }
+}

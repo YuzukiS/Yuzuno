@@ -58,14 +58,14 @@ pub(crate) fn agent_text(presentation: &Presentation) -> Option<String> {
     if presentation.is_default() {
         return None;
     }
-    let mut text = String::from("The user's Home presentation preference, which the user set for this Workspace:");
+    let mut text = String::from("The user's Home presentation preference for this Workspace:");
     if presentation.style == Style::Visual {
-        text.push_str(" lead with a visual summary where the information suits it (a chart of measured values, a real screenshot or a labelled sketch), and put long explanations after it.");
+        text.push_str(" lead with a visual summary where it suits (a measured chart, a real screenshot or a labelled sketch), long explanations after.");
     }
     if !presentation.note.is_empty() {
         text.push_str(&format!(" In the user's words: \"{}\"", presentation.note));
     }
-    text.push_str(" It shapes presentation only: exact figures, stated limits and risks, accessibility and the user's current instructions come first, and it changes no permission or Ask.");
+    text.push_str(" Presentation only: exact figures, stated limits and risks, accessibility and the user's current instructions come first; it changes no permission or Ask.");
     Some(text)
 }
 

@@ -168,11 +168,14 @@ fn line_of(summary: &Value) -> String {
     )
 }
 
-/// A completion mail's resource line, with what its numbers measure: a
-/// Windows attempt's scope is its own (YN-194).
+/// A completion mail's resource line. What its numbers measure is the
+/// summary's `scope`, which job_get and job_run_get give (YN-260: no longer
+/// in each mail); a Windows attempt's peak, which can be above its limit,
+/// says so (YN-194).
 pub(super) fn mail(job: &Value) -> String {
     let summary = attempt(job);
-    format!(" Resources: {}. {}", line_of(&summary), summary["scope"].as_str().unwrap_or(SCOPE))
+    let windows = if summary["scope"] == WINDOWS_SCOPE { " (Windows' committed peak, which can be above the limit)" } else { "" };
+    format!(" Resources: {}{windows}.", line_of(&summary))
 }
 
 pub(super) fn run_mail(all: &BTreeMap<String, Vec<Value>>) -> String {
@@ -196,7 +199,7 @@ pub(super) fn run_mail(all: &BTreeMap<String, Vec<Value>>) -> String {
         })
         .collect();
     format!(
-        " Resources ({shown}/{count} attempts shown; job_run_get retains all): {}. {SCOPE}",
+        " Resources ({shown}/{count} attempts shown; job_run_get retains all): {}.",
         lines.join("; ")
     )
 }
