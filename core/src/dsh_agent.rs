@@ -1239,8 +1239,10 @@ impl Workspace {
     /// files (an Agent's folder above Core's data, say) is refused them. At
     /// Full access nothing is sandboxed, as for every harness: Core checks
     /// each file again before a message names it (`input_files::check`).
-    pub(crate) async fn dsh_admit_files(&self, id: &str) -> Result<()> {
-        let c = self.dshs.lock().unwrap().get(id).cloned().context("dsh 连接已断开，附件未发送；草稿保留。dsh is not connected: the files were not sent.")?;
+    /// Under the Agent gate, after `dsh_admit`: on the connection the message
+    /// then goes on, started for it if need be, as the send itself would.
+    pub(crate) async fn dsh_admit_files(self: &Arc<Self>, id: &str) -> Result<()> {
+        let c = self.dsh_ensure(id).await?;
         let Some(writes) = c.writes.clone() else { return Ok(()) };
         let (root, agent) = (self.data_dir.clone(), id.to_owned());
         let files = tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??;

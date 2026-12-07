@@ -908,6 +908,20 @@ async fn files_go_to_dsh_as_the_notice_and_resource_links_where_its_sandbox_cant
     let refused = lab.ws.send_message_from(FULL, with("c4"), Vec::new(), vec![changed], None).await.unwrap_err();
     assert!(refused.to_string().contains("changed; attach it again"), "{refused}");
     assert!(lab.ws.store.detail(FULL).unwrap().message_receipts.iter().all(|r| r.input.client_message_id != "c4"));
+    // After Core starts again its dsh is not running: a message with files starts it, resuming the session.
+    lab.ws.dsh_stop_all().await;
+    let later = lab.ws.send_message_from(FULL, with("c5"), Vec::new(), files.clone(), None).await.unwrap();
+    assert_eq!(later.status, "accepted");
+    assert_eq!(lab.acp_runs(FULL).len(), 2, "its dsh started again");
+    assert!(lab.log(FULL).iter().any(|r| r["kind"] == "resumed"), "its session resumed");
+    let turn = later.turn_id.unwrap();
+    for _ in 0..1500 {
+        if lab.ws.store.detail(FULL).unwrap().turns.iter().any(|t| t["id"] == turn.as_str() && t["status"] != "inProgress") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lab.log(FULL).iter().filter(|r| r["kind"] == "prompt").count(), 2);
     lab.ws.close_agent(FULL).await.unwrap();
 
     // From Home: a request's files are copied to a dsh Agent's own folder.
