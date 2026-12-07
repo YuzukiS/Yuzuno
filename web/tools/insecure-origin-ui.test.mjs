@@ -167,9 +167,9 @@ async function mount({ copies = null } = {}) {
     w.eval(bundle);
     await waitFor(() => button("Home") && /Mori/.test(doc.querySelector(".agent-list")?.textContent || ""), "the workspace is read");
     button("Home").click();
-    await waitFor(() => doc.querySelector('[data-glance-project="p-app"]'), "Home read its projects");
+    await waitFor(() => doc.querySelector('[data-project-row="p-app"]'), "Home read its projects");
     // The project's page, where its cards, its approval and its reply are (YN-86).
-    doc.querySelector('[data-glance-project="p-app"] .project-glance-open').click();
+    doc.querySelector('[data-project-row="p-app"] .project-list-open').click();
     await waitFor(() => doc.querySelector('[data-project-home="p-app"]'), "App's page");
   } catch (error) {
     w.close();

@@ -2,9 +2,11 @@
 // columns where the pane is wide and one where it is narrow, in the same
 // order. Which widgets show, and in what order, is kept on this device for
 // each workspace (widget-layout.ts) and changed only in Organize; an Agent's
-// update changes a widget's content, never its place. Machines is a widget;
-// Brief sections the user pins join it. Nothing is pinned for the user.
-import { useRef, useState, type ReactNode } from "react";
+// update changes a widget's content, never its place. Machines is a widget,
+// on show once the user puts it there (R-70); Brief sections the user pins
+// join it. Nothing is pinned for the user. With no widget on show the column
+// is not drawn: Home's header opens Organize instead.
+import { useRef, type ReactNode } from "react";
 import { ArrowDown, ArrowUp, Eye, EyeOff, LayoutGrid, PinOff, SlidersHorizontal } from "lucide-react";
 import { Modal } from "../components";
 import { useStrings } from "../i18n";
@@ -53,6 +55,8 @@ export function HomeWidgets({
   layout,
   onChange,
   onResetSizes,
+  organizing,
+  onOrganizing,
 }: {
   widgets: HomeWidget[];
   /** null until this workspace's layout is read: nothing is drawn as arranged. */
@@ -61,10 +65,16 @@ export function HomeWidgets({
   onChange?: (next: (current: WidgetLayout) => WidgetLayout) => void;
   /** Gives every pinned widget back to its Agent's size. */
   onResetSizes?: () => void;
+  /** Organize open: Home holds it, so its header opens it while the column is not drawn. */
+  organizing: boolean;
+  onOrganizing: (open: boolean) => void;
 }) {
   const t = useStrings(homeText);
   const c = useStrings(cardText);
-  const [organizing, setOrganizing] = useState(false);
+  const setOrganizing = onOrganizing;
+  // What opened Organize: focus goes back to it, or, gone with the last widget hidden or the column drawn by the first
+  // one shown, to the Organize that is there now.
+  const opener = useRef<Element | null>(null);
   const { shown, hidden } = arrangeWidgets(widgets, layout ?? { order: [], hidden: [], pins: [] });
   // With no holes, in the user's order, as the deck is (deck-pack.ts, YN-3).
   const grid = useRef<HTMLDivElement>(null);
@@ -105,37 +115,37 @@ export function HomeWidgets({
     );
   const canOrganize = !!onChange && !!layout;
   return (
-    // Where Home's jump to My widgets lands and takes the focus (YN-86).
-    <section className="home-widget-column" id={widgetsDomId} tabIndex={-1} aria-label={t.widgets}>
-      <header className="home-widget-column-head">
-        <h2>
-          <LayoutGrid size={14} />
-          {t.widgets}
-        </h2>
-        {layout && <span className="home-widget-count">{t.pinnedCount(layout.pins.length)}</span>}
-        {canOrganize && (
-          <button type="button" className="quiet-button home-widget-organize" aria-haspopup="dialog" onClick={() => setOrganizing(true)}>
-            <SlidersHorizontal size={13} />
-            {t.organize}
-          </button>
-        )}
-      </header>
-      {!layout && <p className="home-note">{t.readingLayout}</p>}
+    <>
+      {/* Where Home's jump to My widgets lands and takes the focus (YN-86); only while a widget is on show (R-70). */}
       {layout && shown.length > 0 && (
-        <div ref={grid} className="home-widget-grid">
-          {shown.map((widget) => (
-            <div
-              key={widget.id}
-              className={`home-widget-slot${widget.size ? ` size-${widget.size.shown}` : ""}${widget.full ? " is-full" : ""}`}
-              data-widget={widget.id}
-              data-widget-size={widget.size?.shown}
-            >
-              {widget.body}
-            </div>
-          ))}
-        </div>
+        <section className="home-widget-column" id={widgetsDomId} tabIndex={-1} aria-label={t.widgets}>
+          <header className="home-widget-column-head">
+            <h2>
+              <LayoutGrid size={14} />
+              {t.widgets}
+            </h2>
+            <span className="home-widget-count">{t.pinnedCount(layout.pins.length)}</span>
+            {canOrganize && (
+              <button type="button" className="quiet-button home-widget-organize" aria-haspopup="dialog" onClick={() => setOrganizing(true)}>
+                <SlidersHorizontal size={13} />
+                {t.organize}
+              </button>
+            )}
+          </header>
+          <div ref={grid} className="home-widget-grid">
+            {shown.map((widget) => (
+              <div
+                key={widget.id}
+                className={`home-widget-slot${widget.size ? ` size-${widget.size.shown}` : ""}${widget.full ? " is-full" : ""}`}
+                data-widget={widget.id}
+                data-widget-size={widget.size?.shown}
+              >
+                {widget.body}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
-      {layout && !shown.length && <p className="home-note home-widget-empty">{t.noWidgets}</p>}
       {canOrganize && (
         <Modal
           open={organizing}
@@ -143,6 +153,16 @@ export function HomeWidgets({
           title={t.organizeTitle}
           description={t.organizeHelp}
           className="home-organize"
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement;
+          }}
+          onCloseAutoFocus={(event) => {
+            // A click focuses no button in Safari: then, too, the focus goes to Organize rather than the page.
+            const back = opener.current;
+            if (back instanceof HTMLElement && back !== document.body && back.isConnected) return;
+            event.preventDefault();
+            document.querySelector<HTMLElement>(".home-widget-organize, .home-widgets-open")?.focus();
+          }}
         >
           <h3>{t.onShow}</h3>
           <p className="home-note home-widget-sizes-note">{c.widgetSizesNote}</p>
@@ -259,7 +279,7 @@ export function HomeWidgets({
           </div>
         </Modal>
       )}
-    </section>
+    </>
   );
 }
 

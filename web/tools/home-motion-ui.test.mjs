@@ -109,7 +109,7 @@ test("Refresh says it is busy, its icon turning, while the read it asked for is 
     p.w.renderHome("ws");
     await until(() => reads.length === 1, "the first read");
     reads[0](home());
-    await until(() => p.doc.querySelector("[data-glance-project]"), "the projects");
+    await until(() => p.doc.querySelector("[data-project-row]"), "the projects");
     assert.equal(refresh(p).hasAttribute("aria-busy"), false, "not busy before");
     refresh(p).click();
     await until(() => reads.length === 2, "the read Refresh asked for");
@@ -196,7 +196,7 @@ test("a moved project's arrow keeps the focus while the order saves, after, and 
   const arrow = (id, dir) => p.doc.querySelector(`[aria-label="Move ${names[id]} ${dir}"]`);
   try {
     p.w.renderHome("ws");
-    await until(() => p.doc.querySelectorAll("[data-glance-project]").length === 2, "two projects");
+    await until(() => p.doc.querySelectorAll("[data-project-row]").length === 2, "two projects");
     [...p.doc.querySelectorAll(".home-header-tools button")].find((b) => b.textContent.includes("Reorder")).click();
     await until(() => arrow("p1", "down"), "the arrows");
     assert.equal(arrow("p1", "up").getAttribute("aria-disabled"), "true", "the top project's Up says it is unavailable");
@@ -219,7 +219,7 @@ test("a moved project's arrow keeps the focus while the order saves, after, and 
     await until(() => saves.length === 2, "the second order sent");
     saves[1].resolve({ status: 409, body: { error: "the order changed" } });
     await until(() => p.doc.querySelector(".home-error-banner"), "the refusal said");
-    assert.deepEqual([...p.doc.querySelectorAll("[data-glance-project]")].map((el) => el.dataset.glanceProject), ["p2", "p1"], "the order put back");
+    assert.deepEqual([...p.doc.querySelectorAll("[data-project-row]")].map((el) => el.dataset.projectRow), ["p2", "p1"], "the order put back");
     assert.equal(p.doc.activeElement, arrow("p1", "up"), "the focus with the arrow pressed");
     assert.deepEqual(p.errors, []);
   } finally { p.close(); }

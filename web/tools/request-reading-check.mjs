@@ -418,7 +418,7 @@ async function check(run) {
   };
   try {
     await page.goto(`http://${HOST}/#/home?w=ws-240`);
-    const enter = page.locator('[data-glance-project="p-dev"] .project-glance-open');
+    const enter = page.locator('[data-project-row="p-dev"] .project-list-open');
     await enter.waitFor({ timeout: 15_000 });
     await tap(enter);
     await block(54).waitFor({ timeout: 15_000 });

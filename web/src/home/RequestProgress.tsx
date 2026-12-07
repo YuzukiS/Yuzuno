@@ -62,7 +62,6 @@ export const progressText = strings(
     show: "Show →",
     installedRelease: (release: string) => `Installed ${release}`,
     mergedAfter: (n: number) => `${n} merged ${n === 1 ? "PR" : "PRs"} linked to this project ${n === 1 ? "is" : "are"} not in this version`,
-    related: "Related requests",
     fact: {
       merged: (prs: number[]) => `${prs.map((n) => `#${n}`).join(", ")} merged`,
       result: (task: string) => `${task} reported a result`,
@@ -123,7 +122,6 @@ export const progressText = strings(
     show: "查看 →",
     installedRelease: (release) => `已装 ${release}`,
     mergedAfter: (n) => `当前版本未包含本项目关联的 ${n} 个已合并 PR`,
-    related: "相关请求",
     fact: {
       merged: (prs) => `${prs.map((n) => `#${n}`).join("、")} 合入`,
       result: (task) => `${task} 交了 1 次结果`,
@@ -314,24 +312,6 @@ export function DetailLists({ block }: { block: RequestBlock }) {
         </section>
       )}
     </div>
-  );
-}
-
-/** The requests the lead's card names among its common items (R-38 §2.4), each a way to its block. */
-export function RelatedRequests({ related, onShowBlock }: { related: readonly { task: string; n: number }[]; onShowBlock: (n: number) => void }) {
-  const t = progressText(useLanguage());
-  if (!related.length) return null;
-  return (
-    <p className="now-related">
-      <span className="now-related-label">{t.related}</span>
-      {related.map(({ task, n }) => (
-        <Tip key={task} content={<TipText title={task} />} describe={false}>
-          <button type="button" className="home-chip now-related-chip" onClick={(event) => { event.stopPropagation(); onShowBlock(n); }}>
-            R-{n}
-          </button>
-        </Tip>
-      ))}
-    </p>
   );
 }
 

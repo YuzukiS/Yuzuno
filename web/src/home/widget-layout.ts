@@ -87,6 +87,17 @@ function saveWidgetLayout(workspaceId: string, layout: WidgetLayout) {
   }
 }
 
+/** Built-in widgets Home shows only once the user has put them on show (R-70): by default the whole of Home is what
+ * needs the user and the projects. Pins are the user's own choice and show as they always did. */
+const CHOSEN_ONLY = ["machines"];
+
+/** The layout as Home arranges it: a built-in widget the saved layout never names (a new or default layout) is hidden,
+ * listed in Organize to show; one the user arranged keeps its place, on show or hidden. Nothing is written. */
+export function chosenLayout(layout: WidgetLayout): WidgetLayout {
+  const unnamed = CHOSEN_ONLY.filter((id) => !layout.order.includes(id) && !layout.hidden.includes(id));
+  return unnamed.length ? { ...layout, hidden: [...layout.hidden, ...unnamed] } : layout;
+}
+
 /** A section may be pinned when Core names it and it is not an ask: asks are
  * answered in Needs you and in their project, never twice. */
 export const pinnable = (section: Section) =>

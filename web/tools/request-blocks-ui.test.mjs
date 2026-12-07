@@ -28,24 +28,22 @@ try {
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
 import {RequestBlockView, ProjectAsks, useAsksUpFront} from ${JSON.stringify(path.join(root, "src/home/RequestBlocks.tsx"))};
-import {ProjectHead} from ${JSON.stringify(path.join(root, "src/home/ProjectHead.tsx"))};
-import {blockCounts, headChanges, pageBlocks, projectLine} from ${JSON.stringify(path.join(root, "src/home/request-blocks.ts"))};
+import {ProjectOthers} from ${JSON.stringify(path.join(root, "src/home/ProjectOthers.tsx"))};
+import {pageBlocks} from ${JSON.stringify(path.join(root, "src/home/request-blocks.ts"))};
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
 import {ReportOpen} from ${JSON.stringify(path.join(root, "src/home/report/report-open.ts"))};
 const root=createRoot(document.getElementById('root'));
 const headRoot=createRoot(document.getElementById('head'));
 window.calls=[];
 const opener = (projectId, section, from) => window.calls.push({open: section.key, from: from.dataset.step ?? from.className});
-function Head({requests, sections, installed = null, readOnly, note, othersOpen = false}) {
-  const {blocks, project} = pageBlocks(requests, sections);
+function Head({requests, sections, readOnly, note, othersOpen = false}) {
+  const {project} = pageBlocks(requests, sections);
   const [open, setOpen] = useState(othersOpen);
-  const line = project ? projectLine(project.sections, ['d']) : null;
   const common = {projectId: 'p1', workspaceId: 'ws', agents: window.agents, readOnly: !!readOnly, onSeen: async (marks) => { window.calls.push({seen: marks}); },
     onChanged: () => {}, onReport: (link) => window.calls.push({report: link}), upFront: () => false,
     notice: (s) => (note && s.key === note ? <p className="home-reply-arrival">A reply landed here</p> : undefined)};
-  return <ProjectHead line={line} others={[...(project?.sections ?? []).filter((s) => s.key !== line?.key), ...(project?.asks ?? []).filter((a) => a.ask?.state !== 'open')]}
-    installed={installed} counts={blockCounts(blocks)} changes={headChanges(blocks)} related={[]} onShowBlock={(n) => window.calls.push({show: n})}
-    onGroup={(group) => window.calls.push({group})} othersOpen={open} onOthers={(on) => { window.calls.push({others: on}); setOpen(on); }} common={common}/>;
+  return <ProjectOthers others={[...(project?.sections ?? []), ...(project?.asks ?? []).filter((a) => a.ask?.state !== 'open')]}
+    open={open} onOpen={(on) => { window.calls.push({others: on}); setOpen(on); }} common={common}/>;
 }
 window.renderHead=(props)=>flushSync(()=>headRoot.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>
   <ReportOpen.Provider value={opener}><Head {...props}/></ReportOpen.Provider></CardAgents.Provider>));
@@ -608,91 +606,36 @@ test("read only: no action; the lines and, unfolded, what was delivered stay", a
   assert.equal(page.block(9).querySelector(".request-look-line[data-look='follow'] button.talk-link"), null, "no Send again");
 });
 
-// YN-237 ①: the Project's head: the release and what waits for the next one, the groups' counts, what changed in each
-// request since the user last read it, the lead's one line across requests, and "Other", one row until opened.
-test("the head: the release, the counts, what changed per request, the lead's line, and Other closed until opened", async () => {
+// R-70: no head across requests leads a Project's page; "Other" holds the Project's cards of no request, the lead's own
+// status among them, one row until opened.
+test("R-70 Other: the Project's cards of no request, the lead's status one of them, one row closed until opened", async () => {
   const page = mount();
   const { requests, sections } = fixtures();
   const notes = section("notes", "report", "Maintenance notes", 50);
   const window = section("window", "ask", "Release window", 50, {
     ask: { question: "Ship on Friday?", state: "replied", reply: { freeText: true }, repliedAt: ago(45), replyText: "Yes" },
   });
-  page.window.renderHead({ requests, sections: [...sections, notes, window],
-    installed: { release: { releaseId: "core-20261126-abcdef0", version: "core.40", gitSha: "a".repeat(40) }, mergedAfter: 1 } });
-  const head = page.document.querySelector("#head .project-head");
-  assert.equal(head.getAttribute("aria-label"), "Across requests");
-  assert.equal(page.text(head.querySelector(".project-head-release")), "Running core.40");
-  assert.equal(page.text(head.querySelector(".project-head-pending")), "1 merged PR waits for the next release");
-  assert.deepEqual([...head.querySelectorAll(".project-head-counts button")].map((b) => [b.dataset.group, page.text(b)]),
-    [["needs", "2 for you to decide"], ["doing", "2 in progress"], ["done", "Done"]]);
-  head.querySelector('.project-head-counts [data-group="done"]').click();
-  assert.deepEqual(page.calls().at(-1), { group: "done" });
-  // What changed since the user last read: each request once, by what it says first; done ones left out.
-  assert.deepEqual([...head.querySelectorAll(".project-head-change")].map((b) => [b.dataset.change, page.text(b)]), [
-    ["ask", "R-7Waiting for you: Which layout?"], ["now", "R-10Halfway through the export."], ["now", "R-9Halfway through the export."]]);
-  head.querySelector(".project-head-change").click();
-  assert.deepEqual(page.calls().at(-1), { show: 7 });
-  // The lead's one line: its card's first sentence, as of when, its page one step away; its id there, for a jump.
-  const lead = head.querySelector(".project-head-lead");
-  assert.equal(lead.id, "home-section-p1-development");
-  assert.equal(page.text(lead.querySelector(".project-head-who")), "Dev Lead");
-  assert.equal(page.text(lead.querySelector(".project-head-said")), "Development state.");
-  assert.match(page.text(lead.querySelector(".project-head-meta")), /^Data as of /, "as its card says it");
-  lead.querySelector('[data-step="lead"]').click();
-  assert.deepEqual(page.calls().at(-1), { open: "development", from: "lead" });
-  // Other: one row, its cards and answered Asks counted, nothing drawn until opened; opened, its deck.
-  const other = head.querySelector("details.project-head-others");
+  page.window.renderHead({ requests, sections: [...sections, notes, window] });
+  assert.equal(page.document.querySelector("#head .project-head, #head .project-head-lead"), null, "no head, no lead's line");
+  const other = page.document.querySelector("#head details.project-others");
   assert.equal(other.open, false);
-  assert.equal(page.text(other.querySelector("summary")), "Other 2NewCards of no request");
+  assert.equal(page.text(other.querySelector("summary")), "Other 3NewThe project's own cards and reports, of no request");
   assert.equal(other.querySelector("[data-section-key]"), null, "nothing drawn while folded");
   other.open = true;
   other.dispatchEvent(new page.window.Event("toggle"));
   await tick(40);
   assert.deepEqual(page.calls().at(-1), { others: true });
-  assert.deepEqual([...other.querySelectorAll(".project-block-cards [data-section-key]")].map((el) => el.dataset.sectionKey), ["notes", "window"],
-    "its card whole, and its answered Ask as its answer card");
-  assert.equal(other.querySelector('[data-section-key="notes"]').id, "home-section-p1-notes", "a jump to it lands on its card");
-  assert.equal(page.document.querySelectorAll('#head [id="home-section-p1-development"]').length, 1, "the lead's card once: its line");
-  assert.equal(page.document.querySelectorAll('#head [data-section-key="development"]').length, 0, "never also a card under Other");
-  // No change and no lead's card: the first line alone.
+  assert.deepEqual([...other.querySelectorAll(".project-block-cards [data-section-key]")].map((el) => el.dataset.sectionKey).sort(),
+    ["development", "notes", "window"], "the lead's status and the report whole, the answered Ask as its answer card");
+  assert.equal(other.querySelector('[data-section-key="development"]').id, "home-section-p1-development", "a jump to the lead's card lands on it");
+  assert.equal(page.document.querySelectorAll('#head [id="home-section-p1-development"]').length, 1, "the lead's card once");
+  // Nothing of no request: no Other.
   page.window.renderHead({ requests: [], sections: [] });
-  assert.deepEqual([...page.document.querySelectorAll("#head .project-head > *")].map((el) => el.className), ["project-head-facts"]);
+  assert.equal(page.document.querySelector("#head details.project-others"), null);
   const zh = mount({ lang: "zh" });
-  zh.window.renderHead({ requests, sections, installed: { release: { releaseId: "r", version: "core.40", gitSha: "a".repeat(40) }, mergedAfter: 2 } });
-  const zhHead = zh.document.querySelector("#head .project-head");
-  assert.equal(zh.text(zhHead.querySelector(".project-head-facts")), "运行 core.402 个已合入 PR 等下一版2 等你决定2 进行中已完成");
-  assert.match(zh.text(zhHead.querySelector(".project-head-change")), /^R-7等你决定：Which layout\?$/);
-  assert.match(zh.text(zhHead.querySelector(".project-head-meta")), /^数据截至 /);
+  zh.window.renderHead({ requests, sections });
+  assert.equal(zh.text(zh.document.querySelector("#head details.project-others summary")), "其他 1新项目自己的卡片和报告，不属于任何请求");
   assert.deepEqual([...page.errors, ...zh.errors], []);
-});
-
-/** A lead's status for the banner (R-27); `forYou` items name the Checklist of what the user is asked to do. */
-function nowCard({ stale = false, forYou = null, lead = "**core.38 is installed; the new page is on.** The long conversation's view is being fixed." } = {}) {
-  const elements = {
-    body: { type: "BriefBody", props: { summary: { lead: "lead", size: "wide", ...(forYou ? { forYou: "todo" } : {}) } }, children: ["lead", ...(forYou ? ["todo"] : []), "mine"] },
-    lead: { type: "Markdown", props: { text: lead } },
-    mine: { type: "Checklist", props: { items: [{ id: "own", text: "The lead's own step", done: false }] } },
-  };
-  if (forYou) elements.todo = { type: "Checklist", props: { title: "Try the new page", items: forYou } };
-  return section("development", "status", "Development state", 15, {
-    owner: { agentId: "d", name: "Dev Lead", state: "active" }, status: { asOf: ago(15), validFor: 3600, stale }, body: { root: "body", elements },
-  });
-}
-
-test("the lead's line lists what its author names forYou, says when it is past its validity, and takes a reply's note", () => {
-  const page = mount();
-  const items = [{ id: "a", text: "Check for updates in 0.5.0", done: false }, { id: "b", text: "Done already", done: true },
-    { id: "c", text: "Drag a file into the composer", done: false }, { id: "d", text: "Open a report", done: false }];
-  page.window.renderHead({ requests: [], sections: [nowCard({ forYou: items })] });
-  const lead = () => page.document.querySelector("#head .project-head-lead");
-  assert.equal(page.text(lead().querySelector(".project-head-said")), "core.38 is installed; the new page is on.", "its bold opening, plain");
-  assert.equal(page.text(lead().querySelector(".project-head-todo")), "33 for you · Try the new pageCheck for updates in 0.5.0Drag a file into the composer",
-    "how many, then the first two open ones");
-  page.window.renderHead({ requests: [], sections: [nowCard({ stale: true })], note: "development" });
-  assert.ok(lead().classList.contains("is-stale"));
-  assert.ok(lead().querySelector(".project-head-meta .home-stale"), "past its validity, as its card says it");
-  assert.equal(page.text(lead().querySelector(".home-reply-arrival")), "A reply landed here", "a reply's Open on Home lands on its line");
-  assert.deepEqual(page.errors, []);
 });
 
 // YN-230 (R-41's design): an answered Ask under Other reads the question as the user answered it, then one line of what

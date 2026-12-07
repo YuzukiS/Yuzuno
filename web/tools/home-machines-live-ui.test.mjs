@@ -81,7 +81,7 @@ const home = () => ({
   ],
 });
 
-async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok" } = {}) {
+async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok", chosen = true } = {}) {
   const calls = [];
   const errors = [];
   const logged = [];
@@ -98,6 +98,8 @@ async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok" 
     virtualConsole: vc,
   });
   const w = dom.window;
+  // Machines is on Home once the user puts it on show in Organize (R-70).
+  if (chosen) w.localStorage.setItem("yuzuno.homeWidgets.ws-live", JSON.stringify({ order: ["machines"], hidden: [], pins: [] }));
   // A scaled clock: the page's own timers and performance.now advance together,
   // so 2 s polls and the 6 s expiry happen without the test sleeping for them.
   const realNow = w.performance.now.bind(w.performance);
@@ -180,7 +182,7 @@ async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok" 
   }
   button("Home").click();
   if (preview) await waitFor(() => doc.querySelector(".home-remote-row"), "the preview's machine rows");
-  else await waitFor(() => doc.querySelector("[data-glance-project]"), "Home read its projects");
+  else await waitFor(() => doc.querySelector("[data-project-row]"), "Home read its projects");
   const remote = () => doc.querySelector(".home-remote-machines");
   return {
     w, doc, calls, errors, logged, pending, state,
@@ -503,6 +505,19 @@ test("the read-only design preview shows a synthetic fixture and asks for no mac
     assert.equal(p.doc.querySelector(".home-remote-check")?.tagName, "SPAN", "the preview's check entry does not navigate");
     await pause(150);
     assert.equal(p.liveCalls().length, 0, "still no request after a poll would have run");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-70 Machines not put on show (a new or default layout): Home draws no machines and reads none", async () => {
+  const p = await mount({ rows: [machine({ id: "m1", name: "build-box", load: load() })], chosen: false });
+  try {
+    await pause(300);
+    assert.equal(p.doc.querySelector(".home-machines, .home-remote-machines, .home-widget-column"), null);
+    assert.equal(p.liveCalls().length, 0, "no other machines read");
+    assert.equal(p.loadCalls().length, 0, "no load read");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

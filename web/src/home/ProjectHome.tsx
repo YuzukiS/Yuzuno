@@ -20,7 +20,7 @@ import type { SeenMark } from "./home-api";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { RefreshHome } from "./home-tools";
 import { History30, ProjectJobs, RepoBlock } from "./HomePanel";
-import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkOlder } from "./ProjectTalk";
+import { ProjectTalk, type InstalledFacts, type TalkArrival, type TalkBusy, type TalkCommand, type TalkFetch, type TalkOlder } from "./ProjectTalk";
 import { savedView, saveView, type TalkView } from "./project-talk";
 import type { ProjectRequest } from "./project-talk-api";
 import { ProjectTalkLink, type TalkLink } from "./talk-link";
@@ -28,11 +28,10 @@ import { talkText } from "./talk-text";
 import { openTask } from "./CardResponsible";
 import { KeptCardReplies, referableHistory } from "./CardReply";
 import {
-  askUpFront, blockCounts, blockOfSection, headChanges, openAsk, pageBlocks, projectLine, type BlockAction, type BlockGroup, type RequestBlock,
-  relatedRequests,
+  askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
-import { ProjectHead } from "./ProjectHead";
+import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
 import type { NeedsYouItem, ProjectPanel, Section } from "./types";
@@ -105,15 +104,17 @@ function useHeldBlocks(projectId: string, blocks: readonly RequestBlock[], ready
 
 /**
  * One Project's page on Home (YN-212 §3, by request; YN-86 §2.2): its header
- * and tools, where the project stands (R-27, in both views), its own jumps
- * with "Requests | Conversation" beside them in one bar (R-36), then each request once
- * in three groups (needs you, in progress, done), what belongs to no request
- * (its Asks in Needs you, its cards in a group of their own after In progress,
- * R-27), and the project's Jobs and GitHub activity beside them
- * where the page is wide enough; or the conversation with the project. Its
- * composer stays in Home's dock (§4). It shows the same Brief sections as its
- * panel on Home, never a copy; every card is read on its own page and answered
- * in place.
+ * and tools, its own jumps with "Requests | Conversation" beside them in one
+ * bar (R-36), then each request once in three groups (needs you, in
+ * progress, done, folded), what belongs to no request (its Asks in Needs you,
+ * its cards and reports under Other after In progress, R-27), and the
+ * project's Jobs and GitHub activity (R-68), with the release this Core runs
+ * folded under Run details, beside them where the page is wide enough; or the
+ * conversation with the project. No summary of the project leads the page
+ * (R-70): what needs the user, the requests and what they delivered come
+ * first. Its composer stays in Home's dock (§4). It shows the same Brief
+ * sections as its panel on Home, never a copy; every card is read on its own
+ * page and answered in place.
  */
 export function ProjectHome({
   projectId,
@@ -201,8 +202,18 @@ export function ProjectHome({
     setView(next);
     saveView(workspaceId, projectId, next);
   };
+  // A request's block, by the page as it is when asked (its view may have changed since talkLink was made).
+  const findRequestNow = useRef<TalkLink["showRequest"]>(async () => "missing");
+  // How "Talk to the project" reads an older request on its own (R-70), and the one read for that, shown once its block
+  // is drawn.
+  const fetchRequest = useRef<TalkFetch | null>(null);
+  const takeFetch = useCallback((fetch: TalkFetch) => {
+    fetchRequest.current = fetch;
+  }, []);
+  const [arriving, setArriving] = useState<number | null>(null);
   const talkLink = useMemo<TalkLink>(
-    () => ({ requests, reveal: (n) => setReveal((was) => ({ n, seq: (was?.seq ?? 0) + 1 })), showCard }),
+    () => ({ requests, reveal: (n) => setReveal((was) => ({ n, seq: (was?.seq ?? 0) + 1 })), showCard,
+      showRequest: (n) => findRequestNow.current(n) }),
     // showCard reads the page when called.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [requests, id],
@@ -271,15 +282,9 @@ export function ProjectHome({
     choose(key, !isOpen(key));
   };
   const editorIds = panel?.contentEditors?.editorAgentIds ?? null;
-  // The Project's head (YN-237 ①): the lead's one line across requests, and "Other", the Project's cards of no request
-  // besides it with its Asks answered before this visit; what changed in each request since the user last read it.
-  // Of the leads' own sections only: the team's (a member no longer a lead) are no line across requests.
-  const line = useMemo(() => {
-    const leads = new Set(sections.map((s) => s.key));
-    return projectBlock ? projectLine(projectBlock.sections.filter((s) => leads.has(s.key)), editorIds) : null;
-  }, [projectBlock, editorIds, sections]);
-  const others = [...(projectBlock?.sections ?? []).filter((section) => section.key !== line?.key), ...projectAsks.filter((ask) => !upFront(ask))];
-  const changes = useMemo(() => headChanges(blocks), [blocks]);
+  // "Other" (YN-237 ①, R-70): the Project's cards of no request, its lead's own among them, with its Asks answered
+  // before this visit. The lead's card across requests leads nothing.
+  const others = [...(projectBlock?.sections ?? []), ...projectAsks.filter((ask) => !upFront(ask))];
   const executors = needsYou.filter((item) => item.kind === "executor");
   const pending = panel?.pending ?? [];
   // What needs the user (§3.4): the blocks in Needs you, the approvals, the executors' matters and the Project's
@@ -375,25 +380,12 @@ export function ProjectHome({
     if (!block) return false;
     if (view !== "requests") setView("requests");
     // A card or an Ask of a request's task is in its unfolded block (R-45 §3.4, YN-237 ②); the Project's cards are
-    // under the head's "Other", opened; the lead's card is its line there, and its open Ask is in Needs you, where the
-    // jump lands opening nothing (review 4d93b1ad).
+    // under "Other", opened, and its open Ask is in Needs you, where the jump lands opening nothing (review 4d93b1ad).
     if (block === "project") {
-      if (key !== line?.key && !askUpFront(key, blocks, projectBlock)) openBlock(block);
+      if (!askUpFront(key, blocks, projectBlock)) openBlock(block);
     } else if (!askUpFront(key, blocks, projectBlock)) showView(block, "cards");
     setLanding((was) => ({ key, block, seq: (was?.seq ?? 0) + 1, keepFolded }));
     return true;
-  }
-  /** The head's count of a group (YN-237 ①): the requests shown, that group at the top, Done opened. */
-  function showGroup(group: BlockGroup) {
-    if (view !== "requests") setView("requests");
-    requestAnimationFrame(() => {
-      const element = root.current?.querySelector<HTMLElement>(`.request-group[data-group="${group}"]`);
-      if (!element) return;
-      if (element instanceof HTMLDetailsElement) element.open = true;
-      scrollWithinHome(element, "start", !reducedMotion());
-      // Tab goes on from the group: its summary (Done), else its first request's title.
-      element.querySelector<HTMLElement>("summary.request-group-title, .request-block-title")?.focus({ preventScroll: true });
-    });
   }
   /** Shows request `n`'s block, opened at its cards, at the top of the page. */
   function showBlock(n: number) {
@@ -401,6 +393,29 @@ export function ProjectHome({
     showView(`r${n}`, "cards");
     setLanding((was) => ({ key: null, block: `r${n}`, seq: (was?.seq ?? 0) + 1 }));
   }
+  /**
+   * Request `n`'s block, for an R-n in a front desk's words (R-70): shown at once when the page has it; else the request
+   * is read on its own (nothing older is read ahead) and shown once its block is drawn, in its group, Done opened.
+   * "missing" where the Project has no R-n, nothing shown; a read that fails rejects, nothing shown.
+   */
+  async function findRequest(n: number): Promise<"shown" | "missing"> {
+    if (blocks.some((block) => block.key === `r${n}`)) {
+      showBlock(n);
+      return "shown";
+    }
+    const fetch = fetchRequest.current;
+    if (!fetch || !(await fetch(n))) return "missing";
+    setArriving(n);
+    return "shown";
+  }
+  findRequestNow.current = findRequest;
+  useEffect(() => {
+    if (arriving === null || !blocks.some((block) => block.key === `r${arriving}`)) return;
+    setArriving(null);
+    showBlock(arriving);
+    // Once the block of the request read is drawn; showBlock reads the page as it is then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [arriving, blocks]);
   /**
    * Shows request `n`'s conversation (R-45 §3.4): the requests shown, its block opened at its conversation; with
    * `focus`, landed on that follow-up (RequestThread), it and the lines named with it marked.
@@ -548,10 +563,26 @@ export function ProjectHome({
   }
   const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
   const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
+  const release = installed?.release ?? null;
   const activity = (
     <>
       <ProjectJobs projectId={id} jobs={panel.jobs} showServices={!readOnly && !refreshing && requestsShown && (wide || activityOpen)} />
       <RepoBlock projectId={id} readOnly={readOnly} onManage={() => onNavigate({ kind: "projectSettings", projectId: id })} />
+      {/* The release this Core runs, and what waits for the next one (R-38 S5): run details, opened when wanted, never
+          on the page's first view (R-70). */}
+      {(release || installed?.mergedAfter) && (
+        <details className="project-run-details">
+          <summary>{t.runDetails}</summary>
+          <p className="project-installed">
+            {release && (
+              <Tip content={<TipText title={`${release.releaseId} · ${release.gitSha.slice(0, 12)}`} />} describe={false}>
+                <span className="project-installed-release">{t.runningRelease(release.version || release.releaseId)}</span>
+              </Tip>
+            )}
+            {installed?.mergedAfter ? <span>{t.waitingRelease(installed.mergedAfter)}</span> : null}
+          </p>
+        </details>
+      )}
     </>
   );
   const viewChanges = (request: PendingRequest) => () =>
@@ -647,9 +678,6 @@ export function ProjectHome({
           {!readOnly && <RefreshHome busy={refreshing} onRefresh={onRefresh} />}
         </span>
       </header>
-      <ProjectHead line={line} others={others} installed={installed} counts={counts} changes={changes}
-        related={line ? relatedRequests(line, blocks) : []} onShowBlock={showBlock} onGroup={showGroup}
-        othersOpen={isOpen("project")} onOthers={(open) => choose("project", open)} common={common} />
       {/* The page's one bar (R-36): the jumps, then Requests or Conversation beside them, stuck together at the top of
           Home's scroller as R-25's tabs were; its measured height is what a jump keeps clear (HomeJumps.tsx). */}
       <HomeJumps
@@ -698,6 +726,7 @@ export function ProjectHome({
         onRequests={takeRequests}
         onInstalled={setInstalled}
         onOlder={setOlder}
+        onFetch={takeFetch}
         onBusy={setBusy}
         dock={dock}
         mode={view === "chat" ? "chat" : "requests"}
@@ -737,6 +766,7 @@ export function ProjectHome({
                 {groups.doing.map(blockView)}
               </section>
             ) : null}
+            <ProjectOthers others={others} open={isOpen("project")} onOpen={(open) => choose("project", open)} common={common} />
             {(groups.done.length > 0 || historyCount > 0) && (
               <details className="request-group request-done" data-group="done" onToggle={(event) => setDoneOpen(event.currentTarget.open)}>
                 <summary className="request-group-title">

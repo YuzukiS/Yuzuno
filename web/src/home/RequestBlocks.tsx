@@ -31,6 +31,7 @@ import {
   DetailLists, EvidenceList, NextLine, ProgressBar, ProjectWord, StateMark, progressText, useFollowUpName,
 } from "./RequestProgress";
 import { LookLines, RelatedLine, lookText } from "./RequestLook";
+import { NoteText } from "./NoteText";
 import type { Section } from "./types";
 import "./project-talk.css";
 import "./request-blocks.css";
@@ -80,7 +81,7 @@ export const blockText = strings(
       result: (task: string, done: boolean, n: number) => `${task} ${done ? "is done · " : ""}delivered ${n} ${n === 1 ? "item" : "items"}`,
       going: (n: number) => ` · ${n} more in progress`,
       ended: (task: string, cancelled: boolean) => `${task} ${cancelled ? "was cancelled" : "ended"} with nothing to open`,
-      answered: (text: string) => `The project answered: ${text}`,
+      answered: (text: ReactNode) => <>The project answered: {text}</>,
       replied: (reply: string) => `You replied “${reply}”`,
       repliedNext: (who: string) => `${who} acts on it next`,
       taken: (who: string) => `${who} has taken your reply`,
@@ -164,7 +165,7 @@ export const blockText = strings(
       result: (task, done, n) => `${task} ${done ? "已完成 · " : ""}交付 ${n} 项`,
       going: (n) => ` · 另 ${n} 项进行中`,
       ended: (task, cancelled) => `${task} 已${cancelled ? "取消" : "结束"}，没有可打开的结果`,
-      answered: (text) => `项目答复：${text}`,
+      answered: (text) => <>项目答复：{text}</>,
       replied: (reply) => `你已答复「${reply}」`,
       repliedNext: (who) => `等 ${who} 接着做`,
       taken: (who) => `${who} 已接手你的答复`,
@@ -300,7 +301,7 @@ export function When({ at, stale = false }: { at: string | null | undefined; sta
  * The fact's line and the line under it (§3.2). A settled request's line under it says so first (R-30): waiting for
  * the user's confirmation, or confirmed by them, then when they confirmed it.
  */
-function FactLines({ fact, settle, confirmedAt }: { fact: BlockFact; settle: Settle | null; confirmedAt?: string | null }) {
+function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null }) {
   const t = blockText(useLanguage());
   const agents = useContext(CardAgents);
   const name = (who: Who | null, fallback: string) => (who ? agents.get(who.agentId)?.name || who.name : "") || fallback;
@@ -315,7 +316,8 @@ function FactLines({ fact, settle, confirmedAt }: { fact: BlockFact; settle: Set
       meta = <>{fact.task} · <When at={fact.at} /></>;
       break;
     case "answered":
-      text = t.fact.answered(fact.text);
+      // The front desk's words: an R-n in them opens that request (R-70).
+      text = t.fact.answered(<NoteText text={fact.text} own={own} />);
       meta = <When at={fact.at} />;
       break;
     case "result":
@@ -327,7 +329,7 @@ function FactLines({ fact, settle, confirmedAt }: { fact: BlockFact; settle: Set
       meta = <When at={fact.at} />;
       break;
     case "waiting":
-      text = fact.note ?? t.fact.waiting;
+      text = fact.note ? <NoteText text={fact.note} own={own} /> : t.fact.waiting;
       meta = <When at={fact.at} />;
       break;
     case "replied":
@@ -590,7 +592,7 @@ export function RequestBlockView({
   const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.result);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.result && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
-  const factLine = factSaid || settleSaid ? <FactLines fact={fact} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
+  const factLine = factSaid || settleSaid ? <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
   const openResult = (result: LookResult, from: HTMLElement) => {
@@ -1040,7 +1042,7 @@ function RequestThread({ request, follow, focus, landed }: {
             return (
               <li key={index} data-who="project" data-note={request.notes.indexOf(item.note) + 1} {...mark}>
                 <ProjectWord tip={p.deskTip(nameOf(item.note.by))}>{t.projectSaid}</ProjectWord>
-                <span>{item.note.note}</span>
+                <span><NoteText text={item.note.note} own={request.n} /></span>
                 <When at={at} />
                 <Tags tags={noteTags(item.note)} />
               </li>
@@ -1081,9 +1083,9 @@ export function ProjectAsks({ block, common }: { block: ProjectBlock; common: Bl
   ));
 }
 
-/** The Project's cards of no request, opened under "Other" in the page's head (YN-237 ①): they keep their authors'
- * sizes and are packed as the Project's deck packed them (YN-3, deck-packing.ts), in a deck of the head's width. An
- * answered Ask is its answer card there. */
+/** The Project's cards of no request, opened under "Other" (YN-237 ①, R-70): they keep their authors' sizes and are
+ * packed as the Project's deck packed them (YN-3, deck-packing.ts), in a deck of the page's width. An answered Ask is
+ * its answer card there. */
 export function ProjectDeck({ sections, common }: { sections: readonly Section[]; common: BlockCommon }) {
   const grid = useRef<HTMLDivElement>(null);
   useDeckPacking(grid, deckItems, deckCard);

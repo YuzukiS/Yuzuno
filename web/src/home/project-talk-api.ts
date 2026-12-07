@@ -219,13 +219,23 @@ const shown = (request: ProjectRequest): ProjectRequest => ({
   replies: request.replies.map((reply) => ({ ...reply, images: reply.images ?? [], files: reply.files ?? [] })),
 });
 
-/** The Project's requests, newest first: the newest page, or those numbered below `before`. */
-export const readRequests = (projectId: string, before?: number, signal?: AbortSignal) =>
-  api<RequestPage>(`${base(projectId)}/requests${before ? `?before=${before}` : ""}`, { signal }).then((page) => ({
+/** The Project's requests, newest first: the newest page, or those numbered below `before`; `limit` of them (Core's
+ * own default, 20, without it). */
+export const readRequests = (projectId: string, before?: number, signal?: AbortSignal, limit?: number) => {
+  const query = new URLSearchParams();
+  if (before) query.set("before", String(before));
+  if (limit) query.set("limit", String(limit));
+  const search = query.toString();
+  return api<RequestPage>(`${base(projectId)}/requests${search ? `?${search}` : ""}`, { signal }).then((page) => ({
     ...page,
     requests: page.requests.map(shown),
     kept: (page.kept ?? []).map(shown),
   }));
+};
+
+/** Request R-n alone (R-70): the one request numbered below n + 1, so n itself, or null where the Project has no R-n. */
+export const readRequest = (projectId: string, n: number, signal?: AbortSignal) =>
+  readRequests(projectId, n + 1, signal, 1).then((page) => page.requests.find((request) => request.n === n) ?? null);
 
 /**
  * The request Core answered a new request with (project_requests.rs `submit`), as the page reads it: only one whole

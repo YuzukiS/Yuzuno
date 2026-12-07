@@ -8,6 +8,7 @@ import { absolute, relative } from "./format";
 import { useReportOpen } from "./report/report-open";
 import { cardContent } from "./card-preview";
 import { CardAgents } from "./card-responsible";
+import { NoteText } from "./NoteText";
 import { reportOpens, withoutTask, type BlockFollowUp, type FollowUpItem, type LookResult, type RequestBlock, type StaleFact } from "./request-blocks";
 import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
 
@@ -425,12 +426,12 @@ function FollowLine({ follow, block, replyInConversation, onResend, resending, r
           <Tip content={<TipText title={p.follow.deskTip(nameOf(latest.note.by))} />}>
             <summary>{t.project.answered}</summary>
           </Tip>
-          <div className="request-look-reply">{latest.note.note}</div>
+          <div className="request-look-reply"><NoteText text={latest.note.note} own={block.request.n} /></div>
         </details>
       ) : latest.state === "later" && (
         <span className="request-look-answer" data-state="later">
           <ProjectWord tip={p.follow.deskTip(nameOf(latest.note.by))}>{t.project.later}</ProjectWord>
-          <span className="request-look-reply">{latest.note.note}</span>
+          <span className="request-look-reply"><NoteText text={latest.note.note} own={block.request.n} /></span>
           <span className="request-look-meta">
             <span className="request-look-tag" data-state="later">{state}</span>
             {delivery}

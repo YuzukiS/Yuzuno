@@ -165,7 +165,7 @@ export type RequestBlock = {
  * statuses (`status`: its lead, else its title, as of its asOf; `stale` past its validity; its page opens from the
  * line) and their own progress (`progress`, by when it was written); with neither, or once a result came after it (R-55,
  * design A §4: the result takes its place, it is under Details with its date), the block's fact (`fact`), as Core
- * states it. `text` is its first sentence, as the Project's head lists it; `body` all of its lead as plain text, which
+ * states it. `text` is its first sentence; `body` all of its lead as plain text, which
  * the block's first look shows up to three lines (R-55 §4 rule 1). `undelivered`: its task goes on and has delivered no
  * result yet, which the line says as Core's fact after the author's words, never rewriting them (§4 rule 7).
  */
@@ -1165,27 +1165,6 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
 }
 
 /**
- * What changed in a request since the user last read it, as the Project's head lists it (YN-237 ①): each request once,
- * by what it says first: an Ask of its own for the user ("ask"), else its newest result when that changed ("result"),
- * else what goes on now ("now"; its title where nothing says that).
- */
-export type HeadChange = { n: number; kind: "ask" | "result" | "now"; text: string };
-
-/** Most requests the head lists as changed (YN-237 ①); past it, it says how many more. */
-export const HEAD_CHANGES = 5;
-
-/** The head's changed requests (`HeadChange`), in the page's order (Needs you first), done requests left out. */
-export function headChanges(blocks: readonly RequestBlock[]): HeadChange[] {
-  return blocks.filter((block) => block.unread && block.group !== "done").map((block): HeadChange => {
-    const { n } = block.request;
-    const { ask, result, now } = block.look;
-    if (ask && ask.home === null) return { n, kind: "ask", text: ask.title };
-    if (result?.section && changedSinceSeen(result.section)) return { n, kind: "result", text: result.text };
-    return { n, kind: "now", text: now.kind !== "fact" ? now.text : block.request.title?.trim() || `R-${n}` };
-  });
-}
-
-/**
  * How many requests each group has: the group heads, "Requests N" and "n need you". The Project's own block is no
  * request (R-27 §3.7): the page counts its Asks on their own.
  */
@@ -1215,10 +1194,11 @@ export function blockOfSection(key: string, blocks: readonly RequestBlock[], pro
 }
 
 /**
- * The lead's one line across requests in the Project's head (R-27 §3.1, YN-237 ①): of the Project's own cards, those
- * bound to no task and written by a lead (any, when the project names none, as its glance reads them) still open, the
- * newest status, stale or not; null with none. A status is a state in one line (the design's "Status 是一行「现在」"); a lead's
- * report is a result, a card of its own under Other. The first of two written at the same time.
+ * The lead's card across requests (R-27 §3.1, YN-237 ①): of the Project's own cards, those bound to no task and
+ * written by a lead (any, when the project names none) still open, the newest status, stale or not; null with none.
+ * The first of two written at the same time. It no longer leads the page (R-70): it is a card under Other like the
+ * rest, and only the tasks it names as common items (`commonTasks`) are read from it, so a request waiting on one
+ * points to it.
  */
 export function projectLine(cards: readonly Section[], editors: readonly string[] | null): Section | null {
   // A lead's current word: by an open Agent (one closed keeps no line up to date; its card stays a card).
@@ -1245,25 +1225,6 @@ export function splitLead(lead: string | null | undefined): { head: string; rest
   return head ? { head, rest: rest || null } : { head: plain(text), rest: null };
 }
 
-/** The open items of the Checklist a card names as `summary.forYou` (R-27 §3.3), with its title and how many. */
-export type ForYou = { title: string | null; open: number; items: { id: string; text: string }[] };
-
-/**
- * What the user is asked to do on a card, as its author named it (`summary.forYou`, R-27 §3.3): its open items, in
- * the author's order; null without one, or once every item is done. Never guessed from a title or a list's words.
- */
-export function forYouTodo(section: Section): ForYou | null {
-  const named = summaryOf(section)?.forYou;
-  if (!named) return null;
-  const props = (section.body as { elements?: Record<string, { props?: Record<string, unknown> }> } | null)?.elements?.[named]?.props;
-  const items = Array.isArray(props?.items) ? (props.items as { id?: unknown; text?: unknown; done?: unknown }[]) : [];
-  const open = items
-    .filter((item) => item && item.done !== true && typeof item.text === "string" && item.text.trim())
-    .map((item, index) => ({ id: typeof item.id === "string" ? item.id : String(index), text: item.text as string }));
-  if (!open.length) return null;
-  return { title: typeof props?.title === "string" && props.title.trim() ? props.title : null, open: open.length, items: open };
-}
-
 /**
  * The tasks a project card names as its common items (R-38 §2.4): its LiveRefs' task items, by key, in order. Only
  * these relate the card to requests: never a task or request named in its words.
@@ -1276,12 +1237,4 @@ export function commonTasks(section: Section | null): string[] {
       ? (node.props.items as { kind?: unknown; id?: unknown }[]).filter((item) => item?.kind === "task" && typeof item.id === "string").map((item) => item.id as string)
       : []);
   return [...new Set(tasks)];
-}
-
-/** The requests a project card's common items serve (R-38 §2.4): each task once, with the request it is shown under. */
-export function relatedRequests(section: Section | null, blocks: readonly RequestBlock[]): { task: string; n: number }[] {
-  return commonTasks(section).flatMap((task) => {
-    const block = blocks.find((b) => b.tasks.some((row) => row.task.id === task));
-    return block ? [{ task, n: block.request.n }] : [];
-  });
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { House, ListOrdered, LoaderCircle } from "lucide-react";
+import { House, LayoutGrid, ListOrdered, LoaderCircle } from "lucide-react";
 import { errorText } from "../api";
 import { langTag, useLanguage } from "../i18n";
 import { shellText } from "../shell-text";
@@ -16,19 +16,19 @@ import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadE
 import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
-import { ProjectGlance } from "./ProjectGlance";
 import { ProjectHome } from "./ProjectHome";
 import { RefreshHome } from "./home-tools";
 import { HomeNavigation, type HomeTarget } from "./home-navigation";
 import { HomeReadContext, type HomeRead } from "./home-read";
 import { arrangeWidgets, HomeWidgets, type HomeWidget } from "./HomeWidgets";
-import { askKey, HomeJumps, latestReport, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
+import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { MachineWidget } from "./MachineWidget";
 import { NeedsYou, needsYouKey } from "./NeedsYou";
+import { ProjectList } from "./ProjectList";
 import { PinNotes, PinnedSection } from "./PinnedSection";
 import { previewHome, previewProjectAgents } from "./preview-home";
 import type { HomeData, NeedsYouItem, Section } from "./types";
-import { PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, visiblePinKeys, type PinControl } from "./widget-layout";
+import { chosenLayout, PinsContext, pinSource, pinWidgetId, resolvePin, useWidgetLayout, visiblePinKeys, type PinControl, type WidgetLayout } from "./widget-layout";
 import { DeckSizes, sizable, useHeldSizes } from "./card-sizes";
 import { cardContent, shownSize, type CardSize } from "./card-preview";
 import { SummaryCard } from "./SummaryCard";
@@ -51,6 +51,8 @@ type HomeError = { kind: "unavailable" | "order" | "read"; reason: string };
 /** Brief changes have no event of their own yet; this catches what the
  * Agent and Job events do not. */
 const SAFETY_NET_MS = 30_000;
+/** The design preview's widgets: Machines put on show, with its sample machines; it has no pins. */
+const PREVIEW_LAYOUT: WidgetLayout = { order: ["machines"], hidden: [], pins: [] };
 
 /** Core's order, with any project it did not place kept after, in its list order. */
 function displayOrder(data: HomeData, local: string[] | null) {
@@ -95,11 +97,11 @@ const reducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
- * Home: what needs you across projects, answered in place, then each
- * project at a glance in Project Priority, then My widgets (this machine's
- * load and the sections the user pinned); or one Project's page (YN-86).
- * It reads Core's facts and the Agents' Briefs; it never mounts a
- * conversation.
+ * Home: what needs you across projects, answered in place and only while
+ * something does, then the projects in Project Priority, each the way to its
+ * page (R-70), then My widgets (this machine's load and the sections the user
+ * pinned); or one Project's page (YN-86). It reads Core's facts and the
+ * Agents' Briefs; it never mounts a conversation.
  */
 export function Home({
   revision,
@@ -223,6 +225,8 @@ export function Home({
   const readFailed = homeRead.failed;
   const [tick, setTick] = useState(0);
   const [reordering, setReordering] = useState(false);
+  // Organize My widgets: opened from its column, or from the header while no widget is on show (R-70).
+  const [organizing, setOrganizing] = useState(false);
   const [localOrder, setLocalOrder] = useState<string[] | null>(null);
   const [saving, setSaving] = useState(false);
   // Each jump Home makes to a place on itself, numbered: the effect below takes the newest.
@@ -693,10 +697,9 @@ export function Home({
       incomingReport.fromAddress ? "replace" : "push",
     );
   }, [incomingReport]);
-  // Back on Home: focus where the report was opened from (a card, the bar's
-  // Latest report), with a short ring; when that is gone (the card marked
-  // seen, say), its project: Open project on the whole of Home, the heading
-  // of its page.
+  // Back on Home: focus where the report was opened from (a card), with a
+  // short ring; when that is gone (the card marked seen, say), its project:
+  // its row on the whole of Home, the heading of its page.
   useEffect(() => {
     if (report) return;
     const back = returnTo.current;
@@ -704,13 +707,13 @@ export function Home({
     if (!back) return;
     const target = back.from?.isConnected
       ? back.from
-      : (document.getElementById(projectDomId(back.projectId))?.querySelector<HTMLElement>(".project-glance-open") ??
+      : (document.getElementById(projectDomId(back.projectId))?.querySelector<HTMLElement>(".project-list-open") ??
         [...document.querySelectorAll<HTMLElement>(".project-home")].find((page) => page.dataset.projectHome === back.projectId)
           ?.querySelector<HTMLElement>(".project-home-head h1"));
     if (!target) return;
     if (!back.from?.isConnected) target.scrollIntoView({ block: "center" });
     target.focus({ preventScroll: true });
-    const card = target.closest<HTMLElement>(".home-section, .project-glance") ?? target;
+    const card = target.closest<HTMLElement>(".home-section, .project-list-row") ?? target;
     card.setAttribute("data-report-return", "");
     const timer = setTimeout(() => card.removeAttribute("data-report-return"), 1200);
     return () => {
@@ -732,9 +735,6 @@ export function Home({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [agentsKey, readOnly],
   );
-  // A project's glance counts its executors by state and puts its work first while one runs (R-54), so it reads each
-  // Agent as this read has it: an executor that starts, ends or is released changes none of the arrays kept above.
-  const atWorkByProject = useMemo(() => agentsByProject(agents, readOnly), [agents, readOnly]);
   const noAgents = useMemo<Agent[]>(() => [], []);
   // Every Agent by id, closed and archived ones too (YN-86 S2b): who answers for a card, in the Agent list's
   // words, and the executor an archived card was done by. The same map while what a card shows of them is unchanged.
@@ -917,11 +917,12 @@ export function Home({
       };
     }),
   ];
-  // Home's own jumps (YN-86): the open Asks Needs you lists, the report
-  // updated last, and My widgets as arranged (none it hides).
+  // Home's own jumps (YN-86): the open Asks Needs you lists, and My widgets as arranged (none it hides). Only while an
+  // Ask waits (R-70): with nothing for the user, Home has no bar to say so.
   const asks = data ? waitingAsks(data.needsYou) : [];
-  const latest = data ? latestReport(data, panels.map((panel) => panel.project.id)) : null;
-  const arranged = readOnly ? (layout ?? { order: [], hidden: [], pins: [] }) : layout;
+  // Machines shows once the user puts it on show (R-70); the design preview shows it as one put on show, with its
+  // sample machines.
+  const arranged = readOnly ? (layout ?? PREVIEW_LAYOUT) : layout && chosenLayout(layout);
   const widgetsOnShow = arranged ? arrangeWidgets(widgets, arranged).shown.length : 0;
   const toAsk = () => {
     const item = nextAsk(asks, lastAsk.current);
@@ -929,14 +930,8 @@ export function Home({
     lastAsk.current = askKey(item);
     jump(item, true);
   };
-  // Its cards are on its project's page: the report opens over Home, and Back returns to the bar (YN-86 §2.1).
-  const toReport = (from: HTMLElement) => {
-    if (!latest) return;
-    openReport({ workspaceId, ...linkTo(latest.projectId, latest.section) }, null, from);
-  };
   const toWidgets = () => jumpToEl(() => document.getElementById(widgetsDomId), "start", true);
   const projectAgents = (id: string) => byProject.get(id) || noAgents;
-  const projectAgentsNow = (id: string) => atWorkByProject.get(id) || noAgents;
   // A Project's page takes its jump once no report is open over it, so the card it names is shown and focused, never
   // under the report; Core's next read or the browser's Back clearing the jump leaves the one already taken.
   const pageFocus = useRef<{ project: string; focus: { key?: string; n: number } } | null>(null);
@@ -988,19 +983,19 @@ export function Home({
                 {reordering ? t.reorderDone : t.reorder}
               </button>
             )}
+            {/* With no widget on show My widgets is not drawn (R-70): Organize opens from here, to show one again. */}
+            {data && !readOnly && layout && widgetsOnShow === 0 && (
+              <button type="button" className="quiet-button home-widgets-open" aria-haspopup="dialog" onClick={() => setOrganizing(true)}>
+                <LayoutGrid size={13} />
+                {t.widgets}
+              </button>
+            )}
             {!readOnly && <RefreshHome busy={refreshing} onRefresh={explicitRefresh} />}
           </span>
         </header>
       )}
-      {!project && data && (
-        <HomeJumps
-          asks={asks.length}
-          report={latest && { title: latest.section.title, projectName: latest.projectName, opens: true }}
-          widgets={widgetsOnShow}
-          onAsk={toAsk}
-          onReport={toReport}
-          onWidgets={toWidgets}
-        />
+      {!project && data && asks.length > 0 && (
+        <HomeJumps asks={asks.length} widgets={widgetsOnShow || undefined} onAsk={toAsk} onWidgets={toWidgets} />
       )}
       {banner.shown && bannerError && (
         <div className="home-error-slot">
@@ -1056,7 +1051,8 @@ export function Home({
           onExit={() => onCloseProject?.()}
         />
       ) : (
-        // What needs you, answered here; then each project at a glance; then My widgets (YN-86 §2.1).
+        // What needs you, answered here, while anything does; then the projects; then My widgets, while the user keeps
+        // one on show (YN-86 §2.1, R-70).
         <div className="home-layout">
           <div className="home-needs-area" id="home-current-needs" tabIndex={-1}>
             <NeedsYou
@@ -1077,13 +1073,10 @@ export function Home({
           <div className="home-projects">
             {landed?.kind === "gone" && landedNote(false)}
             {reordering && <p className="home-note home-reorder-note">{t.reorderNote}</p>}
-            <ProjectGlance
+            <ProjectList
               panels={panels}
-              needsYou={data.needsYou}
-              agentsOf={projectAgentsNow}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
-              onOpen={(projectId, sectionKey) => onOpenProject?.(projectId, sectionKey)}
-              onNeeds={(item) => jump(item)}
+              onOpen={(projectId) => onOpenProject?.(projectId)}
             />
           </div>
           {/* The design preview has no workspace: its own default layout, not changed. */}
@@ -1092,6 +1085,8 @@ export function Home({
             layout={arranged}
             onChange={layout ? widgetLayout.change : undefined}
             onResetSizes={layout ? resetSizes : undefined}
+            organizing={organizing}
+            onOrganizing={setOrganizing}
           />
         </div>
       )}

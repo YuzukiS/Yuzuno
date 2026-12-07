@@ -411,3 +411,31 @@ p.request-deliverable:hover {
   font-size: calc(8.5px + var(--font-adjust, 3px));
   text-align: right;
 }
+/* An R-n in the front desk's words (NoteText.tsx, R-70): inline, in the words' own size, opening that request's block. */
+.request-mention {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-ink, var(--ink));
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.request-mention:hover,
+.request-mention:focus-visible {
+  text-decoration-style: solid;
+}
+.request-mention[aria-busy="true"] {
+  cursor: progress;
+}
+/* Beside an R-n read when pressed (R-70): reading, none such, or why it could not be read. */
+.request-mention-note {
+  color: var(--home-ink-2);
+  font-size: 0.92em;
+}
+.request-mention-note.is-failed {
+  color: var(--error-ink);
+}

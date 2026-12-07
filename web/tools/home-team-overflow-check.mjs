@@ -207,9 +207,9 @@ async function check(run) {
       await page.goto(`http://${HOST}/`);
       await page.locator(".catchup-nav:not(.collab-nav)").first().click();
     }
-    await page.locator('[data-glance-project="p-dev"]').waitFor({ timeout: 15_000 });
-    if (run.phone) await page.locator('[data-glance-project="p-dev"] .project-glance-open').tap();
-    else await page.locator('[data-glance-project="p-dev"] .project-glance-open').click();
+    await page.locator('[data-project-row="p-dev"]').waitFor({ timeout: 15_000 });
+    if (run.phone) await page.locator('[data-project-row="p-dev"] .project-list-open').tap();
+    else await page.locator('[data-project-row="p-dev"] .project-list-open').click();
     await projectPage().waitFor({ timeout: 15_000 });
     // The Team area stands beside the cards only on a wide page; otherwise it arrives folded, and the user opens it.
     if (await page.locator("details.project-team > summary").count()) {
