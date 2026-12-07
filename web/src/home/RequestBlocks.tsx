@@ -1071,9 +1071,9 @@ export function ProjectAsks({ block, common }: { block: ProjectBlock; common: Bl
   ));
 }
 
-/** The Project's cards of no request, opened under "Other" in the page's head (YN-237 ①): they keep their authors'
- * sizes and are packed as the Project's deck packed them (YN-3, deck-packing.ts), in a deck of the head's width. An
- * answered Ask is its answer card there. */
+/** The Project's cards of no request, opened under "Other" (YN-237 ①, R-70): they keep their authors' sizes and are
+ * packed as the Project's deck packed them (YN-3, deck-packing.ts), in a deck of the page's width. An answered Ask is
+ * its answer card there. */
 export function ProjectDeck({ sections, common }: { sections: readonly Section[]; common: BlockCommon }) {
   const grid = useRef<HTMLDivElement>(null);
   useDeckPacking(grid, deckItems, deckCard);

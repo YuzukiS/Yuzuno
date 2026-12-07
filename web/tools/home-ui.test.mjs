@@ -121,7 +121,10 @@ const machineLoad = () => ({
 });
 
 // open: a Project's page to show once Home has read, where that project's cards are (YN-86).
-async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [], needsRoute = false } = {}) {
+// Machines put on show in Organize: Home shows it only then (R-70).
+const machinesOnShow = (workspace = "ws-home") => ({ [`yuzuno.homeWidgets.${workspace}`]: JSON.stringify({ order: ["machines"], hidden: [], pins: [] }) });
+
+async function mount({ storage = {}, home = homeFixture(), failReplies = 0, replyStatus = "accepted", replyAnswer = null, requestsRead = null, workspace = "ws-home", holdWorkspace = false, load = machineLoad, linked = [], activity = {}, workspaceAgents = agents, research = null, before = null, url = "http://127.0.0.1:4317/", pressHome = true, open = null, requests = [], needsRoute = false, installed = null } = {}) {
   // holdWorkspace: /api/workspace answers only on releaseWorkspace(), so Home opens first.
   let releaseWorkspace = () => {};
   const workspaceRead = holdWorkspace ? new Promise((resolve) => (releaseWorkspace = resolve)) : null;
@@ -199,7 +202,7 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
       if (request.method !== "POST") await requestsRead?.(url);
       return respond(request.method === "POST"
         ? { request: { n: 1 }, receipt: { input: request.body, status: "accepted", turnId: "t11", error: null } }
-        : { requests: structuredClone(requests), hasMore: false });
+        : { requests: structuredClone(requests), hasMore: false, ...(installed ?? {}) });
     }
     if (url.endsWith("/api/collaboration/github_repositories"))
       return respond({ repositories: request.body?.projectId === "p-app" ? linked : [], links: [] });
@@ -223,9 +226,9 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
     return all.find((b) => b.textContent.trim().startsWith(text))
       ?? all.find((b) => !b.textContent.trim() && (b.getAttribute("aria-label") ?? "").startsWith(text));
   };
-  // A Project's page (YN-86), where its cards are; the whole of Home has the project at a glance.
+  // A Project's page (YN-86), where its cards are; the whole of Home has the project's row (R-70).
   const panel = (id) => doc.querySelector(`[data-project-home="${id}"]`);
-  const glance = (id) => doc.querySelector(`[data-glance-project="${id}"]`);
+  const glance = (id) => doc.querySelector(`[data-project-row="${id}"]`);
   // Anything the page has before the app starts (the tab title, an app badge).
   before?.(w);
   try {
@@ -235,7 +238,7 @@ async function mount({ storage = {}, home = homeFixture(), failReplies = 0, repl
     else await waitFor(() => button("Home") && /Mori/.test(doc.querySelector(".agent-list")?.textContent || ""), "the workspace is read");
     if (pressHome) {
       button("Home").click();
-      await waitFor(() => doc.querySelector("[data-glance-project]"), "Home read its projects");
+      await waitFor(() => doc.querySelector("[data-project-row]"), "Home read its projects");
     }
   } catch (error) {
     w.close();
@@ -287,23 +290,22 @@ async function choose(p, select, value) {
   await pause();
 }
 const card = (p, projectId, key) => (unfoldBlocks(p.doc), p.doc.getElementById(`home-section-${projectId}-${key}`));
-/** A Project's page, from its glance on the whole of Home (YN-86): where its cards are. */
+/** A Project's page, from its row on the whole of Home (YN-86, R-70): where its cards are. */
 async function openProject(p, id) {
   if (p.panel(id)) return p.panel(id);
   if (!p.glance(id)) {
     p.button("Home").click();
     await waitFor(() => p.glance(id), "the whole of Home");
   }
-  p.glance(id).querySelector(".project-glance-open").click();
+  p.glance(id).querySelector(".project-list-open").click();
   await waitFor(() => p.panel(id), `${id}'s page`);
   return p.panel(id);
 }
 /** The whole of Home again, by the toolbar's Home. */
 async function wholeHome(p) {
   p.button("Home").click();
-  await waitFor(() => p.doc.querySelector(".home-layout [data-glance-project]"), "the whole of Home");
+  await waitFor(() => p.doc.querySelector(".home-layout [data-project-row]"), "the whole of Home");
 }
-const chips = (p, id) => [...p.glance(id).querySelectorAll(".home-chip")].map((c) => c.textContent);
 /** A reply's field under `root` (YN-91: the conversation's composer), or null. */
 const replyField = (root) => root?.querySelector(".home-text-reply [data-composer-input]") ?? null;
 /** An Ask's one button that sends its decision, or its words where they answer it (YN-213). */
@@ -334,14 +336,14 @@ async function closeReport(p) {
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-test("Home replaces Catch up: what needs you answered in place, then each project at a glance in Project Priority; no unread turns are listed (YN-86 §2.1)", async () => {
-  const p = await mount();
+test("Home replaces Catch up: what needs you answered in place, then each project by name in Project Priority; no unread turns are listed (YN-86 §2.1, R-70)", async () => {
+  const p = await mount({ storage: machinesOnShow() });
   try {
     assert.ok(!p.button("Catch up"), "the toolbar has Home, not Catch up");
     assert.equal(p.doc.querySelector(".catchup-nav.selected .toolbar-nav-label").textContent, "Home");
     assert.equal(p.calls.filter((c) => c.url.includes("/api/catchup")).length, 0, "Catch up is never read");
     assert.deepEqual(
-      [...p.doc.querySelectorAll("[data-glance-project]")].map((e) => e.dataset.glanceProject),
+      [...p.doc.querySelectorAll("[data-project-row]")].map((e) => e.dataset.projectRow),
       ["p-res", "p-app", "p-docs"],
       "projects in Core's order, not the project list's",
     );
@@ -350,22 +352,19 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
       ["ask:p-app:release", "approval:r-1"],
       "needs-you items in Core's order",
     );
-    // The whole of Home: Needs you, the projects, then My widgets; no project's deck, no return overview.
+    // The whole of Home: Needs you, the projects, then My widgets with Machines put on show; no project's deck, no
+    // return overview.
     assert.deepEqual(
       [...p.doc.querySelector(".home-layout").children].map((el) => el.className),
       ["home-needs-area", "home-projects", "home-widget-column"],
     );
     assert.ok(!p.doc.querySelector(".home-return-overview, .home-panel"), "no overview or project panel");
     assert.ok(!card(p, "p-app", "notes"), "a report is on its project's page, not here");
-    // A project's glance has Core's facts only: no unread finished turns, no extracted answers.
+    // No unread finished turns, no extracted answers.
     assert.doesNotMatch(p.doc.querySelector(".home-view").textContent, /unread|final answer/i);
-    assert.deepEqual(chips(p, "p-app"), ["1 needs you", "2 new"]);
-    assert.deepEqual(chips(p, "p-res"), ["1 needs you"]);
-    // What waits for the user comes first on its project's glance (R-54, design 10), its work and errors still counted.
-    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).dataset.glanceFocus), ["needs", "needs", "updated"]);
-    assert.equal(p.glance("p-app").querySelector(".project-glance-line").textContent, "1 thing waits for you");
-    assert.match(p.glance("p-app").querySelector(".project-glance-facts").textContent, /1 Job running/);
-    assert.match(p.glance("p-res").querySelector(".project-glance-facts").textContent, /1 error/);
+    // A project's row is its name (R-70): no counts, no summary of how it stands; what waits is Needs you's alone.
+    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).textContent), ["Research", "App", "Docs"]);
+    assert.equal(p.doc.querySelector(".home-projects .home-chip"), null);
     await waitFor(() => /of 16 cores/.test(p.doc.querySelector(".home-machines").textContent), "cores read as a plural");
     // Each card in Needs you says its project; the approval answers from Home.
     assert.equal(p.doc.querySelector('[data-needs-you="approval:r-1"] .home-needs-from').textContent, "Research · Sora");
@@ -391,95 +390,109 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
   }
 });
 
-test("each glance puts first what its project's state does, in its own place: what waits, the work and its basis, then the last word, dated (R-54)", async () => {
+test("R-70 a new or default layout puts no widget on the whole of Home: with nothing waiting it is the projects alone; Machines shows once chosen", async () => {
   const home = homeFixture();
-  // Docs has not changed for three days: its last word, with the day it is from.
-  home.projects[2].brief.sections[0].updatedAt = at(3 * 24 * 60);
-  // Research also waits for the user to accept its R-3 (YN-241).
-  home.needsYou.push({ kind: "request", projectId: "p-res", projectName: "Research", agentId: "c", agentName: "Sora", n: 3,
-    title: "Survey sources", untitled: false, result: { kind: "note", text: "Twelve sources found." }, since: at(5) });
+  home.needsYou = [];
   const p = await mount({ home });
   try {
-    // A request to accept, by its number as its block names it, with its own mark.
-    const research = [...p.glance("p-res").querySelectorAll(".project-glance-recent li")];
-    assert.deepEqual(research.map((li) => li.querySelector(".project-glance-card").textContent), ["Run the test suite", "R-3 · Survey sources"]);
-    assert.ok(research[1].querySelector("svg.lucide-clipboard-check"), "its own mark");
-    // What waits: each item opens where Needs you answers it.
-    const asks = [...p.glance("p-app").querySelectorAll(".project-glance-recent li")];
-    assert.deepEqual(asks.map((li) => li.querySelector(".project-glance-card").textContent), ["Ship today?"]);
-    asks[0].querySelector("button").click();
-    await waitFor(() => p.doc.querySelector('.home-needs-cards [data-needs-you="ask:p-app:release"] > [data-section-key]')?.hasAttribute("data-home-highlight"), "at its card in Needs you");
-    assert.ok(!p.panel("p-app"), "still the whole of Home");
-    p.glance("p-res").querySelector(".project-glance-recent button").click();
-    await waitFor(() => p.doc.querySelector('[data-needs-you="approval:r-1"]')?.hasAttribute("data-home-highlight"), "at the approval");
-    // The settled project: its last word, dated, and the way to that card.
-    const quiet = p.glance("p-docs");
-    assert.equal(quiet.dataset.glanceFocus, "settled");
-    assert.match(quiet.querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
-    assert.match(quiet.querySelector(".project-glance-facts").textContent, /No card changed in 24 hours.*Nothing waits or runs/);
-    assert.equal(quiet.querySelector(".project-glance-open").getAttribute("aria-label"), "Open Docs's project page");
-    p.button("View that card", quiet).click();
-    await waitFor(() => card(p, "p-docs", "guide")?.hasAttribute("data-home-highlight"), "Docs's page at that card");
-    await wholeHome(p);
-    // A click anywhere on a glance but its controls opens the page too.
-    p.glance("p-docs").querySelector("h3").click();
-    await waitFor(() => p.panel("p-docs"), "Docs's page");
-    await wholeHome(p);
-    // The same project once nothing waits: in its place, its work, the card that says what it is, and its newest report.
-    const next = structuredClone(p.state.home);
-    next.needsYou = next.needsYou.filter((item) => item.projectId !== "p-app");
-    const appPanel = next.projects.find((x) => x.project.id === "p-app");
-    appPanel.brief.sections.find((s) => s.key === "notes/review").updatedAt = at(1);
-    appPanel.brief.sections.push(section("plan", "status", "Plan", 2, owner("b", "Hana"), {
-      body: body("Two runs go on tonight. The second waits for the first."),
-      status: { asOf: at(3), validFor: 86_400, stale: false },
-      card: { task: { id: "YN-5", title: "Ship it", status: "doing", archived: false }, responsible: null },
-    }));
-    appPanel.jobs[0].taskRef = "YN-5";
-    p.state.home = next;
-    p.doc.querySelector('[aria-label="Refresh Home"]').click();
-    await waitFor(() => p.glance("p-app")?.dataset.glanceFocus === "working", "App's glance shows its work");
-    assert.deepEqual([...p.doc.querySelectorAll("[data-glance-project]")].map((e) => e.dataset.glanceProject), ["p-res", "p-app", "p-docs"], "every project in its place");
-    const working = p.glance("p-app");
-    // Said once, by the card it comes from, which opens its page at it; not listed again under it.
-    assert.equal(working.querySelector(".project-glance-line strong").textContent, "Two runs go on tonight.");
-    assert.equal(working.querySelector(".project-glance-source").textContent, "Hana · Plan");
-    assert.match(working.querySelector(".project-glance-facts").textContent, /1 Job running/);
-    const basis = [...working.querySelectorAll(".project-glance-recent li")];
-    assert.deepEqual(basis.map((li) => li.querySelector(".project-glance-card").textContent), ["Review notes body"]);
-    assert.match(working.querySelector(".project-glance-work").textContent, /What is running.*cargo test · Mori.*running/);
-    // A card a glance names: its project's page, at that card.
-    basis[0].querySelector("button").click();
-    await waitFor(() => card(p, "p-app", "notes/review")?.hasAttribute("data-home-highlight"), "at that card");
-    assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-app");
-    await wholeHome(p);
-    p.glance("p-app").querySelector(".project-glance-source").click();
-    await waitFor(() => card(p, "p-app", "plan")?.hasAttribute("data-home-highlight"), "at the card its line comes from");
+    const layoutEl = p.doc.querySelector(".home-layout");
+    assert.deepEqual([...layoutEl.children].map((el) => el.className), ["home-needs-area", "home-projects"], "the projects alone");
+    assert.equal(p.doc.querySelector(".home-needs-you, .home-jumps, .home-widget-column, .home-machines"), null);
+    await pause(300);
+    assert.equal(p.calls.filter((c) => c.url.endsWith("/api/machine-load")).length, 0, "Machines, not on show, reads nothing");
+    assert.equal(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home"), null, "showing Home saves no layout");
+    // The header opens Organize, where Machines is listed as hidden, to show.
+    const entry = p.doc.querySelector(".home-header .home-widgets-open");
+    assert.equal(entry.textContent, "My widgets");
+    assert.equal(entry.getAttribute("aria-haspopup"), "dialog");
+    entry.focus();
+    entry.click();
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    await waitFor(() => dialog()?.querySelector('[aria-label="Show Machines"]'), "Organize lists Machines as hidden");
+    assert.match(dialog().textContent, /No widgets on show\./);
+    dialog().querySelector('[aria-label="Show Machines"]').click();
+    await waitFor(() => p.doc.querySelector('.home-widget-column [data-widget="machines"] .home-machines'), "Machines is on show");
+    assert.deepEqual(JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home")), { order: ["machines"], hidden: [], pins: [] });
+    assert.equal(p.doc.querySelector(".home-widgets-open"), null, "the column has its own Organize now");
+    p.button("Done", dialog()).click();
+    await waitFor(() => !dialog(), "Organize closes");
+    await waitFor(() => p.doc.activeElement === p.doc.querySelector(".home-widget-column .home-widget-organize"), "the focus is on the column's Organize");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
   }
 });
 
-test("a glance follows its project's executor as each read of the Agents has it: queued, running, released (R-54)", async () => {
+test("R-70 a layout the user arranged keeps what it shows: a saved pin is on Home without Machines, a chosen Machines stays", async () => {
   const home = homeFixture();
-  home.projects[2].brief.sections[0].updatedAt = at(3 * 24 * 60);
-  // Only its state changes from one read to the next: not its id, name or project.
-  const writer = { ...base, id: "d", name: "YN-9 · Writer", cwd: "/w/docs", projectId: "p-docs", kind: "executor",
-    executor: { state: "queued", agentId: "d", task: { id: "YN-9", title: "Write chapter 5", shortName: "Chapter 5" } } };
-  const p = await mount({ home, workspaceAgents: [...agents, writer] });
-  const docs = () => p.glance("p-docs");
+  home.needsYou = [];
+  home.projects.forEach((panel, n) => panel.brief.sections.forEach((s, i) => (s.id = 100 * (n + 1) + i)));
+  const pins = [{ projectId: "p-app", key: "notes", id: 101, title: "Notes", projectName: "App" }];
+  const pinned = await mount({ home, storage: { "yuzuno.homeWidgets.ws-home": JSON.stringify({ order: [], hidden: [], pins }) } });
   try {
-    assert.equal(docs().dataset.glanceFocus, "working");
-    assert.equal(docs().querySelector(".project-glance-line").textContent, "YN-9 · Chapter 5");
-    assert.match(docs().querySelector(".project-glance-facts").textContent, /Executors: 1 queued/);
-    writer.executor.state = "running";
-    p.event({ type: "reset" });
-    await waitFor(() => /Executors: 1 running/.test(docs().querySelector(".project-glance-facts")?.textContent ?? ""), "the next read: it runs");
-    writer.executor.state = "archived";
-    p.event({ type: "reset" });
-    await waitFor(() => docs().dataset.glanceFocus === "settled", "the next read: released, Docs is settled again");
-    assert.match(docs().querySelector(".project-glance-line").textContent, /^\d{1,2}\/\d{1,2} · Guide body$/);
+    await waitFor(() => pinned.doc.querySelector('.home-widget-column [data-widget="pin:p-app:101:notes"]'), "the pin is on Home");
+    assert.deepEqual([...pinned.doc.querySelectorAll(".home-widget-slot")].map((el) => el.dataset.widget), ["pin:p-app:101:notes"], "the pin alone");
+    assert.equal(pinned.doc.querySelector(".home-machines, .home-widgets-open"), null);
+    assert.deepEqual([...pinned.doc.querySelector(".home-layout").children].map((el) => el.className), ["home-needs-area", "home-projects", "home-widget-column"]);
+    assert.deepEqual(pinned.errors, []);
+  } finally {
+    pinned.close();
+  }
+  const chosen = await mount({ home: homeFixture(), storage: machinesOnShow() });
+  try {
+    await waitFor(() => chosen.doc.querySelector('.home-widget-column [data-widget="machines"] .home-machine:not([aria-busy])'), "Machines as chosen");
+    assert.deepEqual(chosen.errors, []);
+  } finally {
+    chosen.close();
+  }
+});
+
+test("R-70 a Project's page shows no release on its first view: the release this Core runs is under Run details, opened when wanted", async () => {
+  const installed = { installedRelease: { releaseId: "core-20261201-abcdef0", version: "core.41", gitSha: "a".repeat(40) }, mergedAfterInstalled: 2 };
+  const p = await mount({ open: "p-app", installed });
+  try {
+    await waitFor(() => p.panel("p-app")?.querySelector(".project-run-details"), "Run details");
+    const page = p.panel("p-app");
+    const details = page.querySelector(".project-run-details");
+    assert.equal(details.open, false, "folded");
+    assert.equal(details.querySelector("summary").textContent, "Run details");
+    assert.equal(details.closest(".project-team") !== null, true, "in the team and its running work");
+    assert.equal(details.parentElement.lastElementChild, details, "last there");
+    assert.equal(page.querySelectorAll(".project-installed").length, 1);
+    assert.ok(details.contains(page.querySelector(".project-installed")), "only inside Run details");
+    // Opened, it says what runs and what waits for the next release.
+    details.open = true;
+    assert.equal(details.querySelector(".project-installed-release").textContent, "Running core.41");
+    assert.match(details.querySelector(".project-installed").textContent, /2 merged PRs wait for the next release/);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-70 the whole of Home lists each project by name in Project Priority, the way to its page; what waits is said once, in Needs you", async () => {
+  const home = homeFixture();
+  // Research also waits for the user to accept its R-3 (YN-241).
+  home.needsYou.push({ kind: "request", projectId: "p-res", projectName: "Research", agentId: "c", agentName: "Sora", n: 3,
+    title: "Survey sources", untitled: false, result: { kind: "note", text: "Twelve sources found." }, since: at(5) });
+  const p = await mount({ home });
+  try {
+    const projects = p.doc.querySelector(".home-projects");
+    assert.deepEqual([...projects.querySelectorAll("[data-project-row]")].map((row) => row.textContent), ["Research", "App", "Docs"]);
+    // Each thing that waits is on the page once: its card in Needs you, nothing of it on its project's row.
+    for (const words of ["Ship today?", "Survey sources", "Run the test suite"]) assert.ok(!projects.textContent.includes(words), words);
+    assert.equal(p.doc.querySelectorAll('[data-needs-you="request:p-res:3"]').length, 1);
+    // No summary of a project here: not its lead's word, its reports, its work or its errors.
+    assert.doesNotMatch(projects.textContent, /Guide body|Review notes|Job|error|cargo/);
+    const open = p.glance("p-docs").querySelector(".project-list-open");
+    assert.equal(open.getAttribute("aria-label"), "Open Docs's project page");
+    open.click();
+    await waitFor(() => p.panel("p-docs"), "Docs's page");
+    assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-docs");
+    // Its reports are there, as its cards; the whole of Home again keeps the same rows.
+    assert.ok(card(p, "p-docs", "guide"), "Docs's card on its page");
+    await wholeHome(p);
+    assert.deepEqual([...p.doc.querySelectorAll("[data-project-row]")].map((row) => row.dataset.projectRow), ["p-res", "p-app", "p-docs"]);
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
@@ -916,7 +929,7 @@ test("a section that can't be drawn says so in its place on its page, is tried a
     p.button("Sora", error).click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-glance-project]"), "back on Home");
+    await waitFor(() => p.doc.querySelector(".home-view [data-project-row]"), "back on Home");
     await openProject(p, "p-app");
     assert.ok(card(p, "p-app", "notes"));
     assert.deepEqual(p.errors, []);
@@ -1425,7 +1438,7 @@ test("a reply Core cannot confirm never shows as replied", async () => {
 
 test("the Jobs here never read as none while the load is unknown: unknown when it can't be read, then the line (T-18)", async () => {
   let fail = true;
-  const p = await mount({ load: () => {
+  const p = await mount({ storage: machinesOnShow(), load: () => {
     if (fail) throw new TypeError("Failed to fetch");
     return machineLoad();
   } });
@@ -1444,7 +1457,7 @@ test("the Jobs here never read as none while the load is unknown: unknown when i
 });
 
 test("an unknown machine metric reads unknown, never 0, and sampling stops while hidden", async () => {
-  const p = await mount();
+  const p = await mount({ storage: machinesOnShow() });
   try {
     await waitFor(() => p.doc.querySelector(".home-machine:not([aria-busy])"), "machine load shown");
     const machines = p.doc.querySelector(".home-machines");
@@ -1476,7 +1489,7 @@ test("each GPU reads as two bars, use and memory; the Jobs here are one line tha
     gpus: [{ name: "RTX 5090", utilPct: 42, memUsedMiB: 8192, memTotalMiB: 32768, attribution: "unknown" }],
     jobs: [...machineLoad().jobs, { id: "job-2", name: "vite build", agentId: "a", agentName: "Mori", projectId: "p-app", cpuPct: 12, memMiB: 256 }],
   });
-  const p = await mount({ load });
+  const p = await mount({ storage: machinesOnShow(), load });
   try {
     await waitFor(() => p.doc.querySelector(".home-gpus .home-gpu-name")?.textContent === "RTX 5090", "the GPU is read");
     const bars = [...p.doc.querySelectorAll(".home-gpus li .home-meter")];
@@ -1510,14 +1523,14 @@ test("an Agent error opens its conversation and leads back to Home without readi
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Sora", "Sora's conversation is open");
     assert.equal(p.doc.querySelector(".home-view"), null, "Home gave way to the conversation");
     p.button("Back to Home").click();
-    await waitFor(() => p.doc.querySelector(".home-view [data-glance-project]"), "back on Home");
+    await waitFor(() => p.doc.querySelector(".home-view [data-project-row]"), "back on Home");
     assert.equal(p.posts(/\/agents\/[^/]+\/review$/).length, 0, "nothing was marked read");
   } finally {
     p.close();
   }
 });
 
-test("Reorder moves a project's glance and saves the whole order", async () => {
+test("Reorder moves a project's row and saves the whole order", async () => {
   const p = await mount();
   try {
     p.button("Reorder").click();
@@ -1526,7 +1539,7 @@ test("Reorder moves a project's glance and saves the whole order", async () => {
     await waitFor(() => p.posts(/\/api\/home\/order$/).length === 1, "the order was saved");
     assert.deepEqual(p.posts(/\/api\/home\/order$/)[0].body, { projectIds: ["p-app", "p-res", "p-docs"] });
     assert.deepEqual(
-      [...p.doc.querySelectorAll("[data-glance-project]")].map((e) => e.dataset.glanceProject),
+      [...p.doc.querySelectorAll("[data-project-row]")].map((e) => e.dataset.projectRow),
       ["p-app", "p-res", "p-docs"],
     );
     // The arrow pressed keeps the focus as its project moves (T-19 HM:H7).
@@ -1567,18 +1580,18 @@ test("non-editor content is in the Project's block and does not affect Seen all 
 });
 
 test("Home is laid out as Needs you, the projects, then My widgets; widgets are organized in a dialog on this device (T-9, YN-86 §2.1)", async () => {
-  const p = await mount();
+  const p = await mount({ storage: machinesOnShow() });
   try {
     const column = p.doc.querySelector('.home-layout > .home-widget-column[aria-label="My widgets"]');
     assert.ok(column, "My widgets in the layout");
     assert.ok(column.querySelector('.home-widget-grid > [data-widget="machines"] .home-machines'), "Machines is a widget in the grid");
     const needs = p.doc.querySelector(".home-layout > .home-needs-area .home-needs-you");
-    const project = p.doc.querySelector(".home-layout > .home-projects [data-glance-project]");
+    const project = p.doc.querySelector(".home-layout > .home-projects [data-project-row]");
     assert.ok(needs, "Needs you has its own area");
     assert.ok(project, "the projects have theirs");
     const follows = (a, b) => !!(a.compareDocumentPosition(b) & p.w.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.ok(follows(needs, project) && follows(project, column), "Needs you, then the projects, then My widgets");
-    assert.ok(!column.querySelector(".home-needs-you, [data-glance-project]"), "neither is inside My widgets");
+    assert.ok(!column.querySelector(".home-needs-you, [data-project-row]"), "neither is inside My widgets");
     // A project's page keeps its own inner .home-widgets; the column shares no class with them.
     assert.equal(column.matches(".home-widgets") || !!column.querySelector(".home-widget, .home-widgets"), false);
     assert.equal(column.querySelector(".home-widget-count").textContent, "0 pinned");
@@ -1596,20 +1609,24 @@ test("Home is laid out as Needs you, the projects, then My widgets; widgets are 
     assert.ok(dialog().querySelector('[aria-label="Move Machines up"]').disabled);
     assert.match(dialog().textContent, /No hidden widgets\./);
     dialog().querySelector('[aria-label="Hide Machines"]').click();
-    await waitFor(() => !column.querySelector(".home-machines"), "Machines is hidden");
+    await waitFor(() => !p.doc.querySelector(".home-machines"), "Machines is hidden");
     assert.deepEqual(JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home")), { order: ["machines"], hidden: ["machines"], pins: [] });
     assert.ok(dialog().querySelector('[aria-label="Show Machines"]'), "it is listed as hidden");
     const reads = () => p.calls.filter((c) => c.url.endsWith("/api/machine-load")).length;
     const before = reads();
     await pause(2300);
     assert.equal(reads(), before, "a hidden widget does not sample");
+    // None on show, My widgets is not drawn (R-70); Organize opens from Home's header, where the focus goes back.
+    assert.equal(column.isConnected, false, "no empty column");
     p.button("Done", dialog()).click();
     await waitFor(() => !dialog(), "Organize closes");
-    assert.match(column.querySelector(".home-widget-empty").textContent, /No widgets on show\./);
-    p.button("Organize", column).click();
+    const entry = p.doc.querySelector(".home-header .home-widgets-open");
+    assert.ok(entry, "Home's header opens Organize");
+    await waitFor(() => p.doc.activeElement === entry, "the focus is on it");
+    entry.click();
     await waitFor(() => dialog()?.querySelector('[aria-label="Show Machines"]'), "Organize opens again");
     dialog().querySelector('[aria-label="Show Machines"]').click();
-    await waitFor(() => column.querySelector(".home-machines"), "Machines is shown again");
+    await waitFor(() => p.doc.querySelector(".home-widget-column .home-machines"), "Machines is shown again");
     assert.deepEqual(JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home")), { order: ["machines"], hidden: [], pins: [] });
     assert.deepEqual(p.errors, []);
   } finally {
@@ -1634,7 +1651,7 @@ const fold = (root) => root.querySelector(".home-fold");
 const storageOf = (p) => Object.fromEntries(Array.from({ length: p.w.localStorage.length }, (_, i) => p.w.localStorage.key(i)).map((k) => [k, p.w.localStorage.getItem(k)]));
 
 test("every Home card that holds a body folds on its own and keeps its header; a summary card has none to fold; nothing is seen, answered or read meanwhile (T-115, T-18)", async () => {
-  const p = await mount({ linked: [repo] });
+  const p = await mount({ linked: [repo], storage: machinesOnShow() });
   try {
     // On the whole of Home: Needs you, an Ask in it, and Machines.
     const cards = {
@@ -1937,7 +1954,7 @@ test("a report or status pins to the widget column: the same section, its source
   const notes = () => home.projects[0].brief.sections.find((s) => s.key === "notes");
   // While set, App's requests are not read yet (below: its page drawn before its card).
   let unread = null;
-  const p = await mount({ home, requestsRead: (url) => (url.includes("/api/projects/p-app/") ? unread?.promise : undefined) });
+  const p = await mount({ home, storage: machinesOnShow(), requestsRead: (url) => (url.includes("/api/projects/p-app/") ? unread?.promise : undefined) });
   try {
     let column = p.doc.querySelector(".home-widget-column");
     const pinned = () => column?.querySelector(".home-pinned");
@@ -2100,14 +2117,13 @@ test("until the workspace is read, the widget layout is neither shown as arrange
   const saved = { order: ["machines"], hidden: ["machines"], pins: [{ projectId: "p-res", key: "metrics", id: 200, title: "Loss", projectName: "Research" }] };
   const p = await mount({ home, holdWorkspace: true, storage: { "yuzuno.homeWidgets.ws-home": JSON.stringify(saved) } });
   try {
-    const column = p.doc.querySelector(".home-widget-column");
     const storage = p.w.localStorage;
     const keys = () => Array.from({ length: storage.length }, (_, i) => storage.key(i)).filter((key) => key.startsWith("yuzuno.homeWidgets"));
-    // Home answered first: no layout yet, and nothing to arrange, hide or pin.
+    // Home answered first: no layout yet, and nothing to arrange, hide or pin; no column is drawn until it is known.
     assert.equal(p.calls.some((c) => c.url.endsWith("/api/workspace")), true);
-    assert.match(column.textContent, /Reading this workspace's layout/);
-    assert.equal(p.button("Organize", column), undefined);
-    assert.equal(column.querySelector(".home-widget-slot, .home-machines"), null, "no widget is drawn, Machines reads nothing");
+    assert.equal(p.doc.querySelector(".home-widget-column, .home-widgets-open"), null);
+    assert.equal(p.button("Organize"), undefined);
+    assert.equal(p.doc.querySelector(".home-widget-slot, .home-machines"), null, "no widget is drawn, Machines reads nothing");
     assert.equal(p.doc.querySelector(".home-pin"), null, "no section offers a pin");
     assert.equal(p.calls.filter((c) => c.url.endsWith("/api/machine-load")).length, 0);
     assert.deepEqual(keys(), ["yuzuno.homeWidgets.ws-home"]);
@@ -3704,7 +3720,8 @@ test("YN-3 the deck and My widgets are laid out with no holes, in order: each ca
     assert.deepEqual(["train", "gpu", "eval", "notes"].map((key) => span(card(p, "p-app", key))), [["2", "1"], ["2", "1"], ["2", "1"], ["2", "1"]]);
     assert.equal(card(p, "p-app", "release").dataset.deckCols, undefined, "the Ask is its CSS's full row");
     assert.equal(card(p, "p-app", "eval").style.getPropertyValue("--deck-cols"), "2");
-    // My widgets, on the whole of Home: Machines takes its row; the small pin, then the large one, which takes the row's end.
+    // My widgets, on the whole of Home (Machines, not put on show, is not there): the small pin, then the large one,
+    // which takes the row's end.
     await wholeHome(p);
     const slot = (pin) => p.doc.querySelector(`.home-widget-grid > [data-widget="pin:p-app:${pin.id}:${pin.key}"]`);
     await waitFor(() => slot(pins[1])?.dataset.deckCols, "the widgets are laid out");
@@ -4381,7 +4398,7 @@ test("a Project's page in Chinese, and #/home?w&p opening it directly (YN-86)", 
     const titles = [...zh.doc.querySelectorAll(".request-group-title")].map((title) => title.textContent);
     assert.match(titles[0], /^等你/);
     assert.match(zh.doc.querySelector(".project-ask .home-from").textContent, /^项目 · 来自 /);
-    assert.equal(zh.doc.querySelector("[data-project-block] > summary").textContent, "其他 2新不属于任何请求的卡", "Review notes not read yet");
+    assert.equal(zh.doc.querySelector("[data-project-block] > summary").textContent, "其他 2新项目自己的卡片和报告，不属于任何请求", "Review notes not read yet");
     zh.doc.querySelector('.project-home [aria-label="刷新 Home"]').click();
     assert.deepEqual(zh.errors, []);
   } finally {
@@ -4404,62 +4421,32 @@ test("a Project's page in Chinese, and #/home?w&p opening it directly (YN-86)", 
 // line across requests, in both views: its card's one place, its first sentence, its "Data as of", and the card's own
 // Seen, Reply and Pin; its page one step away, and Back returns the focus to that step. A second card is under Other,
 // the line still the status's one place.
-test("R-27 the lead's status is the head's one line, with the card's Seen, Reply and Pin; a second card goes under Other", async () => {
+test("R-70 no summary leads a Project's page: the lead's status is a card under Other, drawn once, with its own Seen; the bar follows the header", async () => {
   const home = homeFixture();
   const app = home.projects.find((entry) => entry.project.id === "p-app");
   app.contentEditors = { version: 1, editorAgentIds: ["a"] };
   const development = section("development", "status", "Development", 3, owner("a", "Mori"), {
     id: 640, status: { asOf: at(90), validFor: 3600, stale: true }, body: body("**Release 2 is out.** The docs follow this week."),
   });
-  app.brief.sections = [development];
+  app.brief.sections = [development, section("notes", "report", "Notes", 1, owner("a", "Mori"), { id: 641 })];
   home.needsYou = home.needsYou.filter((item) => item.projectId !== "p-app");
   const p = await mount({ open: "p-app", home });
   try {
-    await waitFor(() => p.panel("p-app")?.querySelector(".project-head-lead"), "the head's line");
+    await waitFor(() => p.panel("p-app")?.querySelector("[data-project-block] summary"), "Other");
     const page = p.panel("p-app");
-    const line = () => page.querySelector(".project-head-lead");
-    assert.equal(line().querySelector(".project-head-said").textContent, "Release 2 is out.");
-    assert.equal(line().querySelector(".project-head-who").textContent, "Mori");
-    // R-36: the views are in the page's one bar, with its jumps; the head above it.
-    assert.ok(line().compareDocumentPosition(page.querySelector(".home-jumps .project-view-tabs")) & p.w.Node.DOCUMENT_POSITION_FOLLOWING, "above the bar with the views");
-    // One copy: the line is the card, by its id; nothing under Other.
-    assert.equal(line().id, "home-section-p-app-development");
-    assert.equal(page.querySelector("[data-project-block]"), null);
+    assert.equal(page.querySelector(".project-head, .project-head-lead"), null, "no head across requests");
+    // Nothing between the page's header and its one bar (R-36).
+    assert.equal(page.querySelector(".project-home-head").nextElementSibling, page.querySelector(".home-jumps"));
+    const group = page.querySelector("[data-project-block]");
+    assert.match(group.querySelector("summary").textContent, /^Other 2/);
+    // With no request on the page, Other is open: both cards are in it, the lead's status as one card among them.
+    await waitFor(() => group.contains(p.doc.getElementById("home-section-p-app-development")), "the lead's card in Other");
+    assert.ok(group.contains(p.doc.getElementById("home-section-p-app-notes")));
     assert.equal(p.doc.querySelectorAll('[id="home-section-p-app-development"]').length, 1, "drawn once");
-    // Its validity, as its card says it.
-    assert.ok(line().classList.contains("is-stale"));
-    assert.match(line().querySelector(".project-head-meta").textContent, /Data as of .* · older than its .* validity/);
-    // In the conversation too.
-    page.querySelector('[data-tab="chat"]').click();
-    await waitFor(() => page.querySelector(".project-home-body")?.hidden, "the conversation");
-    assert.ok(line() && !line().closest("[hidden]"), "shown in the conversation's view");
-    page.querySelector('[data-tab="requests"]').click();
-    // Seen marks the version shown, as the card's does.
-    line().querySelector(".home-seen").click();
+    // Seen marks the version shown, as any card's does.
+    p.doc.getElementById("home-section-p-app-development").querySelector(".home-seen").click();
     await waitFor(() => p.posts(/brief\/seen$/).length === 1, "Seen sent");
     assert.deepEqual(p.posts(/brief\/seen$/)[0].body.sections, [{ key: "development", version: 3 }]);
-    // Reply opens the card's own reply under the line.
-    line().querySelector(".home-reply-open").click();
-    await waitFor(() => line().querySelector(".project-head-reply .home-card-reply"), "the card's reply");
-    // Pin, from its More actions, as from the card.
-    line().querySelector('[aria-label="Pin “Development” to My widgets"]').click();
-    await waitFor(() => JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home") ?? "{}").pins?.length === 1, "pinned");
-    assert.equal(line().querySelector(".home-pin").getAttribute("aria-pressed"), "true");
-    // Its page opens over Home; Back returns the focus to its step.
-    line().querySelector(".home-report-open").click();
-    await waitFor(() => p.doc.querySelector(".home-report .report-head h1")?.textContent === "Development", "the status page");
-    p.doc.querySelector(".home-report .report-back").click();
-    await waitFor(() => !p.doc.querySelector(".home-report"), "back on the page");
-    await waitFor(() => p.doc.activeElement === line().querySelector(".home-report-open"), "the focus back on its step");
-    // A second card is under Other; the line stays the status's one place.
-    p.state.home.projects.find((entry) => entry.project.id === "p-app").brief.sections = [development, section("notes", "report", "Notes", 1, owner("a", "Mori"), { id: 641 })];
-    p.doc.querySelector('.project-home [aria-label="Refresh Home"]').click();
-    await waitFor(() => page.querySelector("[data-project-block] summary")?.textContent.startsWith("Other 1"), "Other holds the second card");
-    const group = page.querySelector("[data-project-block]");
-    assert.equal(line().id, "home-section-p-app-development", "still the line's");
-    unfoldBlocks(p.doc);
-    await waitFor(() => group.contains(p.doc.getElementById("home-section-p-app-notes")), "opened, the card in it");
-    assert.equal(p.doc.querySelectorAll('[id="home-section-p-app-development"]').length, 1, "one by its id");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

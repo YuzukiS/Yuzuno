@@ -5,8 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followUpsOf, forYouTodo, headChanges, isPlaceholder, pageBlocks,
-  projectLine, relatedRequests, reportOpens, splitLead,
+  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followUpsOf, isPlaceholder, pageBlocks,
+  projectLine, reportOpens, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
 
@@ -402,27 +402,16 @@ function withForYou(items, { title = "桌面0.6.0待你有空实测", type = "Ch
   });
 }
 
-test("what the user is asked to do: only the Checklist the author names forYou, its open items in order", () => {
-  const items = [
-    { id: "a", text: "在 0.5.0 里检查更新", done: false }, { id: "b", text: "已做完的", done: true },
-    { id: "c", text: "拖文件进输入框", done: false }, { id: "d", text: "第三项", done: false },
-  ];
-  assert.deepEqual(forYouTodo(withForYou(items)), {
-    title: "桌面0.6.0待你有空实测", open: 3,
-    items: [{ id: "a", text: "在 0.5.0 里检查更新" }, { id: "c", text: "拖文件进输入框" }, { id: "d", text: "第三项" }],
-  });
+test("summary.forYou names only a Checklist of the root's own; anything else is taken as none, the summary still holding", () => {
+  const items = [{ id: "a", text: "在 0.5.0 里检查更新", done: false }, { id: "b", text: "已做完的", done: true }];
   assert.equal(summaryOf(withForYou(items))?.forYou, "todo");
-  assert.equal(forYouTodo(withForYou(items, { title: "" }))?.title, null, "no title: none");
-  assert.equal(forYouTodo(withForYou(items.map((i) => ({ ...i, done: true })))), null, "every item done: nothing for the user");
-  assert.equal(forYouTodo(withForYou(items, { type: "Plan" })), null, "a Plan named forYou is taken as none");
+  assert.equal(summaryOf(withForYou(items, { type: "Plan" }))?.forYou, null, "a Plan named forYou is taken as none");
   assert.equal(summaryOf(withForYou(items, { type: "Plan" }))?.lead, "lead", "and the summary still holds");
-  assert.equal(forYouTodo(withForYou(items, { slot: "lead" })), null, "the lead's block is no forYou");
+  assert.equal(summaryOf(withForYou(items, { slot: "lead" }))?.forYou, null, "the lead's block is no forYou");
   // No forYou named: an Agent's own Checklist on the card is never the user's.
   const plain = withForYou(items);
   delete plain.body.elements.body.props.summary.forYou;
-  assert.equal(forYouTodo(plain), null);
   assert.equal(summaryOf(plain)?.forYou, null);
-  assert.equal(forYouTodo(section("x", "status", "No body", 1, 1, lead)), null);
 });
 
 // YN-237 ②: a request's first look, from Core's facts and its authors' own first sentences: what goes on now (its
@@ -501,7 +490,7 @@ test("YN-237 the now line: a task's own progress when newer than its status, and
 
 // YN-237 ①: a report a request's task delivered is that request's, never the Project's own card too; the head lists
 // each request that changed since the user last read it, once, by what it says first.
-test("YN-237 a delivered report leaves the Project's own cards, and the head lists what changed per request", () => {
+test("YN-237 a delivered report leaves the Project's own cards", () => {
   ids = 2400;
   const overview = section("development", "status", "项目进度", 3, 20, lead, { status: status(20) });
   // The lead's report of a request's outcome, bound to no task, named as the task's deliverable.
@@ -513,13 +502,6 @@ test("YN-237 a delivered report leaves the Project's own cards, and the head lis
   assert.equal(block(blocks, 47).look.result.section?.key, "yn-235");
   assert.equal(blockOfSection("yn-235", blocks, project), "r47", "a jump to it opens R-47");
   assert.equal(projectLine(project.sections, ["lead"]).key, "development");
-  // Changed since the user last read: R-47's report, unread; a request with an open Ask says that first.
-  assert.deepEqual(headChanges(blocks), [{ n: 47, kind: "result", text: "R-47 · 先试行合 PR 规则" }]);
-  const question = section("yn-236/pick", "ask", "选一个", 1, 2, lead, { ask: ask("先做哪个？", "open"), card: binding("YN-236", "doing", x227) });
-  assert.deepEqual(headChanges(pageBlocks([r47], [overview, outcome, exec, question]).blocks), [{ n: 47, kind: "ask", text: "先做哪个？" }]);
-  // Read since: nothing changed.
-  const seen = (s) => ({ ...s, seen: { version: s.version, at: at(1) } });
-  assert.deepEqual(headChanges(pageBlocks([r47], [overview, seen(outcome), seen(exec)]).blocks), []);
 });
 
 // R-38: a request's status label, its bar of outcomes, its one next step, and what its evidence counts.
@@ -841,7 +823,7 @@ test("YN-249 which request shows a shared task holds whatever order the page rea
   assert.deepEqual(sorted(settled), [[63, ["YN-248"], [], 8, []], [64, [], ["YN-248"], null, [63]]]);
 });
 
-test("R-38 §2.4 a project card relates to requests only by the tasks its LiveRefs name, each request once", () => {
+test("R-38 §2.4 a project card relates to requests only by the tasks its LiveRefs name, each once", () => {
   ids = 900;
   const card = planCard("yn-227", "YN-227", [{ id: "a", text: "a", state: "doing" }], 10);
   const r38 = request(38, 300, "doing", [withTask(routed(card, "YN-227", "doing", x227))]);
@@ -854,8 +836,7 @@ test("R-38 §2.4 a project card relates to requests only by the tasks its LiveRe
     } },
   });
   assert.deepEqual(commonTasks(dev), ["YN-227", "YN-999"], "tasks only, each once; R-31 and YN-221 in its words are not read");
-  const { blocks } = pageBlocks([r38], [card, dev]);
-  assert.deepEqual(relatedRequests(dev, blocks), [{ task: "YN-227", n: 38 }], "a task no request has relates to none");
+  assert.equal(pageBlocks([r38], [card, dev]).blocks[0].tasks[0].task.id, "YN-227", "R-38 has the task its card names");
   assert.deepEqual(commonTasks(null), []);
 });
 

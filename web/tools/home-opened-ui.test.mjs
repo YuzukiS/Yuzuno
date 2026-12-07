@@ -110,7 +110,7 @@ function core(state) {
   };
 }
 
-function mount(state, { visible = true } = {}) {
+function mount(state, { visible = true, storage = {} } = {}) {
   const fake = core(state);
   const errors = [];
   const requests = [];
@@ -121,6 +121,7 @@ function mount(state, { visible = true } = {}) {
     url: "https://opened.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
   });
   const { window } = dom;
+  for (const [key, value] of Object.entries(storage)) window.localStorage.setItem(key, value);
   window.matchMedia = (query) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
   window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   window.HTMLElement.prototype.scrollIntoView = function (options) { scrolls.push({ how: "intoView", el: this, options }); };
@@ -162,7 +163,7 @@ async function openHome(state, options, render = {}, project = "p1") {
   const p = mount(state, options);
   p.window.startProject = project;
   p.window.renderHome(render);
-  await until(() => p.document.querySelector(".project-home, .home-layout [data-glance-project]"), "Home read");
+  await until(() => p.document.querySelector(".project-home, .home-layout [data-project-row]"), "Home read");
   // A Project's page draws its cards once its requests are read (YN-212): wait a moment for them, as a reader would.
   for (let i = 0; i < 100 && p.document.querySelector(".project-home") && !p.document.querySelector(".project-home [data-section-key]"); i++)
     await tick(20);
@@ -349,26 +350,9 @@ test("an answer for a Workspace no longer shown changes nothing there; on the wh
     const kept = [...Array(p.window.localStorage.length).keys()].map((i) => p.window.localStorage.key(i));
     assert.deepEqual(kept.filter((key) => key.startsWith("yuzuno.home-seen-blocks")), [], "nothing of it kept as read on this device");
   }
-  // The whole of Home (YN-86 §2.1): the report updated last opens from the bar; its project's glance counts it read
-  // once Core's next read has the receipt, and the other report stays new.
-  {
-    const state = one([report("eval", 7, 3, { updatedAt: "2026-11-10T01:30:00Z" }), report("other", 8, 1)]);
-    const p = await openHome(state, undefined, {}, null);
-    t.after(p.close);
-    const chip = () => p.document.querySelector('[data-glance-project="p1"] .home-chip.is-new')?.textContent;
-    assert.equal(chip(), "2 new");
-    p.jump("report").click();
-    await until(() => p.page()?.querySelector(".report-head h1")?.textContent === "About eval", "the report updated last");
-    await until(() => p.receipts().length === 1, "the receipt");
-    p.page().querySelector(".report-back").click();
-    await until(() => !p.page(), "back on Home");
-    await until(() => chip() === "1 new", "the glance counts it read");
-    assert.deepEqual(writes(p).map((r) => r.url), ["/api/projects/p1/brief/opened"], "nothing marked seen");
-    assert.deepEqual(p.errors, []);
-  }
 });
 
-test("Home's jumps stay above Needs you and the projects: the next open Ask in Needs you, the report updated last opened as its page with the focus back on the jump, and My widgets; scrolling only Home", async (t) => {
+test("Home's jumps stay above Needs you and the projects while an Ask waits: the next open Ask in Needs you and My widgets, no Latest report (R-70); scrolling only Home", async (t) => {
   const state = {
     projects: [
       { id: "p1", name: "atlas-notes", sections: [ask("decide", 11), report("old", 7, 2, { updatedAt: "2026-11-09T08:00:00Z" }), ask("paging", 12)] },
@@ -380,14 +364,15 @@ test("Home's jumps stay above Needs you and the projects: the next open Ask in N
       { kind: "ask", projectId: "p1", agentId: "a", agentName: "Mori", sectionKey: "paging", title: "Ask paging", since: "2026-11-10T00:20:00Z" },
     ],
   };
-  const p = await openHome(state, undefined, {}, null);
+  // Machines put on show in Organize: My widgets is on Home only while a widget is (R-70).
+  const p = await openHome(state, { storage: { "yuzuno.homeWidgets.ws-1": JSON.stringify({ order: ["machines"], hidden: [], pins: [] }) } }, {}, null);
   t.after(p.close);
   const bar = p.document.querySelector(".home-view > .home-jumps");
   assert.ok(bar, "in Home's own scroller, not the app's toolbar");
   assert.equal(bar.getAttribute("aria-label"), "Jump to");
-  assert.deepEqual([...bar.querySelectorAll("button")].map((b) => b.textContent), ["Asks2", "Latest report", "My widgets1"]);
+  assert.deepEqual([...bar.querySelectorAll("button")].map((b) => b.textContent), ["Asks2", "My widgets1"]);
   assert.equal(p.jump("asks").getAttribute("aria-label"), "Asks waiting for you: 2", "Asks only, not the approval");
-  assert.equal(p.jump("report").getAttribute("aria-description"), null, "it has a report to open");
+  assert.equal(p.jump("report"), null, "no Latest report across projects: a report is reached from its request or its project's page");
   const focused = () => p.document.activeElement;
   const scrolledHome = () => p.scrolls.at(-1)?.how === "to" && p.scrolls.at(-1).el === p.document.querySelector(".home-view");
   // Asks: the first, the next, then the first again, each its card in Needs you.
@@ -397,20 +382,7 @@ test("Home's jumps stay above Needs you and the projects: the next open Ask in N
   }
   assert.ok(scrolledHome(), "Home's own scroller moved, nothing around it");
   assert.equal(p.scrolls.filter((s) => s.how === "intoView").length, 0);
-  // The report updated last: its card is on its project's page, so the bar opens its page over Home.
-  const jump = p.jump("report");
-  jump.click();
-  const shown = await until(() => p.page()?.querySelector(".report-head h1") && p.page(), "the report updated last");
-  assert.equal(shown.querySelector(".report-head h1").textContent, "About fresh");
-  const view = p.document.querySelector(".home-view");
-  assert.ok(view.hasAttribute("inert") && view.contains(bar), "the bar goes with Home under the report");
-  // Back: Home as it was, the focus on the jump that opened it.
-  shown.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
-  await tick();
-  assert.ok(focused() === jump, "the focus is back on Latest report");
-  assert.ok(jump.hasAttribute("data-report-return"), "with the short ring");
-  assert.ok(p.document.querySelector(".home-layout [data-glance-project]"), "still the whole of Home");
+  assert.ok(p.document.querySelector(".home-layout [data-project-row]"), "still the whole of Home");
   p.jump("widgets").click();
   await until(() => focused()?.id === "home-widgets", "My widgets");
   // Each jump is a press: a later read moves nothing.
@@ -421,17 +393,20 @@ test("Home's jumps stay above Needs you and the projects: the next open Ask in N
   assert.deepEqual(p.errors, []);
 });
 
-test("a jump with nothing to go to says why and does nothing: no open Ask, no report, every widget hidden", async (t) => {
-  const p = mount({ projects: [{ id: "p1", name: "atlas-notes", sections: [{ ...report("load", 3, 1), kind: "status",
-    status: { asOf: "2026-11-10T01:00:00Z", validFor: 86400, stale: false } }] }] });
-  t.after(p.close);
-  p.window.localStorage.setItem("yuzuno.homeWidgets.ws-1", JSON.stringify({ order: ["machines"], hidden: ["machines"], pins: [] }));
-  p.window.startProject = null;
-  p.window.renderHome();
-  await until(() => p.document.querySelector(".home-layout [data-glance-project]"), "Home read");
+test("with nothing waiting the whole of Home has no jumps and no Needs you (R-70); on a project's page a jump with nothing to go to says why and does nothing", async (t) => {
+  const state = { projects: [{ id: "p1", name: "atlas-notes", sections: [{ ...report("load", 3, 1), kind: "status",
+    status: { asOf: "2026-11-10T01:00:00Z", validFor: 86400, stale: false } }] }] };
+  const home = mount(state);
+  t.after(home.close);
+  home.window.startProject = null;
+  home.window.renderHome();
+  await until(() => home.document.querySelector(".home-layout [data-project-row]"), "Home read");
   await tick(40);
-  for (const [kind, why] of [["asks", "No Ask is waiting for you. Approvals and questions are in Needs you."], ["report", "No report on Home yet."],
-    ["widgets", "No widgets on show. Organize in My widgets shows hidden ones."]]) {
+  assert.equal(home.document.querySelector(".home-jumps"), null, "no bar: nothing to jump to is not said");
+  assert.equal(home.document.querySelector(".home-needs-you"), null, "no empty Needs you");
+  const p = await openHome(state);
+  t.after(p.close);
+  for (const [kind, why] of [["asks", "No Ask is waiting for you. Approvals and questions are in Needs you."], ["report", "No report on Home yet."]]) {
     const button = p.jump(kind);
     assert.equal(button.getAttribute("aria-disabled"), "true", kind);
     assert.equal(button.getAttribute("aria-description"), why, kind);

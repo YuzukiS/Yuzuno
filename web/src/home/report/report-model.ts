@@ -24,8 +24,8 @@ function tree(section: Section) {
  * here is taken as none. A body that names none has no summary: its page is
  * the body in the author's order, nothing lifted or guessed. A summary kept
  * from before sizes were named has no size (null). `forYou` (R-27) names the
- * Checklist of what the user is asked to do, which the project's banner lists
- * and the page shows in the author's order; one that is no Checklist of the
+ * Checklist of what the user is asked to do, which the page shows in the
+ * author's order; one that is no Checklist of the
  * root's own, or a block another slot names, is taken as none. `progress`
  * (R-38) names the Plan of what the card's task delivers, likewise shown in
  * the author's order; one that is no Plan of the root's own is taken as none.

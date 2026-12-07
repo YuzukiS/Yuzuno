@@ -1,0 +1,81 @@
+/* The projects on the whole of Home (ProjectList.tsx, R-70): one row a project in Project Priority, as many to a row
+ * as fit at 220 px each, else one; its name opens its page. Colours are Home's own (home.css). */
+.project-list {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.project-list-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: calc(12px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.project-list-note {
+  margin-left: auto;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 400;
+  color: var(--home-ink-2);
+}
+.project-list-rows {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-list-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  scroll-margin: 16px;
+}
+.project-list-open {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--home-surface);
+  color: inherit;
+  font-size: calc(11px + var(--font-adjust, 3px));
+  font-weight: 600;
+  text-align: start;
+}
+.project-list-open:hover {
+  background: color-mix(in srgb, var(--home-soft) 55%, var(--home-surface));
+}
+.project-list-open .project-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+.project-list-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-list-go {
+  flex: none;
+  color: var(--home-ink-2);
+}
+.project-list-row > .home-reorder {
+  flex: none;
+}
+@media (max-width: 520px) {
+  .project-list-note {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+}

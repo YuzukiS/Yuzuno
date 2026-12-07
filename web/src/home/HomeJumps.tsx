@@ -2,30 +2,8 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { FileText, LayoutGrid, MessageCircleQuestion } from "lucide-react";
 import { useStrings } from "../i18n";
 import { homeText } from "./home-text";
-import type { HomeData, NeedsYouItem, Section } from "./types";
+import type { NeedsYouItem } from "./types";
 import { Tip, TipText } from "../Tip";
-
-/**
- * The live report on Home updated last (YN-86): across the projects in
- * Home's order, the sections each panel shows, never History or the team's
- * details. A tie keeps the first, so the choice holds while nothing changes.
- * Opening a report changes no update time.
- */
-export function latestReport(data: HomeData, order: readonly string[]): { projectId: string; projectName: string; section: Section } | null {
-  let latest: { projectId: string; projectName: string; section: Section; at: number } | null = null;
-  const byId = new Map(data.projects.map((panel) => [panel.project.id, panel] as const));
-  for (const id of order) {
-    const panel = byId.get(id);
-    if (!panel) continue;
-    for (const section of panel.brief.sections) {
-      if (section.kind !== "report" || section.history) continue;
-      const at = Date.parse(section.updatedAt);
-      if (!Number.isFinite(at) || (latest && at <= latest.at)) continue;
-      latest = { projectId: id, projectName: panel.project.name, section, at };
-    }
-  }
-  return latest && { projectId: latest.projectId, projectName: latest.projectName, section: latest.section };
-}
 
 /**
  * The open Asks waiting for the user, as Needs you lists them (Core's
@@ -73,15 +51,14 @@ export function nextAsk(asks: readonly NeedsYouItem[], last: string | null): Nee
 export const askKey = (item: NeedsYouItem) => JSON.stringify([item.projectId, item.sectionKey]);
 
 /**
- * Home's own jumps (YN-86): to the Asks waiting for the user, the report
- * updated last and My widgets, from wherever Home is scrolled to. On the
- * whole of Home, whose cards are on their projects' pages, the report opens
- * as its page over Home (`report.opens`); on a Project's page it is a card
- * there to go to. It stays at the top of Home's own scroller, under nothing
- * of the app's, and goes with Home when a report covers it. Each jump is the
- * user's own press; nothing here scrolls on its own. With nothing to go to,
- * a jump says why and does nothing. Its measured height is what Home keeps
- * clear above a target.
+ * Home's own jumps (YN-86): to the Asks waiting for the user and My widgets
+ * on the whole of Home, which shows the bar only while an Ask waits (R-70);
+ * to the Asks and the project's report updated last on a Project's page,
+ * where that report is a card there to go to. It stays at the top of Home's
+ * own scroller, under nothing of the app's, and goes with Home when a report
+ * covers it. Each jump is the user's own press; nothing here scrolls on its
+ * own. With nothing to go to, a jump says why and does nothing. Its measured
+ * height is what Home keeps clear above a target.
  *
  * A Project's page puts its Requests | Conversation switch (`views`) in this
  * same bar, after the jumps (R-36): one row at the top that stays as the page
@@ -99,13 +76,13 @@ export function HomeJumps({
   views,
 }: {
   asks: number;
-  report: { title: string; projectName: string; opens?: boolean } | null;
+  /** A Project's page only: its report updated last, or null without one. */
+  report?: { title: string; projectName: string } | null;
   /** Widgets on show in My widgets, as arranged: a hidden one is not counted.
    * Absent on a Project's page, which has no My widgets (YN-86). */
   widgets?: number;
   onAsk: () => void;
-  /** With the button pressed, which a report opened over Home gives the focus back to. */
-  onReport: (from: HTMLElement) => void;
+  onReport?: () => void;
   onWidgets?: () => void;
   /** A Project's page only: its view switch, drawn after the jumps in the same bar (R-36). */
   views?: ReactNode;
@@ -140,14 +117,16 @@ export function HomeJumps({
         onPress={onAsk}
         kind="asks"
       />
-      <Jump
-        icon={<FileText size={14} />}
-        label={t.jumpReport}
-        help={report ? (report.opens ? t.jumpReportOpenHelp : t.jumpReportHelp)(report.title, report.projectName) : t.jumpReportNone}
-        enabled={!!report}
-        onPress={onReport}
-        kind="report"
-      />
+      {report !== undefined && onReport && (
+        <Jump
+          icon={<FileText size={14} />}
+          label={t.jumpReport}
+          help={report ? t.jumpReportHelp(report.title, report.projectName) : t.jumpReportNone}
+          enabled={!!report}
+          onPress={onReport}
+          kind="report"
+        />
+      )}
       {onWidgets && widgets !== undefined && (
         <Jump
           icon={<LayoutGrid size={14} />}
