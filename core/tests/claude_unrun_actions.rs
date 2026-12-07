@@ -147,9 +147,13 @@ async fn calls_that_did_not_run_stay_apart_from_the_reply_from_bridge_to_record_
     // Closing changes none of the Turns: how each ended, its reply and its
     // unrun calls. What is read once it is closed is what a restart must show.
     let said = |d: &AgentDetail| ids.iter().map(|t| { let t = turn(d, t); (t["status"].clone(), t["unrun"].clone(), final_answer(t)) }).collect::<Vec<_>>();
+    // The inbox lists an open Agent's entries only: read it while it is open.
+    let (_, _, inbox_live) = seen(&*ws);
+    assert!(inbox_live.iter().any(|i| i["turnId"] == unchecked.as_str() && i["unrun"] == 1), "{inbox_live:#?}");
     let closed = ws.close_agent(id).await.unwrap();
     assert_eq!(said(&closed), said(&d));
     let (before, summary_before, inbox_before) = seen(&*ws);
+    assert_eq!(inbox_before, Vec::<Value>::new(), "a closed Agent's entries leave the inbox");
     drop(ws);
     let started = std::time::Instant::now();
     let ws = loop {
@@ -170,8 +174,18 @@ async fn calls_that_did_not_run_stay_apart_from_the_reply_from_bridge_to_record_
         assert_eq!(calls(a), calls(b), "{id}: each call's record");
     }
     assert_eq!(summary_after, summary_before, "the rail's line");
-    assert_eq!(inbox_after, inbox_before, "the inbox's entries and counts");
-    assert!(inbox_after.iter().any(|i| i["turnId"] == unchecked.as_str() && i["unrun"] == 1), "{inbox_after:#?}");
+    assert_eq!(inbox_after, inbox_before, "the inbox, while the Agent is closed");
     // And the whole of each Turn as the app gets it.
     assert_eq!(after, before);
+    // Reopened, the inbox lists the same entries and counts as before.
+    ws.reopen_agent(id).await.unwrap();
+    let (reopened, _, inbox_reopened) = seen(&*ws);
+    assert_eq!(inbox_reopened, inbox_live, "the inbox's entries and counts");
+    assert_eq!(said_turns(&reopened), said_turns(&before), "reopening replays no Turn");
+    ws.close_agent(id).await.unwrap();
+}
+
+/// How each Turn ended, its reply and its unrun calls, as the app reads them.
+fn said_turns(turns: &[Value]) -> Vec<(Value, Value, Option<String>)> {
+    turns.iter().map(|t| (t["status"].clone(), t["unrun"].clone(), final_answer(t))).collect()
 }
