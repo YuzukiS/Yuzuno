@@ -9,8 +9,10 @@ export class SnapshotTimeoutError extends Error {
   }
 }
 
-/** Only snapshot GETs use this deadline. A stalled fetch/body cannot hold the
- * refresh queue forever, even if a transport ignores AbortSignal. */
+/** Only reads (GETs) use this deadline: snapshots, and the Jobs and PR pages'
+ * list reads their polls wait for (YN-258). A stalled fetch/body cannot hold
+ * the refresh queue or the polls forever, even if a transport ignores
+ * AbortSignal. */
 export async function readSnapshot<T>(path: string, signal: AbortSignal, headers?: HeadersInit) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;

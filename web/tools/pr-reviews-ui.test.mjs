@@ -122,6 +122,52 @@ async function waitFor(f) {
   assert.fail("Expected UI state did not appear");
 }
 
+// YN-258 (review 1 P3): a poll waits only for the last poll, and a list read
+// that never answers ends at its deadline (`readSnapshot`), says so, and lets
+// the polls go on.
+test("a poll waits for the last poll only, and one that never answers ends at its deadline", async () => {
+  let hang = false;
+  const p = mount((url) => {
+    if (hang && url.includes("/pr-reviews?")) return new Promise(() => {});
+    return page([run]);
+  });
+  const timers = new Map();
+  let timerId = 0;
+  p.window.setInterval = (callback) => {
+    timers.set(++timerId, callback);
+    return timerId;
+  };
+  p.window.clearInterval = (id) => timers.delete(id);
+  // The reads' 10 s deadlines, run by the test instead of waited for.
+  const deadlines = [];
+  const later = p.window.setTimeout.bind(p.window);
+  p.window.setTimeout = (callback, ms, ...rest) =>
+    ms === 10_000 ? (deadlines.push(callback), 0) : later(callback, ms, ...rest);
+  const poll = () => [...timers.values()].at(-1)();
+  const reads = () => p.calls.filter((c) => c.url.includes("/pr-reviews?")).length;
+  try {
+    p.window.renderReviews({ taskId: "T-1", links: [link], disabled: false });
+    await waitFor(() => p.doc.querySelectorAll("article").length === 1);
+    const first = reads();
+    hang = true;
+    deadlines.length = 0;
+    poll();
+    await waitFor(() => reads() === first + 1);
+    poll();
+    poll();
+    await tick();
+    assert.equal(reads(), first + 1, "no poll beside the one on its way");
+    hang = false;
+    for (const deadline of deadlines.splice(0)) deadline();
+    await waitFor(() => p.doc.body.textContent.includes("did not respond within 10 seconds"));
+    poll();
+    await waitFor(() => reads() === first + 2);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("lost start reply retries the same request and fixed version, then renders retained report", async () => {
   let attempts = 0,
     reviews = [];

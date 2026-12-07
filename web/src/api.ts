@@ -27,10 +27,26 @@ export const shortcutModifier = /Mac|iPhone|iPad/.test(navigator.platform)
 const pageVisibility = () => (typeof document !== "undefined" && document.visibilityState === "hidden" ? "hidden" : "visible");
 
 export class HttpError extends Error {
-  constructor(message: string, readonly status: number, readonly code?: string) {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    /** How long Core asked to wait before asking again (`Retry-After`), in ms. */
+    readonly retryAfterMs?: number,
+  ) {
     super(message || `HTTP ${status}`);
     this.name = "HttpError";
   }
+}
+
+/** The longest `Retry-After` taken at its word, in ms: a longer one is held to this. */
+const RETRY_AFTER_MAX_MS = 5 * 60_000;
+/** A `Retry-After` header, in seconds or as a date, as ms from now. */
+export function retryAfterMs(header: string | null, now = Date.now()): number | undefined {
+  if (!header) return undefined;
+  const text = header.trim();
+  const ms = /^\d+$/.test(text) ? Number(text) * 1000 : Date.parse(text) - now;
+  return Number.isFinite(ms) ? Math.min(Math.max(0, ms), RETRY_AFTER_MAX_MS) : undefined;
 }
 
 /** No answer from Core reached the page: the request may not have arrived,
@@ -78,6 +94,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       typeof message === "string" ? message : JSON.stringify(message),
       response.status,
       code,
+      retryAfterMs(response.headers?.get?.("Retry-After") ?? null),
     );
   }
   return response.status === 204 ? ({} as T) : response.json();

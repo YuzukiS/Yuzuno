@@ -363,6 +363,58 @@ test("refresh covers the loaded older range and keeps expanded evidence and pagi
   }
 });
 
+// YN-258 (review 1 P3): a poll waits only for the last poll, never for
+// another request on its way, and a list read that never answers ends at its
+// deadline (`readSnapshot`), says so, and lets the polls go on.
+test("a poll waits for the last poll only, and one that never answers ends at its deadline", async () => {
+  let hang = false;
+  const p = mount((url) => {
+    // The peers read never answers: it holds no poll back.
+    if (url.includes("peers_list")) return new Promise(() => {});
+    if (hang && url.includes("/pr-operations?")) return new Promise(() => {});
+    return page([operation]);
+  });
+  const timers = new Map();
+  let timerId = 0;
+  p.window.setInterval = (callback) => {
+    timers.set(++timerId, callback);
+    return timerId;
+  };
+  p.window.clearInterval = (id) => timers.delete(id);
+  // The reads' 10 s deadlines, run by the test instead of waited for.
+  const deadlines = [];
+  const later = p.window.setTimeout.bind(p.window);
+  p.window.setTimeout = (callback, ms, ...rest) =>
+    ms === 10_000 ? (deadlines.push(callback), 0) : later(callback, ms, ...rest);
+  const poll = () => [...timers.values()].at(-1)();
+  const reads = () => p.calls.filter((c) => c.url.includes("/pr-operations?")).length;
+  try {
+    p.window.renderOperations({ taskId: "T-1", disabled: false });
+    await waitFor(() => article(p, "operation-1"));
+    const first = reads();
+    poll();
+    await waitFor(() => reads() === first + 1);
+    await tick();
+    await tick();
+    hang = true;
+    deadlines.length = 0;
+    poll();
+    await waitFor(() => reads() === first + 2);
+    poll();
+    poll();
+    await tick();
+    assert.equal(reads(), first + 2, "no poll beside the one on its way");
+    hang = false;
+    for (const deadline of deadlines.splice(0)) deadline();
+    await waitFor(() => p.doc.body.textContent.includes("did not respond within 10 seconds"));
+    poll();
+    await waitFor(() => reads() === first + 3);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 // T-189: the operations follow the interface language, changed in another
 // window. Branches, titles, bodies, GitHub's and Core's words stay as written.
 const speak = (p, language) => {

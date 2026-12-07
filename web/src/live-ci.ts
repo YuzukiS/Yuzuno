@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api } from "./api";
+import { liveRead } from "./live-read";
 import { strings, type Language } from "./i18n";
 import { waitingLabel, type AgentJobs } from "./live-jobs";
 
@@ -14,99 +14,84 @@ export type AgentCI = {
 };
 type Snapshot = Record<string, AgentCI>;
 let snapshot: Snapshot = {};
-let workspace = "";
-let sequence = 0;
-let controller: AbortController | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
+/** One workspace-wide local cache read at a time (live-read.ts), never a
+ * GitHub refresh. */
+const reader = liveRead<{ agents: Record<string, AgentCI> }>(
+  "/ci/live",
+  (value) => {
+    if (
+      !value?.agents ||
+      Array.isArray(value.agents) ||
+      typeof value.agents !== "object"
+    )
+      throw new Error("Invalid CI summary");
+    const next: Snapshot = {};
+    for (const [id, counts] of Object.entries(value.agents)) {
+      // An older Core sends no waitingForRun: none.
+      const waitingForRun = counts?.waitingForRun ?? 0;
+      if (
+        !counts ||
+        ![counts.running, counts.discovering, counts.check, waitingForRun].every(
+          (n) => Number.isSafeInteger(n) && n >= 0,
+        )
+      )
+        throw new Error("Invalid CI counts");
+      const { running, discovering, check } = counts;
+      const waitingCheckedAt =
+        typeof counts.waitingCheckedAt === "string"
+          ? counts.waitingCheckedAt
+          : null;
+      if (!running && !discovering && !check && !waitingForRun) continue;
+      const old = snapshot[id];
+      next[id] =
+        old?.running === running &&
+        old.discovering === discovering &&
+        old.check === check &&
+        (old.waitingForRun ?? 0) === waitingForRun &&
+        (old.waitingCheckedAt ?? null) === waitingCheckedAt
+          ? old
+          : waitingForRun
+            ? { running, discovering, check, waitingForRun, waitingCheckedAt }
+            : { running, discovering, check };
+    }
+    snapshot = next;
+    emit();
+  },
+  () => {
+    // A failed local read cannot keep an old Waiting label looking healthy.
+    snapshot = Object.fromEntries(
+      Object.entries(snapshot).map(([id, c]) => [
+        id,
+        c.running || c.discovering || c.waitingForRun
+          ? {
+              running: 0,
+              discovering: 0,
+              check:
+                c.check + c.running + c.discovering + (c.waitingForRun ?? 0),
+            }
+          : c,
+      ]),
+    );
+    emit();
+  },
+);
+
 export function clearLiveCI() {
-  controller?.abort();
-  controller = null;
-  ++sequence;
-  workspace = "";
+  reader.clear();
   if (Object.keys(snapshot).length) {
     snapshot = {};
     emit();
   }
 }
 
-/** One workspace-wide local cache read, never a GitHub refresh. */
+/** Read again: now, or once the read on its way ends. Another workspace
+ * starts empty and drops the read on its way. */
 export function refreshLiveCI(workspaceId: string) {
-  if (workspace !== workspaceId) {
-    clearLiveCI();
-    workspace = workspaceId;
-  }
-  controller?.abort();
-  const mine = ++sequence;
-  const current = new AbortController();
-  controller = current;
-  const timeout = setTimeout(() => current.abort(), 10_000);
-  void api<{ agents: Record<string, AgentCI> }>("/ci/live", {
-    signal: current.signal,
-  })
-    .then((value) => {
-      if (mine !== sequence || workspace !== workspaceId) return;
-      if (
-        !value?.agents ||
-        Array.isArray(value.agents) ||
-        typeof value.agents !== "object"
-      )
-        throw new Error("Invalid CI summary");
-      const next: Snapshot = {};
-      for (const [id, counts] of Object.entries(value.agents)) {
-        // An older Core sends no waitingForRun: none.
-        const waitingForRun = counts?.waitingForRun ?? 0;
-        if (
-          !counts ||
-          ![counts.running, counts.discovering, counts.check, waitingForRun].every(
-            (n) => Number.isSafeInteger(n) && n >= 0,
-          )
-        )
-          throw new Error("Invalid CI counts");
-        const { running, discovering, check } = counts;
-        const waitingCheckedAt =
-          typeof counts.waitingCheckedAt === "string"
-            ? counts.waitingCheckedAt
-            : null;
-        if (!running && !discovering && !check && !waitingForRun) continue;
-        const old = snapshot[id];
-        next[id] =
-          old?.running === running &&
-          old.discovering === discovering &&
-          old.check === check &&
-          (old.waitingForRun ?? 0) === waitingForRun &&
-          (old.waitingCheckedAt ?? null) === waitingCheckedAt
-            ? old
-            : waitingForRun
-              ? { running, discovering, check, waitingForRun, waitingCheckedAt }
-              : { running, discovering, check };
-      }
-      snapshot = next;
-      emit();
-    })
-    .catch(() => {
-      if (mine !== sequence || workspace !== workspaceId) return;
-      // A failed local read cannot keep an old Waiting label looking healthy.
-      snapshot = Object.fromEntries(
-        Object.entries(snapshot).map(([id, c]) => [
-          id,
-          c.running || c.discovering || c.waitingForRun
-            ? {
-                running: 0,
-                discovering: 0,
-                check:
-                  c.check + c.running + c.discovering + (c.waitingForRun ?? 0),
-              }
-            : c,
-        ]),
-      );
-      emit();
-    })
-    .finally(() => {
-      clearTimeout(timeout);
-      if (controller === current) controller = null;
-    });
+  if (reader.workspace() !== workspaceId) clearLiveCI();
+  reader.refresh(workspaceId);
 }
 
 const subscribe = (listener: () => void) => {

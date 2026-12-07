@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api } from "./api";
+import { liveRead } from "./live-read";
 import type { ExecutorPR } from "./executor-display";
 
 /**
@@ -11,22 +11,8 @@ import type { ExecutorPR } from "./executor-display";
  */
 type Snapshot = Record<string, ExecutorPR>;
 let snapshot: Snapshot = {};
-let workspace = "";
-let sequence = 0;
-let controller: AbortController | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
-
-export function clearLiveExecutors() {
-  controller?.abort();
-  controller = null;
-  ++sequence;
-  workspace = "";
-  if (Object.keys(snapshot).length) {
-    snapshot = {};
-    emit();
-  }
-}
 
 const count = (n: unknown) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 const text = (value: unknown) => (typeof value === "string" ? value : null);
@@ -47,42 +33,42 @@ export function readPR(value: unknown): ExecutorPR | null {
   };
 }
 
-export function refreshLiveExecutors(workspaceId: string) {
-  if (workspace !== workspaceId) {
-    clearLiveExecutors();
-    workspace = workspaceId;
+/** One read at a time (live-read.ts); a failed or unreadable one shows no
+ * PR rather than an old one as if it were current. */
+const reader = liveRead<{ executors: Record<string, unknown> }>(
+  "/executors/live",
+  (value) => {
+    if (!value?.executors || Array.isArray(value.executors) || typeof value.executors !== "object")
+      throw new Error("Invalid executor summary");
+    const next: Snapshot = {};
+    for (const [id, entry] of Object.entries(value.executors)) {
+      const pr = readPR(entry);
+      if (!pr) continue;
+      const old = snapshot[id];
+      next[id] = old && JSON.stringify(old) === JSON.stringify(pr) ? old : pr;
+    }
+    snapshot = next;
+    emit();
+  },
+  () => forget(),
+);
+function forget() {
+  if (Object.keys(snapshot).length) {
+    snapshot = {};
+    emit();
   }
-  controller?.abort();
-  const mine = ++sequence;
-  const current = new AbortController();
-  controller = current;
-  const timeout = setTimeout(() => current.abort(), 10_000);
-  void api<{ executors: Record<string, unknown> }>("/executors/live", { signal: current.signal })
-    .then((value) => {
-      if (mine !== sequence || workspace !== workspaceId) return;
-      if (!value?.executors || Array.isArray(value.executors) || typeof value.executors !== "object")
-        throw new Error("Invalid executor summary");
-      const next: Snapshot = {};
-      for (const [id, entry] of Object.entries(value.executors)) {
-        const pr = readPR(entry);
-        if (!pr) continue;
-        const old = snapshot[id];
-        next[id] = old && JSON.stringify(old) === JSON.stringify(pr) ? old : pr;
-      }
-      snapshot = next;
-      emit();
-    })
-    .catch(() => {
-      if (mine !== sequence || workspace !== workspaceId) return;
-      if (Object.keys(snapshot).length) {
-        snapshot = {};
-        emit();
-      }
-    })
-    .finally(() => {
-      clearTimeout(timeout);
-      if (controller === current) controller = null;
-    });
+}
+
+export function clearLiveExecutors() {
+  reader.clear();
+  forget();
+}
+
+/** Read again: now, or once the read on its way ends. Another workspace
+ * starts empty and drops the read on its way. */
+export function refreshLiveExecutors(workspaceId: string) {
+  if (reader.workspace() !== workspaceId) clearLiveExecutors();
+  reader.refresh(workspaceId);
 }
 
 const subscribe = (listener: () => void) => {

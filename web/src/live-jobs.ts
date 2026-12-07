@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { api } from "./api";
+import { liveRead } from "./live-read";
 import { strings, type Language } from "./i18n";
 
 /** One Agent's unfinished local jobs: queued or still holding a reservation.
@@ -11,52 +11,42 @@ type Snapshot = Record<string, AgentJobs>;
 // Workspace-wide and outside React state: a job change re-renders only the
 // Agent rows whose counts changed, never the conversation.
 let snapshot: Snapshot = {};
-let workspace = "";
-let sequence = 0;
-let controller: AbortController | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((listener) => listener());
 
-/** Read every Agent's unfinished jobs. A newer read, or another workspace,
- * supersedes one still on its way; a failed read keeps the last snapshot
- * until the next job change or reconnect reads again. */
-export function refreshLiveJobs(workspaceId: string) {
-  if (workspaceId !== workspace) {
-    workspace = workspaceId;
-    if (Object.keys(snapshot).length) {
-      snapshot = {};
-      emit();
+/** Every Agent's unfinished jobs, one read at a time (live-read.ts). A
+ * failed read keeps the last snapshot until the next job change or
+ * reconnect reads again. */
+const reader = liveRead<{ agents?: Record<string, Partial<AgentJobs>> }>(
+  "/jobs/live",
+  (value) => {
+    if (!value?.agents || typeof value.agents !== "object") return;
+    const next: Snapshot = {};
+    for (const [id, counts] of Object.entries(value.agents)) {
+      const active = Math.max(0, Number(counts?.active) || 0);
+      const unknown = Math.min(active, Math.max(0, Number(counts?.unknown) || 0));
+      const name = typeof counts?.name === "string" && counts.name.trim() ? counts.name : undefined;
+      if (!active) continue;
+      const old = snapshot[id];
+      next[id] =
+        old?.active === active && old.unknown === unknown && old.name === name
+          ? old
+          : name ? { active, unknown, name } : { active, unknown };
     }
+    snapshot = next;
+    emit();
+  },
+  () => {},
+);
+
+/** Read every Agent's unfinished jobs: now, or once the read on its way
+ * ends. Another workspace starts empty and drops the read on its way. */
+export function refreshLiveJobs(workspaceId: string) {
+  if (reader.workspace() !== workspaceId && Object.keys(snapshot).length) {
+    snapshot = {};
+    emit();
   }
-  controller?.abort();
-  const mine = ++sequence;
-  const current = new AbortController();
-  controller = current;
-  void api<{ agents?: Record<string, Partial<AgentJobs>> }>("/jobs/live", {
-    signal: current.signal,
-  })
-    .then((value) => {
-      if (mine !== sequence || workspaceId !== workspace) return;
-      if (!value?.agents || typeof value.agents !== "object") return;
-      const next: Snapshot = {};
-      for (const [id, counts] of Object.entries(value.agents)) {
-        const active = Math.max(0, Number(counts?.active) || 0);
-        const unknown = Math.min(active, Math.max(0, Number(counts?.unknown) || 0));
-        const name = typeof counts?.name === "string" && counts.name.trim() ? counts.name : undefined;
-        if (!active) continue;
-        const old = snapshot[id];
-        next[id] =
-          old?.active === active && old.unknown === unknown && old.name === name
-            ? old
-            : name ? { active, unknown, name } : { active, unknown };
-      }
-      snapshot = next;
-      emit();
-    })
-    .catch(() => {})
-    .finally(() => {
-      if (controller === current) controller = null;
-    });
+  reader.refresh(workspaceId);
 }
 
 const subscribe = (listener: () => void) => {

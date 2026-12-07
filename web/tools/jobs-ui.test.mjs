@@ -214,6 +214,38 @@ test('a read slower than the poll interval still shows its list and budget', asy
   } finally { p.close(); }
 });
 
+// YN-258 (review 1 P3): a poll waits for the last one, and a read that never
+// answers ends at its deadline (`readSnapshot`), so the panel keeps polling.
+test('a poll read that never answers ends at its deadline, and the polls go on', async () => {
+  let hang = false, lists = 0;
+  const p = mount(url => {
+    if (url.startsWith('/api/jobs?')) {
+      lists++;
+      if (hang) return new Promise(() => {});
+    }
+    return page([job]);
+  }, {}, { pollMs: 50 });
+  // The reads' 10 s deadlines, run by the test instead of waited for.
+  const deadlines = [];
+  const later = p.window.setTimeout.bind(p.window);
+  p.window.setTimeout = (fn, ms, ...rest) => ms === 10_000 ? (deadlines.push(fn), 0) : later(fn, ms, ...rest);
+  try {
+    await open(p);
+    await until(() => lists >= 2);
+    hang = true;
+    deadlines.length = 0;
+    const at = lists;
+    await until(() => lists === at + 1);
+    await intervals(p, 4);
+    assert.equal(lists, at + 1, 'no poll beside the read on its way');
+    hang = false;
+    for (const fn of deadlines.splice(0)) fn();
+    await until(() => lists >= at + 3);
+    assert.ok(p.doc.querySelector('.job-row'));
+    assert.deepEqual(p.errors, []);
+  } finally { p.close(); }
+});
+
 // R-18 #4 / YN-210 (review 2 P2): "Earlier" adds an older page to the live
 // list. A poll that starts after that read and answers first must not throw
 // the page away: the reader's click still shows its rows.
