@@ -31,11 +31,10 @@
   align-items: start;
   margin-top: 18px;
 }
-/* Give GitHub up to twice the old 300px column without crowding the requests.
-   Narrow pages keep the activity panel folded below the main reading column. */
+/* Keep the wide activity column at 300px. On narrower pages it folds below the requests. */
 @container home (min-width: 1250px) {
   .project-home-body {
-    grid-template-columns: minmax(0, 1fr) min(43%, 600px);
+    grid-template-columns: minmax(0, 1fr) 300px;
   }
 }
 
@@ -245,7 +244,7 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--home-surface);
-  /* Its rows follow the card's own width (R-28): beside the cards it grows to 600px,
+  /* Its rows follow the card's own width (R-28): beside the cards it is 300px,
      folded under them it is the page's width. */
   container: team / inline-size;
 }
@@ -265,6 +264,42 @@
 }
 .project-team .repo-line-commit {
   flex-basis: 100%;
+}
+/* Use the vertical space for readable titles and commit metadata at the
+   existing column width. The expanded commit list already shows its head. */
+.project-team .repo-activity-repo:has(.repo-commits:not([hidden]) .repo-row) .repo-line-commit {
+  display: none;
+}
+.project-team .repo-line-commit .repo-row-title,
+.project-team .repo-group .repo-row-title,
+.project-team .repo-commits .repo-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.project-team .repo-group .repo-row,
+.project-team .repo-commits .repo-row {
+  height: auto;
+  align-items: baseline;
+  padding-block: 2px;
+}
+.project-team .repo-commits .repo-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+}
+.project-team .repo-commits .repo-row small {
+  grid-column: 2;
+  max-width: 100%;
+}
+.project-team .repo-commits {
+  max-block-size: 16rem;
+  overflow-y: auto;
+  padding-inline: 4px;
+  margin-inline: -4px;
 }
 .home-jobs .has-job-preview {
   position: relative;

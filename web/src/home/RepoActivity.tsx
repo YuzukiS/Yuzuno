@@ -324,12 +324,13 @@ function PullGroups({ repo }: { repo: RepoActivityRepository }) {
   );
 }
 
-/** Under the PRs (Home): more on GitHub, the recent commits folded, the runs on GitHub. */
+/** Under the PRs: recent commits and links to GitHub. Keep the reader's choice across refreshes. */
 function RepoFooter({ repo }: { repo: RepoActivityRepository }) {
   const time = useTimeDisplay();
   const language = useLanguage();
   const t = homeText(language);
-  const [commits, setCommits] = useState(false);
+  const [showCommits, setShowCommits] = useState<boolean | null>(null);
+  const commits = showCommits ?? (repo.commits.length > 1);
   const more = (repo.pullsTotal ?? repo.pulls.length) - repo.pulls.length;
   const pullsPage = githubPage(`${repo.url}/pulls`);
   const runsPage = githubPage(`${repo.url}/actions`);
@@ -343,7 +344,7 @@ function RepoFooter({ repo }: { repo: RepoActivityRepository }) {
             {t.morePulls(more)} <ArrowUpRight size={11} aria-hidden />
           </a>
         )}
-        <button type="button" className="quiet-button repo-commits-toggle" aria-expanded={commits} aria-controls={body} onClick={() => setCommits((open) => !open)}>
+        <button type="button" className="quiet-button repo-commits-toggle" aria-expanded={commits} aria-controls={body} onClick={() => setShowCommits(!commits)}>
           {commits ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />} {t.recentCommits}
         </button>
         {runsPage && (
@@ -508,7 +509,7 @@ export function RepoActivity({
   line?: boolean;
   /** Commits, PRs and runs as lists. */
   lists?: boolean;
-  /** The open PRs grouped by what they need, the commits folded under them (Home, YN-8 S7). */
+  /** The open PRs grouped by what they need, the recent commits under them (Home, YN-8 S7). */
   groups?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
