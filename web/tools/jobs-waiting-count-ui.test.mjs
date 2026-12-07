@@ -212,10 +212,14 @@ test('the card lists each unfinished Job with its state, in the badge order, rea
     await until(() => p.reads.filter(url => url === '/api/jobs/budget').length >= 2);
     await wait();
     assert.equal(listReads(p), 1, 'no list read in the background');
-    // A resting pointer reads it afresh.
-    const hovered = await tipOf(entry(p));
-    assert.equal(listReads(p), 2);
-    assert.ok(hovered.some(line => line.startsWith('cargo test --libRunning')));
+    // A pointer coming onto the entry reads it afresh, before its card shows;
+    // the card stays as the pointer leaves for it and goes once it moves on.
+    entry(p).dispatchEvent(new p.w.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+    await until(() => listReads(p) === 2);
+    assert.equal(p.doc.querySelector('.tip'), null, 'read on the way in, not once the card shows');
+    const hovered = await tipOf(entry(p), { ready: tip => tip.querySelector('.jobs-entry-job') });
+    assert.equal(listReads(p), 2, 'the card shows what that read found');
+    assert.ok(hovered.some(line => line.startsWith('cargo test --libRunning')), hovered.join(' / '));
     // A click still opens the panel.
     entry(p).click();
     await until(() => p.doc.querySelector('.jobs-dialog'));
