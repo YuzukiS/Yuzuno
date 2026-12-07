@@ -2,7 +2,9 @@
 // here (no Core; nothing is submitted, paused or cancelled). Its card is the
 // list behind the badge's numbers: this host's unfinished Jobs one by one,
 // each with its state in the Jobs list's words and marks, and nothing else.
-// The list is read only once the entry is pointed at or focused. As many rows
+// The list is read only once the entry is pointed at or focused: never while
+// nobody looks, not even on a job change, which the status bar and the
+// conversation's dock read for themselves. As many rows
 // show as the Jobs list shows before folding; the rest scroll under a pointer
 // resting on the card, or by keys on the entry. The entry still opens the
 // panel by click, Enter and touch. Desktop (light, English and dark, Chinese)
@@ -20,6 +22,8 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
+// Each run's reads of the Jobs list: the whole list (`/api/jobs`, as the
+// entry and the status bar ask for it) apart from one Agent's (the dock's).
 const report = { request: "R-68 #10", runs: [], posts: [], unexpected: [], errors: [], listReads: {} };
 const HOST = "yuzuno-jobs-entry-tip.test";
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
@@ -92,8 +96,20 @@ async function check(run) {
     viewport: run.viewport, colorScheme: run.scheme, locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC", reducedMotion: "reduce",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
+  // Core's event stream, open and quiet: no job changes, a heartbeat now and
+  // then. A stream that never opened would have the page poll every 5 s and
+  // read every list again each time.
   await context.addInitScript((language) => {
-    window.EventSource = class { close() {} };
+    window.EventSource = class {
+      constructor() {
+        this.readyState = 0;
+        this.listeners = {};
+        setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0);
+        this.beat = setInterval(() => (this.listeners.heartbeat || []).forEach((listener) => listener()), 10_000);
+      }
+      addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+      close() { clearInterval(this.beat); this.readyState = 2; }
+    };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
   }, run.language);
   await context.route("**/*", async (route) => {
@@ -102,7 +118,11 @@ async function check(run) {
       report.unexpected.push(request.url());
       return route.abort();
     }
-    if (path === "/api/jobs") report.listReads[run.name] = (report.listReads[run.name] || 0) + 1;
+    if (path === "/api/jobs") {
+      const reads = (report.listReads[run.name] ??= { list: 0, agent: 0, log: [] });
+      reads[url.search ? "agent" : "list"]++;
+      reads.log.push(`${Date.now() - started} ms ${path}${url.search}`);
+    }
     if (path === "/api/agents/a/reading") return route.fulfill({ json: method === "GET" ? { handoff: null } : { accepted: true, sourceSeq: 0 } });
     if (method !== "GET") {
       report.posts.push({ run: run.name, method, path });
@@ -128,6 +148,7 @@ async function check(run) {
       await route.fulfill({ status: 404, body: "" });
     }
   });
+  const started = Date.now();
   const page = await context.newPage();
   page.on("pageerror", (error) => report.errors.push(`${run.name}: ${error.message}`));
   const shot = async (name) => {
@@ -151,13 +172,24 @@ async function check(run) {
       await shot("tap-drawer");
       return;
     }
-    // The status bar reads the list on each job event (its own, before R-68);
-    // the entry adds no read of its own until it is pointed at or focused.
+    // Nobody looks: past the stream's first reads, for longer than a poll.
+    const reads = () => (({ list = 0, agent = 0 } = {}) => ({ list, agent }))(report.listReads[run.name]);
+    await page.waitForTimeout(2000);
+    const settled = reads();
+    await page.waitForTimeout(6000);
+    assert.deepEqual(reads(), settled, "no list read while nobody looks");
+    pass("no list read while nobody looks", { list: settled.list, agent: settled.agent });
+    // A job change while nobody looks: the status bar reads the whole list
+    // and the dock its Agent's (each its own read, before R-68); the entry
+    // adds none, so the whole list is read once, not twice.
+    await page.evaluate(() => window.dispatchEvent(new Event("yuzuno:jobs-refresh")));
+    await page.waitForTimeout(2000);
+    const changed = reads();
+    assert.equal(changed.agent, settled.agent + 1, "the dock reads its Agent's Jobs on the change");
+    assert.equal(changed.list, settled.list + 1, "only the status bar reads the whole list on a job change while nobody looks");
     await page.waitForTimeout(1000);
-    const idleReads = report.listReads[run.name] || 0;
-    await page.waitForTimeout(3000);
-    assert.equal(report.listReads[run.name] || 0, idleReads, "no list read while nobody looks");
-    pass("no list read while nobody looks", { idleReads });
+    assert.deepEqual(reads(), changed);
+    pass("a job change while nobody looks reads no list for the entry", { list: changed.list - settled.list, agent: changed.agent - settled.agent });
     // A resting mouse.
     await entry.hover();
     await tip.waitFor({ timeout: 5_000 });
@@ -186,7 +218,7 @@ async function check(run) {
       };
     });
     const hovered = await read();
-    assert.equal(report.listReads[run.name], idleReads + 1, "pointing at the entry reads the list once");
+    assert.deepEqual(reads(), { ...changed, list: changed.list + 1 }, "pointing at the entry reads the whole list once, and nothing else is read");
     assert.equal(hovered.shown, 1, "the list is all the card shows");
     assert.equal(hovered.label, w.list);
     assert.deepEqual(hovered.rows.map((row) => row.name), names, "every unfinished Job of this host, holding a slot first; nothing on another machine, stalled or finished");
