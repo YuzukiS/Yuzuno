@@ -66,6 +66,61 @@ fn held_bytes(store: &Store, id: &str) -> usize {
     store.peek(id, |d| serde_json::to_vec(d).unwrap().len()).expect("held")
 }
 
+/// Read the saved rows directly: a normal client read can flush pending output itself.
+fn saved_reply(store: &Store, id: &str) -> Value {
+    record_rows::load_turn(&store.db.read().unwrap(), id, "t", true).unwrap().unwrap()["items"][0]["text"].clone()
+}
+
+#[test]
+fn periodic_tick_writes_other_records_and_retries_busy_output() {
+    let (_dir, store) = lab();
+    for id in ["busy", "free"] {
+        store.insert(&detail(id)).unwrap();
+        stream(&store, id, "item/agentMessage/delta", &json!({"turnId":"t","itemId":"reply","delta":"hello"}));
+    }
+    let lock = store.record_lock("busy");
+    let tick = std::thread::scope(|scope| {
+        let guard = lock.lock();
+        let (send, done) = std::sync::mpsc::channel();
+        let store = &store;
+        scope.spawn(move || { let _ = send.send(store.stream_tick(Duration::ZERO)); });
+        let result = done.recv_timeout(Duration::from_secs(5));
+        drop(guard);
+        result.expect("a periodic tick should finish while one record is busy")
+    });
+    assert!(tick.failed.is_empty());
+    assert!(tick.announce.iter().any(|id| id == "free"));
+    assert_eq!(saved_reply(&store, "free"), "hello");
+    assert_eq!(saved_reply(&store, "busy"), Value::Null);
+
+    assert!(store.stream_tick(Duration::ZERO).failed.is_empty());
+    assert_eq!(saved_reply(&store, "busy"), "hello");
+}
+
+#[test]
+fn explicit_flush_waits_for_busy_output() {
+    let (_dir, store) = lab();
+    store.insert(&detail("busy")).unwrap();
+    stream(&store, "busy", "item/agentMessage/delta", &json!({"turnId":"t","itemId":"reply","delta":"final"}));
+    let lock = store.record_lock("busy");
+    std::thread::scope(|scope| {
+        let guard = lock.lock();
+        let (started, starting) = std::sync::mpsc::channel();
+        let (send, done) = std::sync::mpsc::channel();
+        let store = &store;
+        scope.spawn(move || {
+            started.send(()).unwrap();
+            let _ = send.send(store.flush());
+        });
+        starting.recv().unwrap();
+        let before_release = done.recv_timeout(Duration::from_millis(100));
+        drop(guard);
+        assert!(matches!(before_release, Err(std::sync::mpsc::RecvTimeoutError::Timeout)), "a full flush must wait");
+        assert!(done.recv_timeout(Duration::from_secs(5)).unwrap().failed.is_empty());
+    });
+    assert_eq!(saved_reply(&store, "busy"), "final");
+}
+
 #[test]
 fn events_read_and_hold_only_the_turns_they_name_whatever_the_history() {
     let (_dir, store) = lab();
