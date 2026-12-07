@@ -368,17 +368,22 @@ async fn a_reply_to_a_released_executors_card_goes_to_its_responsible_agent() {
 
 #[test]
 fn a_card_reply_is_the_same_reply_with_or_without_its_bound_line() {
-    let plain = home::compose_card("w", "Code", "p", "page", 3, "Page", "Looks right.");
-    let line = home::compose_bound_card("w", "Code", "p", "page", 3, "Page", Some("YN-90"), "Looks right.");
-    assert_eq!(plain, "Reply from the user on Home, to version 3 of the Project Brief section `page` (\"Page\") of Code (Workspace w, Project p):\n\nLooks right.");
-    assert_eq!(line, "Reply from the user on Home, to version 3 of the Project Brief section `page` (\"Page\") of Code (Workspace w, Project p):\nThis card is bound to task YN-90; you are its responsible Agent.\n\nLooks right.");
-    let head = home::card_head("w", "Code", "p", "page", 3, "Page");
+    let plain = home::compose_card("Code", "page", 3, "Page", "Looks right.");
+    let line = home::compose_bound_card("Code", "page", 3, "Page", Some("YN-90"), "Looks right.");
+    assert_eq!(plain, "Reply from the user on Home to card `page` v3 (\"Page\") in Code:\n\nLooks right.");
+    assert_eq!(line, "Reply from the user on Home to card `page` v3 (\"Page\") in Code:\nThis card is bound to task YN-90; you are its responsible Agent.\n\nLooks right.");
+    let head = home::card_head("Code", "page", 3, "Page");
     for sent in [&plain, &line] {
         assert!(home::same_card_reply(sent, &head, " Looks right. \n"));
     }
     assert!(!home::same_card_reply(&plain, &head, "Something else."));
     assert!(!home::same_card_reply(&line.replace("YN-90", "YN-90\nExtra"), &head, "Looks right."));
-    assert!(!home::same_card_reply(&home::compose_card("w", "Code", "p", "page", 4, "Page", "Looks right."), &head, "Looks right."));
+    assert!(!home::same_card_reply(&home::compose_card("Code", "page", 4, "Page", "Looks right."), &head, "Looks right."));
+    // A reply sent before YN-260 opens with the longer head, which a retry still recognises.
+    let legacy = home::legacy_card_head("w", "Code", "p", "page", 3, "Page");
+    assert_eq!(legacy, "Reply from the user on Home, to version 3 of the Project Brief section `page` (\"Page\") of Code (Workspace w, Project p):");
+    let before = format!("{legacy}\nThis card is bound to task YN-90; you are its responsible Agent.\n\nLooks right.");
+    assert!(home::same_card_reply(&before, &legacy, "Looks right.") && !home::same_card_reply(&before, &head, "Looks right."));
 }
 
 /// A section written before S2a, or without task (neither a sub-topic of a

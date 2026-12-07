@@ -65,10 +65,11 @@ const OUTBOX = "yuzuno.home-outbox.v1";
 
 const agent = (id, name, harness, extra = {}) => ({ id, name, harness, status: "idle", cwd: "/fixture", model: "", color: "sage",
   createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0, lastSeq: 0, reviewedSeq: 0, goal: "", ...extra });
-// Lab is an Agent whose harness takes no files; Far is on another machine, where
+// Lab is an Agent of a harness that takes no files (Codex, Claude, OpenCode and,
+// since YN-263, dsh all do); Far is on another machine, where
 // Core copies files to a Codex or Claude Agent (F4); Way is an OpenCode Agent,
 // which Core never puts on one, so the page refuses it all the same.
-const agents = [agent("mori", "Mori", "codex"), agent("oc", "Ocean", "opencode"), agent("lab", "Lab", "dsh"),
+const agents = [agent("mori", "Mori", "codex"), agent("oc", "Ocean", "opencode"), agent("lab", "Lab", "other"),
   agent("far", "Far", "claude", { remote: { machine: { id: "m", name: "Mac", target: "x", codex: "", defaultCwd: "/w" } } }),
   agent("way", "Way", "opencode", { remote: { machine: { id: "m", name: "Mac", target: "x", codex: "", defaultCwd: "/w" } } })];
 const owner = { agentId: "mori", name: "Mori", state: "active" };
@@ -155,11 +156,12 @@ test("Home keeps a file's reference as Core answered it, and checks one before t
   t.after(page.close);
   const files = page.window.homeFiles;
   assert.equal(files.takesFiles("codex"), true);
-  assert.equal(files.takesFiles("dsh"), false);
+  assert.equal(files.takesFiles("dsh"), true, "dsh takes files as resource links (YN-263)");
+  assert.equal(files.takesFiles("other"), false);
   assert.equal(files.agentTakesFiles({ harness: "codex", remote: { machine: "m" } }), true, "Core copies them to another machine (F4)");
   assert.equal(files.agentTakesFiles({ harness: "claude", remote: { machine: "m" } }), true);
   assert.equal(files.agentTakesFiles({ harness: "opencode", remote: { machine: "m" } }), false, "no OpenCode Agent is on another machine");
-  assert.equal(files.agentTakesFiles({ harness: "dsh" }), false);
+  assert.equal(files.agentTakesFiles({ harness: "dsh" }), true);
   assert.equal(files.homeFileUrl("p 1", id(1), "q3 report.pdf"), "/api/projects/p%201/files/" + id(1) + "/q3%20report.pdf");
   const one = { id: id(1), name: "a.txt", bytes: 3 };
   assert.equal(files.sameFiles([one], [one]), true);
@@ -237,7 +239,7 @@ test("who can't take files is said before sending; an older Core's refusal sends
   lab.choose([lab.file("data.txt", "data", "text/plain")]);
   await until(() => lab.chips().length === 1, "saved");
   assert.equal(lab.document.querySelector('.home-card-reply .home-composer-note[role=status]').textContent,
-    "Lab can't receive files; Codex, Claude and OpenCode Agents can. Remove the files or choose someone else.");
+    "Lab can't receive files; Codex, Claude, OpenCode and DeepSeek Harness Agents can. Remove the files or choose someone else.");
   assert.equal(lab.document.querySelector(".home-card-reply button[type=submit]").disabled, true, "not with files Lab can't take");
   lab.document.querySelector('.home-card-reply button[aria-label="Remove data.txt"]').click();
   await until(() => !lab.chips().length, "removed");

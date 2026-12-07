@@ -20,15 +20,18 @@ const message = (fields = {}) => ({
 });
 
 test("a message keeps its author apart from the user who forwards it, and is quoted in full", () => {
+  // YN-260: one line says who wrote it, when, and whether it is an excerpt;
+  // the Turn and Item IDs, which open nothing for the reader, are gone.
   assert.equal(handoffText(message(), hana, now), [
-    "Forwarded from Mori’s conversation: Mori’s reply of 2026-10-20 06:41 UTC. Mori wrote it; I am passing it on.",
-    "(Turn t-1, item i-1. You cannot open that conversation; the quote below is what I am sending.)",
+    "Forwarded from Mori’s conversation: Mori’s reply of 2026-10-20 06:41 UTC.",
     "",
     "> Line one\n>\n> Line two",
   ].join("\n"));
+  assert.doesNotMatch(handoffText(message(), hana, now), /t-1|i-1/);
   assert.match(handoffText(message({ author: { kind: "user" }, at: null }), hana, now), /^Forwarded from Mori’s conversation: my message to Mori\.\n/);
-  assert.match(handoffText(message({ author: { kind: "mailbox" }, excerpt: true }), hana, now), /an excerpt of a Workspace mailbox notice Mori received of .* Yuzuno wrote it/);
-  assert.match(handoffText(message({ author: { kind: "reminder" } }), hana, now), /a Yuzuno reminder to Mori of .* Yuzuno wrote it/);
+  assert.match(handoffText(message({ author: { kind: "mailbox" }, excerpt: true }), hana, now),
+    /^Forwarded from Mori’s conversation: an excerpt of a Workspace mailbox notice from Yuzuno to Mori of 2026-10-20 06:41 UTC\.\n/);
+  assert.match(handoffText(message({ author: { kind: "reminder" } }), hana, now), /: a Yuzuno reminder to Mori of 2026-10-20 06:41 UTC\.\n/);
   assert.match(handoffText(message({ excerpt: true }), hana, now), /: an excerpt of Mori’s reply of/);
 });
 

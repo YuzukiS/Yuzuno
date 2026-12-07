@@ -55,9 +55,7 @@ impl Store {
         }
         for (agent, turn, session) in targets {
             let id = format!("update-pause-{}-{}", op.id, agent.id);
-            let body = format!(
-                "Workspace update {} (operation {}) is waiting for your current Turn to finish, until {}. At your next safe native opportunity, save necessary progress and references on the existing task, then end this Turn. Do not start another task, wait in a polling loop, or send a receipt-only reply. Ending the Turn does not complete the task. Do not kill long-running tools, shells or Jobs to satisfy this request. This request applies only while updateWait.active is true and only to the original Turn {}. After yielding, stay idle: when the update ends, Yuzuno Core sends you one message to continue this work. Do not poll or wait for it. Cancellation or expiry releases this request and never replays prior user input.",
-                op.release_id, op.id, op.deadline, turn);
+            let body = super::pause_text(&op.release_id, &op.id, &op.deadline, &turn);
             crate::collaboration_store::insert_message(
                 &tx,
                 json!({

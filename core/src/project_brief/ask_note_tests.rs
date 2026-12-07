@@ -63,20 +63,19 @@ async fn a_note_reaches_the_asks_agent_says_it_answers_nothing_and_leaves_the_as
     let row = sections::live_key(&ws.store.db.read().unwrap(), &project, "decide").unwrap().unwrap();
 
     // The message: which version of which ask it is about, the words, and that it is not an answer.
-    let message = home::compose_note(&workspace, "Code", &project, &row, "The preview won't open; send a screenshot first?");
-    assert!(message.starts_with(&format!("Note from the user on Home, about version 1 of the Project Brief section `decide` (\"About decide\") \
-        of Code (Workspace {workspace}, Project {project}):\n> Which way?\n\nThe preview won't open; send a screenshot first?\n")), "{message}");
-    assert!(message.contains("This note is not an answer") && message.contains("approved nothing")
-        && message.contains("The ask stays open in their Needs you at version 1, with what they had begun to answer kept there.")
-        && message.contains("Act on none of its options as chosen"), "{message}");
+    let message = home::compose_note("Code", &row, "The preview won't open; send a screenshot first?");
+    assert!(message.starts_with("Note from the user on Home on ask `decide` v1 (\"About decide\") in Code:\n> Which way?\n\n\
+        The preview won't open; send a screenshot first?\n"), "{message}");
+    assert!(message.ends_with("\nA note, not an answer: nothing chosen, answered or approved; the ask stays open at v1. \
+        Revise, resolve or remove the ask as fits."), "{message}");
     assert!(!message.contains("now replied") && !message.contains("Chose:"), "{message}");
     // Images alone: said so, never an empty line.
-    assert!(home::compose_note(&workspace, "Code", &project, &row, "  ").contains("\n(No words: see what the note attached.)\n"));
+    assert!(home::compose_note("Code", &row, "  ").contains("\n(No words: see what the note attached.)\n"));
 
     // Sent first: its receipt says it is a note, and what the user saw. (Whether the lab's Agent takes it is not this test's.)
     let _ = home::reply(&ws, project.clone(), note(&ws, "b", "Is this the right preview?", "n0")).await;
     let receipt = ws.store.receipt("b", "n0").unwrap().expect("sent");
-    assert_eq!(receipt.input.text, home::compose_note(&workspace, "Code", &project, &row, "Is this the right preview?"));
+    assert_eq!(receipt.input.text, home::compose_note("Code", &row, "Is this the right preview?"));
     let origin = receipt.origin.unwrap();
     assert_eq!(origin["intent"], "note");
     assert_eq!(origin["home"], snapshot(json!({"sectionKind":"ask","title":"About decide","question":"Which way?","options":two_ways(),
@@ -106,7 +105,7 @@ async fn a_note_reaches_the_asks_agent_says_it_answers_nothing_and_leaves_the_as
     // Answered after the note: replied as ever, its notes still listed beside the reply.
     let mut answer = note(&ws, "b", "", "r1");
     (answer.intent, answer.choice) = (home::ReplyIntent::Answer, Some("left".into()));
-    delivered_before(&ws, &project, &answer, home::compose_ask(&workspace, "Code", &project, &row, home::choice(&row, "left").as_ref(), ""));
+    delivered_before(&ws, &project, &answer, home::compose_ask("Code", &row, home::choice(&row, "left").as_ref(), ""));
     home::reply(&ws, project.clone(), answer).await.unwrap();
     let ask = home_ask(&ws, "decide");
     assert_eq!((ask["state"].clone(), ask["replyText"].clone()), (json!("replied"), json!("Left")));
@@ -116,8 +115,8 @@ async fn a_note_reaches_the_asks_agent_says_it_answers_nothing_and_leaves_the_as
     // A note on a replied ask keeps it replied, with its reply, and its message says so, not that the ask waits in
     // Needs you.
     let replied = sections::live_key(&ws.store.db.read().unwrap(), &project, "decide").unwrap().unwrap();
-    let said = home::compose_note(&workspace, "Code", &project, &replied, "One more thing");
-    assert!(said.contains("The ask stays as it was at version 1: replied, with the answer they gave before") && !said.contains("Needs you"), "{said}");
+    let said = home::compose_note("Code", &replied, "One more thing");
+    assert!(said.contains("the ask stays replied at v1, with their earlier answer.") && !said.contains("stays open"), "{said}");
     let later = note(&ws, "b", "One more thing", "n2");
     delivered_before(&ws, &project, &later, said);
     home::reply(&ws, project.clone(), later).await.unwrap();
@@ -189,8 +188,8 @@ async fn a_forms_answers_go_with_the_users_note_and_images_as_one_reply() {
         intent: home::ReplyIntent::Answer, note: Some("  Dark, once the preview is fixed.  ".into()) };
 
     // One message: the answers, then the user's note, with the image; the ask is replied as ever.
-    let message = home::compose_answer(&workspace, "Code", &project, &row, None, &text, Some("Dark, once the preview is fixed."));
-    assert!(message.contains(&format!("\n{text}\n\nWith these answers, the user wrote:\nDark, once the preview is fixed.\n\nThe ask is now replied")), "{message}");
+    let message = home::compose_answer("Code", &row, None, &text, Some("Dark, once the preview is fixed."));
+    assert!(message.contains(&format!("\n{text}\n\nWith these answers, the user wrote:\nDark, once the preview is fixed.\n\nResolve with brief_update")), "{message}");
     let _ = home::reply(&ws, project.clone(), answer("f0")).await;
     let receipt = ws.store.receipt("b", "f0").unwrap().expect("sent, not refused for its image");
     assert_eq!((receipt.input.text.as_str(), &receipt.input.images), (message.as_str(), &images));

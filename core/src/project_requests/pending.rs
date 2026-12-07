@@ -520,6 +520,11 @@ fn send(db: &Connection, agent: &str, body: String, metadata: Value, source: Val
     Ok(id)
 }
 
+/// How the front desk replies, after what it owes (YN-260: the rest is
+/// project_route's and project_requests_pending's own descriptions).
+pub(crate) const REPLY_TAIL: &str = "Reply with project_route: route or answer R-n; for follow-ups, your note with replyTo [m] \
+    (or [2,3]). Their whole words: project_requests_pending.";
+
 fn item_line(item: &Item) -> String {
     let what = match (item.m, item.state) {
         (Some(_), "later") => "follow-up, a note naming no follow-up came after it",
@@ -572,12 +577,7 @@ fn tell(db: &Connection, project: &str, desk: &str, why: Why) -> Result<bool> {
     if fresh.len() > MAIL_ITEMS {
         lines.push(format!("- and {} more.", fresh.len() - MAIL_ITEMS));
     }
-    let body = format!(
-        "{opening}\n{}\n\nReply where the user reads it: project_route with request R-n, your note and replyTo [m] for a follow-up \
-         (one note may name several, replyTo [2,3]); route or answer a request with project_route. A card, a task's result or a \
-         report is no reply. project_requests_pending lists every item with the user's whole words. Core tells you of each once.",
-        lines.join("\n")
-    );
+    let body = format!("{opening}\n{}\n\n{REPLY_TAIL}", lines.join("\n"));
     let items: Vec<Value> = fresh.iter().map(|item| json!({"request":item.n,"followUp":item.m})).collect();
     let message = send(db, desk, body, json!({"kind":"projectRequests","status":"awaitingReply","why":why.name(),"projectId":project,
         "items":items}), json!({"projectRequests":project}))?;

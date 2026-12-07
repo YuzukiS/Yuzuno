@@ -211,22 +211,21 @@ fn check(words: &Words) -> Result<()> {
     crate::message_content::validate(&said).map_err(|error| not_submitted(format!("{error}. Nothing was sent.")))
 }
 
-/// What the front desk reads before a request's words.
-pub(crate) fn request_head(workspace: &str, project: &str, project_id: &str, n: i64) -> String {
-    format!(
-        "Request R-{n} from the user to the project {project} (Workspace {workspace}, Project {project_id}). \
-         Route or answer it with project_route; the user's words travel as they are:"
-    )
+/// What the front desk reads before a request's words. Its last sentence says
+/// the user's words follow, verbatim (`message` puts a blank line between).
+/// What project_route takes and how a front desk answers are in the tool's
+/// description, not repeated here (YN-260).
+pub(crate) fn request_head(project: &str, n: i64) -> String {
+    format!("Request R-{n} from the user to project {project}. Route or answer it with project_route. The user's words, verbatim:")
 }
 
 /// What the front desk reads before the words of a request a proposal opened
 /// (YN-237 ④): that the user chose to make it a request, from which Ask under
 /// which request; then the proposal's words, as the user accepted them.
-pub(crate) fn proposal_head(workspace: &str, project: &str, project_id: &str, n: i64, under: i64, key: &str) -> String {
+pub(crate) fn proposal_head(project: &str, n: i64, under: i64, key: &str) -> String {
     format!(
-        "Request R-{n} to the project {project} (Workspace {workspace}, Project {project_id}), opened by Core when the user chose \
-         \"new request\" on the proposal `{key}` made under R-{under}; the two requests are linked both ways. Route or answer it \
-         with project_route; the proposal's words, as the user accepted them:"
+        "Request R-{n} to project {project}, opened when the user chose \"new request\" on proposal `{key}` under R-{under} \
+         (linked both ways). Route or answer it with project_route. The proposal's words, as the user accepted them:"
     )
 }
 
@@ -234,29 +233,26 @@ pub(crate) fn proposal_head(workspace: &str, project: &str, project_id: &str, n:
 /// follow-up (YN-248 ③): that the user asked for follow-up #m of R-`from` as
 /// a request of its own and the front desk opened it; then the follow-up's
 /// words, as the user wrote them.
-pub(crate) fn split_head(workspace: &str, project: &str, project_id: &str, n: i64, from: i64, m: i64) -> String {
+pub(crate) fn split_head(project: &str, n: i64, from: i64, m: i64) -> String {
     format!(
-        "Request R-{n} to the project {project} (Workspace {workspace}, Project {project_id}), opened with project_route splitFollowUp \
-         from follow-up #{m} of R-{from}, which the user asked to be a request of its own; the two are linked both ways. Route or answer \
-         it with project_route request R-{n}; the user's words, as they wrote them in that follow-up:"
+        "Request R-{n} from the user to project {project}, split from follow-up #{m} of R-{from} as they asked (linked both \
+         ways). Route or answer it with project_route. Their words in that follow-up, verbatim:"
     )
 }
 
 /// What the front desk reads before a follow-up's words (R-45, the user's
 /// choice on YN-233: only the front desk replies): the follow-up by its
-/// number m; that it replies for the project where the user reads it, by
-/// that number; and the request's tasks with who answers for each now,
-/// whom it asks for material itself; and that the follow-up takes back what
-/// the request delivered (R-61). Each name at most a line (MAX_LINE).
+/// number m, how to reply to it by that number, when to open it as a request
+/// of its own, and the request's tasks with who answers for each now, whom
+/// it asks itself. Each name at most a line (MAX_LINE). What a reply takes
+/// back (R-61) and that a card is no reply are in project_route's
+/// description, not repeated here (YN-260).
 /// `desk` is None for an Agent that is not the front desk now (a follow-up
 /// sent again under its client ID to whom it first went, before R-45): only
 /// its number.
-pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n: i64, m: i64, desk: Option<&[(String, String)]>) -> String {
+pub(crate) fn follow_up_head(project: &str, n: i64, m: i64, desk: Option<&[(String, String)]>) -> String {
     let Some(tasks) = desk else {
-        return format!(
-            "Follow-up #{m} to request R-{n} from the user, in the project {project} (Workspace {workspace}, Project {project_id}); \
-             the user's words travel as they are:"
-        );
+        return format!("Follow-up #{m} to R-{n} from the user (project {project}). The user's words, verbatim:");
     };
     let tasks = if tasks.is_empty() {
         String::new()
@@ -267,17 +263,11 @@ pub(crate) fn follow_up_head(workspace: &str, project: &str, project_id: &str, n
             None => name.to_owned(),
         };
         let each = tasks.iter().map(|(task, who)| format!("{task} ({})", line(who))).collect::<Vec<_>>().join(", ");
-        format!(" Its tasks and who answers for each now: {each}; ask them yourself for what you need (task_comment with notifyAgentId, \
-            or peer_send), never send the user to them.")
+        format!(" R-{n}'s tasks now: {each}; ask them yourself, never send the user to them.")
     };
     format!(
-        "Follow-up #{m} to request R-{n} from the user, in the project {project} (Workspace {workspace}, Project {project_id}). You reply \
-         for the project, where the user reads it: project_route with request R-{n}, your note as the reply and replyTo [{m}] (no title \
-         or routes needed); a card, result or report is no reply. A follow-up after R-{n}'s work ended takes back what it delivered: Core makes it the \
-         user's to accept again only once something new is delivered for it (a task of it set done or cancelled, or an answer route), \
-         never by your reply or by joining a task that ended before; with no card, your reply naming this follow-up is its answer. \
-         Only if the user asks for it as a request of its own: project_route with request R-{n}, your note and splitFollowUp {m} opens \
-         it, in their words, as the next request.{tasks} The user's words travel as they are:"
+        "Follow-up #{m} to R-{n} from the user (project {project}). Reply with project_route request R-{n}, your note, replyTo [{m}]; \
+         splitFollowUp {m} only if they ask for a request of its own.{tasks} The user's words, verbatim:"
     )
 }
 
@@ -321,9 +311,9 @@ fn refuse_files(db: &Connection, to: &[String], files: &[crate::input_files::Fil
             .unwrap_or_default();
         if !crate::input_files::takes_files(harness.as_deref().unwrap_or("codex")) {
             return Err(not_submitted(format!(
-                "files_unsupported: {} answers for this request and can't receive files; Codex, Claude and OpenCode Agents can. \
+                "files_unsupported: {} answers for this request and can't receive files; {}. \
                  Nothing was sent, and your message is kept.",
-                name.unwrap_or_else(|| agent.clone())
+                name.unwrap_or_else(|| agent.clone()), crate::input_files::TAKERS
             )));
         }
     }
@@ -683,9 +673,9 @@ pub(crate) async fn submit(ws: &Arc<Workspace>, project: &str, words: Words) -> 
         move |store| split::from_of(&*store.db.read()?, &id)
     }).await?;
     let head = match (&opened_from, &split_from) {
-        (Some(from), _) => proposal_head(&place.workspace, &place.name, project, request.n, from.n, &from.key),
-        (None, Some(from)) => split_head(&place.workspace, &place.name, project, request.n, from.n, from.follow_up),
-        (None, None) => request_head(&place.workspace, &place.name, project, request.n),
+        (Some(from), _) => proposal_head(&place.name, request.n, from.n, &from.key),
+        (None, Some(from)) => split_head(&place.name, request.n, from.n, from.follow_up),
+        (None, None) => request_head(&place.name, request.n),
     };
     let sent = send(ws, project, &request.front_agent_id, &request.message_id, &request.files, false, origin, |turn| {
         message(&request.message_id, &head, &request.text, request.text_blocks.as_deref(), &request.images, turn)
@@ -888,7 +878,7 @@ pub(crate) fn show_opened(db: &Connection, project: &str, identity: i64, section
 pub(crate) async fn send_proposal(ws: &Arc<Workspace>, project: &str, opened: Opened) -> Result<MessageReceipt> {
     let Opened { request, under, key, workspace, name } = opened;
     let origin = json!({"kind":ORIGIN,"projectId":project,"requestId":request.id,"request":request.n,"workspaceId":workspace});
-    let head = proposal_head(&workspace, &name, project, request.n, under, &key);
+    let head = proposal_head(&name, request.n, under, &key);
     let sent = send(ws, project, &request.front_agent_id, &request.message_id, &[], false, origin, |turn| {
         message(&request.message_id, &head, &request.text, None, &[], turn)
     }).await;
@@ -980,7 +970,7 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
     let mut receipts = Vec::new();
     for agent in &reply.delivered_to {
         let reads = (desk.as_deref() == Some(agent.as_str())).then_some(tasks.as_slice());
-        let head = follow_up_head(&place.workspace, &place.name, project, request.n, reply.n, reads);
+        let head = follow_up_head(&place.name, request.n, reply.n, reads);
         let sent = send(ws, project, agent, &reply.message_id, &reply.files, false, origin.clone(), |turn| {
             message(&reply.message_id, &head, &reply.text, reply.text_blocks.as_deref(), &reply.images, turn)
         }).await;
@@ -1376,3 +1366,6 @@ async fn post_confirm(State(ws): State<Arc<Workspace>>, Path((id, n)): Path<(Str
 #[cfg(test)]
 #[path = "project_requests/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "project_requests/length_tests.rs"]
+pub(crate) mod length_tests;

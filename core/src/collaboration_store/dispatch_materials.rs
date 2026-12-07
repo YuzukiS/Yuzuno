@@ -350,7 +350,7 @@ pub(super) fn snapshot(db: &Connection, task: &SharedTask, input: &Value, sha_ch
         "project":project,"repositories":repositories,"github":links,"registeredSource":registration,"overriddenFields":overridden_fields,"effective":effective,
         "supplement":supplement,"returnTo":dispatch.notification_recipient,"requestedBy":dispatch.requested_by,"executor":dispatch.executor,
         "source":dispatch.source,"latestTask":{"taskId":task_number(db, &task.id)?},
-        "returnRequirementsDefault":"Report outcome and validation/evidence on this same task using task_submit_result with the original dispatchId. Default review is a submission, not independent approval, merge or release. No extra peer_send is needed for Agent dispatch."});
+        "returnRequirementsDefault":"Report the outcome and evidence on this task: task_submit_result with the original dispatchId notifies the dispatcher, so no peer_send. Submitting is not approval, merge or release."});
     if let Some(cold) = cold {
         snapshot["template"] = cold.template;
         if let Some(handover) = cold.handover {
@@ -403,21 +403,26 @@ pub(super) fn schema() -> Value {
 }
 
 /// Long fields are references to the immutable snapshot, never silent previews.
+/// What is not specified is named on one line, never inferred (YN-260: the
+/// mail no longer gives each its own "Not specified" line).
 pub(super) fn body(snapshot: &Value) -> String {
     let task = &snapshot["task"];
     let id = task["id"].as_str().unwrap();
     let dispatch = snapshot["dispatchId"].as_str().unwrap();
     let read = format!("task_get(taskId=\"{id}\", dispatchId=\"{dispatch}\")");
     let mut out = format!(
-        "Work on task {id}: {}\nFixed dispatch {dispatch}; task v{} at {}.\nRead frozen materials with {read}; task_get(taskId=\"{id}\") reads the latest task. Keep the original dispatchId.\n",
+        "Work on task {id}: {}\nAs dispatched (task v{} at {}), its frozen materials are {read}: keep this dispatchId. task_get(taskId=\"{id}\") reads the latest task.\n",
         task["title"].as_str().unwrap(),
         task["version"],
         snapshot["capturedAt"].as_str().unwrap()
     );
-    let mut field = |label: &str, value: &Value, path: &str, limit: usize| {
-        let text = value.as_str().filter(|s| !s.trim().is_empty());
-        let text = match text {
-            None => "Not specified / 未指定".into(),
+    let mut unspecified: Vec<&str> = Vec::new();
+    let mut field = |label: &str, name: &'static str, value: &Value, path: &str, limit: usize| {
+        let text = match value.as_str().filter(|s| !s.trim().is_empty()) {
+            None => {
+                unspecified.push(name);
+                return;
+            }
             Some(s) if s.len() <= limit => s.to_owned(),
             Some(s) => format!(
                 "{} bytes; read {read} → dispatchMaterials.{path} (full fixed value)",
@@ -428,36 +433,42 @@ pub(super) fn body(snapshot: &Value) -> String {
     };
     field(
         "Goal / scope",
+        "goal",
         &task["description"],
         "task.description",
         2_000,
     );
     field(
         "Acceptance",
+        "acceptance",
         &snapshot["effective"]["acceptance"],
         "effective.acceptance",
         1_500,
     );
     field(
         "Baseline",
+        "baseline",
         &snapshot["effective"]["baseline"],
         "effective.baseline",
         500,
     );
     field(
         "Worktree (information, not permission)",
+        "worktree",
         &snapshot["effective"]["worktree"],
         "effective.worktree",
         500,
     );
     field(
         "Return requirements",
+        "return requirements",
         &snapshot["effective"]["returnRequirements"],
         "effective.returnRequirements",
         1_000,
     );
     field(
         "This dispatch's additional instructions",
+        "additional instructions",
         &snapshot["supplement"],
         "supplement",
         2_000,
@@ -467,6 +478,7 @@ pub(super) fn body(snapshot: &Value) -> String {
     if snapshot["template"]["source"] == "builtin" {
         field(
             "Executor",
+            "executor",
             &json!("General executor, made from the defaults for new Agents; no template, so its instructions are the Project handover and this task's materials"),
             "template",
             200,
@@ -476,61 +488,62 @@ pub(super) fn body(snapshot: &Value) -> String {
         let template = &snapshot["template"];
         field(
             "Executor template",
+            "executor template",
             &json!(format!("{} ({})", template["label"].as_str().unwrap_or_default(), template["id"].as_str().unwrap_or_default())),
             "template",
             200,
         );
-        field("Its instructions", &template["instructions"], "template.instructions", 2_000);
+        field("Its instructions", "its instructions", &template["instructions"], "template.instructions", 2_000);
         // How its work is delivered and its steps (YN-23); materials from
         // before carry neither.
         if let Some(mode) = template["deliveryMode"].as_str() {
-            field("Delivery", &json!(delivery_text(mode)), "template.deliveryMode", 200);
+            field("Delivery", "delivery", &json!(delivery_text(mode)), "template.deliveryMode", 200);
         }
         if let Some(steps) = template["steps"].as_array().filter(|steps| !steps.is_empty()) {
-            field("Steps (descriptive: Core does not track them)", &json!(steps_text(steps)), "template.steps", 3_000);
+            field("Steps (descriptive: Core does not track them)", "steps", &json!(steps_text(steps)), "template.steps", 3_000);
         }
     }
     // The kind of model its work wants and whose that is (YN-70): its
     // template's, or this dispatch's own, a general executor's too.
     if let Some(tier) = snapshot["template"]["tier"].as_str() {
-        field("Tier", &json!(tier_text(tier, snapshot["template"]["tierSource"].as_str())), "template.tier", 200);
+        field("Tier", "tier", &json!(tier_text(tier, snapshot["template"]["tierSource"].as_str())), "template.tier", 200);
     }
     // Read whole from the materials, never in the mail (T-34).
     if snapshot["handover"].is_object() {
-        field("Project handover", &snapshot["handover"]["markdown"], "handover.markdown", 0);
+        field("Project handover", "Project handover", &snapshot["handover"]["markdown"], "handover.markdown", 0);
     }
     if snapshot["contextSummary"].is_string() {
-        field("What happened so far", &snapshot["contextSummary"], "contextSummary", 0);
+        field("What happened so far", "what happened so far", &snapshot["contextSummary"], "contextSummary", 0);
     }
-    let selected = snapshot["effective"]["repositoryId"]
-        .as_i64()
-        .map(|i| i.to_string())
-        .unwrap_or_else(|| {
-            "Not specified / 未指定; do not choose by cwd or guess among repositories".into()
-        });
     // With what Core's GitHub check said of it (T-31).
     let sha = |key: &str| {
-        let Some(value) = snapshot["effective"][key].as_str() else { return "Not specified / 未指定".to_owned() };
+        let value = snapshot["effective"][key].as_str()?;
         let entry = &snapshot["effective"]["shaCheck"][key];
-        match entry["state"].as_str() {
+        Some(match entry["state"].as_str() {
             Some("verified") => format!("{value} (found on GitHub at {})", entry["at"].as_str().unwrap_or_default()),
             Some(_) => format!("{value} (not checked on GitHub: {})", entry["reason"].as_str().unwrap_or("unknown")),
             None => format!("{value} (not checked on GitHub)"),
-        }
+        })
     };
-    out.push_str(&format!(
-        "\nSelected repository: {selected}\nExplicit base SHA: {}\nExplicit head SHA: {}\n",
-        sha("baseSha"),
-        sha("headSha")
-    ));
-    for (key, label) in [
-        ("repositories", "Project repositories"),
-        ("github", "GitHub snapshots"),
+    out.push('\n');
+    match snapshot["effective"]["repositoryId"].as_i64() {
+        Some(repository) => out.push_str(&format!("Selected repository: {repository}\n")),
+        None => out.push_str("Repository: not specified; do not choose by cwd or guess among repositories.\n"),
+    }
+    for (key, label, name) in [("baseSha", "Explicit base SHA", "base SHA"), ("headSha", "Explicit head SHA", "head SHA")] {
+        match sha(key) {
+            Some(value) => out.push_str(&format!("{label}: {value}\n")),
+            None => unspecified.push(name),
+        }
+    }
+    for (key, label, name) in [
+        ("repositories", "Project repositories", "Project repositories"),
+        ("github", "GitHub snapshots", "GitHub snapshots"),
     ] {
         let values = &snapshot[key];
         let rendered = values.to_string();
         if values.as_array().is_some_and(|v| v.is_empty()) {
-            out.push_str(&format!("{label}: Not specified / 未指定\n"));
+            unspecified.push(name);
         } else if rendered.len() <= 1_500 {
             out.push_str(&format!("{label}: {rendered}\n"));
         } else {
@@ -540,11 +553,14 @@ pub(super) fn body(snapshot: &Value) -> String {
     let references = &snapshot["effective"]["references"];
     let rendered = references.to_string();
     if references.is_null() || references.as_array().is_some_and(|r| r.is_empty()) {
-        out.push_str("Decision / acceptance / evidence references: Not specified / 未指定\n");
+        unspecified.push("references");
     } else if rendered.len() <= 1_500 {
         out.push_str(&format!("Registered references: {rendered}\n"));
     } else {
         out.push_str(&format!("Registered references: {} entries; read {read} → dispatchMaterials.effective.references for every complete link.\n", references.as_array().unwrap().len()));
+    }
+    if !unspecified.is_empty() {
+        out.push_str(&format!("Not specified (none inferred): {}.\n", unspecified.join(", ")));
     }
     let recipient = if snapshot["returnTo"].is_object() {
         let value = snapshot["returnTo"].to_string();
@@ -554,12 +570,11 @@ pub(super) fn body(snapshot: &Value) -> String {
             format!("read {read} → dispatchMaterials.returnTo (original recipient)")
         }
     } else {
-        "User / task result (no Agent notification recipient)".into()
+        "the user, as the task's result (no Agent recipient)".into()
     };
-    out.push_str(&format!("Return to: {}\n{}\nSaved paths and references grant no additional permission. No chat history or private files were read to create these materials.\n", recipient, snapshot["returnRequirementsDefault"].as_str().unwrap()));
+    out.push_str(&format!("Return to: {}\n{}\nSaved paths and references grant no additional permission.\n", recipient, snapshot["returnRequirementsDefault"].as_str().unwrap()));
     out
 }
-
 
 /// What a template's delivery mode asks of its executor, said in its mail.
 fn delivery_text(mode: &str) -> String {

@@ -27,8 +27,10 @@ pub(crate) struct Host {
 impl Host {
     /// This computer as it is now. `YUZUNO_TAILSCALE_CLI` and
     /// `YUZUNO_REMOTE_ACCESS_CURL` point tests and labs at stand-ins; with
-    /// them set the pair still has to look like WSL with interop.
-    pub(crate) fn detect() -> Self {
+    /// them set the pair still has to look like WSL with interop. WSL's
+    /// networking mode is asked of `wslinfo` within `NETWORKING_SECONDS`
+    /// (YN-258), as any other program here: never waited for without limit.
+    pub(crate) async fn detect() -> Self {
         let tailscale = std::env::var_os("YUZUNO_TAILSCALE_CLI").map(PathBuf::from).unwrap_or_else(|| WINDOWS_TAILSCALE.into());
         let curl = std::env::var_os("YUZUNO_REMOTE_ACCESS_CURL").map(PathBuf::from).unwrap_or_else(|| WINDOWS_CURL.into());
         let version = std::fs::read_to_string("/proc/version").unwrap_or_default();
@@ -39,7 +41,8 @@ impl Host {
         let name = std::env::var("WSL_DISTRO_NAME").ok().filter(|n| !n.is_empty())
             .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_owned()))
             .unwrap_or_else(|| os.to_owned());
-        Self::new(kind, &name, wsl.then(networking).flatten(), tailscale, curl)
+        let networking = if wsl { networking(&PathBuf::from("wslinfo"), NETWORKING_SECONDS).await } else { None };
+        Self::new(kind, &name, networking, tailscale, curl)
     }
 
     pub(super) fn new(kind: &str, name: &str, networking: Option<String>, tailscale: PathBuf, curl: PathBuf) -> Self {
@@ -68,11 +71,19 @@ impl Host {
     }
 }
 
-/// `wslinfo --networking-mode`: mirrored, nat, or unknown when WSL is too old.
-fn networking() -> Option<String> {
-    let out = std::process::Command::new("wslinfo").arg("--networking-mode").stderr(Stdio::null()).output().ok()?;
-    let mode = String::from_utf8_lossy(&out.stdout).trim().to_ascii_lowercase();
-    (out.status.success() && matches!(mode.as_str(), "mirrored" | "nat")).then_some(mode)
+/// How long `wslinfo` may take to say WSL's networking mode: as long as
+/// Core's other reads through WSL interop (`tailscale status`, `serve
+/// status`). Without an answer by then the mode is unknown, as when WSL is
+/// too old to say.
+pub(super) const NETWORKING_SECONDS: u64 = 20;
+
+/// `program --networking-mode` (`wslinfo`): mirrored, nat, or None when WSL
+/// is too old, it fails or gives no answer within `seconds`. Run as a child
+/// of Tokio's, stopped at the limit: it holds no thread while it waits.
+pub(super) async fn networking(program: &PathBuf, seconds: u64) -> Option<String> {
+    let out = run(program, &["--networking-mode"], seconds).await.ok()?;
+    let mode = out.stdout.trim().to_ascii_lowercase();
+    (out.code == Some(0) && matches!(mode.as_str(), "mirrored" | "nat")).then_some(mode)
 }
 
 /// What a program printed, bounded, within `seconds`. A timeout is its own

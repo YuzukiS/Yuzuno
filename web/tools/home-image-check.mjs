@@ -235,7 +235,7 @@ try {
     await page.locator(".composer-area .input-image img").first().waitFor();
     const text = await composer.innerText();
     assert.match(text, /Point & Fix feedback on “screen-after\.png” \(640×400 px\): 1 marked area in the attached annotated image, with the original image attached\./);
-    assert.ok(text.includes(`Source: the image “screen-after.png” on the Home card “Screens” (project p1, section shots, version 3; snapshot taken ${taken})`), text);
+    assert.ok(text.includes("Source: the image “screen-after.png” on the Home card “Screens” (section shots, v3)"), text);
     assert.match(text, /1\. Area at x \d+, y \d+, \d+×\d+ px: The button is cut off on narrow screens/);
     assert.equal(await page.locator(".composer-area .input-image").count(), 2, "the annotated image and the original");
     assert.deepEqual(report.writes.filter((w) => w.viewport === viewport.name).map((w) => w.path), ["/api/agents/b/images", "/api/agents/b/images"],

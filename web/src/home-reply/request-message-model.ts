@@ -1,4 +1,4 @@
-import type { TextBlock } from "../message-content";
+import { userText, type TextBlock } from "../message-content.ts";
 import type { NativeItem, ProjectRequestMark } from "../types";
 import { messagePreview } from "./home-reply-model.ts";
 
@@ -50,4 +50,19 @@ export function requestWords(mark: ProjectRequestMark, text: string, blocks: rea
   // them. No blocks: none were sent, and the words read as Home shows them.
   const own = blocks?.filter((block) => block.start >= at && block.end <= end).map((block) => ({ ...block, start: block.start - at, end: block.end - at }));
   return { kind: "words", words: text.slice(at), blocks: own, partial: false };
+}
+
+/**
+ * The user's own words of a request message, with their pasted blocks (YN-260):
+ * what the Turn lists, the pin, Copy turn and Send to Agent show of it by
+ * default, where every other message shows its text. Null for any other
+ * message, for a preview (only its start is here), for a hand-off whose words
+ * went elsewhere, and for a text the mark does not fit. The message as sent
+ * stays behind the card's Original message.
+ */
+export function requestOwnWords(item: NativeItem): { words: string; blocks?: TextBlock[] } | null {
+  const mark = requestMarkOf(item);
+  if (!mark || messagePreview(item)) return null;
+  const shown = requestWords(mark, userText(item), item._yuzunoTextBlocks, false);
+  return shown?.kind === "words" ? { words: shown.words, blocks: shown.blocks } : null;
 }

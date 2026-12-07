@@ -50,7 +50,7 @@ async fn a_claude_message_carries_its_files_by_path_and_keeps_the_users_words() 
     assert_eq!(receipt.status, "accepted");
     until(&ws, &id, "the first turn", |d| d.agent.status == "idle" && d.turns.iter().any(|t| t["status"] != "inProgress")).await;
     let sent = prompts(&log).pop().unwrap();
-    assert!(sent.starts_with("Look at this\n\nAttached files: the user attached 1 file to this message."), "{sent}");
+    assert!(sent.starts_with("Look at this\n\nFiles the user attached (read-only copies; not opened, unpacked or run):"), "{sent}");
     let at = std::fs::canonicalize(dir.path().join("data/input-files").join(&id).join(file["id"].as_str().unwrap())
         .join(file["name"].as_str().unwrap())).unwrap();
     assert!(sent.contains(&format!("`{}`", at.display())), "{sent} lacks {}", at.display());

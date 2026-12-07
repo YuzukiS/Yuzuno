@@ -16,7 +16,8 @@ import { patchDetail } from "../src/detail-patch.ts";
 // Core sent it behind Original message. Drawn only from `_yuzunoRequest`,
 // Core's mark from the receipt and the words it kept. The real Turn, with
 // the app's Send to Agent and "Open R-n" stood in for. Synthetic data only;
-// no Core, browser or web/dist writes.
+// no Core, browser or web/dist writes. The heads below are Core's before
+// YN-260 shortened them: what a stored record still holds.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cache = path.join(root, "node_modules/.cache");
 await mkdir(cache, { recursive: true });
@@ -29,11 +30,14 @@ try {
     `import React from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {Turn} from ${JSON.stringify(path.join(root, "src/components.tsx"))};
+import {Turn, turnText} from ${JSON.stringify(path.join(root, "src/components.tsx"))};
+import {userRequests} from ${JSON.stringify(path.join(root, "src/CurrentTurnPrompt.tsx"))};
 import {HandoffContext} from ${JSON.stringify(path.join(root, "src/SendToAgent.tsx"))};
 import {RequestLinks} from ${JSON.stringify(path.join(root, "src/home-reply/RequestMessage.tsx"))};
 import {scopeRequests} from ${JSON.stringify(path.join(root, "src/api.ts"))};
 window.scopeRequests=scopeRequests;
+window.turnText=turnText;
+window.userRequests=userRequests;
 const root=createRoot(document.getElementById('root'));
 const handoff={agents:()=>window.fixtureAgents,send:(source,agentId)=>{window.actions.push(['handoff',source,agentId]);return true;}};
 const links={open:(mark)=>window.actions.push(['open',mark])};
@@ -206,7 +210,7 @@ test("a hand-off whose words went elsewhere says so; its images and files still 
   assert.deepEqual(page.errors, []);
 });
 
-test("Copy words copies the words; Original message, Copy original and Send to Agent have the message exactly as sent", async (t) => {
+test("Copy words copies the words; Original message and Copy original have the message exactly as sent", async (t) => {
   const page = mount();
   t.after(page.close);
   page.window.renderTurn(turn, agent);
@@ -353,4 +357,49 @@ test("a streamed copy of a request message keeps its marks", () => {
   const again = patchDetail(detail, { type: "agent.item", agentId: "a", rev: 3, turnId: "t1", item: { ...streamed, _yuzunoInput: "you" } });
   assert.equal(again.turns[0].items[0]._yuzunoInput, "you");
   assert.equal(again.turns[0].items[0]._yuzunoRequest, undefined);
+});
+
+// YN-260: wherever a message's text is listed, copied or sent on by
+// default, a request from Home gives the user's words, as its card shows
+// them; the message as sent stays behind Original message.
+test("the Turn's list, its pin, Copy turn and Send to Agent give a request's words, not Core's head", async (t) => {
+  const page = mount();
+  t.after(page.close);
+  page.window.renderTurn(turn, agent);
+  // What the pin, the Turn navigator and the rail's Turn index list.
+  const listed = Object.fromEntries(JSON.parse(JSON.stringify(page.window.userRequests(turn))).map((r) => [r.id, r]));
+  assert.equal(listed["i-follow"].text, words.follow);
+  assert.equal(listed["i-request"].text, words.request);
+  const paste = words.request.indexOf("PASTE-A");
+  assert.deepEqual(listed["i-request"].blocks, [{ id: "p1", start: paste, end: paste + "PASTE-A\nPASTE-B".length }], "the block, over the words");
+  assert.equal(listed["i-hand"].text, words.hand);
+  assert.equal(listed["i-lookalike"].text, words.lookalike, "a lookalike head is words");
+  // Not a request's words: as sent.
+  assert.equal(listed["i-elsewhere"].text, `${elsewhere}\n[Image]`);
+  for (const id of ["i-typed", "i-bare", "i-misfit"]) assert.equal(listed[id].text, turn.items.find((item) => item.id === id).content[0].text, id);
+  // Copy turn.
+  const copied = page.window.turnText(turn).split("\n\nYou\n");
+  assert.equal(copied[0], `You\n${words.follow}`);
+  assert.equal(copied[1], words.request);
+  assert.equal(copied[2], words.hand);
+  for (const part of copied.slice(0, 3)) for (const word of protocol) assert.ok(!part.includes(word), `Copy turn has ${word}`);
+  assert.equal(copied[5], sent(heads.follow, words.follow), "typed text is copied as typed");
+  // Send to Agent: the words go on as the user's message.
+  page.message("i-follow").querySelector(".send-to-agent-button").click();
+  await tick();
+  const bo = await until(() => [...page.document.querySelectorAll('[role="menu"] [role="menuitem"]')].find((b) => b.textContent.includes("Bo")), "Bo offered");
+  bo.click();
+  await tick();
+  const [kind, source, to] = JSON.parse(JSON.stringify(page.window.actions.at(-1)));
+  assert.deepEqual([kind, to], ["handoff", "b"]);
+  assert.deepEqual([source.author, source.text, source.excerpt], [{ kind: "user" }, words.follow, false]);
+  page.message("i-typed").querySelector(".send-to-agent-button").click();
+  await tick();
+  (await until(() => [...page.document.querySelectorAll('[role="menu"] [role="menuitem"]')].find((b) => b.textContent.includes("Bo")), "Bo offered")).click();
+  await tick();
+  assert.equal(JSON.parse(JSON.stringify(page.window.actions.at(-1)))[1].text, sent(heads.follow, words.follow), "typed text goes on as typed");
+  // The card's Original message still has the message as sent.
+  await page.press("i-follow", "Original message");
+  assert.equal(page.card("i-follow").querySelector(".home-reply-original pre").textContent, sent(heads.follow, words.follow));
+  assert.deepEqual(page.errors, []);
 });

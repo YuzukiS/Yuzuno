@@ -44,9 +44,11 @@ const TOPICS: [Topic; 9] = [
     Topic { name: "maintenance", covers: "When tools and instructions disagree, when changes reach a session, and changing this guide.", section: Some("When the tools disagree with your instructions"), reference: Some("maintenance.md") },
 ];
 
-/// Told to every Agent with the Yuzuno MCP, once per session, after the
-/// result notice: Claude's system prompt append, Codex's developer
-/// instructions. Only a pointer; the guide itself is read on demand.
+/// Told once per session, after the result notice, to a Codex or dsh Agent
+/// with the Yuzuno MCP (developer instructions, AGENTS.md). Claude has the
+/// same pointer from the MCP server instructions (INSTRUCTION), which it
+/// shows, so its start leaves this out (YN-260). Only a pointer; the guide
+/// itself is read on demand.
 pub const NOTICE: &str = "How to work in this Yuzuno Workspace (tasks, Jobs and runs of stages, asynchronous results, delivery, \
     the Project Brief) is the yuzuno_guide tool, written for this Core's release: read its overview or one topic when you need it.";
 
@@ -61,6 +63,15 @@ const NOTE: &str = "This guide says when to use which tool and how the steps con
 pub fn session_notice() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();
     TEXT.get_or_init(|| format!("{} {NOTICE}", crate::results::capability_notice()))
+}
+
+/// The notice a harness's start gets: Claude's, the result notice alone,
+/// since its MCP server instructions already point to the guide (YN-260).
+pub fn session_notice_for(harness: &str) -> &'static str {
+    match harness {
+        "claude" => crate::results::capability_notice(),
+        _ => session_notice(),
+    }
 }
 
 static RELEASE: OnceLock<Value> = OnceLock::new();
@@ -442,5 +453,34 @@ mod tests {
         // The Claude bridge accepts a capability notice of at most 2000 characters.
         assert!(session_notice().chars().count() <= 2000);
         assert!(session_notice().starts_with(crate::results::capability_notice()) && session_notice().ends_with(NOTICE));
+        // Claude's start leaves the guide's pointer to the MCP server
+        // instructions, which carry it; the others keep it (YN-260).
+        assert_eq!(session_notice_for("claude"), crate::results::capability_notice());
+        assert!(crate::collaboration_mcp::server_instructions().contains(INSTRUCTION));
+        for harness in ["codex", "dsh"] {
+            assert_eq!(session_notice_for(harness), session_notice());
+        }
+    }
+}
+
+/// YN-260: what each harness's start is given by Core, for the before/after
+/// count (`cargo test --lib -- length_tests --nocapture`; Claude's bridge adds
+/// its own append, measured from the bridge).
+#[cfg(test)]
+mod length_tests {
+    use serde_json::json;
+
+    #[test]
+    fn what_a_start_is_given_stays_within_its_limits() {
+        let instructions = crate::collaboration_mcp::server_instructions();
+        for (id, text) in [
+            ("claudeStartNotice", super::session_notice_for("claude").to_owned()),
+            ("codexStartNotice", super::session_notice_for("codex").to_owned()),
+            ("mcpInstructions", instructions.clone()),
+        ] {
+            println!("YN260 {}", json!({"id":id,"text":text,"user":""}));
+        }
+        assert!(instructions.encode_utf16().count() <= crate::results::max_description_length());
+        assert!(super::session_notice_for("claude").chars().count() <= 2000);
     }
 }

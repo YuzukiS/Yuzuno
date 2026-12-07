@@ -528,7 +528,7 @@ async fn attached_files_are_saved_sent_by_path_and_kept_exact_on_the_receipt() {
     let starts = calls(&dir, "turn/start");
     assert_eq!(starts.len(), 1);
     let sent = starts[0]["params"]["input"][0]["text"].as_str().unwrap();
-    assert!(sent.starts_with("Inspect both\n\nAttached files: the user attached 2 files to this message."), "{sent}");
+    assert!(sent.starts_with("Inspect both\n\nFiles the user attached (read-only copies; not opened, unpacked or run):"), "{sent}");
     // Each path is the file's canonical path on this machine.
     let root = std::fs::canonicalize(dir.path().join("data")).unwrap();
     for file in &saved {
@@ -539,7 +539,7 @@ async fn attached_files_are_saved_sent_by_path_and_kept_exact_on_the_receipt() {
     let only = ws.send_message_from("a", input("files-only", "", Some("turn-1")), Vec::new(), vec![saved[1].clone()], None).await.unwrap();
     assert_eq!((only.status.as_str(), only.file_paths.len()), ("accepted", 1));
     let steered = calls(&dir, "turn/steer")[0]["params"]["input"][0]["text"].as_str().unwrap().to_owned();
-    assert!(steered.starts_with("Attached files: the user attached 1 file to this message."), "{steered}");
+    assert!(steered.starts_with("Files the user attached (read-only copies; not opened, unpacked or run):"), "{steered}");
     // Without files, the request is the words, byte for byte.
     assert_eq!(ws.send_message("a", input("plain-steer", "more", Some("turn-1"))).await.unwrap().status, "accepted");
     assert_eq!(calls(&dir, "turn/steer")[1]["params"]["input"], json!([{"type":"text","text":"more"}]));

@@ -558,12 +558,17 @@ export function ProjectTalk({
   // its words, attachments or what it follows up, until the user chooses above the composer: take the suggestion in
   // their words' place or after them, move the draft to R-n, or keep it as it was. Nothing is sent here.
   const [offer, setOffer] = useState<{ n: number; words?: string; held: DraftHeld; hasWords: boolean; hasFiles: boolean } | null>(null);
+  // Each new offer's first choice takes the focus once it is drawn. A block's pick sets the offer from an effect
+  // (`command` below), and React may draw that update only after a frame callback asked for in the same call,
+  // which then found no choice to focus (YN-260: main's CI on 1456f956).
+  useLayoutEffect(() => {
+    if (offer) formRef.current?.querySelector<HTMLElement>(".project-talk-offer button")?.focus();
+  }, [offer]);
   function followUp(n: number, words?: string) {
     const suggested = words?.trim() || undefined;
     const held = heldBy(draftNow.current, n, suggested);
     if (held) {
       setOffer({ n, words: suggested, ...held });
-      requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>(".project-talk-offer button")?.focus());
       return;
     }
     setOffer(null);

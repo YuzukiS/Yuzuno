@@ -410,8 +410,10 @@ def serve():
                     send({"id": prompt, "result": {"stopReason": "cancelled"}})
         elif method == "session/prompt":
             session, text = params.get("sessionId"), prompt_text(params)
-            # Its blocks: their types, an image's MIME type and the size of its data.
-            log({"kind": "prompt", "blocks": [{"type": b.get("type"), "mimeType": b.get("mimeType"), "bytes": len(b.get("data") or "")}
+            # Its blocks: their types, an image's MIME type and the size of its data,
+            # a text's words, and a resource link's name, URI and size.
+            log({"kind": "prompt", "blocks": [{"type": b.get("type"), "mimeType": b.get("mimeType"), "bytes": len(b.get("data") or ""),
+                                               "text": b.get("text"), "name": b.get("name"), "uri": b.get("uri"), "size": b.get("size")}
                                               for b in params.get("prompt") or []]})
             if "ASK" in text:
                 rid = next_request

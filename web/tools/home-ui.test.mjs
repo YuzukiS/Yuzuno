@@ -2855,7 +2855,8 @@ test("a Home image opens in the app, and Mark up adds it with its card to the au
     await waitFor(() => !dialog() && hana(), "Hana's draft opens");
     const text = composerText(hana());
     assert.match(text, /Point & Fix feedback on “screen\.png” \(400×300 px\): 1 marked area in the attached annotated image, with the original image attached\./);
-    assert.match(text, /Source: the image “screen\.png” on the Home card “Screens” \(project p-app, section shots, version 4; snapshot taken 2026-10-22T09:00:00Z\)/);
+    // YN-260: the card, section and version; no Project ID or snapshot time.
+    assert.match(text, /Source: the image “screen\.png” on the Home card “Screens” \(section shots, v4\)\n/);
     assert.match(text, /1\. Area at x \d+, y \d+, \d+×\d+ px: Button is cut off/);
     assert.deepEqual(uploads.map((u) => [u.agent, u.content]), [["b", "annotated 400x300"], ["b", "png-bytes"]]);
     assert.equal(p.posts(/\/(messages|turns)$|\/brief\/(reply|seen)$/).length, 0, "nothing is sent, answered or marked seen");

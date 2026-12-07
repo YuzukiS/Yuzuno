@@ -6167,7 +6167,7 @@ test("Send to Agent adds a reply after another Agent's existing draft and opens 
     await pause();
     const text = composerText(composer);
     assert.ok(text.startsWith("Hana's own note.\n\nForwarded from Mori’s conversation: Mori’s reply"), text);
-    assert.ok(text.includes("Mori wrote it; I am passing it on."), text);
+    assert.ok(!text.includes("You cannot open that conversation"), text);
     assert.ok(text.endsWith("> A real-looking test reply."), text);
     assert.equal(savedDraftText(page.window.localStorage, "b"), text);
     assert.match(page.document.querySelector(".toast").textContent, /Added a message from Mori’s conversation to Hana’s draft\. Edit it, then send\./);

@@ -130,10 +130,11 @@ export function userText(item: NativeItem) {
   );
 }
 
-/** Keep attachment-only requests visible without shifting saved text ranges. */
-export function userRequestText(item: NativeItem) {
+/** Keep attachment-only requests visible without shifting saved text ranges.
+ * `text`: the words to show, the message's own text unless given. */
+export function userRequestText(item: NativeItem, text = userText(item)) {
   return [
-    userText(item),
+    text,
     ...(item.content || [])
       .filter((part) => part.type === "image" || part.type === "localImage")
       .map(() => "[Image]"),

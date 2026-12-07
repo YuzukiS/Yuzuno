@@ -1352,7 +1352,7 @@ async fn an_older_cores_entry_on_phone_access_s_own_serve_port_is_never_removed_
     record["owned"]["target"] = json!(format!("http://127.0.0.1:{theirs_local}"));
     std::fs::write(lab.ws.data_dir.join("remote-preview.json"), record.to_string()).unwrap();
     let before = lab.fake()["serve"].clone();
-    let said = preview::clear(&lab.ws, &lab.ws.remote_access.host(false), Some(8445)).await.unwrap();
+    let said = preview::clear(&lab.ws, &lab.ws.remote_access.host(false).await, Some(8445)).await.unwrap();
     assert_eq!(said["state"], "foreign", "{said}");
     assert!(said["detail"].as_str().unwrap().contains("Phone access serves on Serve port 8445 now; nothing of the older phone previews there was removed"), "{said}");
     assert_eq!(lab.fake()["serve"], before, "nothing removed");
@@ -1430,4 +1430,26 @@ async fn an_older_page_turning_previews_on_by_themselves_is_refused_and_changes_
     let body = axum::body::to_bytes(error.into_body(), 4096).await.unwrap();
     assert!(String::from_utf8_lossy(&body).contains("phone_previews_moved"), "{body:?}");
     assert!(!path(&lab.ws).exists() && lab.calls().is_empty());
+}
+
+/// WSL's networking mode is asked of `wslinfo` as a child with a time limit
+/// (YN-258): one that does not answer is unknown at the limit, and stopped,
+/// instead of holding a worker and the host lock without end.
+#[tokio::test]
+async fn a_networking_mode_probe_that_does_not_answer_is_unknown_at_its_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = |name: &str, body: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(host::networking(&script("hangs", "exec sleep 30"), 1).await, None);
+    assert!(started.elapsed() < Duration::from_secs(5), "given up at its limit: {:?}", started.elapsed());
+    assert_eq!(host::networking(&script("mirrored", "echo Mirrored"), 5).await.as_deref(), Some("mirrored"));
+    assert_eq!(host::networking(&script("nat", "printf 'nat\\n'"), 5).await.as_deref(), Some("nat"));
+    assert_eq!(host::networking(&script("old", "echo 'unknown option' >&2; exit 1"), 5).await, None, "too old to say");
+    assert_eq!(host::networking(&dir.path().join("missing"), 5).await, None);
+    assert!(host::NETWORKING_SECONDS > 0);
 }

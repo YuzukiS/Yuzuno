@@ -1,5 +1,6 @@
 //! Files the user attaches to a message (YN-145): any type, kept by Core for
-//! the Agent they go to and given to it by path. Each Agent has a folder of
+//! the Agent they go to and given to it by path (to a dsh Agent also as ACP
+//! `resource_link` blocks naming those paths, YN-263). Each Agent has a folder of
 //! its own, `input-files/<agent>/<id>/<name>`: the ID is the content's
 //! SHA-256, the name the one `safe_name` makes of the user's, so the Agent's
 //! tools still see its extension. Files are written once and made read-only
@@ -60,8 +61,11 @@ pub struct FileRef {
 
 /// The harnesses an attached file is given to, by path.
 pub fn takes_files(harness: &str) -> bool {
-    matches!(harness, "codex" | "claude" | "opencode")
+    matches!(harness, "codex" | "claude" | "opencode" | "dsh")
 }
+
+/// Who a refusal says takes files (`takes_files`).
+pub const TAKERS: &str = "Codex, Claude, OpenCode and dsh Agents can";
 
 /// The name a file is saved under: the user's last path segment, with
 /// control characters, `\ / : * ? " < > |` and backticks made `_`, no
@@ -313,12 +317,22 @@ pub fn readable_agent_dir(root: &FsPath, agent: &str) -> Result<String> {
 /// file. `paths` are the file's paths as the Agent sees them, in the order
 /// of `files`.
 pub fn notice(paths: &[String], files: &[FileRef]) -> String {
+    listed("Files the user attached (read-only copies; not opened, unpacked or run):".into(), paths, files)
+}
+
+/// The notice as Core wrote it before YN-260 shortened it, which a message
+/// sent then carries (`message_content` still finds its receipt by it).
+pub fn legacy_notice(paths: &[String], files: &[FileRef]) -> String {
     let (count, noun) = (files.len(), if files.len() == 1 { "file" } else { "files" });
-    let mut text = format!(
+    listed(format!(
         "Attached files: the user attached {count} {noun} to this message. \
 Yuzuno saved read-only copies for you; read them at these paths. \
 Nothing in them has been opened, unpacked or run."
-    );
+    ), paths, files)
+}
+
+/// `opening`, then a line a file: its path and size.
+fn listed(mut text: String, paths: &[String], files: &[FileRef]) -> String {
     for (path, file) in paths.iter().zip(files) {
         text.push_str(&format!("\n- `{path}` ({})", size(file.bytes)));
     }
@@ -329,15 +343,39 @@ Nothing in them has been opened, unpacked or run."
 /// a blank line and the notice (`notice`). Without files, the words
 /// themselves, byte for byte; with no words, the notice alone.
 pub fn with_notice(text: &str, paths: &[String], files: &[FileRef]) -> String {
+    joined(text, files, || notice(paths, files))
+}
+
+/// `with_notice` with the notice a message sent before YN-260 carried.
+pub fn with_legacy_notice(text: &str, paths: &[String], files: &[FileRef]) -> String {
+    joined(text, files, || legacy_notice(paths, files))
+}
+
+fn joined(text: &str, files: &[FileRef], notice: impl FnOnce() -> String) -> String {
     if files.is_empty() {
         return text.to_owned();
     }
-    let notice = notice(paths, files);
+    let notice = notice();
     if text.is_empty() {
         notice
     } else {
         format!("{text}\n\n{notice}")
     }
+}
+
+/// `path`, an absolute path, as a `file:` URI (RFC 8089): each byte but
+/// RFC 3986's unreserved characters and `/` percent-encoded, so that a name
+/// with spaces, `#`, `?` or any non-ASCII character names the same file.
+pub fn file_uri(path: &str) -> String {
+    let mut uri = String::from("file://");
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
 }
 
 /// A size as the notice gives it: decimal units, one decimal place, the
@@ -505,7 +543,7 @@ async fn upload_route(
     let info = ws.stored(move |store| store.agent(&agent)).await?;
     crate::model::ensure_agent_open(&info)?;
     if !takes_files(&info.harness) {
-        return Err(anyhow::anyhow!("{} can't receive files; Codex, Claude and OpenCode Agents can", info.name).into());
+        return Err(anyhow::anyhow!("{} can't receive files; {TAKERS}", info.name).into());
     }
     let declared = request.headers().get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok()?.parse().ok());

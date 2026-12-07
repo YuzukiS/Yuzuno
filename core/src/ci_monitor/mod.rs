@@ -28,6 +28,8 @@ use tokio::sync::{Mutex, Notify};
 /// minutes. This is the product's choice, not a GitHub rule: GitHub's
 /// x-poll-interval, Retry-After and rate-limit reset still come first.
 pub(super) const ACTIVE_SECONDS: i64 = 30;
+/// What a CI mail is not, as its last sentence.
+pub(crate) const NOT_A_VERDICT: &str = "Not a merge, review approval or task completion.";
 pub(super) const DONE_SECONDS: i64 = 300;
 /// How long one subscription monitors: seven days from its request, which a
 /// new request renews (the product's choice).

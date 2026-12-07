@@ -92,8 +92,8 @@ fn a_saved_name_is_one_path_segment_no_hidden_file_no_option_and_keeps_its_exten
 }
 
 #[test]
-fn only_codex_claude_and_opencode_take_files_and_owners_are_plain_ids() {
-    assert!(["codex", "claude", "opencode"].iter().all(|harness| takes_files(harness)));
+fn only_codex_claude_opencode_and_dsh_take_files_and_owners_are_plain_ids() {
+    assert!(["codex", "claude", "opencode", "dsh"].iter().all(|harness| takes_files(harness)));
     assert!(!takes_files("deepseek") && !takes_files(""));
     let root = FsPath::new("/data");
     assert_eq!(agent_dir(root, "agent-1").unwrap(), PathBuf::from("/data/input-files/agent-1"));
@@ -312,22 +312,28 @@ async fn the_users_page_uploads_and_downloads_an_agents_files_and_an_agents_cred
     // A harness that takes no files is refused before anything is read.
     agent(&ws.store, "d", "deepseek");
     let (status, _, body) = call(&app, "POST", "/api/agents/d/files?name=x", Body::from("x"), &[]).await;
-    assert_eq!((status, error(&body)), (StatusCode::BAD_REQUEST, "Agent d can't receive files; Codex, Claude and OpenCode Agents can".into()));
+    assert_eq!((status, error(&body)), (StatusCode::BAD_REQUEST, "Agent d can't receive files; Codex, Claude, OpenCode and dsh Agents can".into()));
     assert!(!ws.data_dir.join("input-files/d").exists());
 }
 
 #[test]
-fn the_notice_says_how_many_files_and_reads_each_at_its_path_and_size() {
+fn the_notice_says_the_copies_are_read_only_and_reads_each_at_its_path_and_size() {
     let file = |name: &str, bytes: u64| FileRef { id: hex(name.as_bytes()), name: name.into(), bytes };
     let files = [file("q3-report.pdf", 2_400_000), file("sensor-log.csv", 860_000)];
     let paths = ["/w/input-files/a/one/q3-report.pdf".to_owned(), "/w/input-files/a/two/sensor-log.csv".to_owned()];
     assert_eq!(notice(&paths, &files), "\
+Files the user attached (read-only copies; not opened, unpacked or run):\n\
+- `/w/input-files/a/one/q3-report.pdf` (2.4 MB)\n\
+- `/w/input-files/a/two/sensor-log.csv` (860 KB)");
+    // As a message sent before YN-260 carries it.
+    assert_eq!(legacy_notice(&paths, &files), "\
 Attached files: the user attached 2 files to this message. Yuzuno saved read-only copies for you; read them \
 at these paths. Nothing in them has been opened, unpacked or run.\n\
 - `/w/input-files/a/one/q3-report.pdf` (2.4 MB)\n\
 - `/w/input-files/a/two/sensor-log.csv` (860 KB)");
-    // One file: singular. No words: the notice alone. No files: the words, byte for byte.
-    assert!(notice(&paths[..1], &files[..1]).contains("the user attached 1 file to this message."));
+    assert!(legacy_notice(&paths[..1], &files[..1]).contains("the user attached 1 file to this message."));
+    assert_eq!(with_legacy_notice("Inspect both", &paths, &files), format!("Inspect both\n\n{}", legacy_notice(&paths, &files)));
+    // No words: the notice alone. No files: the words, byte for byte.
     assert_eq!(with_notice("", &paths[..1], &files[..1]), notice(&paths[..1], &files[..1]));
     assert_eq!(with_notice("Inspect both", &paths, &files), format!("Inspect both\n\n{}", notice(&paths, &files)));
     assert_eq!(with_notice("Plain words", &[], &[]), "Plain words");
@@ -416,4 +422,13 @@ async fn a_projects_files_are_kept_adopted_once_and_removed_with_the_project() {
     let folder = home_dir(&ws.data_dir, &project).unwrap();
     ws.delete_project(&project).await.unwrap();
     assert!(!folder.exists(), "the Project's staging folder goes with it");
+}
+
+/// YN-263: a dsh Agent's resource link names its file by a `file:` URI,
+/// every byte but the unreserved ones and `/` percent-encoded.
+#[test]
+fn a_file_uri_names_the_same_path_whatever_its_name_holds() {
+    assert_eq!(file_uri("/data/input-files/a/0f/report.pdf"), "file:///data/input-files/a/0f/report.pdf");
+    assert_eq!(file_uri("/d/季度 report#1?.txt"), "file:///d/%E5%AD%A3%E5%BA%A6%20report%231%3F.txt");
+    assert_eq!(file_uri("/d/a%b&c'(1)~_-.x"), "file:///d/a%25b%26c%27%281%29~_-.x");
 }
