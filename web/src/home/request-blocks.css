@@ -694,7 +694,7 @@
   grid-template-columns: auto minmax(0, 1fr);
   column-gap: 10px;
 }
-.request-block-now:has(> .request-bar):has(> .request-delivery) > * {
+.request-block-now > :is(.request-bar, .request-delivery, .request-next) {
   grid-column: 1 / -1;
 }
 .request-block-now:has(> .request-bar):has(> .request-delivery) > :is(.request-bar, .request-delivery) {

@@ -121,7 +121,9 @@ function Line({ line, t }: { line: DeliveryLine; t: Text }) {
         {line.items.map((item, i) => (
           <Fragment key={item.key}>
             {i > 0 && t.join}
-            <a href={item.pr.url} target="_blank" rel="noreferrer" title={item.pr.title ?? undefined}>#{item.pr.number}</a>
+            <Tip content={item.pr.title ? <TipText title={item.pr.title} /> : null}>
+              <a href={item.pr.url} target="_blank" rel="noreferrer">#{item.pr.number}</a>
+            </Tip>
           </Fragment>
         ))}{" "}
         {stageWords(first, t)}
