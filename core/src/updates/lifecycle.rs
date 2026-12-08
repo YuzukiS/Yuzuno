@@ -610,6 +610,32 @@ mod tests {
         );
     }
 
+    /// A session the new Core took over is kept, not waited for, while the
+    /// update that handed it over finishes there; once that update has
+    /// ended, the next one waits for it (YN-266).
+    #[cfg(unix)]
+    #[test]
+    fn a_session_taken_over_is_kept_while_its_update_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        let mut detail = super::super::storage::tests::record();
+        detail.agent.id = "c".into();
+        detail.agent.harness = "claude".into();
+        detail.agent.status = "working".into();
+        detail.agent.connection_state = "connected".into();
+        detail.agent.claude_session_id = Some("session".into());
+        ws.store.insert(&detail).unwrap();
+        let runtime = WorkspaceRuntime(ws.clone());
+        let rows = || runtime.blockers().unwrap().into_iter().map(|b| (b.handoff, b.waits)).collect::<Vec<_>>();
+        assert_eq!(rows(), vec![(false, None)], "busy, and no update keeps it");
+        ws.handoff_taken_over("op", "c");
+        assert_eq!(rows(), vec![(true, None)], "kept while the update that handed it over finishes");
+        runtime.update_ended();
+        assert_eq!(rows(), vec![(false, None)], "an ended update keeps nothing");
+        ws.handoff_plan(Some("next"));
+        assert_eq!(rows(), vec![(false, Some("takenOver".into()))], "the next update waits for it");
+    }
+
     #[tokio::test]
     async fn stored_native_identity_is_not_success_without_a_live_ready_connection() {
         let root = tempfile::tempdir().unwrap();

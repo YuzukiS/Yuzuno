@@ -224,6 +224,9 @@ struct Inner {
     adopted: HashSet<String>,
     /// Being taken over now: no other bridge may start for them.
     adopting: HashSet<String>,
+    /// The update this Core took sessions over in, until it has ended here:
+    /// those sessions are kept, not waited for, while it finishes.
+    adopted_in: Option<String>,
 }
 
 pub(crate) struct State {
@@ -312,7 +315,19 @@ pub fn plan(layout: &Layout, inherited: Inherited) -> Option<(Manifest, Vec<Owne
 impl Workspace {
     /// The update whose busy sessions may be kept, or none.
     pub(crate) fn handoff_plan(&self, operation: Option<&str>) {
-        self.handoff.inner.lock().unwrap().plan = operation.map(str::to_owned);
+        let mut inner = self.handoff.inner.lock().unwrap();
+        inner.plan = operation.map(str::to_owned);
+        // Any update planned or ended here comes after the one it took
+        // sessions over in.
+        inner.adopted_in = None;
+    }
+
+    /// As `adopt_handoff` leaves an Agent it took over in `operation`.
+    #[cfg(test)]
+    pub(crate) fn handoff_taken_over(&self, operation: &str, id: &str) {
+        let mut inner = self.handoff.inner.lock().unwrap();
+        inner.adopted.insert(id.to_owned());
+        inner.adopted_in = Some(operation.to_owned());
     }
 
     pub(crate) fn handoff_planned(&self) -> Option<String> {
@@ -337,10 +352,15 @@ impl Workspace {
     pub(crate) fn handoff_keep(&self, agent: &Agent, activity: Activity) -> Keep {
         {
             let inner = self.handoff.inner.lock().unwrap();
+            let taken = inner.adopted.contains(&agent.id) || inner.adopting.contains(&agent.id);
+            if taken && inner.adopted_in.is_some() {
+                // The update that handed it over is still finishing here.
+                return Keep::Kept;
+            }
             if inner.plan.is_none() {
                 return Keep::Unplanned;
             }
-            if inner.adopted.contains(&agent.id) {
+            if taken {
                 return Keep::Waits("takenOver");
             }
         }
@@ -587,6 +607,7 @@ impl Workspace {
         {
             let mut inner = self.handoff.inner.lock().unwrap();
             inner.adopting.extend(manifest.sessions.iter().map(|s| s.agent_id.clone()));
+            inner.adopted_in = Some(manifest.operation_id.clone());
         }
         self.handoff.settled.send_replace(false);
         let ws = self.clone();
