@@ -571,9 +571,7 @@ impl Workspace {
                 Ok(io) => io,
                 Err(error) => {
                     eprintln!("Update: Agent {id}'s kept Claude session could not resume: {error:#}");
-                    let agent_id = id.clone();
-                    let _ = self.stored(move |store| store.mark_restarted(&agent_id)).await;
-                    self.changed(&id);
+                    self.handoff_lost(&id, &format!("{error:#}"), LOST_WHILE_PARKING).await;
                     continue;
                 }
             };
@@ -809,17 +807,21 @@ impl Workspace {
     }
 
     /// A kept session that ended, before it was handed over or as it was
-    /// taken over: marked as any Core start marks a session it did not keep
-    /// (`Store::mark_restarted`), with `notice` saying which.
+    /// taken over: its record says what a Core that stopped leaves it saying
+    /// (`store::mark_restarted`), with `notice` if a Turn was running. It is
+    /// written as an event is, through the record a running Core holds for a
+    /// busy Agent; `Store::mark_restarted` writes only the rows, for a Core
+    /// that is opening.
     async fn handoff_lost(&self, id: &str, error: &str, notice: &'static str) {
-        let (agent, message) = (id.to_owned(), error.to_owned());
+        let (agent, data) = (id.to_owned(), json!({"error":error}));
         let marked = self
             .stored(move |store| {
-                store.mark_restarted(&agent)?;
-                store.update_meta(&agent, "claude/handoffFailed", &json!({"error":message}), |m| {
+                store.record_event(&agent, "claude/handoffFailed", &data, crate::store::Sel::Open, |d| {
+                    let running = d.turns.iter().any(|turn| turn["status"] == "inProgress");
+                    crate::store::mark_restarted(d, false);
                     // A Turn was running: not taken over, nor sent again.
-                    if m.agent.error.is_some() {
-                        m.agent.error = Some(notice.into());
+                    if running {
+                        d.agent.error = Some(notice.into());
                     }
                 })
             })
@@ -1015,6 +1017,28 @@ mod tests {
         assert!(!settings(&layout).enabled);
         assert_eq!(status(&layout, None, None, None)["enabled"], false);
         assert_eq!(capabilities()["harnesses"], json!(["claude"]));
+    }
+
+    /// A session the new Core did not take over is marked through the record
+    /// it holds: a running Core holds a busy Agent's, and a mark written only
+    /// to the rows would be lost behind it (YN-266).
+    #[tokio::test]
+    async fn a_session_not_taken_over_is_marked_through_the_record_held() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        let mut detail = super::super::storage::tests::record();
+        detail.agent.harness = "claude".into();
+        detail.agent.status = "working".into();
+        detail.agent.connection_state = "connected".into();
+        detail.agent.claude_session_id = Some("session".into());
+        detail.turns[0]["status"] = "inProgress".into();
+        ws.store.insert(&detail).unwrap();
+        ws.store.hold_for_test("a").unwrap();
+        ws.handoff_lost("a", "its Claude bridge answers for another session", NOT_TAKEN_OVER).await;
+        let agent = ws.store.agent("a").unwrap();
+        assert_eq!((agent.connection_state.as_str(), agent.status.as_str()), ("disconnected", "offline"));
+        assert_eq!(agent.error.as_deref(), Some(NOT_TAKEN_OVER), "unconfirmed, not sent again");
+        assert!(ws.store.release_for_test("a"), "the record was held throughout");
     }
 
     /// Lines in `prompts` in an Agent's folder, one a prompt its bridge

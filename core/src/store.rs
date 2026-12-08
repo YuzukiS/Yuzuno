@@ -1218,8 +1218,9 @@ fn changed_receipts<'a>(before: &[MessageReceipt], after: &'a [MessageReceipt]) 
 /// What a Core that stopped leaves an Agent's record saying (`Store::open`):
 /// disconnected and offline, its requests and context usage stale, a message
 /// it was sending of unknown outcome, and an error when its newest Turn was
-/// still running. No Turn changes.
-fn mark_restarted(d: &mut AgentDetail, newest_in_progress: bool) {
+/// still running. No Turn changes. Also what a kept session lost in an
+/// update leaves it saying (updates/handoff.rs).
+pub(crate) fn mark_restarted(d: &mut AgentDetail, newest_in_progress: bool) {
     if let Some(usage) = &mut d.context_usage { usage.stale = true; }
     for receipt in &mut d.message_receipts {
         if receipt.status == "sending" { receipt.status = "uncertain".into(); }
