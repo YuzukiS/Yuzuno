@@ -624,6 +624,7 @@ fn catalog_launch(program: PathBuf, folder: PathBuf, directory: PathBuf, endpoin
         program, folder, directory, access: Level::Ask.access(), writable: Vec::new(), instructions: String::new(),
         key: Some(crate::routing_keys::Secret::new(CATALOG_KEY.into())),
         endpoint: Some(endpoint.unwrap_or_else(|| CATALOG_ENDPOINT.into())),
+        fence: None,
     }
 }
 
@@ -873,15 +874,30 @@ impl Workspace {
         };
         let attached = servers.as_array().is_some_and(|servers| !servers.is_empty());
         let directory = PathBuf::from(&d.agent.cwd);
+        let folder = dsh::folder(&self.data_dir, id)?;
+        let writable = dsh::writable_roots(&directory).await;
+        // YN-277: at Auto-approve, the read fence; one that can't be set up fails the start.
+        let (fence, instructions) = match level {
+            Level::Auto => {
+                let (root, agent) = (self.data_dir.clone(), id.to_owned());
+                let files = PathBuf::from(tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??);
+                let fence = crate::dsh_fence::resolve(&self.data_dir, &folder, &directory, &writable, Some(files), &node_tmpdir()).await
+                    .context("Yuzuno's read fence for Auto-approve can't be set up")?;
+                let instructions = format!("{instructions}\n\n{}", crate::dsh_fence::instructions(&fence)).trim_start().to_owned();
+                (Some(fence), instructions)
+            }
+            Level::Ask | Level::Full => (None, instructions),
+        };
         let launch = dsh::Launch {
             program,
-            folder: dsh::folder(&self.data_dir, id)?,
-            writable: dsh::writable_roots(&directory).await,
+            folder,
+            writable,
             directory,
             access: level.access(),
             instructions,
             key: Some(key),
             endpoint,
+            fence,
         };
         let (tx, rx) = mpsc::channel(256);
         let backlog = Arc::new(Backlog::default());

@@ -56,16 +56,24 @@ A test may leave $DSH_HOME/fixture.json before the start, an object of:
   ignoreTerm    ignores SIGTERM
   child         starts `sleep 300`, which stays in its process group
   commandsUpdate  sends available_commands_update as each session opens
+  fenceUnloaded leaves Yuzuno's read fence unloaded (see below)
 It appends what it saw to $DSH_HOME/fixture-log.jsonl: per run its argv,
 working directory, the DSH_*/DEEPSEEK_* variable names it was given, the
 values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED,
 DEEPSEEK_BASE_URL and NODE_OPTIONS, and the SHA-256 of DEEPSEEK_API_KEY
 (never the key);
 per ACP message its method. It runs on Python 3.9 (macOS's /usr/bin/python3).
+
+YN-277: where NODE_OPTIONS requires Yuzuno's read fence (`--require "PATH"`,
+PATH a `node-fence.cjs`), the ACP run writes the fence's state beside it,
+`fence-state.json` = {"ripgrep": true}, as the fence does once real dsh
+imports its search module, before it answers initialize; `fenceUnloaded`
+leaves it out, as a dsh whose searches the fence can't find.
 """
 import hashlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -89,6 +97,15 @@ CONTROL = control()
 def log(record):
     with open(os.path.join(HOME, "fixture-log.jsonl"), "a", encoding="utf-8") as f:
         f.write(json.dumps(record) + "\n")
+
+
+def fenced():
+    """The read fence's state, as real dsh's Node writes it once the fence it requires has fenced its searches."""
+    words = shlex.split(os.environ.get("NODE_OPTIONS") or "")
+    for at, word in enumerate(words[:-1]):
+        if word == "--require" and os.path.basename(words[at + 1]) == "node-fence.cjs" and not CONTROL.get("fenceUnloaded"):
+            with open(os.path.join(os.path.dirname(words[at + 1]), "fence-state.json"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"ripgrep": True}))
 
 
 def started():
@@ -373,6 +390,7 @@ def serve():
                              "content": {"type": "text", "text": json.dumps(message.get("result"))}})
             send({"id": prompt, "result": {"stopReason": "end_turn"}})
         elif method == "initialize":
+            fenced()
             if CONTROL.get("initializeExit"):
                 sys.stderr.write("fixture: initialize failed\n")
                 sys.stderr.flush()

@@ -12,6 +12,8 @@ The newest user message decides the answer:
   YUZUNO-MCP           a call of the Workspace MCP's brief_get (YN-119 S2b)
   YUZUNO-OUTSIDE PATH  a bash call that writes PATH, outside the workspace,
                        asking for danger-full-access with a justification
+  YUZUNO-CALLS JSON    (YN-277) the tool calls JSON lists, one line of
+                       [{"id", "name", "input"}], all in one message
   YUZUNO-ENV           a bash call saying whether its command sees
                        DEEPSEEK_API_KEY, and DSH_SHELL (YN-119 S4b)
   YUZUNO-CAT, YUZUNO-READ, YUZUNO-TAMPER, YUZUNO-CREATE, YUZUNO-OVERWRITE
@@ -23,7 +25,8 @@ The newest user message decides the answer:
                        `write` tool; replace it with `write`
   anything else        a thinking block, then the text `stub-reply`
 A tool result is answered with a short text (end_turn), and logged: its
-call's ID, whether it was an error, and the start of its text. Each request
+call's ID, whether it was an error, and the start of its text; every tool
+result of the message is logged the same way in `toolResults`. Each request
 also logs its model and how many image blocks and file references its newest
 message holds. DeepSeek's Files API, which dsh uploads an image to first, is
 answered as DeepSeek answers it (dsh-llm-deepseek files-api.ts): an upload
@@ -86,6 +89,19 @@ def result_of(content):
     return None
 
 
+def results_of(content):
+    """Each tool result in `content`, as result_of gives the first, its text's start longer."""
+    if isinstance(content, str):
+        return []
+    out = []
+    for block in content or []:
+        if isinstance(block, dict) and block.get("type") == "tool_result":
+            inner = block.get("content")
+            text = inner if isinstance(inner, str) else text_of(inner)
+            out.append({"id": block.get("tool_use_id"), "isError": bool(block.get("is_error")), "text": (text or "")[:2000]})
+    return out
+
+
 def linked(said):
     """The path the first resource link in `said` names: dsh renders each as
     `[resource_link name="…" uri="file:///…"]`, the URI percent-encoded."""
@@ -123,6 +139,9 @@ def decide(messages):
     said = text_of(last.get("content"))
     if "YUZUNO-SLEEP" in said:
         return ("tool", "call-sleep", "bash", {"description": "Sleep", "command": "sleep 47 && echo slept"})
+    if "YUZUNO-CALLS " in said:
+        calls = json.loads(said.split("YUZUNO-CALLS ", 1)[1].splitlines()[0])
+        return ("tools", [(c["id"], c["name"], c["input"]) for c in calls])
     if "YUZUNO-MCP" in said:
         return ("tool", "call-mcp", "mcp__yuzuno__brief_get", {})
     if "YUZUNO-ENV" in said:
@@ -194,6 +213,7 @@ class Handler(BaseHTTPRequestHandler):
             "marker": MARKER in json.dumps(body.get("system")) or any(MARKER in json.dumps(m) for m in messages),
             "decision": decision[0],
             "toolResult": result_of(messages[-1].get("content")) if messages else None,
+            "toolResults": results_of(messages[-1].get("content")) if messages else [],
             "model": body.get("model"),
             "imageBlocks": sum(1 for b in (messages[-1].get("content") if messages and isinstance(messages[-1].get("content"), list) else [])
                                if isinstance(b, dict) and b.get("type") == "image"),
@@ -223,12 +243,13 @@ class Handler(BaseHTTPRequestHandler):
             self.sse({"type": "content_block_stop", "index": index})
             stop = "end_turn"
         else:
-            _, call, name, arguments = decision
-            self.sse({"type": "content_block_start", "index": 0,
-                      "content_block": {"type": "tool_use", "id": call, "name": name, "input": {}}})
-            self.sse({"type": "content_block_delta", "index": 0,
-                      "delta": {"type": "input_json_delta", "partial_json": json.dumps(arguments)}})
-            self.sse({"type": "content_block_stop", "index": 0})
+            calls = decision[1] if kind == "tools" else [decision[1:]]
+            for index, (call, name, arguments) in enumerate(calls):
+                self.sse({"type": "content_block_start", "index": index,
+                          "content_block": {"type": "tool_use", "id": call, "name": name, "input": {}}})
+                self.sse({"type": "content_block_delta", "index": index,
+                          "delta": {"type": "input_json_delta", "partial_json": json.dumps(arguments)}})
+                self.sse({"type": "content_block_stop", "index": index})
             stop = "tool_use"
         self.sse({"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None},
                   "usage": {"output_tokens": 42}})

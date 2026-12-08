@@ -86,6 +86,7 @@ fn launch(directory: PathBuf, folder: PathBuf, access: Access, writable: Vec<Pat
         instructions: "YUZUNO-NOTICE".into(),
         key: None,
         endpoint: None,
+        fence: None,
     }
 }
 
@@ -139,12 +140,26 @@ fn dshs_node_options_keep_cores_own_and_end_with_the_start_file() {
     use std::ffi::OsString;
     let start = Path::new("/data/dsh/agent-1/node-start.mjs");
     let import = "--import=file:///data/dsh/agent-1/node-start.mjs";
-    assert_eq!(node_options(None, start), OsString::from(import));
-    assert_eq!(node_options(Some(OsString::new()), start), OsString::from(import));
-    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start),
+    assert_eq!(node_options(None, start, None), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::new()), start, None), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start, None),
         OsString::from(format!("--max-old-space-size=4096 {import}")));
-    assert_eq!(node_options(None, Path::new("/home/a b/\"it's\"/node-start.mjs")),
+    assert_eq!(node_options(None, Path::new("/home/a b/\"it's\"/node-start.mjs"), None),
         OsString::from("--import=file:///home/a%20b/%22it%27s%22/node-start.mjs"));
+}
+
+/// YN-277: at Auto-approve the read fence's file is required before the start
+/// file is imported, quoted as NODE_OPTIONS reads a value (a space, `"` and
+/// `\` kept), after Core's own options.
+#[test]
+fn dshs_node_options_require_the_read_fence_before_the_start_file() {
+    use std::ffi::OsString;
+    let start = Path::new("/data/dsh/agent-1/node-start.mjs");
+    let import = "--import=file:///data/dsh/agent-1/node-start.mjs";
+    assert_eq!(node_options(None, start, Some(Path::new("/data/dsh/agent-1/node-fence.cjs"))),
+        OsString::from(format!("--require \"/data/dsh/agent-1/node-fence.cjs\" {import}")));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start, Some(Path::new("/a b/\"q\\/node-fence.cjs"))),
+        OsString::from(format!("--max-old-space-size=4096 --require \"/a b/\\\"q\\\\/node-fence.cjs\" {import}")));
 }
 
 /// YN-263: the start file leaves the network part out of dsh's reports, then
@@ -616,6 +631,7 @@ impl Rig {
             instructions: "YUZUNO-NOTICE".into(),
             key: Some(Secret::new(KEY.into())),
             endpoint: Some("http://127.0.0.1:9/v1".into()),
+            fence: None,
         };
         Self { _dir: dir, launch }
     }
@@ -711,7 +727,7 @@ async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
         json!(["--profile", "acp", "--dump-config-schema"]), json!(["--profile", "acp", "--patch", overlay])]);
     let key = format!("{:x}", sha2::Sha256::digest(KEY.as_bytes()));
     let start = rig.launch.folder.join("node-start.mjs");
-    let node_options = node_options(std::env::var_os("NODE_OPTIONS"), &start).into_string().unwrap();
+    let node_options = node_options(std::env::var_os("NODE_OPTIONS"), &start, None).into_string().unwrap();
     assert!(node_options.ends_with(&format!("--import=file://{}", start.display())), "{node_options}");
     for (run, with_key) in runs.iter().zip([false, true, false, true]) {
         assert_eq!(run["cwd"], rig.launch.directory.to_str().unwrap());
@@ -1076,6 +1092,7 @@ async fn real_launch(dir: &Path, access: Access, model: &Model) -> Launch {
         instructions: format!("{MARKER}: the session notice."),
         key: Some(Secret::new("sk-placeholder-not-a-key".into())),
         endpoint: Some(format!("http://127.0.0.1:{}/v1", model.port)),
+        fence: None,
     }
 }
 
@@ -1161,6 +1178,108 @@ async fn real_dsh_read_back_refuses_what_dsh_takes_without_a_word() {
     contains_all(&refused, &["does not take mode: workspace-writ"]);
     rows[4].config[0] = ("mode", Scalar::Word("workspace-write"));
     contains_all(&error_of(check_schema(&schema, &rows, &names)), &["has no key polciy"]);
+}
+
+/// YN-277: with a read fence, `prepare` writes its file, only the dsh that
+/// runs Turns requires it (a check runs no tool), and start check 4 finds the
+/// state it writes. A dsh whose searches the fence can't find is refused,
+/// the state of the start before it removed first.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dsh_with_a_read_fence_requires_it_and_its_start_checks_it_is_in_place() {
+    let mut rig = Rig::new(json!({}));
+    rig.launch.fence = Some(crate::dsh_fence::Fence { data: vec!["/synthetic/data".into()], ..Default::default() });
+    let (dsh, _events) = rig.start().await;
+    let fence = rig.launch.folder.join(crate::dsh_fence::FILE);
+    assert!(std::fs::read_to_string(&fence).unwrap().contains(r#"const FENCE = {"dirs":[],"files":[],"data":["/synthetic/data"]"#));
+    let required = format!("--require \"{}\"", fence.display());
+    let runs = rig.runs();
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    for run in &runs {
+        let acp = run["argv"].as_array().unwrap().len() == 4;
+        assert_eq!(run["env"]["NODE_OPTIONS"].as_str().unwrap().contains(&required), acp, "{run}");
+    }
+    within(dsh.shutdown()).await.unwrap();
+
+    std::fs::write(rig.launch.folder.join("home/fixture.json"), json!({"fenceUnloaded": true}).to_string()).unwrap();
+    let refused = rig.refused().await;
+    contains_all(&refused, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+}
+
+/// YN-277: a real dsh with Yuzuno's read fence, its tools called by the
+/// stand-in model (no real model, a placeholder key), on synthetic files: a
+/// home whose `.ssh` is protected, the project's `.env` and `prod.env`, and a
+/// file in Core's data directory. Its `read`, `edit`, `grep` and `glob` are
+/// refused each of them and leave `.env` files out of a search; the project's
+/// `.env` is not loaded into dsh's environment. Its shell is not fenced, as
+/// OpenCode's isn't: `cat .env` in the project reads it.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs a real dsh (YUZUNO_DSH_BIN)"]
+async fn real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::start(dir.path());
+    let mut launch = real_launch(dir.path(), Access::Workspace, &model).await;
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (home, data, work) = (root.join("home"), root.join("data"), launch.directory.clone());
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(&home.join(".ssh/id_synthetic"), "YN277-SSH-MARKER");
+    write(&work.join(".env"), "YN277_PROJECT_ENV=YN277-ENV-MARKER\n");
+    write(&work.join("prod.env"), "YN277-ENV-MARKER\n");
+    write(&work.join("notes.txt"), "YN277-ENV-NOTE\n");
+    write(&data.join("core-secret.txt"), "YN277-DATA-MARKER");
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    crate::opencode_agent::auto::TEST_ENVS.lock().unwrap().push((data.clone(), crate::opencode_protection::PathEnv {
+        vars: [("HOME", home.clone().into_os_string())].into_iter().collect(), ..Default::default()
+    }));
+    launch.fence = Some(crate::dsh_fence::resolve(&data, &launch.folder, &work, &launch.writable, None, &root.join("tmp")).await.unwrap());
+    let (tx, mut events) = mpsc::channel(256);
+    let dsh = within(Dsh::start(&launch, tx)).await.unwrap();
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let session = session(&dsh, &work).await;
+    let at = |path: &Path| path.to_str().unwrap().to_owned();
+    let calls = json!([
+        {"id": "read-env", "name": "read", "input": {"file_path": at(&work.join(".env"))}},
+        {"id": "read-ssh", "name": "read", "input": {"file_path": at(&home.join(".ssh/id_synthetic"))}},
+        {"id": "read-data", "name": "read", "input": {"file_path": at(&data.join("core-secret.txt"))}},
+        {"id": "read-note", "name": "read", "input": {"file_path": at(&work.join("notes.txt"))}},
+        {"id": "read-own", "name": "read", "input": {"file_path": at(&launch.folder.join("home/AGENTS.md"))}},
+        {"id": "edit-env", "name": "edit", "input": {"file_path": at(&work.join(".env")), "old_string": "YN277", "new_string": "X"}},
+        {"id": "grep-project", "name": "grep", "input": {"pattern": "YN277-ENV"}},
+        {"id": "grep-env", "name": "grep", "input": {"pattern": "YN277", "path": at(&work.join("prod.env"))}},
+        {"id": "grep-home", "name": "grep", "input": {"pattern": "YN277", "path": at(&home)}},
+        {"id": "glob-data", "name": "glob", "input": {"pattern": "*", "path": at(&data)}},
+        {"id": "bash-env", "name": "bash", "input": {"description": "Its environment", "command": "printenv YN277_PROJECT_ENV || echo unset"}},
+        {"id": "bash-cat", "name": "bash", "input": {"description": "The shell", "command": "cat .env"}},
+    ]);
+    let answer = within(dsh.request("session/prompt", prompt(&session, &format!("YUZUNO-CALLS {calls}")), LIMIT)).await.unwrap();
+    assert_eq!(answer["stopReason"], "end_turn");
+    let results: HashMap<String, (bool, String)> = model.requests().iter()
+        .flat_map(|request| request["toolResults"].as_array().cloned().unwrap_or_default())
+        .map(|r| (r["id"].as_str().unwrap().to_owned(), (r["isError"].as_bool().unwrap(), r["text"].as_str().unwrap().to_owned())))
+        .collect();
+    for (id, (error, text)) in &results {
+        eprintln!("{id}: error {error}: {}", text.replace(root.to_str().unwrap(), "<root>").chars().take(300).collect::<String>());
+    }
+    let tail = dsh.stderr_tail();
+    eprintln!("dsh's stderr: {}", tail.replace(root.to_str().unwrap(), "<root>"));
+    for id in ["read-env", "read-ssh", "read-data", "edit-env", "grep-env", "grep-home", "glob-data"] {
+        let (error, text) = &results[id];
+        assert!(*error, "{id} is refused: {text}");
+        assert!(!["YN277-ENV-MARKER", "YN277-SSH-MARKER", "YN277-DATA-MARKER"].iter().any(|m| text.contains(m)), "{id}: {text}");
+    }
+    assert_eq!(std::fs::read_to_string(work.join(".env")).unwrap(), "YN277_PROJECT_ENV=YN277-ENV-MARKER\n", "the edit read nothing, changed nothing");
+    assert!(results["read-note"].1.contains("YN277-ENV-NOTE") && !results["read-note"].0);
+    assert!(results["read-own"].1.contains(MARKER) && !results["read-own"].0, "its own dsh folder reads");
+    let (error, grep) = &results["grep-project"];
+    assert!(!error && grep.contains("notes.txt") && !grep.contains("YN277-ENV-MARKER"), "a search leaves .env files out: {grep}");
+    assert!(results["bash-env"].1.contains("unset"), "the project's .env is not in dsh's environment: {:?}", results["bash-env"]);
+    assert!(results["bash-cat"].1.contains("YN277-ENV-MARKER"), "the shell is not fenced, as OpenCode's isn't: {:?}", results["bash-cat"]);
+    assert!(tail.contains("failed to load .env") && tail.contains("Yuzuno Core refuses"), "dsh's own load of .env was refused: {tail}");
+    within(dsh.shutdown()).await.unwrap();
 }
 
 /// §3.5: session/cancel ends a Turn whose command is still running.
