@@ -3,8 +3,9 @@
 //! When the user allows it (`Settings`) and the candidate release says it
 //! takes them over (`candidate_adopts`), a local Claude Agent whose Turn is
 //! running or waiting for an approval does not hold the update until it
-//! ends. At Seal its bridge's I/O stops on a line boundary and is parked
-//! (`Bridge::park`), the bridge process left running. At Stop this Core
+//! ends. At Seal its bridge stops taking requests, its I/O stops on a line
+//! boundary and is parked (`Parking`), the bridge process left running; a
+//! park stopped partway puts the session back as it was. At Stop this Core
 //! writes what the next one needs to know into `updates/handoff-<operation>/`
 //! and sends the bridges' pipes with its Stop answer over the update socket
 //! (control.rs). The update helper, the same release as this Core, keeps
@@ -25,12 +26,12 @@ use super::{
 };
 use crate::{
     claude::{Bridge, Connection},
-    claude_io::{Io, Owner},
+    claude_io::{Io, Owner, Parked},
     model::Agent,
     store::Activity,
     workspace::Workspace,
 };
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -63,6 +64,14 @@ const LOST_WHILE_PARKING: &str =
 /// ... once the new Core, after the handover, did not take it over.
 const NOT_TAKEN_OVER: &str =
     "Core 更新时没能接回这个 Claude 会话；上次执行是否完成尚未确认，不会自动重发。发送新消息时将恢复原会话。";
+/// How long parking the busy sessions may take at Seal, well within the
+/// Seal's own time (control.rs): past it, the session being parked is put
+/// back as it was, those parked before run on, and the seal waits as when
+/// one cannot be kept.
+const PARK_BUDGET: Duration = Duration::from_secs(30);
+/// How long putting a session back waits for its bridge's I/O to answer
+/// what it was asked before: past it, a park asked for gives up the pipes.
+const UNDO_WAIT: Duration = Duration::from_secs(10);
 
 /// The user's choice, off until they turn it on.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -240,6 +249,177 @@ struct Inner {
     /// Agents whose next park fails as their pipes are converted.
     #[cfg(test)]
     fail_conversion: HashSet<String>,
+    /// Where an Agent's next park stops, and who is told it got there.
+    #[cfg(test)]
+    stops: Vec<(String, &'static str, tokio::sync::oneshot::Sender<()>)>,
+}
+
+/// A busy session on its way out of this Core's hands at Seal (YN-266). Each
+/// step is recorded before it is waited for, and what is waited for is kept
+/// here, so that whatever stops the parking partway (an error, its time
+/// running out, the Seal's caller giving up) leaves one of two outcomes: the
+/// connection as it was, reading and taking requests; or, its pipes gone,
+/// that connection out of the map and its Turn marked unconfirmed. Undoing
+/// runs in a task of its own, in full whoever stops waiting for it, and only
+/// ever puts back: nothing parks once what parked it has stopped.
+struct Parking(Option<Undo>);
+
+struct Undo {
+    ws: Arc<Workspace>,
+    id: String,
+    connection: Connection,
+    /// The Agent's gate, held until the parking is registered or undone.
+    _gate: tokio::sync::OwnedMutexGuard<()>,
+    step: Step,
+}
+
+enum Step {
+    /// Nothing changed yet.
+    Open,
+    /// The bridge refuses requests (`Bridge::hold`).
+    Held,
+    /// ... and was asked to stop reading.
+    Pausing(tokio::sync::oneshot::Receiver<Result<()>>),
+    /// ... and stopped reading, or answered it could not.
+    Paused,
+    /// ... and was asked to park: the answer holds its pipes.
+    Parking(tokio::sync::oneshot::Receiver<Result<Parked>>),
+    /// Parked, not yet registered.
+    Parked(Parked),
+    /// Its pipes were lost on the way: the bridge ends with its input.
+    Lost(String),
+}
+
+impl Parking {
+    fn step(&mut self) -> &mut Step {
+        &mut self.0.as_mut().expect("parking not ended").step
+    }
+
+    fn at(&mut self, step: Step) {
+        *self.step() = step;
+    }
+
+    /// Waits for the answer to the pause asked.
+    async fn paused(&mut self) -> Result<()> {
+        let Step::Pausing(answer) = self.step() else { bail!("Claude bridge was not asked to pause") };
+        let answer = answer.await;
+        // Answered: paused, or reading on or ended as it says.
+        self.at(Step::Paused);
+        answer.map_err(|_| anyhow!("Claude bridge 已关闭"))?
+    }
+
+    /// Waits for the park asked: what it hands over is kept here until it
+    /// is registered.
+    async fn parked(&mut self, bridge: &Bridge) -> Result<()> {
+        let Step::Parking(answer) = self.step() else { bail!("Claude bridge was not asked to park") };
+        match answer.await {
+            Ok(Ok(mut parked)) => {
+                parked.next = bridge.next_request();
+                self.at(Step::Parked(parked));
+                Ok(())
+            }
+            // Not parked: it reads on, or ended and says so itself.
+            Ok(Err(error)) => {
+                self.at(Step::Paused);
+                Err(error)
+            }
+            Err(_) => {
+                self.at(Step::Paused);
+                Err(anyhow!("Claude bridge 已关闭"))
+            }
+        }
+    }
+
+    /// What was parked, to register now.
+    fn take(&mut self) -> Option<Parked> {
+        match std::mem::replace(self.step(), Step::Open) {
+            Step::Parked(parked) => Some(parked),
+            step => {
+                self.at(step);
+                None
+            }
+        }
+    }
+
+    /// Registered: nothing to undo.
+    fn finish(&mut self) {
+        self.0 = None;
+    }
+
+    /// Undoes what was done before this returns, in a task of its own.
+    async fn undo(mut self) {
+        if let Some(undo) = self.0.take() {
+            let _ = tokio::spawn(undo.run()).await;
+        }
+    }
+}
+
+impl Drop for Parking {
+    fn drop(&mut self) {
+        let Some(undo) = self.0.take() else { return };
+        if matches!(undo.step, Step::Open) {
+            return;
+        }
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(undo.run());
+        }
+    }
+}
+
+impl Undo {
+    async fn run(self) {
+        let Undo { ws, id, connection, _gate, step } = self;
+        let bridge = connection.bridge.clone();
+        let step = match step {
+            // The I/O carries out each command asked, answered or not: the
+            // answer is waited for, and a park's holds the pipes.
+            Step::Pausing(answer) => {
+                let _ = tokio::time::timeout(UNDO_WAIT, answer).await;
+                Step::Paused
+            }
+            Step::Parking(answer) => match tokio::time::timeout(UNDO_WAIT, answer).await {
+                Ok(Ok(Ok(mut parked))) => {
+                    parked.next = bridge.next_request();
+                    Step::Parked(parked)
+                }
+                // Not parked: it reads on, or ended and says so itself.
+                Ok(_) => Step::Paused,
+                // Given up: the pipes go with the answer, when it comes.
+                Err(_) => Step::Lost("its Claude bridge did not answer while it was being parked".into()),
+            },
+            step => step,
+        };
+        match step {
+            Step::Open => {}
+            Step::Held => bridge.release(),
+            Step::Paused => {
+                // Its output is read on from the line boundary it stopped at.
+                let _ = tokio::time::timeout(UNDO_WAIT, bridge.resume_reading()).await;
+                bridge.release();
+            }
+            Step::Parked(parked) => ws.restore_parked(&id, connection.generation, parked).await,
+            Step::Lost(error) => {
+                ws.forget_connection(&id, connection.generation).await;
+                bridge.close();
+                ws.handoff_lost(&id, &error, LOST_WHILE_PARKING).await;
+            }
+            Step::Pausing(_) | Step::Parking(_) => unreachable!("answered above"),
+        }
+    }
+}
+
+/// Those parked so far run on should what parks them stop partway, as the
+/// update does not go on: in a task of its own, as `Parking`.
+struct Resume(Option<Arc<Workspace>>);
+
+impl Drop for Resume {
+    fn drop(&mut self) {
+        if let (Some(ws), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(async move {
+                ws.unpark_for_update().await;
+            });
+        }
+    }
 }
 
 pub(crate) struct State {
@@ -348,6 +528,28 @@ impl Workspace {
         self.handoff.inner.lock().unwrap().fail_conversion.insert(id.to_owned());
     }
 
+    /// This Agent's next park stops at `step` ("held", "paused" or
+    /// "parked") until it is undone; the receiver is told once it is there.
+    #[cfg(test)]
+    pub(crate) fn handoff_stop_at(&self, id: &str, step: &'static str) -> tokio::sync::oneshot::Receiver<()> {
+        let (reached, told) = tokio::sync::oneshot::channel();
+        self.handoff.inner.lock().unwrap().stops.push((id.to_owned(), step, reached));
+        told
+    }
+
+    #[cfg(test)]
+    async fn stop_here(&self, id: &str, step: &str) {
+        let reached = {
+            let mut inner = self.handoff.inner.lock().unwrap();
+            let at = inner.stops.iter().position(|(agent, at, _)| agent == id && *at == step);
+            at.map(|at| inner.stops.remove(at).2)
+        };
+        if let Some(reached) = reached {
+            let _ = reached.send(());
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// As `adopt_handoff` leaves an Agent it took over in `operation`.
     #[cfg(test)]
     pub(crate) fn handoff_taken_over(&self, operation: &str, id: &str) {
@@ -441,8 +643,9 @@ impl Workspace {
     }
 
     /// At Seal, with admission sealed: parks every busy session the update
-    /// may keep. One that cannot be parked fails the seal, and those parked
-    /// are resumed (`unpark_for_update`).
+    /// may keep, within `PARK_BUDGET`. One that cannot be parked in time is
+    /// put back as it was and fails the seal, and those parked before run on
+    /// (`unpark_for_update`), as they do should the Seal stop waiting.
     pub(crate) async fn park_for_update(self: &Arc<Self>) -> Result<usize> {
         let runtime = super::lifecycle::WorkspaceRuntime(self.clone());
         let ids = crate::db::blocking(move || super::controller::Runtime::blockers(&runtime))
@@ -452,18 +655,37 @@ impl Workspace {
             .filter_map(|blocker| blocker.agent_id)
             .collect::<Vec<_>>();
         ensure!(ids.len() <= MAX_SESSIONS, "More than {MAX_SESSIONS} busy sessions to keep");
+        let deadline = tokio::time::Instant::now() + PARK_BUDGET;
+        let mut resume = Resume(Some(self.clone()));
         for id in &ids {
-            if let Err(error) = self.park_one(id).await {
+            if let Err(error) = self.park_one(id, deadline).await {
                 self.unpark_for_update().await;
+                resume.0 = None;
                 return Err(error.context(format!("Agent {id} could not be kept through the update")));
             }
         }
+        resume.0 = None;
         Ok(ids.len())
     }
 
-    async fn park_one(self: &Arc<Self>, id: &str) -> Result<()> {
-        let gate = self.gate(id).await;
-        let _held = gate.lock().await;
+    /// Parks one busy session by `deadline` (`Parking`). Not parked, it is
+    /// put back before this returns.
+    async fn park_one(self: &Arc<Self>, id: &str, deadline: tokio::time::Instant) -> Result<()> {
+        let mut parking = None;
+        let parked = tokio::time::timeout_at(deadline, self.park_steps(id, &mut parking)).await;
+        let error = match parked {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error,
+            Err(_) => anyhow!("parking its Claude session took too long"),
+        };
+        if let Some(parking) = parking {
+            parking.undo().await;
+        }
+        Err(error)
+    }
+
+    async fn park_steps(self: &Arc<Self>, id: &str, parking: &mut Option<Parking>) -> Result<()> {
+        let gate = self.gate(id).await.lock_owned().await;
         let agent_id = id.to_owned();
         let (agent, activity) = self.stored(move |store| store.update_readiness(&agent_id)).await?;
         ensure!(
@@ -482,26 +704,42 @@ impl Workspace {
                 && status["interrupting"] == false,
             "its Claude bridge is changing its session"
         );
-        connection.bridge.pause_reading().await?;
-        // What was read is applied before the connection leaves this Core's
-        // map: claude_event drops events of a connection not in it.
-        let parked = async {
-            events.drain().await?;
-            connection.bridge.park().await
-        }
-        .await;
-        let parked = match parked {
-            Ok(parked) => parked,
-            Err(error) => {
-                let _ = connection.bridge.resume_reading().await;
-                return Err(error);
-            }
-        };
+        let bridge = connection.bridge.clone();
+        let parking = parking.insert(Parking(Some(Undo {
+            ws: self.clone(),
+            id: id.to_owned(),
+            connection: connection.clone(),
+            _gate: gate,
+            step: Step::Open,
+        })));
+        // 1. Requests: one already sent gets its answer first; from here on
+        // they are refused before they are sent.
+        parking.at(Step::Held);
+        bridge.hold().await?;
+        #[cfg(test)]
+        self.stop_here(id, "held").await;
+        // 2. Output stops on a line boundary, and what was read is applied
+        // before the connection leaves this Core's map: claude_event drops
+        // events of a connection not in it.
+        parking.at(Step::Pausing(bridge.ask(crate::claude_io::Control::PauseReading)));
+        parking.paused().await?;
+        #[cfg(test)]
+        self.stop_here(id, "paused").await;
+        events.drain().await?;
         let pending = {
             let agent_id = id.to_owned();
             self.stored(move |store| store.pending(&agent_id)).await
         };
-        let crate::claude_io::Parked { io, owner, next, diagnostics, events: sender } = parked;
+        // 3. What is queued is written, and the pipes, process and state are
+        // handed over, the bridge left running.
+        parking.at(Step::Parking(bridge.ask(crate::claude_io::Control::Park)));
+        parking.parked(&bridge).await?;
+        #[cfg(test)]
+        self.stop_here(id, "parked").await;
+        // 4. Registered under the Agent's ownership, with nothing waited for
+        // from taking what was parked to its connection leaving the map.
+        let _owned = self.owner(id).await;
+        let Parked { io, owner, next, diagnostics, events: sender } = parking.take().context("Claude bridge was not parked")?;
         let converted = io.into_fds();
         #[cfg(test)]
         let converted = converted.and_then(|fds| {
@@ -513,10 +751,9 @@ impl Workspace {
             Err(error) => {
                 // Its pipes are gone with the conversion: the bridge ends
                 // with its input, as when a Core stops. Parked, it reports no
-                // exit, so its connection leaves the map here, and the next
-                // send starts another bridge that resumes the session.
-                self.forget_connection(id, connection.generation, || {}).await;
-                self.handoff_lost(id, &format!("{error:#}"), LOST_WHILE_PARKING).await;
+                // exit: undoing takes its connection out of the map, and the
+                // next send starts another bridge that resumes the session.
+                parking.at(Step::Lost(format!("{error:#}")));
                 return Err(error);
             }
         };
@@ -543,39 +780,67 @@ impl Workspace {
                 diagnostics,
             },
         };
-        self.forget_connection(id, connection.generation, || self.handoff.inner.lock().unwrap().parked.push(kept))
-            .await;
+        let mut connections = self.claudes.lock().unwrap();
+        if connections.get(id).is_some_and(|c| c.generation == connection.generation) {
+            connections.remove(id);
+        }
+        self.handoff.inner.lock().unwrap().parked.push(kept);
+        parking.finish();
         Ok(())
     }
 
     /// Takes this Agent's connection of `generation` out of the map, as a
     /// close does (claude.rs); one made since, under another generation,
-    /// stays. `then` runs before the map is let go of.
-    async fn forget_connection(&self, id: &str, generation: u64, then: impl FnOnce()) {
+    /// stays.
+    async fn forget_connection(&self, id: &str, generation: u64) {
         let _owned = self.owner(id).await;
         let mut connections = self.claudes.lock().unwrap();
         if connections.get(id).is_some_and(|c| c.generation == generation) {
             connections.remove(id);
         }
-        then();
+    }
+
+    /// A parked bridge reads and takes requests again under its connection
+    /// of `generation`, while that is still the Agent's: never two writers,
+    /// so one made meanwhile keeps it, and the parked one ends.
+    async fn restore_parked(&self, id: &str, generation: u64, parked: Parked) {
+        let _owned = self.owner(id).await;
+        let Parked { io, owner, next, diagnostics, events } = parked;
+        let bridge = Bridge::start(events, io, owner, next, diagnostics);
+        match self.claudes.lock().unwrap().get_mut(id) {
+            Some(connection) if connection.generation == generation => connection.bridge = bridge,
+            _ => bridge.close(),
+        }
     }
 
     /// The parked sessions run on in this Core, each under its connection
-    /// as before: the update did not reach Stop.
+    /// as before: the update did not reach Stop. Each is taken out of those
+    /// parked only under its Agent's ownership, and run again with nothing
+    /// waited for in between: stopped partway, this leaves the rest parked
+    /// for whatever resumes them next.
     pub(crate) async fn unpark_for_update(self: &Arc<Self>) -> usize {
-        let kept = std::mem::take(&mut self.handoff.inner.lock().unwrap().parked);
         let mut resumed = 0;
-        for kept in kept {
-            let id = kept.agent_id.clone();
+        loop {
+            let Some(id) = self.handoff.inner.lock().unwrap().parked.first().map(|kept| kept.agent_id.clone()) else {
+                break;
+            };
+            let _owned = self.owner(&id).await;
+            let kept = {
+                let mut inner = self.handoff.inner.lock().unwrap();
+                let Some(index) = inner.parked.iter().position(|kept| kept.agent_id == id) else { continue };
+                inner.parked.remove(index)
+            };
             let io = match Io::from_fds(kept.fds, kept.residual) {
                 Ok(io) => io,
                 Err(error) => {
                     eprintln!("Update: Agent {id}'s kept Claude session could not resume: {error:#}");
-                    self.handoff_lost(&id, &format!("{error:#}"), LOST_WHILE_PARKING).await;
+                    // Marked in full, whoever stops waiting for it.
+                    let ws = self.clone();
+                    let error = format!("{error:#}");
+                    let _ = tokio::spawn(async move { ws.handoff_lost(&id, &error, LOST_WHILE_PARKING).await }).await;
                     continue;
                 }
             };
-            let _owned = self.owner(&id).await;
             let bridge = Bridge::start(kept.sender, io, kept.owner, kept.session.next_request, kept.session.diagnostics);
             let mut connections = self.claudes.lock().unwrap();
             if connections.contains_key(&id) {
@@ -1055,6 +1320,99 @@ mod tests {
         count()
     }
 
+    fn soon() -> tokio::time::Instant {
+        tokio::time::Instant::now() + PARK_BUDGET
+    }
+
+    struct Restore(Option<std::ffi::OsString>);
+
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("YUZUNO_CLAUDE_BRIDGE", value),
+                None => std::env::remove_var("YUZUNO_CLAUDE_BRIDGE"),
+            }
+        }
+    }
+
+    /// Agents on the real bridge over a scripted SDK, each connected and in
+    /// a Turn of its own session, as an update keeps them: each start adds
+    /// the session it resumes to `starts.jsonl` in the Agent's folder, each
+    /// prompt a line to `prompts`.
+    struct Lab {
+        ws: Arc<Workspace>,
+        /// Each Agent's ID, folder and session.
+        agents: Vec<(String, PathBuf, String)>,
+        _root: tempfile::TempDir,
+        _restore: Restore,
+        _env: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Lab {
+        async fn new(names: &[&str]) -> Option<Self> {
+            if !SUPPORTED || std::process::Command::new("node").arg("--version").output().is_err() {
+                eprintln!("sessions are not kept on this platform, or node is not installed; skipped");
+                return None;
+            }
+            let env = crate::claude::BRIDGE_ENV.lock().await;
+            let restore = Restore(std::env::var_os("YUZUNO_CLAUDE_BRIDGE"));
+            std::env::set_var("YUZUNO_CLAUDE_BRIDGE", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_notice_bridge.mjs"));
+            let root = tempfile::tempdir().unwrap();
+            let ws = Workspace::new(root.path().join("data"), root.path().to_string_lossy().into(), "unused".into()).unwrap();
+            let mut agents = vec![];
+            for (index, name) in names.iter().enumerate() {
+                let session = format!("e0e0e0e0-0000-4000-8000-{:012}", 266 + index);
+                let folder = root.path().join(name);
+                fs::create_dir(&folder).unwrap();
+                let id = ws
+                    .claude_create((*name).into(), String::new(), folder.to_string_lossy().into(), "fixture".into(), None)
+                    .await
+                    .unwrap()
+                    .id;
+                for _ in 0..400 {
+                    if ws.store.agent(&id).unwrap().connection_state == "connected" {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                drop(ws.gate(&id).await.lock().await);
+                // Its first Turn named the session, as Claude does; a bridge
+                // started again resumes it.
+                ws.store.update(&id, "test/session", &json!({}), |d| d.agent.claude_session_id = Some(session.clone())).unwrap();
+                ws.disconnect_agent(&id).await.unwrap();
+                ws.reconnect(&id).await.unwrap();
+                ws.claude_send(&id, format!("{name}'s task")).await.unwrap();
+                assert_eq!(prompts(&folder, 1).await, 1);
+                agents.push((id, folder, session));
+            }
+            ws.handoff_plan(Some("op"));
+            Some(Self { ws, agents, _root: root, _restore: restore, _env: env })
+        }
+
+        fn generation(&self, id: &str) -> Option<u64> {
+            self.ws.claudes.lock().unwrap().get(id).map(|c| c.generation)
+        }
+
+        fn bridge(&self, id: &str) -> Arc<Bridge> {
+            self.ws.claudes.lock().unwrap().get(id).expect("connected").bridge.clone()
+        }
+
+        /// Its bridge's status, once its connection answers again.
+        async fn answered(&self, id: &str) -> Value {
+            for _ in 0..400 {
+                let bridge = self.ws.claudes.lock().unwrap().get(id).map(|c| c.bridge.clone());
+                if let Some(Ok(status)) = match bridge {
+                    Some(bridge) => Some(bridge.request(json!({"op":"status"})).await),
+                    None => None,
+                } {
+                    return status;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("Agent {id}'s connection does not answer");
+        }
+    }
+
     /// A kept session whose pipes cannot be converted as it is parked ends
     /// there, and its connection leaves the map with it: the next send
     /// starts another bridge, which resumes the session, and the Turn that
@@ -1063,61 +1421,16 @@ mod tests {
     /// keeps and hands over both (YN-266).
     #[tokio::test]
     async fn a_session_lost_while_parked_leaves_no_dead_connection() {
-        struct Restore(Option<std::ffi::OsString>);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                match &self.0 {
-                    Some(value) => std::env::set_var("YUZUNO_CLAUDE_BRIDGE", value),
-                    None => std::env::remove_var("YUZUNO_CLAUDE_BRIDGE"),
-                }
-            }
-        }
-        if !SUPPORTED || std::process::Command::new("node").arg("--version").output().is_err() {
-            eprintln!("sessions are not kept on this platform, or node is not installed; skipped");
-            return;
-        }
-        const SESSIONS: [&str; 2] = ["e0e0e0e0-0000-4000-8000-000000000266", "e0e0e0e0-0000-4000-8000-000000000267"];
-        let _env = crate::claude::BRIDGE_ENV.lock().await;
-        let _restore = Restore(std::env::var_os("YUZUNO_CLAUDE_BRIDGE"));
-        // The real bridge over a scripted SDK: each start adds the session it
-        // resumes to `starts.jsonl`, each prompt a line to `prompts`.
-        std::env::set_var("YUZUNO_CLAUDE_BRIDGE", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_notice_bridge.mjs"));
-        let root = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path().join("data"), root.path().to_string_lossy().into(), "unused".into()).unwrap();
-        let mut agents = vec![];
-        for (name, session) in ["kept", "lost"].into_iter().zip(SESSIONS) {
-            let folder = root.path().join(name);
-            fs::create_dir(&folder).unwrap();
-            let id = ws
-                .claude_create(name.into(), String::new(), folder.to_string_lossy().into(), "fixture".into(), None)
-                .await
-                .unwrap()
-                .id;
-            for _ in 0..400 {
-                if ws.store.agent(&id).unwrap().connection_state == "connected" {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            drop(ws.gate(&id).await.lock().await);
-            // Its first Turn named the session, as Claude does; a bridge
-            // started again resumes it.
-            ws.store.update(&id, "test/session", &json!({}), |d| d.agent.claude_session_id = Some(session.into())).unwrap();
-            ws.disconnect_agent(&id).await.unwrap();
-            ws.reconnect(&id).await.unwrap();
-            ws.claude_send(&id, format!("{name}'s task")).await.unwrap();
-            assert_eq!(prompts(&folder, 1).await, 1);
-            agents.push((id, folder));
-        }
-        let [(kept, kept_folder), (lost, lost_folder)] = <[_; 2]>::try_from(agents).ok().unwrap();
-        let generation = |id: &str| ws.claudes.lock().unwrap().get(id).map(|c| c.generation);
-        let (kept_generation, lost_generation) = (generation(&kept).unwrap(), generation(&lost).unwrap());
-        ws.handoff_plan(Some("op"));
+        let Some(lab) = Lab::new(&["kept", "lost"]).await else { return };
+        let ws = &lab.ws;
+        let [(kept, kept_folder, kept_session), (lost, lost_folder, lost_session)] =
+            <[_; 2]>::try_from(lab.agents.clone()).ok().unwrap();
+        let (kept_generation, lost_generation) = (lab.generation(&kept).unwrap(), lab.generation(&lost).unwrap());
 
-        ws.park_one(&kept).await.unwrap();
+        ws.park_one(&kept, soon()).await.unwrap();
         ws.handoff_fail_conversion(&lost);
-        ws.park_one(&lost).await.unwrap_err();
-        assert_eq!(generation(&lost), None, "no dead connection is left in the map");
+        ws.park_one(&lost, soon()).await.unwrap_err();
+        assert_eq!(lab.generation(&lost), None, "no dead connection is left in the map");
         assert!(!ws.handoff_holds(&lost), "nothing holds it: the next send may start a bridge");
         let agent = ws.store.agent(&lost).unwrap();
         assert_eq!(agent.connection_state, "disconnected");
@@ -1126,29 +1439,28 @@ mod tests {
         // The update stops there: the session parked before runs on under
         // its own connection, in the Turn it was in.
         assert_eq!(ws.unpark_for_update().await, 1);
-        assert_eq!(generation(&kept), Some(kept_generation));
-        let bridge = ws.claudes.lock().unwrap().get(&kept).unwrap().bridge.clone();
-        let status = bridge.request(json!({"op":"status"})).await.unwrap();
-        assert_eq!(status["sessionId"], SESSIONS[0], "{status}");
+        assert_eq!(lab.generation(&kept), Some(kept_generation));
+        let status = lab.bridge(&kept).request(json!({"op":"status"})).await.unwrap();
+        assert_eq!(status["sessionId"], kept_session.as_str(), "{status}");
         assert!(status["turnId"].is_string(), "still in its Turn: {status}");
 
         // The next send starts another bridge, which resumes the session; the
         // Turn that was running is not sent again.
         ws.claude_send(&lost, "lost's next task".into()).await.unwrap();
-        assert!(generation(&lost).is_some_and(|generation| generation > lost_generation));
+        assert!(lab.generation(&lost).is_some_and(|generation| generation > lost_generation));
         let starts = fs::read_to_string(lost_folder.join("starts.jsonl")).unwrap();
         let last: Value = serde_json::from_str(starts.lines().last().unwrap()).unwrap();
-        assert_eq!(last["resume"], SESSIONS[1], "{starts}");
+        assert_eq!(last["resume"], lost_session.as_str(), "{starts}");
         assert_eq!(prompts(&lost_folder, 2).await, 2, "its next task only");
         assert_eq!(prompts(&kept_folder, 1).await, 1);
 
         // The next update keeps both and hands them over.
-        ws.park_one(&kept).await.unwrap();
-        ws.park_one(&lost).await.unwrap();
+        ws.park_one(&kept, soon()).await.unwrap();
+        ws.park_one(&lost, soon()).await.unwrap();
         let fds = ws.handoff_take();
         assert_eq!(fds.len(), 6, "three pipes a session");
         for id in [&kept, &lost] {
-            assert_eq!(generation(id), None);
+            assert_eq!(lab.generation(id), None);
             assert!(ws.handoff_parked(id));
             assert!(ws.claude_ensure(id).await.is_err(), "no second bridge for a session handed over");
         }
@@ -1156,5 +1468,95 @@ mod tests {
         drop(fds);
         assert_eq!(prompts(&kept_folder, 1).await, 1, "nothing sent again");
         assert_eq!(prompts(&lost_folder, 2).await, 2, "nothing sent again");
+    }
+
+    /// A park stopped at any step, by its time running out or by the Seal
+    /// no longer waiting for it, puts the session back as it was: the same
+    /// connection and bridge process, reading where it stopped and taking
+    /// requests, in its Turn, nothing sent again. While it is held, a
+    /// request is refused before it is sent. It parks as before afterwards
+    /// (YN-266).
+    #[tokio::test]
+    async fn a_park_stopped_partway_puts_the_session_back_as_it_was() {
+        let Some(lab) = Lab::new(&["kept"]).await else { return };
+        let ws = &lab.ws;
+        let (id, folder, session) = lab.agents[0].clone();
+        let (generation, pid) = (lab.generation(&id).unwrap(), lab.bridge(&id).pid());
+        for step in ["held", "paused", "parked"] {
+            for cancelled in [false, true] {
+                let before = lab.bridge(&id);
+                let mut reached = ws.handoff_stop_at(&id, step);
+                if cancelled {
+                    let parking = tokio::spawn({
+                        let (ws, id) = (ws.clone(), id.clone());
+                        async move { ws.park_one(&id, soon()).await }
+                    });
+                    reached.await.unwrap();
+                    let refused = before.request(json!({"op":"status"})).await.unwrap_err();
+                    assert!(format!("{refused:#}").contains("请求未发送"), "{step}: {refused:#}");
+                    parking.abort();
+                    assert!(parking.await.unwrap_err().is_cancelled());
+                } else {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
+                    let error = ws.park_one(&id, deadline).await.unwrap_err();
+                    assert!(format!("{error:#}").contains("too long"), "{step}: {error:#}");
+                    assert!(reached.try_recv().is_ok(), "{step}: stopped there");
+                }
+                let status = lab.answered(&id).await;
+                assert_eq!(status["sessionId"], session.as_str(), "{step}: {status}");
+                assert!(status["turnId"].is_string(), "{step}: still in its Turn: {status}");
+                assert_eq!(lab.generation(&id), Some(generation), "{step}: the same connection");
+                assert_eq!(lab.bridge(&id).pid(), pid, "{step}: the same bridge process");
+                // Parked, the bridge's I/O ran again from what was handed over.
+                assert_eq!(Arc::ptr_eq(&lab.bridge(&id), &before), step != "parked", "{step}");
+                assert!(!ws.handoff_holds(&id), "{step}");
+                assert_eq!(ws.store.agent(&id).unwrap().connection_state, "connected", "{step}");
+            }
+        }
+        assert_eq!(prompts(&folder, 1).await, 1, "nothing sent again");
+        ws.park_one(&id, soon()).await.unwrap();
+        assert_eq!(ws.handoff_take().len(), 3);
+    }
+
+    /// The Seal stops waiting while the second of two sessions is parked but
+    /// not yet registered: the first, parked and registered, runs on under
+    /// its connection, the second is put back, both in their Turns, nothing
+    /// sent again; the next seal parks both (YN-266).
+    #[tokio::test]
+    async fn a_seal_stopped_partway_leaves_every_session_running() {
+        let Some(lab) = Lab::new(&["first", "second"]).await else { return };
+        let ws = &lab.ws;
+        let runtime = super::super::lifecycle::WorkspaceRuntime(ws.clone());
+        let order = crate::db::blocking(move || super::super::controller::Runtime::blockers(&runtime))
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|blocker| blocker.handoff)
+            .filter_map(|blocker| blocker.agent_id)
+            .collect::<Vec<_>>();
+        assert_eq!(order.len(), 2, "both are kept");
+        let before = order.iter().map(|id| (lab.generation(id).unwrap(), lab.bridge(id).pid())).collect::<Vec<_>>();
+        let reached = ws.handoff_stop_at(&order[1], "parked");
+        let seal = tokio::spawn({
+            let ws = ws.clone();
+            async move { ws.park_for_update().await }
+        });
+        reached.await.unwrap();
+        assert!(ws.handoff_parked(&order[0]), "the first is parked and registered");
+        assert_eq!(lab.generation(&order[0]), None);
+        seal.abort();
+        assert!(seal.await.unwrap_err().is_cancelled());
+        for (id, (generation, pid)) in order.iter().zip(before) {
+            let status = lab.answered(id).await;
+            assert!(status["turnId"].is_string(), "still in its Turn: {status}");
+            assert_eq!(lab.generation(id), Some(generation));
+            assert_eq!(lab.bridge(id).pid(), pid);
+            assert!(!ws.handoff_holds(id));
+        }
+        for (_, folder, _) in &lab.agents {
+            assert_eq!(prompts(folder, 1).await, 1, "nothing sent again");
+        }
+        assert_eq!(ws.park_for_update().await.unwrap(), 2);
+        assert_eq!(ws.handoff_take().len(), 6);
     }
 }

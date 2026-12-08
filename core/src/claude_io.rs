@@ -568,15 +568,17 @@ mod tests {
         assert!(!*closed.borrow());
     }
 
-    /// A stand-in bridge: answers each request with its op and number;
-    /// `emit` also sends an event and the start of another, whose end
-    /// `finish` sends. Ends at the end of its input.
+    /// A stand-in bridge: answers each request with its op, its number and
+    /// how many lines it has read; `emit` also sends an event and the start
+    /// of another, whose end `finish` sends. Ends at the end of its input.
     const STAND_IN: &str = r#"
 import sys, json
 sys.stderr.write("stderr-before\n"); sys.stderr.flush()
+seen = 0
 for line in sys.stdin:
+    seen += 1
     m = json.loads(line)
-    reply = json.dumps({"type":"response","id":m["id"],"result":{"op":m["op"],"id":m["id"]}}) + "\n"
+    reply = json.dumps({"type":"response","id":m["id"],"result":{"op":m["op"],"id":m["id"],"seen":seen}}) + "\n"
     if m["op"] == "emit":
         sys.stdout.write(reply + json.dumps({"type":"event","n":1}) + "\n" + '{"type":"event","n":')
     elif m["op"] == "finish":
@@ -672,6 +674,61 @@ for line in sys.stdin:
         assert!(bridge.park().await.is_err());
         bridge.resume_reading().await.unwrap();
         assert_eq!(waiting.await.unwrap().unwrap()["id"], "2");
+        bridge.close_and_wait().await.unwrap();
+    }
+
+    async fn waiting(bridge: &crate::claude::Bridge, count: usize) {
+        timeout(Duration::from_secs(5), async {
+            while bridge.waiting().await != count {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{count} request(s) waiting in time"));
+    }
+
+    /// Held for a Core update, a bridge refuses a request at once, before
+    /// it is sent; one sent before keeps it from being held and gets its
+    /// own answer. A request no longer waited for keeps nothing waiting, so
+    /// the bridge can still be held (YN-266).
+    #[tokio::test]
+    async fn a_held_bridge_refuses_requests_before_they_are_sent() {
+        let (bridge, _events, _pid) = stand_in();
+        assert_eq!(bridge.request(json!({"op":"status"})).await.unwrap()["seen"], 1);
+        bridge.pause_reading().await.unwrap();
+        let sent = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.request(json!({"op":"status"})).await }
+        });
+        waiting(&bridge, 1).await;
+        assert!(bridge.hold().await.is_err(), "a request is waiting for its answer");
+        bridge.resume_reading().await.unwrap();
+        assert_eq!(sent.await.unwrap().unwrap()["id"], "2", "its own answer");
+
+        bridge.hold().await.unwrap();
+        let refused = timeout(Duration::from_secs(1), bridge.request(json!({"op":"status"})))
+            .await
+            .expect("refused at once")
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("请求未发送"), "{refused:#}");
+        assert!(refused.downcast_ref::<OutcomeUnknown>().is_none(), "known not to be sent");
+        bridge.release();
+        let answer = bridge.request(json!({"op":"status"})).await.unwrap();
+        assert_eq!(answer["id"], "3", "the refused request took no number");
+        assert_eq!(answer["seen"], 3, "the bridge never read the refused request");
+
+        bridge.pause_reading().await.unwrap();
+        let given_up = tokio::spawn({
+            let bridge = bridge.clone();
+            async move { bridge.request(json!({"op":"status"})).await }
+        });
+        waiting(&bridge, 1).await;
+        given_up.abort();
+        assert!(given_up.await.unwrap_err().is_cancelled());
+        waiting(&bridge, 0).await;
+        bridge.hold().await.unwrap();
+        bridge.release();
+        bridge.resume_reading().await.unwrap();
         bridge.close_and_wait().await.unwrap();
     }
 

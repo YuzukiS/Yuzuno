@@ -83,6 +83,35 @@ pub(crate) struct Bridge {
     control: mpsc::Sender<crate::claude_io::Control>,
     /// The bridge's process (its Claude CLI runs under it), for Machine Load.
     pid: Option<u32>,
+    /// False while a Core update holds it (`hold`, YN-266): a request is
+    /// refused then, before it is sent. Changed only under `pending`'s lock.
+    accepting: AtomicBool,
+}
+
+/// A request's place among those waiting for an answer: given up with the
+/// request, however it ends, so that a request no longer waited for keeps
+/// nothing waiting. Its answer, should one come, is let go as it comes.
+struct Slot<'a> {
+    pending: &'a crate::claude_io::Pending,
+    id: u64,
+    /// The reader took it out with its answer.
+    answered: bool,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        if let Ok(mut pending) = self.pending.try_lock() {
+            pending.remove(&self.id);
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (pending, id) = (self.pending.clone(), self.id);
+            runtime.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
+    }
 }
 
 const DIAGNOSTIC_SHOWN_BYTES: usize = 1200;
@@ -178,20 +207,31 @@ impl Bridge {
             stderr_closed: handles.stderr_closed,
             control: handles.control,
             pid: handles.pid,
+            accepting: AtomicBool::new(true),
         })
     }
 
-    async fn control<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T>>) -> crate::claude_io::Control) -> Result<T> {
+    /// Asks the bridge's I/O (claude_io.rs, YN-266) without waiting: the
+    /// answer comes on the receiver, which the caller may keep and await
+    /// where it likes. Its I/O carries commands out in their order, each
+    /// whether or not its answer is still awaited. One that cannot be
+    /// queued is answered as by a closed bridge.
+    pub(crate) fn ask<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T>>) -> crate::claude_io::Control) -> oneshot::Receiver<Result<T>> {
         let (reply, answer) = oneshot::channel();
-        self.control
-            .send(command(reply))
-            .await
-            .map_err(|_| anyhow!("Claude bridge 已关闭"))?;
-        answer.await.map_err(|_| anyhow!("Claude bridge 已关闭"))?
+        // Not queued, the command is dropped with its reply: the receiver
+        // then says the bridge is closed.
+        let _ = self.control.try_send(command(reply));
+        answer
+    }
+
+    async fn control<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T>>) -> crate::claude_io::Control) -> Result<T> {
+        self.ask(command).await.map_err(|_| anyhow!("Claude bridge 已关闭"))?
     }
 
     /// Stops taking the bridge's output at the next line boundary
-    /// (YN-266). Requests still go out; their answers wait, unread.
+    /// (YN-266). Requests still go out; their answers wait, unread. An
+    /// update asks it step by step (`ask`, handoff.rs).
+    #[cfg(test)]
     pub(crate) async fn pause_reading(&self) -> Result<()> {
         self.control(crate::claude_io::Control::PauseReading).await
     }
@@ -200,14 +240,43 @@ impl Bridge {
         self.control(crate::claude_io::Control::ResumeReading).await
     }
 
-    /// After `pause_reading`, with no request waiting for an answer: hands
-    /// over the bridge's pipes, process and state, leaving it running. This
-    /// Bridge sends nothing afterwards.
+    /// For a Core update (YN-266): from now on a request is refused before
+    /// it is sent, once none is waiting for an answer. Nothing of this
+    /// Core's reaches the bridge after that but what is already queued. With
+    /// one still waiting, nothing changes: it gets its own answer.
+    pub(crate) async fn hold(&self) -> Result<()> {
+        let pending = self.pending.lock().await;
+        anyhow::ensure!(pending.is_empty(), "Claude 仍有请求等待回复");
+        self.accepting.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Requests are taken again, after `hold`.
+    pub(crate) fn release(&self) {
+        self.accepting.store(true, Ordering::Release);
+    }
+
+    /// The number the next request takes.
+    pub(crate) fn next_request(&self) -> u64 {
+        self.next.load(Ordering::Relaxed)
+    }
+
+    /// After `pause_reading`: holds it (`hold`) and hands over its pipes,
+    /// process and state, leaving it running. This Bridge sends nothing
+    /// afterwards. Not parked, it takes requests again.
+    #[cfg(test)]
     pub(crate) async fn park(&self) -> Result<crate::claude_io::Parked> {
-        anyhow::ensure!(self.pending.lock().await.is_empty(), "Claude 仍有请求等待回复");
-        let mut parked = self.control(crate::claude_io::Control::Park).await?;
-        parked.next = self.next.load(Ordering::Relaxed);
-        Ok(parked)
+        self.hold().await?;
+        match self.control(crate::claude_io::Control::Park).await {
+            Ok(mut parked) => {
+                parked.next = self.next_request();
+                Ok(parked)
+            }
+            Err(error) => {
+                self.release();
+                Err(error)
+            }
+        }
     }
 
     /// Requests sent and not yet answered.
@@ -217,20 +286,29 @@ impl Bridge {
     }
 
     pub(crate) async fn request(&self, mut command: Value) -> Result<Value> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        command["id"] = id.to_string().into();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        let id = {
+            let mut pending = self.pending.lock().await;
+            // Held for a Core update (`hold`): refused here, never sent.
+            anyhow::ensure!(
+                self.accepting.load(Ordering::Acquire),
+                "Claude 会话正在随 Core 更新交接，请求未发送"
+            );
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            pending.insert(id, tx);
+            id
+        };
+        let mut slot = Slot { pending: &self.pending, id, answered: false };
+        command["id"] = id.to_string().into();
         if self.tx.send(command).await.is_err() {
-            self.pending.lock().await.remove(&id);
             return Err(anyhow!("Claude bridge 已关闭，请求未发送"));
         }
         match timeout(Duration::from_secs(35), rx).await {
-            Ok(Ok(value)) => value,
-            _ => {
-                self.pending.lock().await.remove(&id);
-                Err(OutcomeUnknown("Claude 请求的接受结果未知；不会自动重发".into()).into())
+            Ok(Ok(value)) => {
+                slot.answered = true;
+                value
             }
+            _ => Err(OutcomeUnknown("Claude 请求的接受结果未知；不会自动重发".into()).into()),
         }
     }
     pub(crate) fn close(&self) {
@@ -3649,7 +3727,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let (seen, replying, native, agent) = (sent.clone(), bridge.clone(), ws.clone(), id.clone());
@@ -3709,7 +3787,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 1, bridge: bridge.clone(), events: None });
         let asked = Arc::new(std::sync::Mutex::new(0));
         let (counted, replying) = (asked.clone(), bridge.clone());
@@ -3759,7 +3837,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 1, bridge: bridge.clone(), events: None });
         let asked = Arc::new(std::sync::Mutex::new(0));
         let (counted, replying) = (asked.clone(), bridge.clone());
@@ -3819,7 +3897,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -3885,7 +3963,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -4000,7 +4078,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let app = crate::server::router_on_port(ws.clone(), temp.path().to_owned(), 4440);
@@ -4060,7 +4138,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -4569,7 +4647,7 @@ mod tests {
             stopped: watch::channel(None).1,
             diagnostics: Default::default(),
             stderr_closed: watch::channel(false).1,
-            pid: None, control: mpsc::channel(1).0,
+            pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         // Answers every stop as Claude does, except one that fails.
         let (answering, (sent_tx, mut sent)) = (bridge.clone(), mpsc::unbounded_channel::<Value>());
@@ -5335,7 +5413,7 @@ mod tests {
                 shutdown,
                 stopped,
                 diagnostics: Default::default(),
-                stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+                stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
             });
             // Acknowledges the interrupt (no result follows), then exits, or not, when closed.
             let answering = bridge.clone();
@@ -5400,7 +5478,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         tokio::spawn(async move {
             shutdown_rx.changed().await.unwrap();
@@ -5440,7 +5518,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         // As the bridge sends them: the sub-agent's call as a session frame,
@@ -5486,7 +5564,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let ended = json!({"type":"event","turnId":"t","event":{"type":"result","subtype":"success","is_error":false,
@@ -5530,7 +5608,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let message = json!({"type":"event","turnId":"t","event":{"type":"result","subtype":"success","is_error":false,
@@ -5570,7 +5648,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         // Acknowledges the close's interrupt, then exits.
         let answering = bridge.clone();
@@ -5658,7 +5736,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let event = |turn: Option<&str>, native: &str, event: Value| {
@@ -5738,7 +5816,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone(); let replying = bridge.clone();
@@ -5786,7 +5864,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone(); let replying = bridge.clone();
@@ -5876,7 +5954,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         // The bridge queues c1 and c3, and refuses c2 (its turn had ended there).
@@ -6050,7 +6128,7 @@ mod tests {
         let (shutdown, _) = watch::channel(false);
         let (_, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0 });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone();
@@ -6214,7 +6292,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         ws.dispatch_claude_event("a", 7, json!({"type":"exit"})).await;
@@ -6263,7 +6341,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6342,7 +6420,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6403,7 +6481,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6465,7 +6543,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
