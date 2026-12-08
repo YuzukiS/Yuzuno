@@ -13,8 +13,10 @@
 //! Each delivered message is recorded once, by the Agent it went to and its
 //! clientMessageId: a retry of the same reply finds it recorded. A second
 //! answer ("Reply again") is a message of its own and is recorded too, but
-//! the same answer to the same version sent again (after Home could not
-//! confirm the first was delivered) adds nothing the task does not have.
+//! the same answer to the same version sent again right after itself (after
+//! Home could not confirm the first was delivered) adds nothing the task does
+//! not have. An answer changed back to an earlier one (A, B, then A again) is
+//! recorded, so the history ends on the user's latest decision.
 use super::{sections::Row, *};
 
 /// At most this many characters of the user's words go into the entry, well under a task comment's limit; longer
@@ -59,7 +61,7 @@ pub(super) fn record(store: &Store, row: &Row, answer: &Answer) -> Result<bool> 
     if cut {
         body.push_str("\n\n(Cut here; the message to the Agent carried the whole answer.)");
     }
-    if said(&tx, &task, &row.key, answer.version, &body)? {
+    if latest(&tx, &task, &row.key, answer.version)?.as_deref() == Some(body.as_str()) {
         return Ok(false);
     }
     let actor = crate::collaboration_store::TaskActor { kind: "user".into(), id: "user".into(), name: "You".into() };
@@ -82,14 +84,17 @@ fn recorded(db: &Connection, task: &str, agent: &str, client: &str) -> Result<bo
     )?)
 }
 
-/// Whether the task's activity already has this very answer (`body`) to version `version` of the ask `key`: the same
-/// answer sent again as a new message.
-fn said(db: &Connection, task: &str, key: &str, version: i64, body: &str) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM collaboration_task_activity WHERE task_id=?1 AND json_extract(data,'$.kind')='comment'
-         AND json_extract(data,'$.source.askReply.key')=?2 AND json_extract(data,'$.source.askReply.version')=?3
-         AND json_extract(data,'$.body')=?4)",
-        params![task, key, version, body],
-        |r| r.get(0),
-    )?)
+/// The newest answer to version `version` of the ask `key` in the task's activity, as its body says it: an answer
+/// equal to it is the same answer sent again as a new message, while one equal only to an earlier answer is the user
+/// changing their mind back.
+fn latest(db: &Connection, task: &str, key: &str, version: i64) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT json_extract(data,'$.body') FROM collaboration_task_activity WHERE task_id=?1
+             AND json_extract(data,'$.kind')='comment' AND json_extract(data,'$.source.askReply.key')=?2
+             AND json_extract(data,'$.source.askReply.version')=?3 ORDER BY seq DESC LIMIT 1",
+            params![task, key, version],
+            |r| r.get(0),
+        )
+        .optional()?)
 }

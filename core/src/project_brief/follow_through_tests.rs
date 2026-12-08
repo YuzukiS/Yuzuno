@@ -162,9 +162,9 @@ async fn an_answer_landing_after_its_task_ended_leaves_at_once() {
 }
 
 /// ④ An answer to a task's ask is written into the task's activity: the user's, naming the ask, its version and
-/// identity and the message, with their words. A retry of the same message, or the same answer sent again, records
-/// nothing more; another answer is recorded too. An ask bound to no task records nothing, and no task status, progress
-/// or result changes.
+/// identity and the message, with their words. A retry of the same message, or the same answer sent again right after
+/// itself, records nothing more; another answer is recorded too, and so is one changed back to an earlier answer. An
+/// ask bound to no task records nothing, and no task status, progress or result changes.
 #[tokio::test]
 async fn an_answer_to_a_tasks_ask_is_kept_in_its_activity_once_per_message() {
     let (_dir, ws, project) = lab();
@@ -195,11 +195,20 @@ async fn an_answer_to_a_tasks_ask_is_kept_in_its_activity_once_per_message() {
     let kept = answers(&ws, &task);
     assert_eq!(kept.len(), 2);
     assert_eq!(kept[1]["source"]["askReply"]["clientMessageId"], "m2");
+    // Changed back to the first answer: recorded, so the history ends on the user's latest decision.
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m4", "允许，两版都装"), "accepted").await.unwrap();
+    let kept = answers(&ws, &task);
+    assert_eq!(kept.len(), 3, "an answer changed back is recorded: {kept:?}");
+    assert_eq!(kept[2]["source"]["askReply"]["clientMessageId"], "m4");
+    assert!(kept[2]["body"].as_str().unwrap().ends_with("Left: 允许，两版都装"));
+    // And that answer sent again right after itself adds nothing.
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m4b", "允许，两版都装"), "accepted").await.unwrap();
+    assert_eq!(answers(&ws, &task).len(), 3);
 
     answered(&ws, &project, answer(&ws, "loose", 1, "m3", "Fine"), "accepted").await.unwrap();
     let everywhere: i64 = ws.store.db.read().unwrap().query_row(
         "SELECT COUNT(*) FROM collaboration_task_activity WHERE json_extract(data,'$.source.askReply') IS NOT NULL", [], |r| r.get(0)).unwrap();
-    assert_eq!(everywhere, 2, "an ask bound to no task records nothing");
+    assert_eq!(everywhere, 3, "an ask bound to no task records nothing");
     let after = ws.store.collaboration_call(None, "task_get", json!({"taskId":task})).unwrap();
     assert_eq!((after["task"]["status"].clone(), after["task"]["version"].clone()), (before["task"]["status"].clone(), before["task"]["version"].clone()),
         "an answer changes nothing of the task but its history");

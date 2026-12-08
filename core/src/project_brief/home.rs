@@ -1398,18 +1398,25 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         }
     }
     // The answer goes into the activity of the task the ask is the card of (R-84 ④), once per message: a retry of
-    // the same reply finds it there.
+    // the same reply finds it there. The reply was delivered whatever happens to the record, so a failure to write it
+    // is logged rather than returned: Home keeps no draft of a delivered answer, and a proposal's request still opens.
     if let Some(row) = shown.as_ref().filter(|_| delivered(&receipt)) {
-        let (store, row, project, words) = (ws.store.clone(), row.clone(), project.clone(), words.clone());
+        let (store, row, id, words) = (ws.store.clone(), row.clone(), project.clone(), words.clone());
         let (agent, client) = (input.agent_id.clone(), input.client_message_id.clone());
         let recorded = crate::db::blocking(move || {
             let title = row.data["title"].as_str().unwrap_or_default().to_owned();
             super::reply_record::record(&store, &row, &super::reply_record::Answer {
-                project: &project, version, title: &title, words: &words, agent: &agent, client: &client,
+                project: &id, version, title: &title, words: &words, agent: &agent, client: &client,
             })
-        }).await?;
-        if recorded {
-            let _ = ws.changes.send(json!({"collaboration": true, "tasks": true}));
+        }).await;
+        match recorded {
+            Ok(true) => {
+                let _ = ws.changes.send(json!({"collaboration": true, "tasks": true}));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Home delivered the answer to {key} of Project {project} but could not keep it in its task's activity: {error:#}")
+            }
         }
     }
     // The request the proposal opened goes to its front desk: not sent now, it stays kept, not confirmed delivered,
