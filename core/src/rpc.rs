@@ -420,15 +420,85 @@ pub(crate) async fn read_message<R: tokio::io::AsyncBufRead + Unpin>(reader: &mu
     }
     if line.last() == Some(&b'\n') {
         line.pop();
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
+    }
+    parse_line(line).await.map(Some)
+}
+
+/// One line as `read_message` reads it, its newline removed: a trailing
+/// carriage return dropped, then parsed (a long one only while holding
+/// LARGE), with its length.
+pub(crate) async fn parse_line(mut line: Vec<u8>) -> Result<(Value, usize)> {
+    if line.last() == Some(&b'\r') {
+        line.pop();
     }
     let bytes = line.len();
     let large = if bytes > LARGE_MESSAGE { Some(LARGE.lock().await) } else { None };
     let message = parse_message(String::from_utf8(line).context("协议消息不是 UTF-8")?).await?;
     drop(large);
-    Ok(Some((message, bytes)))
+    Ok((message, bytes))
+}
+
+/// A native process's output split into lines, as `read_message` splits it,
+/// that can stop between any two reads (YN-266): what was read but not yet
+/// taken as a line stays here (`into_residual`), so a reader given it next,
+/// another Core's after an update, starts on the same byte. `next` is cancel
+/// safe: dropped while it waits, it has consumed nothing.
+pub(crate) struct Lines {
+    buffer: Vec<u8>,
+    /// Where the bytes not yet taken begin.
+    start: usize,
+    /// How far from `start` holds no newline.
+    scanned: usize,
+}
+
+/// What one read adds at most: a pipe's whole capacity (pipe(7)).
+const READ_CHUNK: usize = 64 * 1024;
+
+impl Lines {
+    pub(crate) fn new(residual: Vec<u8>) -> Self {
+        Self { buffer: residual, start: 0, scanned: 0 }
+    }
+
+    /// The next line without its newline; None at the end of `reader`. A
+    /// final line without one counts, as in `read_message`.
+    pub(crate) async fn next(&mut self, reader: &mut (impl tokio::io::AsyncRead + Unpin)) -> std::io::Result<Option<Vec<u8>>> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            let unread = &self.buffer[self.start + self.scanned..];
+            if let Some(at) = unread.iter().position(|byte| *byte == b'\n') {
+                let end = self.start + self.scanned + at;
+                let line = self.buffer[self.start..end].to_vec();
+                self.start = end + 1;
+                self.scanned = 0;
+                return Ok(Some(line));
+            }
+            self.scanned = self.buffer.len() - self.start;
+            // Taken bytes are dropped once they are most of the buffer, so a
+            // long run of short lines does not move the rest each time.
+            if self.start > 0 && self.start >= self.buffer.len() / 2 {
+                self.buffer.drain(..self.start);
+                self.start = 0;
+            }
+            self.buffer.reserve(READ_CHUNK);
+            // read_buf is cancel safe: nothing is read unless it completes.
+            if reader.read_buf(&mut self.buffer).await? == 0 {
+                if self.start == self.buffer.len() {
+                    return Ok(None);
+                }
+                let line = self.buffer[self.start..].to_vec();
+                self.start = self.buffer.len();
+                self.scanned = 0;
+                return Ok(Some(line));
+            }
+        }
+    }
+
+    /// The bytes read but not yet taken as a line: whole lines and the part
+    /// of one still arriving.
+    pub(crate) fn into_residual(mut self) -> Vec<u8> {
+        self.buffer.drain(..self.start);
+        self.buffer
+    }
 }
 
 pub(crate) async fn parse_message(text: String) -> Result<Value> {
@@ -615,6 +685,78 @@ mod transport_tests {
 #[cfg(test)]
 mod reply_tests {
     use super::*;
+
+    /// Lines come out whole however the bytes arrive, and what was read but
+    /// not taken as a line is handed on, as a Core update hands a bridge's
+    /// output to the next Core (YN-266): a reader given it starts on the same
+    /// byte, with a line still arriving completed by what follows.
+    #[tokio::test]
+    async fn lines_hand_on_what_they_read_but_did_not_take() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, mut reader) = tokio::io::duplex(1024);
+        writer.write_all(b"{\"a\":1}\n{\"b\"").await.unwrap();
+        writer.write_all(b":2}\r\n{\"c\":").await.unwrap();
+        let mut lines = Lines::new(vec![]);
+        assert_eq!(lines.next(&mut reader).await.unwrap().unwrap(), b"{\"a\":1}");
+        assert_eq!(lines.next(&mut reader).await.unwrap().unwrap(), b"{\"b\":2}\r");
+        // The third line is still arriving: waiting for it gives way to a
+        // pause, and nothing it read is lost.
+        let waited = tokio::time::timeout(Duration::from_millis(50), lines.next(&mut reader)).await;
+        assert!(waited.is_err());
+        let residual = lines.into_residual();
+        assert_eq!(residual, b"{\"c\":");
+        let mut next = Lines::new(residual);
+        writer.write_all(b"3}\n").await.unwrap();
+        let line = next.next(&mut reader).await.unwrap().unwrap();
+        assert_eq!(parse_line(line).await.unwrap().0, json!({"c":3}));
+        // Whole lines handed on come out first, before anything is read.
+        let mut given = Lines::new(b"{\"d\":4}\n{\"e\":5}\nrest".to_vec());
+        let (_never, mut empty) = tokio::io::duplex(8);
+        assert_eq!(given.next(&mut empty).await.unwrap().unwrap(), b"{\"d\":4}");
+        assert_eq!(given.next(&mut empty).await.unwrap().unwrap(), b"{\"e\":5}");
+        assert_eq!(given.into_residual(), b"rest");
+        // A final line without a newline counts, as read_message reads it.
+        drop(writer);
+        writer_closed(next, reader).await;
+    }
+
+    async fn writer_closed(mut lines: Lines, mut reader: tokio::io::DuplexStream) {
+        use tokio::io::AsyncWriteExt;
+        assert!(lines.next(&mut reader).await.unwrap().is_none());
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        writer.write_all(b"tail").await.unwrap();
+        drop(writer);
+        let mut lines = Lines::new(vec![]);
+        assert_eq!(lines.next(&mut reader).await.unwrap().unwrap(), b"tail");
+        assert!(lines.next(&mut reader).await.unwrap().is_none());
+    }
+
+    /// Many short lines read in one go are taken without moving the rest of
+    /// the buffer each time, and a long line read in pieces comes out whole.
+    #[tokio::test]
+    async fn lines_take_short_runs_and_long_lines_alike() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, mut reader) = tokio::io::duplex(1 << 20);
+        let long = "y".repeat(300 * 1024);
+        let writing = tokio::spawn({
+            let long = long.clone();
+            async move {
+                for n in 0..2000 {
+                    writer.write_all(format!("{n}\n").as_bytes()).await.unwrap();
+                }
+                writer.write_all(long.as_bytes()).await.unwrap();
+                writer.write_all(b"\n").await.unwrap();
+            }
+        });
+        let mut lines = Lines::new(vec![]);
+        for n in 0..2000 {
+            assert_eq!(lines.next(&mut reader).await.unwrap().unwrap(), n.to_string().as_bytes());
+        }
+        assert_eq!(lines.next(&mut reader).await.unwrap().unwrap(), long.as_bytes());
+        writing.await.unwrap();
+        assert!(lines.next(&mut reader).await.unwrap().is_none());
+        assert!(lines.into_residual().is_empty());
+    }
 
     /// A long line still arriving on one connection does not hold up a long
     /// line that has arrived on another (LARGE is taken for the parse only).

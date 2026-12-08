@@ -21,13 +21,12 @@ use std::{
     },
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
-    sync::{mpsc, oneshot, watch, Mutex},
+    sync::{mpsc, oneshot, watch},
     time::{timeout, Duration},
 };
-
-type Reply = oneshot::Sender<Result<Value>>;
+#[cfg(test)]
+use tokio::sync::Mutex;
 
 /// Modes a user may choose, and the only ones a session starts or resumes in.
 /// Auto delegates prompts to Claude's own classifier; it never bypasses native
@@ -58,7 +57,7 @@ const NATIVE_PERMISSION_MODES: [&str; 6] = [
 ];
 
 #[derive(Debug)]
-pub(crate) struct Rejected(String);
+pub(crate) struct Rejected(pub(crate) String);
 impl std::fmt::Display for Rejected {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -66,9 +65,13 @@ impl std::fmt::Display for Rejected {
 }
 impl std::error::Error for Rejected {}
 
+/// A running bridge, as Core holds it.
+#[cfg(test)]
+pub(crate) type BridgeHandle = Arc<Bridge>;
+
 pub(crate) struct Bridge {
     tx: mpsc::Sender<Value>,
-    pending: Arc<Mutex<HashMap<u64, Reply>>>,
+    pending: crate::claude_io::Pending,
     next: AtomicU64,
     shutdown: watch::Sender<bool>,
     stopped: watch::Receiver<Option<bool>>,
@@ -76,45 +79,45 @@ pub(crate) struct Bridge {
     diagnostics: Arc<std::sync::Mutex<String>>,
     /// Becomes true once stderr reaches end of file (the process ended).
     stderr_closed: watch::Receiver<bool>,
+    /// Pauses and parks its I/O for a Core update (claude_io.rs, YN-266).
+    control: mpsc::Sender<crate::claude_io::Control>,
     /// The bridge's process (its Claude CLI runs under it), for Machine Load.
     pid: Option<u32>,
+    /// False while a Core update holds it (`hold`, YN-266): a request is
+    /// refused then, before it is sent. Changed only under `pending`'s lock.
+    accepting: AtomicBool,
 }
 
-const DIAGNOSTIC_BYTES: usize = 8 * 1024;
+/// A request's place among those waiting for an answer: given up with the
+/// request, however it ends, so that a request no longer waited for keeps
+/// nothing waiting. Its answer, should one come, is let go as it comes.
+struct Slot<'a> {
+    pending: &'a crate::claude_io::Pending,
+    id: u64,
+    /// The reader took it out with its answer.
+    answered: bool,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        if self.answered {
+            return;
+        }
+        if let Ok(mut pending) = self.pending.try_lock() {
+            pending.remove(&self.id);
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (pending, id) = (self.pending.clone(), self.id);
+            runtime.spawn(async move {
+                pending.lock().await.remove(&id);
+            });
+        }
+    }
+}
+
 const DIAGNOSTIC_SHOWN_BYTES: usize = 1200;
 
 fn diagnostic_message(base: &str, tail: &str) -> String {
     format!("{base}\nClaude 诊断输出（末尾）：\n{tail}")
-}
-
-/// Keep the newest bytes of a stream, cut on a character boundary.
-fn keep_tail(text: &mut String, limit: usize) {
-    if text.len() > limit {
-        let mut start = text.len() - limit;
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
-        text.drain(..start);
-    }
-}
-
-/// Bound the input as well as the retained tail: diagnostics need not contain
-/// newlines, and a native process can keep stderr open for the whole session.
-async fn drain_diagnostics(
-    mut reader: impl AsyncRead + Unpin,
-    sink: Arc<std::sync::Mutex<String>>,
-) {
-    let mut chunk = [0_u8; 4096];
-    loop {
-        match reader.read(&mut chunk).await {
-            Ok(0) | Err(_) => break,
-            Ok(count) => {
-                let mut tail = sink.lock().unwrap();
-                tail.push_str(&String::from_utf8_lossy(&chunk[..count]));
-                keep_tail(&mut tail, DIAGNOSTIC_BYTES);
-            }
-        }
-    }
 }
 
 /// Explain a runtime failure with the end of Claude's own output, preserving
@@ -186,125 +189,129 @@ impl Bridge {
             .kill_on_drop(true)
             .spawn()
             .context(failure)?;
-        let mut stdin = child.stdin.take().context("Claude bridge stdin 不可用")?;
-        let stdout = child.stdout.take().context("Claude bridge stdout 不可用")?;
-        let stderr = child.stderr.take().context("Claude bridge stderr 不可用")?;
-        let diagnostics = Arc::new(std::sync::Mutex::new(String::new()));
-        let sink = diagnostics.clone();
-        let (stderr_closed_tx, stderr_closed) = watch::channel(false);
-        // Drain raw bytes continuously: a chatty CLI never blocks on a full
-        // pipe, and invalid UTF-8 never closes the pipe under the bridge.
-        tokio::spawn(async move {
-            drain_diagnostics(stderr, sink).await;
-            let _ = stderr_closed_tx.send(true);
-        });
-        let (tx, mut rx) = mpsc::channel::<Value>(128);
-        let (shutdown, mut shutdown_rx) = watch::channel(false);
-        let (stopped_tx, stopped) = watch::channel(None);
-        let pending: Arc<Mutex<HashMap<u64, Reply>>> = Arc::new(Mutex::new(HashMap::new()));
-        let bridge = Arc::new(Self {
-            tx,
-            pending: pending.clone(),
-            next: AtomicU64::new(1),
-            shutdown,
-            stopped,
-            diagnostics,
-            stderr_closed,
-            pid: child.id(),
-        });
-        tokio::spawn(async move {
-            let write = async {
-                while let Some(message) = rx.recv().await {
-                    let mut line = serde_json::to_vec(&message)?;
-                    line.push(b'\n');
-                    stdin.write_all(&line).await?;
-                    stdin.flush().await?;
-                }
-                Result::<()>::Ok(())
-            };
-            let read = async {
-                let mut reader = BufReader::new(stdout);
-                while let Some((message, bytes)) = crate::rpc::read_message(&mut reader)
-                    .await
-                    .context("Claude bridge 协议消息无法解析")?
-                {
-                    if message["type"] == "response" {
-                        if let Some(id) =
-                            message["id"].as_str().and_then(|id| id.parse::<u64>().ok())
-                        {
-                            if let Some(reply) = pending.lock().await.remove(&id) {
-                                let result = if let Some(error) =
-                                    message.get("error").filter(|v| !v.is_null())
-                                {
-                                    Err(Rejected(
-                                        error
-                                            .as_str()
-                                            .or_else(|| error["message"].as_str())
-                                            .unwrap_or("Claude 拒绝请求")
-                                            .into(),
-                                    )
-                                    .into())
-                                } else {
-                                    Ok(message["result"].clone())
-                                };
-                                let _ = reply.send(result);
-                            }
-                        }
-                    } else {
-                        events
-                            .send_sized(message, bytes)
-                            .await
-                            .context("Claude 事件接收器已关闭")?;
-                    }
-                }
-                Result::<()>::Ok(())
-            };
-            let outcome = tokio::select! { r=write=>r, r=read=>r, _=shutdown_rx.changed()=>Ok(()) };
-            // Closing stdin lets the bridge close its SDK query and owned CLI.
-            drop(stdin);
-            // The SDK closes its own CLI and awaits its exit. Allow that
-            // cleanup to finish before claiming the runtime has stopped.
-            let graceful = matches!(
-                timeout(Duration::from_secs(8), child.wait()).await,
-                Ok(Ok(_))
-            );
-            if !graceful {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
+        let io = crate::claude_io::Io::of_child(&mut child)?;
+        Ok(Self::start(events, io, crate::claude_io::Owner::Child(child), 1, String::new()))
+    }
+
+    /// Runs a bridge's I/O: one this Core started, or one kept for a Core
+    /// update (`park`), in this Core again or in the next.
+    pub(crate) fn start(events: crate::backlog::EventSender, io: crate::claude_io::Io, owner: crate::claude_io::Owner, next: u64, diagnostics: String) -> Arc<Self> {
+        let handles = crate::claude_io::run(events, io, owner, diagnostics);
+        Arc::new(Self {
+            tx: handles.tx,
+            pending: handles.pending,
+            next: AtomicU64::new(next),
+            shutdown: handles.shutdown,
+            stopped: handles.stopped,
+            diagnostics: handles.diagnostics,
+            stderr_closed: handles.stderr_closed,
+            control: handles.control,
+            pid: handles.pid,
+            accepting: AtomicBool::new(true),
+        })
+    }
+
+    /// Asks the bridge's I/O (claude_io.rs, YN-266) without waiting: the
+    /// answer comes on the receiver, which the caller may keep and await
+    /// where it likes. Its I/O carries commands out in their order, each
+    /// whether or not its answer is still awaited. One that cannot be
+    /// queued is answered as by a closed bridge.
+    pub(crate) fn ask<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T>>) -> crate::claude_io::Control) -> oneshot::Receiver<Result<T>> {
+        let (reply, answer) = oneshot::channel();
+        // Not queued, the command is dropped with its reply: the receiver
+        // then says the bridge is closed.
+        let _ = self.control.try_send(command(reply));
+        answer
+    }
+
+    async fn control<T>(&self, command: impl FnOnce(oneshot::Sender<Result<T>>) -> crate::claude_io::Control) -> Result<T> {
+        self.ask(command).await.map_err(|_| anyhow!("Claude bridge 已关闭"))?
+    }
+
+    /// Stops taking the bridge's output at the next line boundary
+    /// (YN-266). Requests still go out; their answers wait, unread. An
+    /// update asks it step by step (`ask`, handoff.rs).
+    #[cfg(test)]
+    pub(crate) async fn pause_reading(&self) -> Result<()> {
+        self.control(crate::claude_io::Control::PauseReading).await
+    }
+
+    pub(crate) async fn resume_reading(&self) -> Result<()> {
+        self.control(crate::claude_io::Control::ResumeReading).await
+    }
+
+    /// For a Core update (YN-266): from now on a request is refused before
+    /// it is sent, once none is waiting for an answer. Nothing of this
+    /// Core's reaches the bridge after that but what is already queued. With
+    /// one still waiting, nothing changes: it gets its own answer.
+    pub(crate) async fn hold(&self) -> Result<()> {
+        let pending = self.pending.lock().await;
+        anyhow::ensure!(pending.is_empty(), "Claude 仍有请求等待回复");
+        self.accepting.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Requests are taken again, after `hold`.
+    pub(crate) fn release(&self) {
+        self.accepting.store(true, Ordering::Release);
+    }
+
+    /// The number the next request takes.
+    pub(crate) fn next_request(&self) -> u64 {
+        self.next.load(Ordering::Relaxed)
+    }
+
+    /// After `pause_reading`: holds it (`hold`) and hands over its pipes,
+    /// process and state, leaving it running. This Bridge sends nothing
+    /// afterwards. Not parked, it takes requests again.
+    #[cfg(test)]
+    pub(crate) async fn park(&self) -> Result<crate::claude_io::Parked> {
+        self.hold().await?;
+        match self.control(crate::claude_io::Control::Park).await {
+            Ok(mut parked) => {
+                parked.next = self.next_request();
+                Ok(parked)
             }
-            let reason = outcome
-                .err()
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "Claude SDK 连接已结束".into());
-            for (_, sender) in pending.lock().await.drain() {
-                let _ = sender.send(Err(OutcomeUnknown(reason.clone()).into()));
+            Err(error) => {
+                self.release();
+                Err(error)
             }
-            let _ = events
-                .send(json!({"type":"disconnected","error":reason}))
-                .await;
-            let _ = stopped_tx.send(Some(graceful));
-        });
-        Ok(bridge)
+        }
+    }
+
+    /// Requests sent and not yet answered.
+    #[cfg(test)]
+    pub(crate) async fn waiting(&self) -> usize {
+        self.pending.lock().await.len()
     }
 
     pub(crate) async fn request(&self, mut command: Value) -> Result<Value> {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        command["id"] = id.to_string().into();
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        let id = {
+            let mut pending = self.pending.lock().await;
+            // Held for a Core update (`hold`): refused here, never sent.
+            anyhow::ensure!(
+                self.accepting.load(Ordering::Acquire),
+                "Claude 会话正在随 Core 更新交接，请求未发送"
+            );
+            let id = self.next.fetch_add(1, Ordering::Relaxed);
+            pending.insert(id, tx);
+            id
+        };
+        let mut slot = Slot { pending: &self.pending, id, answered: false };
+        command["id"] = id.to_string().into();
         if self.tx.send(command).await.is_err() {
-            self.pending.lock().await.remove(&id);
             return Err(anyhow!("Claude bridge 已关闭，请求未发送"));
         }
         match timeout(Duration::from_secs(35), rx).await {
-            Ok(Ok(value)) => value,
-            _ => {
-                self.pending.lock().await.remove(&id);
-                Err(OutcomeUnknown("Claude 请求的接受结果未知；不会自动重发".into()).into())
+            Ok(Ok(value)) => {
+                slot.answered = true;
+                value
             }
+            _ => Err(OutcomeUnknown("Claude 请求的接受结果未知；不会自动重发".into()).into()),
         }
     }
-    fn close(&self) {
+    pub(crate) fn close(&self) {
         let _ = self.shutdown.send(true);
     }
 
@@ -313,9 +320,15 @@ impl Bridge {
         self.pid
     }
 
+    /// The end of its stderr as kept, untrimmed.
+    #[cfg(test)]
+    pub(crate) fn diagnostics_tail(&self) -> String {
+        self.diagnostics.lock().unwrap().clone()
+    }
+
     fn diagnostics(&self) -> Option<String> {
         let mut tail = self.diagnostics.lock().unwrap().trim().to_owned();
-        keep_tail(&mut tail, DIAGNOSTIC_SHOWN_BYTES);
+        crate::claude_io::keep_tail(&mut tail, DIAGNOSTIC_SHOWN_BYTES);
         (!tail.is_empty()).then_some(tail)
     }
 
@@ -785,6 +798,8 @@ impl Workspace {
         if let Some(c) = existing {
             return Ok(c);
         }
+        // Its bridge runs on, kept for a Core update: never a second one.
+        anyhow::ensure!(!self.handoff_holds(id), "Claude 会话正在随 Core 更新交接，请稍候再试");
         let d = self.send_view(id).await?;
         if d.agent.claude_session_id.is_none() && !d.turns.is_empty() {
             bail!(
@@ -798,7 +813,7 @@ impl Workspace {
                 m.agent.connection_state = "connecting".into()
             }).await?;
         self.changed(id);
-        let (tx, mut rx) = mpsc::channel(256);
+        let (tx, rx) = mpsc::channel(256);
         let events = crate::updates::events::EventBarrier::new(tx.clone());
         let backlog = Arc::new(crate::backlog::Backlog::default());
         let sender = crate::backlog::EventSender::observed(tx, backlog.clone());
@@ -834,27 +849,7 @@ impl Workspace {
             self.claudes.lock().unwrap().insert(id.into(), c.clone());
             self.backlogs.track(id, c.generation, backlog.clone());
         }
-        let ws = self.clone();
-        let agent_id = id.to_owned();
-        let generation = c.generation;
-        let event_barrier = Arc::downgrade(&events);
-        tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                let native = crate::backlog::is_native(&event);
-                if let Some(barrier) = event_barrier.upgrade() {
-                    if barrier.acknowledge(&event) { continue; }
-                    if barrier.is_closing() && matches!(event["type"].as_str(), Some("exit" | "disconnected")) {
-                        let _event = ws.admission.enter_event();
-                        ws.update_claude_detached(&agent_id, generation).await;
-                        if native { backlog.applied(); }
-                        continue;
-                    }
-                }
-                let _event = ws.admission.enter_event();
-                ws.dispatch_claude_event(&agent_id, generation, event).await;
-                if native { backlog.applied(); }
-            }
-        });
+        self.claude_event_loop(id, c.generation, rx, &events, backlog);
         let mut start = start_params(&d.agent);
         // The Agent's own attached files, readable without a prompt and never
         // writable (YN-145): on this machine its own folder, made before the
@@ -978,6 +973,38 @@ impl Workspace {
         self.collaboration_started(id, c.generation).await;
         self.changed(id);
         Ok(c)
+    }
+
+    /// Applies one connection's events in order, as long as its bridge, or
+    /// the bridge a Core update kept for it, sends them (`Bridge::park`).
+    pub(crate) fn claude_event_loop(
+        self: &Arc<Self>,
+        id: &str,
+        generation: u64,
+        mut rx: mpsc::Receiver<Value>,
+        events: &Arc<crate::updates::events::EventBarrier>,
+        backlog: Arc<crate::backlog::Backlog>,
+    ) {
+        let ws = self.clone();
+        let agent_id = id.to_owned();
+        let event_barrier = Arc::downgrade(events);
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let native = crate::backlog::is_native(&event);
+                if let Some(barrier) = event_barrier.upgrade() {
+                    if barrier.acknowledge(&event) { continue; }
+                    if barrier.is_closing() && matches!(event["type"].as_str(), Some("exit" | "disconnected")) {
+                        let _event = ws.admission.enter_event();
+                        ws.update_claude_detached(&agent_id, generation).await;
+                        if native { backlog.applied(); }
+                        continue;
+                    }
+                }
+                let _event = ws.admission.enter_event();
+                ws.dispatch_claude_event(&agent_id, generation, event).await;
+                if native { backlog.applied(); }
+            }
+        });
     }
 
     /// The Agent's bridge on its machine: its runtime installed there, its
@@ -3700,7 +3727,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let (seen, replying, native, agent) = (sent.clone(), bridge.clone(), ws.clone(), id.clone());
@@ -3760,7 +3787,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 1, bridge: bridge.clone(), events: None });
         let asked = Arc::new(std::sync::Mutex::new(0));
         let (counted, replying) = (asked.clone(), bridge.clone());
@@ -3810,7 +3837,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert(id.clone(), Connection { remote_instance: None, generation: 1, bridge: bridge.clone(), events: None });
         let asked = Arc::new(std::sync::Mutex::new(0));
         let (counted, replying) = (asked.clone(), bridge.clone());
@@ -3870,7 +3897,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -3936,7 +3963,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -4051,7 +4078,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let app = crate::server::router_on_port(ws.clone(), temp.path().to_owned(), 4440);
@@ -4111,7 +4138,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(
             "a".into(),
@@ -4620,7 +4647,7 @@ mod tests {
             stopped: watch::channel(None).1,
             diagnostics: Default::default(),
             stderr_closed: watch::channel(false).1,
-            pid: None,
+            pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         // Answers every stop as Claude does, except one that fails.
         let (answering, (sent_tx, mut sent)) = (bridge.clone(), mpsc::unbounded_channel::<Value>());
@@ -5303,30 +5330,6 @@ mod tests {
         assert!(validate_permission(&p, 7, &json!({"decision":"deny","message":long})).is_err());
     }
 
-    #[tokio::test]
-    async fn diagnostics_drain_long_output_without_newlines_before_stderr_closes() {
-        let (mut writer, reader) = tokio::io::duplex(16 * 1024);
-        let sink = Arc::new(std::sync::Mutex::new(String::new()));
-        let drain = tokio::spawn(drain_diagnostics(reader, sink.clone()));
-        let writer = tokio::spawn(async move {
-            let block = [b'x'; 4096];
-            for _ in 0..256 {
-                writer.write_all(&block).await.unwrap();
-            }
-            writer.write_all(b"diagnostic tail").await.unwrap();
-            writer // Keep stderr open: a newline or EOF must not be required.
-        }).await.unwrap();
-        timeout(Duration::from_secs(2), async {
-            loop {
-                if sink.lock().unwrap().ends_with("diagnostic tail") { break; }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }).await.expect("diagnostic tail should be readable before EOF");
-        assert!(sink.lock().unwrap().len() <= DIAGNOSTIC_BYTES);
-        drop(writer);
-        drain.await.unwrap();
-    }
-
     #[test]
     fn diagnostics_explain_failures_without_changing_their_certainty() {
         let tail = Some("Not logged in".to_owned());
@@ -5337,9 +5340,6 @@ mod tests {
         assert!(rejected.downcast_ref::<Rejected>().is_some());
         let plain = with_diagnostics(anyhow!("plain"), None);
         assert_eq!(plain.to_string(), "plain");
-        let mut text = "前".repeat(10);
-        keep_tail(&mut text, 7);
-        assert_eq!(text, "前前");
     }
 
     #[test]
@@ -5413,7 +5413,7 @@ mod tests {
                 shutdown,
                 stopped,
                 diagnostics: Default::default(),
-                stderr_closed: watch::channel(true).1, pid: None,
+                stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
             });
             // Acknowledges the interrupt (no result follows), then exits, or not, when closed.
             let answering = bridge.clone();
@@ -5478,7 +5478,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         tokio::spawn(async move {
             shutdown_rx.changed().await.unwrap();
@@ -5518,7 +5518,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         // As the bridge sends them: the sub-agent's call as a session frame,
@@ -5564,7 +5564,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let ended = json!({"type":"event","turnId":"t","event":{"type":"result","subtype":"success","is_error":false,
@@ -5608,7 +5608,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let message = json!({"type":"event","turnId":"t","event":{"type":"result","subtype":"success","is_error":false,
@@ -5648,7 +5648,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         // Acknowledges the close's interrupt, then exits.
         let answering = bridge.clone();
@@ -5736,7 +5736,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         let event = |turn: Option<&str>, native: &str, event: Value| {
@@ -5816,7 +5816,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone(); let replying = bridge.clone();
@@ -5864,7 +5864,7 @@ mod tests {
         let (shutdown, _shutdown_rx) = watch::channel(false);
         let (_stopped_tx, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone(); let replying = bridge.clone();
@@ -5954,7 +5954,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         // The bridge queues c1 and c3, and refuses c2 (its turn had ended there).
@@ -6128,7 +6128,7 @@ mod tests {
         let (shutdown, _) = watch::channel(false);
         let (_, stopped) = watch::channel(None);
         let bridge = Arc::new(Bridge { tx, pending: Arc::new(Mutex::new(HashMap::new())), next: AtomicU64::new(1),
-            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None });
+            shutdown, stopped, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let seen = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let calls = seen.clone();
@@ -6292,7 +6292,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
         ws.dispatch_claude_event("a", 7, json!({"type":"exit"})).await;
@@ -6341,7 +6341,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6420,7 +6420,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6481,7 +6481,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();
@@ -6543,7 +6543,7 @@ mod tests {
             shutdown,
             stopped,
             diagnostics: Default::default(),
-            stderr_closed: watch::channel(true).1, pid: None,
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
         });
         ws.claudes.lock().unwrap().insert(ID.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
         let answering = bridge.clone();

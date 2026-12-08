@@ -51,6 +51,32 @@ export type UpdateResumeRow = {
   turnId?: string;
 };
 
+/** Something an update would wait for. `handoff`: busy, but the update
+ * keeps its session running instead (YN-266, core/src/updates/handoff.rs);
+ * `waits`: why it is waited for although the update keeps sessions. */
+export type UpdateBlocker = {
+  agentId?: string;
+  name: string;
+  reason: string;
+  handoff?: boolean;
+  waits?: string;
+};
+
+/** Whether an update keeps busy local Claude sessions running (YN-266).
+ * `planned`: the update in hand does; `reason`: why it waits for every busy
+ * session after all; `outcome`: how the new version took them over. */
+export type UpdateHandoff = {
+  supported: boolean;
+  enabled: boolean;
+  planned: boolean;
+  reason?: { code: string; detail: string } | null;
+  outcome?: {
+    operationId: string;
+    at: string;
+    sessions: { agentId: string; adopted: boolean; error?: string }[];
+  } | null;
+};
+
 export type UpdateStatus = {
   managed: boolean;
   reason?: string;
@@ -58,7 +84,9 @@ export type UpdateStatus = {
   candidates: ReleaseSummary[];
   preparedReleaseId?: string;
   operation?: UpdateOperation;
-  blockers: { agentId?: string; name: string; reason: string }[];
+  blockers: UpdateBlocker[];
+  /** Absent from a Core before YN-266. */
+  handoff?: UpdateHandoff;
   waitNotices?: {
     agentId: string; name: string; messageId: string; turnId: string;
     delivery: string; readAt?: string | null; idle: boolean; active: boolean;
@@ -88,10 +116,18 @@ export type UpdateStatus = {
 };
 
 /** What the update is waiting for: Core's blockers in its own words, with
- * how each pause request went, worded in `language`. */
+ * how each pause request went, worded in `language`. A busy session the
+ * update keeps running is `kept`, not waited for; one it waits for although
+ * it keeps sessions says why (YN-266). */
 export function updateWaitRows(status: UpdateStatus | null, language: Language = "en") {
   const w = words(language);
-  const rows = (status?.blockers || []).map((b) => ({ ...b, idle: false }));
+  const rows = (status?.blockers || []).map((b) => ({
+    agentId: b.agentId,
+    name: b.name,
+    idle: false,
+    kept: !!b.handoff,
+    reason: b.waits && !b.handoff ? `${b.reason} · ${w.waits[b.waits] ?? w.waitsOther}` : b.reason,
+  }));
   for (const notice of status?.waitNotices || []) {
     const existing = rows.find((row) => row.agentId === notice.agentId);
     const delivery = !notice.active ? w.notice.inactive
@@ -104,7 +140,7 @@ export function updateWaitRows(status: UpdateStatus | null, language: Language =
     if (existing) {
       existing.reason += ` · ${delivery}`;
     } else {
-      rows.push({ agentId: notice.agentId, name: notice.name, idle: notice.idle,
+      rows.push({ agentId: notice.agentId, name: notice.name, idle: notice.idle, kept: false,
         reason: notice.idle ? w.idle : `${w.stillWaiting} · ${delivery}` });
     }
   }
@@ -159,6 +195,20 @@ const words = strings({
   },
   idle: "Idle",
   stillWaiting: "Still waiting",
+  // Why a busy session is waited for although the update keeps sessions
+  // (core/src/updates/handoff.rs `Keep::Waits`).
+  waits: {
+    dsh: "Waited for: dsh takes its Workspace credential only when a session starts, so it cannot switch to the new version's",
+    harness: "Waited for: only local Claude sessions keep running through an update",
+    remote: "Waited for: it runs on another machine",
+    sending: "Waited for: a message to it is still being sent",
+    notReady: "Waited for: its session cannot be handed over yet",
+    uncertain: "Waited for: whether its last step finished is unconfirmed",
+    heldApproval: "Waited for: an approval request is still being recorded",
+    backgroundShells: "Waited for: its background shells run in this Core",
+    takenOver: "Waited for: it was taken over in an earlier update and is not handed over again",
+  } as Record<string, string>,
+  waitsOther: "Waited for",
   stops: {
     off: "Updates are off for this Core.",
     another: "Another update is already in progress.",
@@ -196,6 +246,18 @@ const words = strings({
   },
   idle: "空闲",
   stillWaiting: "仍在等待",
+  waits: {
+    dsh: "需要等待：dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证",
+    harness: "需要等待：只有本机 Claude 会话能在更新中继续运行",
+    remote: "需要等待：它运行在另一台机器上",
+    sending: "需要等待：还有消息正在发给它",
+    notReady: "需要等待：它的会话暂时不能交接",
+    uncertain: "需要等待：上一步是否完成尚未确认",
+    heldApproval: "需要等待：一条审批请求还在记录中",
+    backgroundShells: "需要等待：它的后台 shell 运行在当前 Core 中",
+    takenOver: "需要等待：它已在之前的更新中接回，不会再次交接",
+  },
+  waitsOther: "需要等待",
   stops: {
     off: "此 Core 未开启更新。",
     another: "另一个更新已在进行中。",

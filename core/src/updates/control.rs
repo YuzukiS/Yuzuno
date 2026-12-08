@@ -1,7 +1,7 @@
 //! Private local control channel. Not an HTTP API and never accepts executable
 //! paths, shell text, remote URLs, process IDs or database paths from a client.
 use super::{
-    controller::Controller,
+    controller::{only_kept, Controller},
     state::{self, Layout, Operation, Phase, ProcessIdentity},
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -108,8 +108,19 @@ pub fn listen(controller: Arc<Controller>) -> Result<()> {
                 };
                 if let Ok(mut bytes) = serde_json::to_vec(&response) {
                     bytes.push(b'\n');
-                    let _ =
-                        tokio::time::timeout(Duration::from_secs(5), write.write_all(&bytes)).await;
+                    // The kept sessions' pipes go with a Stop's answer, and
+                    // leave this Core with it, delivered or not (YN-266).
+                    let fds = if stopping && response["ok"] == true {
+                        std::mem::take(&mut *this.handoff_fds.lock().unwrap())
+                    } else {
+                        vec![]
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+                        let sent = if fds.is_empty() { 0 } else { send_with(write.as_ref(), &bytes, &fds).await? };
+                        drop(fds);
+                        write.write_all(&bytes[sent..]).await
+                    })
+                    .await;
                     if stopping && response["ok"] == true {
                         this.shutdown.send_replace(true);
                     }
@@ -118,6 +129,25 @@ pub fn listen(controller: Arc<Controller>) -> Result<()> {
         }
     });
     Ok(())
+}
+
+/// Sends what of `bytes` one sendmsg takes, with `fds` attached
+/// (SCM_RIGHTS); the rest is written as usual.
+async fn send_with(stream: &tokio::net::UnixStream, bytes: &[u8], fds: &[std::os::fd::OwnedFd]) -> std::io::Result<usize> {
+    use rustix::net::{sendmsg, SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::os::fd::AsFd;
+    let borrowed = fds.iter().map(|fd| fd.as_fd()).collect::<Vec<_>>();
+    let mut space = vec![std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(borrowed.len()))];
+    stream
+        .async_io(tokio::io::Interest::WRITABLE, || {
+            let mut ancillary = SendAncillaryBuffer::new(&mut space);
+            if !ancillary.push(SendAncillaryMessage::ScmRights(&borrowed)) {
+                return Err(std::io::Error::other("Too many descriptors for one message"));
+            }
+            sendmsg(stream, &[std::io::IoSlice::new(bytes)], &mut ancillary, SendFlags::empty())
+                .map_err(std::io::Error::from)
+        })
+        .await
 }
 
 pub(super) async fn dispatch(this: &Controller, request: Request) -> Result<Value> {
@@ -174,11 +204,34 @@ async fn seal(this: &Controller, layout: &Layout, op: Operation) -> Result<Outco
         op.old_process == ProcessIdentity::read(std::process::id())?,
         "Original Core process changed"
     );
-    if !this.blockers().await?.is_empty() {
+    // Sessions the update keeps running do not hold it (handoff.rs).
+    if !only_kept(&this.blockers().await?) {
         return Ok(Outcome::Answer(json!({"sealed":false})));
     }
     this.runtime.flush().await?;
-    if !this.blockers().await?.is_empty() || !this.admission.try_seal(&op.id)? {
+    if !only_kept(&this.blockers().await?) || !this.admission.try_seal(&op.id)? {
+        return Ok(Outcome::Answer(json!({"sealed":false})));
+    }
+    // Sealed, no new work enters: the busy sessions kept are parked now,
+    // and nothing else may be busy. Otherwise they run on and the seal
+    // waits as before.
+    let kept = match this.runtime.park().await {
+        Ok(kept) => kept,
+        Err(error) => {
+            this.admission.unseal(&op.id)?;
+            eprintln!("Update {}: busy sessions not kept this round: {error:#}", op.id);
+            return Ok(Outcome::Answer(json!({"sealed":false,"reason":format!("{error:#}")})));
+        }
+    };
+    // Checked whether or not any was parked: a kept session's Turn ran on
+    // through the checks above, and one that has to be waited for by now
+    // (an approval held, say) was not parked and is still busy. Requests
+    // still finishing are `settle`'s, below.
+    if !this.runtime_read(|runtime| runtime.blockers()).await?.is_empty() {
+        if kept > 0 {
+            this.runtime.unpark().await;
+        }
+        this.admission.unseal(&op.id)?;
         return Ok(Outcome::Answer(json!({"sealed":false})));
     }
     let sessions = this.runtime_read(|runtime| runtime.sessions()).await?;
@@ -308,13 +361,22 @@ async fn execute(this: &Controller, request: Request) -> Result<Outcome> {
             if let Some(busy) = settle(this, &op.id).await? {
                 bail!("Native writers have not finished: {busy}");
             }
+            // The sessions kept: written down for the next Core first, then
+            // handed over only once this stop is recorded (YN-266). Should
+            // either fail, this Core keeps them, as Abort resumes them.
+            let kept = this.runtime.handoff_write(layout, &op)?;
             layout.edit_operation(&op.id, |op| {
                 op.phase = Phase::Stopping;
                 op.stopping_process = Some(ProcessIdentity::read(std::process::id())?);
                 op.updated_at = state::now();
                 Ok(())
             })?;
-            Ok(json!({"stopping":true}))
+            if kept > 0 {
+                *this.handoff_fds.lock().unwrap() = this.runtime.handoff_take();
+                Ok(json!({"stopping":true,"handoff":kept}))
+            } else {
+                Ok(json!({"stopping":true}))
+            }
         }
         Command::Restore => {
             ensure!(

@@ -1707,3 +1707,144 @@ test("a stopped update is said in Chinese after a language change, with Core's r
     f.w.close();
   }
 });
+
+// YN-266: keeping busy local Claude sessions running through an update.
+const handoff = (over = {}) => ({ supported: true, enabled: false, planned: false, outcome: null, reason: null, ...over });
+const HANDOFF_SWITCH = 'input[role="switch"][aria-label="Keep busy Claude sessions running through updates"]';
+const handoffSwitch = (w) => w.document.querySelector(`#settings-editor-updates ${HANDOFF_SWITCH}`);
+const listed = (w, label) => [...w.document.querySelectorAll(`[aria-label="${label}"] li`)].map((li) => li.textContent);
+
+test("Settings turns keeping busy Claude sessions on and off, and says where it applies and why dsh still waits (YN-266)", async () => {
+  const f = await mount({ handoff: handoff() });
+  const answer = f.w.fetch;
+  f.w.fetch = async (url, init = {}) => {
+    if (url.endsWith("/api/updates/handoff")) {
+      const body = JSON.parse(init.body);
+      f.calls.push({ url, method: "POST", body });
+      f.status.handoff.enabled = body.enabled;
+      return { ok: true, status: 200, json: async () => structuredClone(f.status), text: async () => JSON.stringify(f.status) };
+    }
+    return answer(url, init);
+  };
+  try {
+    await f.open();
+    assert.ok(await until(() => !!handoffSwitch(f.w)), "the switch shows on the Workspace service page");
+    assert.equal(handoffSwitch(f.w).checked, false, "off by default");
+    const help = handoffSwitch(f.w).closest("label").textContent;
+    assert.match(help, /Off by default\./);
+    assert.match(help, /only on Linux or WSL, when the new version runs the same Claude bridge and says it can take sessions over/);
+    assert.match(help, /dsh takes its Workspace credential only when a session starts and cannot switch to the new version's, so dsh sessions are still waited for/);
+    assert.match(help, /Applies from the next update you start\./);
+    handoffSwitch(f.w).click();
+    assert.ok(await until(() => posts(f.calls, "handoff").length === 1), "turning it on is sent");
+    assert.deepEqual(posts(f.calls, "handoff")[0].body, { enabled: true });
+    assert.ok(await until(() => handoffSwitch(f.w)?.checked === true), "on once Core says so");
+    handoffSwitch(f.w).click();
+    assert.ok(await until(() => posts(f.calls, "handoff").length === 2), "turning it off is sent");
+    assert.deepEqual(posts(f.calls, "handoff")[1].body, { enabled: false });
+    assert.ok(await until(() => handoffSwitch(f.w)?.checked === false));
+    changeLanguage(f.w, "zh-Hans");
+    assert.ok(await until(() => !!f.w.document.querySelector('#settings-editor-updates input[role="switch"][aria-label="更新时让忙碌的 Claude 会话继续运行"]')), "in Chinese");
+    assert.match(updatesSection(f.w).textContent, /dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证，所以 dsh 会话仍要等它空闲/);
+    // Opening Settings checks for updates (WorkspaceUpdates `lastAutoCheck`);
+    // the switch prepares, applies or cancels nothing.
+    assert.deepEqual(sent(f).filter((path) => path !== "/updates/handoff" && path !== "/updates/check"), [], "nothing else is sent");
+    assert.deepEqual(f.errors, []);
+  } finally { f.w.close(); }
+});
+
+test("no switch where the Core cannot keep sessions through an update, or is older and does not say (YN-266)", async () => {
+  for (const over of [{}, { handoff: handoff({ supported: false }) }]) {
+    const f = await mount(over);
+    try {
+      await f.open();
+      assert.ok(await until(() => heading(f.w) === "Workspace service"));
+      await polls(f);
+      assert.equal(handoffSwitch(f.w), null, JSON.stringify(over));
+      assert.deepEqual(f.errors, []);
+    } finally { f.w.close(); }
+  }
+});
+
+test("an update keeping sessions lists those it keeps apart from those it waits for, each with why, in both languages (YN-266)", async () => {
+  const f = await mount({
+    acceptingWork: false,
+    operation: { id: "wait", releaseId: "B", phase: "waiting", startedAt: "", updatedAt: "", deadline: "2026-10-13T23:00:00Z" },
+    handoff: handoff({ enabled: true, planned: true }),
+    blockers: [
+      { agentId: "a", name: "Mori", reason: "Turn is still running", handoff: true },
+      { agentId: "d", name: "Dash", reason: "Turn is still running", waits: "dsh" },
+      { agentId: "o", name: "Olive", reason: "Turn is still running", waits: "harness" },
+    ],
+  });
+  try {
+    await f.open();
+    assert.ok(await until(() => listed(f.w, "Sessions the update keeps running").length === 1), "the kept list shows");
+    assert.deepEqual(listed(f.w, "Sessions the update keeps running"), ["MoriTurn is still running"]);
+    assert.deepEqual(listed(f.w, "What the update is waiting for"), [
+      "DashTurn is still running · Waited for: dsh takes its Workspace credential only when a session starts, so it cannot switch to the new version's",
+      "OliveTurn is still running · Waited for: only local Claude sessions keep running through an update",
+    ]);
+    changeLanguage(f.w, "zh-Hans");
+    assert.ok(await until(() => listed(f.w, "更新期间继续运行的会话").length === 1), "in Chinese");
+    assert.deepEqual(listed(f.w, "更新正在等待的内容"), [
+      "DashTurn is still running · 需要等待：dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证",
+      "OliveTurn is still running · 需要等待：只有本机 Claude 会话能在更新中继续运行",
+    ], "Core's reason as it came, this window's words in Chinese");
+    await polls(f);
+    assert.deepEqual(sent(f), [], "reading it sends nothing");
+    assert.deepEqual(f.errors, []);
+  } finally { f.w.close(); }
+});
+
+test("an update that cannot keep sessions says why it waits for every busy one; nothing is said when the user turned it off (YN-266)", async () => {
+  const f = await mount({
+    acceptingWork: false,
+    operation: { id: "wait", releaseId: "B", phase: "waiting", startedAt: "", updatedAt: "" },
+    handoff: handoff({ enabled: true, reason: { code: "bridge", detail: "the new release runs a different Claude bridge" } }),
+  });
+  try {
+    await f.open();
+    assert.ok(await until(() => /The new version runs a different Claude bridge, so this update waits for every busy session\./.test(updatesSection(f.w)?.textContent ?? "")), "the refusal is said");
+    f.status.handoff = handoff({ reason: { code: "off", detail: "keeping sessions through updates is off" } });
+    assert.ok(await until(() => !/waits for every busy session/.test(updatesSection(f.w).textContent)), "not when it is off");
+    assert.deepEqual(f.errors, []);
+  } finally { f.w.close(); }
+});
+
+test("a finished update says which kept sessions the new version took over (YN-266)", async () => {
+  const f = await mount({
+    current: release("B"),
+    candidates: [],
+    operation: { id: "update-one", releaseId: "B", phase: "complete", startedAt: "", updatedAt: "" },
+    handoff: handoff({ enabled: true, outcome: { operationId: "update-one", at: "", sessions: [
+      { agentId: "a", adopted: true },
+      { agentId: "0123456789ab", adopted: false, error: "its Claude bridge has exited" },
+    ] } }),
+  });
+  try {
+    await f.open();
+    assert.ok(await until(() => listed(f.w, "Sessions the update keeps running").length === 2), "the kept sessions show");
+    assert.deepEqual(listed(f.w, "Sessions the update keeps running"), [
+      "MoriTaken over; its Turn went on",
+      "01234567Not taken over: whether its last step finished is unconfirmed, and nothing is sent again",
+    ]);
+    assert.equal(f.calls.filter((c) => c.method !== "GET").length, 0, "reading it changes nothing");
+    assert.deepEqual(f.errors, []);
+  } finally { f.w.close(); }
+});
+
+test("a rolled-back update never says a handed-over session went on in its Turn (YN-266)", async () => {
+  const f = await mount({
+    candidates: [],
+    operation: { id: "update-one", releaseId: "B", phase: "rolledBack", startedAt: "", updatedAt: "" },
+    handoff: handoff({ enabled: true, outcome: { operationId: "update-one", at: "", sessions: [{ agentId: "a", adopted: true }] } }),
+  });
+  try {
+    await f.open();
+    assert.ok(await until(() => /Claude sessions handed to the new version did not go on in their Turn\. Whether their last step finished is unconfirmed, and nothing is sent again/.test(updatesSection(f.w)?.textContent ?? "")));
+    assert.equal(f.w.document.querySelector('[aria-label="Sessions the update keeps running"]'), null, "no taken-over rows");
+    assert.ok(!/Taken over/.test(updatesSection(f.w).textContent));
+    assert.deepEqual(f.errors, []);
+  } finally { f.w.close(); }
+});

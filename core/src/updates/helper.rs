@@ -10,9 +10,9 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     os::{
-        fd::AsFd,
+        fd::{AsFd, AsRawFd, OwnedFd},
         unix::{net::UnixStream, process::CommandExt},
     },
     path::{Path, PathBuf},
@@ -52,11 +52,42 @@ pub fn spawn(controller: &Arc<Controller>, id: &str) -> Result<()> {
 }
 
 pub fn call(layout: &Layout, op: &Operation, command: Control, timeout: Duration) -> Result<Value> {
+    // Descriptors sent with any other answer are closed here.
+    call_keeping(layout, op, command, timeout).map(|(value, _)| value)
+}
+
+/// `call`, keeping the descriptors sent with the answer: a Stop's kept
+/// sessions' pipes (handoff.rs). Each is close-on-exec here.
+pub fn call_keeping(layout: &Layout, op: &Operation, command: Control, timeout: Duration) -> Result<(Value, Vec<OwnedFd>)> {
     control_exchange(layout, op, command, timeout)
         .with_context(|| format!("Update operation {}: {command:?} control exchange failed", op.id))
 }
 
-fn control_exchange(layout: &Layout, op: &Operation, command: Control, timeout: Duration) -> Result<Value> {
+/// One read of the answer, with any descriptors sent along.
+fn receive(stream: &UnixStream, buffer: &mut [u8], fds: &mut Vec<OwnedFd>) -> std::io::Result<usize> {
+    use rustix::net::{recvmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags};
+    let mut space = vec![std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(super::handoff::MAX_SESSIONS * 3))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+    #[cfg(target_os = "linux")]
+    let flags = RecvFlags::CMSG_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let flags = RecvFlags::empty();
+    let received = recvmsg(stream, &mut [std::io::IoSliceMut::new(buffer)], &mut ancillary, flags)?;
+    for message in ancillary.drain() {
+        if let RecvAncillaryMessage::ScmRights(received) = message {
+            for fd in received {
+                let _ = rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC);
+                fds.push(fd);
+            }
+        }
+    }
+    if received.flags.contains(ReturnFlags::CTRUNC) {
+        return Err(std::io::Error::other("Core sent more descriptors than an update hands over"));
+    }
+    Ok(received.bytes)
+}
+
+fn control_exchange(layout: &Layout, op: &Operation, command: Control, timeout: Duration) -> Result<(Value, Vec<OwnedFd>)> {
     let mut stream = UnixStream::connect(layout.socket()).context("Cannot connect to Core's update socket")?;
     stream.set_read_timeout(Some(timeout)).context("Cannot set update socket read timeout")?;
     stream.set_write_timeout(Some(Duration::from_secs(5))).context("Cannot set update socket write timeout")?;
@@ -67,10 +98,14 @@ fn control_exchange(layout: &Layout, op: &Operation, command: Control, timeout: 
     })?;
     bytes.push(b'\n');
     stream.write_all(&bytes).context("Cannot write update control request")?;
+    // Read with recvmsg rather than a buffered reader: a Stop's answer
+    // carries the kept sessions' pipes (handoff.rs). Core writes one line
+    // and nothing after it.
     let mut response = Vec::new();
-    let mut reader = BufReader::new(stream);
+    let mut fds = vec![];
+    let mut chunk = vec![0_u8; 64 * 1024];
     loop {
-        let available = reader.fill_buf().map_err(|error| {
+        let count = receive(&stream, &mut chunk, &mut fds).map_err(|error| {
             let message = if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) {
                 format!("Timed out reading {command:?} response: no data within {timeout:?}; the Core may be busy or unresponsive. Check the Core log and retry after it is idle")
             } else {
@@ -79,19 +114,18 @@ fn control_exchange(layout: &Layout, op: &Operation, command: Control, timeout: 
             anyhow::Error::new(error).context(message)
         })?;
         ensure!(
-            !available.is_empty(),
+            count != 0,
             "Update control connection closed before its receipt"
         );
-        let n = available
+        let n = chunk[..count]
             .iter()
             .position(|b| *b == b'\n')
-            .map_or(available.len(), |n| n + 1);
+            .map_or(count, |n| n + 1);
         ensure!(
             response.len() + n < 1024 * 1024,
             "Update control response too large"
         );
-        response.extend_from_slice(&available[..n]);
-        reader.consume(n);
+        response.extend_from_slice(&chunk[..n]);
         if response.last() == Some(&b'\n') {
             break;
         }
@@ -104,7 +138,7 @@ fn control_exchange(layout: &Layout, op: &Operation, command: Control, timeout: 
             .as_str()
             .unwrap_or("Update control command failed")
     );
-    Ok(response["value"].clone())
+    Ok((response["value"].clone(), fds))
 }
 
 pub fn run(root: &Path, operation_id: &str) -> Result<()> {
@@ -212,9 +246,11 @@ fn perform(layout: &Layout, id: &str) -> Result<()> {
         );
         let status = call(layout, &op, Control::Inspect, Duration::from_secs(5))?;
         check_identity(&status, &op, &op.previous.release_id)?;
+        // Busy sessions this update keeps running do not hold it
+        // (handoff.rs); the Core this helper came with marks them.
         if status["blockers"]
             .as_array()
-            .is_some_and(|items| items.is_empty())
+            .is_some_and(|items| items.iter().all(|item| item["handoff"] == true))
         {
             // Core's 60 s seal, then up to 90 s to reattach when it met new
             // work (control.rs, YN-169), and the 30 s margin this call had.
@@ -234,16 +270,27 @@ fn perform(layout: &Layout, id: &str) -> Result<()> {
     // Final checksum pass occurs while the old service still exists. Failure
     // can reopen that service; it never forces an unverified new executable.
     layout.release(&op.candidate)?;
-    if let Err(error) = call(layout, &op, Control::Stop, Duration::from_secs(90)) {
-        // The socket may close after the stop was durably accepted. Never
-        // confuse a lost receipt with permission to replay or abandon a stop.
-        ensure!(
-            current(layout, id)?.phase == Phase::Stopping,
-            "Core did not accept shutdown: {error:#}"
-        );
-    }
+    // The pipes of the busy sessions Core keeps come with its answer
+    // (handoff.rs). Held only until the candidate inherits them.
+    let kept = match call_keeping(layout, &op, Control::Stop, Duration::from_secs(90)) {
+        Ok((answer, fds)) => super::handoff::received(&answer, fds).unwrap_or_else(|error| {
+            // Closed here: those sessions end with Core, and the candidate
+            // marks them restarted.
+            eprintln!("Update {id}: no session is handed over: {error:#}");
+            vec![]
+        }),
+        Err(error) => {
+            // The socket may close after the stop was durably accepted. Never
+            // confuse a lost receipt with permission to replay or abandon a stop.
+            ensure!(
+                current(layout, id)?.phase == Phase::Stopping,
+                "Core did not accept shutdown: {error:#}"
+            );
+            vec![]
+        }
+    };
     wait_exit(&op.old_process, Duration::from_secs(20))?;
-    let updated = boot_and_restore(layout, id, &candidate);
+    let updated = boot_and_restore(layout, id, &candidate, kept);
     match updated {
         Ok(()) => retain(layout, id),
         Err(error) => {
@@ -265,7 +312,9 @@ fn perform(layout: &Layout, id: &str) -> Result<()> {
                 "Old release cannot read the candidate schema; automatic rollback is forbidden"
             );
             super::storage::Storage::at(&op.launch.data_dir)?.readable_by(&previous.manifest)?;
-            boot_and_restore(layout, id, &previous)
+            // A rollback hands no session over: those kept ended with the
+            // candidate.
+            boot_and_restore(layout, id, &previous, vec![])
                 .context("Compatible previous release also failed to become ready")?;
             retain(layout, id)
         }
@@ -364,7 +413,7 @@ pub(super) fn backup_with_budget(layout: &Layout, op: &Operation, budget: Durati
     result
 }
 
-pub(super) fn launch(layout: &Layout, op: &Operation, bundle: &Bundle) -> Result<Child> {
+pub(super) fn launch(layout: &Layout, op: &Operation, bundle: &Bundle, kept: Vec<OwnedFd>) -> Result<Child> {
     let release = &bundle.manifest.release_id;
     op.launch
         .check_cwd()
@@ -390,12 +439,34 @@ pub(super) fn launch(layout: &Layout, op: &Operation, bundle: &Bundle) -> Result
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    command
+    if !kept.is_empty() {
+        // The candidate inherits the kept sessions' pipes under their
+        // numbers here, and nothing else does: they are close-on-exec in
+        // this process, cleared only in the candidate's child before exec.
+        let raw = kept.iter().map(|fd| fd.as_raw_fd()).collect::<Vec<_>>();
+        let named = raw.iter().map(|fd| fd.to_string()).collect::<Vec<_>>().join(",");
+        command.env(super::handoff::ENV, format!("{}:{named}", op.id));
+        // SAFETY: fcntl is async-signal-safe; the descriptors stay open in
+        // this process until spawn has returned.
+        unsafe {
+            command.pre_exec(move || {
+                for fd in &raw {
+                    let fd = std::os::fd::BorrowedFd::borrow_raw(*fd);
+                    rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::empty()).map_err(std::io::Error::from)?;
+                }
+                Ok(())
+            });
+        }
+    }
+    let child = command
         .spawn()
-        .with_context(|| format!("Cannot start packaged Core {release} in {}", op.launch.cwd.display()))
+        .with_context(|| format!("Cannot start packaged Core {release} in {}", op.launch.cwd.display()));
+    // The helper's own copies close now, whether or not it started.
+    drop(kept);
+    child
 }
 
-fn boot_and_restore(layout: &Layout, id: &str, bundle: &Bundle) -> Result<()> {
+fn boot_and_restore(layout: &Layout, id: &str, bundle: &Bundle, kept: Vec<OwnedFd>) -> Result<()> {
     layout.edit_operation(id, |op| {
         op.phase = Phase::Starting;
         op.updated_at = state::now();
@@ -406,7 +477,7 @@ fn boot_and_restore(layout: &Layout, id: &str, bundle: &Bundle) -> Result<()> {
         Ok(())
     })?;
     let op = current(layout, id)?;
-    let mut child = launch(layout, &op, bundle)?;
+    let mut child = launch(layout, &op, bundle, kept)?;
     let mut restore_started = false;
     let result = (|| -> Result<()> {
         let identity = ProcessIdentity::read(child.id())?;

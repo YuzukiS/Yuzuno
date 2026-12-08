@@ -70,6 +70,9 @@ fn main() -> anyhow::Result<()> {
     if let (Some(backup), Some(target)) = (&options.restore_backup, &options.restore_to) {
         return report(&yuzuno_workspace::workspace_backup::restore(backup, target)?);
     }
+    // Before any thread or child exists: the pipes of the Claude sessions
+    // an update helper handed this Core, never inherited further (YN-266).
+    let inherited = updates::handoff::take_inherited(options.install_dir.is_some());
     let (layout, bundle) = if let Some(root) = &options.install_dir {
         let layout = Layout::open(root)?;
         let bundle = updates::helper::running_bundle(&layout)?;
@@ -102,8 +105,10 @@ fn main() -> anyhow::Result<()> {
         .enable_all()
         .max_blocking_threads(yuzuno_workspace::db::MAX_BLOCKING_THREADS)
         .build()?
-        .block_on(run(options, layout, bundle))
+        .block_on(run(options, layout, bundle, inherited))
 }
+
+type Inherited = Option<updates::handoff::Inherited>;
 
 /// Prints what a backup command did, as JSON.
 fn report(value: &impl serde::Serialize) -> anyhow::Result<()> {
@@ -126,6 +131,7 @@ async fn run(
     options: Options,
     layout: Option<Layout>,
     bundle: Option<updates::package::Bundle>,
+    inherited: Inherited,
 ) -> anyhow::Result<()> {
     // Not told: the platform's data folder, classified before anything is
     // made there (see data_dir).
@@ -162,14 +168,25 @@ async fn run(
             "Workspace data must live outside release packages"
         );
     }
+    // The sessions handed over, when they are this update's: their records
+    // are kept as they are, not marked restarted, until each is taken over.
+    let handoff = match (&layout, inherited) {
+        (Some(layout), Some(inherited)) => updates::handoff::plan(layout, inherited),
+        _ => None,
+    };
+    let kept = handoff
+        .as_ref()
+        .map(|(manifest, _)| manifest.sessions.iter().map(|s| s.agent_id.clone()).collect())
+        .unwrap_or_default();
     let (workspace_data, workspace_cwd, program) = (data.clone(), cwd.to_string_lossy().into_owned(), options.codex.clone());
-    let ws = yuzuno_workspace::db::blocking(move || Workspace::new(workspace_data, workspace_cwd, program)).await?;
+    let ws = yuzuno_workspace::db::blocking(move || Workspace::new_keeping(workspace_data, workspace_cwd, program, &kept)).await?;
     let launch = Launch {
         port: options.port,
         data_dir: std::fs::canonicalize(&data)?,
         cwd: std::fs::canonicalize(&cwd)?,
         codex: options.codex,
     };
+    let handoff_layout = layout.clone();
     let updates = Controller::new(
         layout,
         bundle,
@@ -246,10 +263,15 @@ async fn run(
     let store = ws.store.clone();
     let opencode = ws.clone();
     yuzuno_workspace::remote_access::run(&ws, remote, options.web_dir.clone(), Some(updates.clone()), options.port);
-    let graceful = axum::serve(
-        listener,
-        server::router_with_updates(ws, options.web_dir, options.port, Some(updates.clone())),
-    )
+    // The router starts the Workspace MCP, which each session handed over
+    // needs for its new credential: taken over once it serves, before the
+    // update restores the other sessions (handoff.rs).
+    let adopting = ws.clone();
+    let router = server::router_with_updates(ws, options.web_dir, options.port, Some(updates.clone()));
+    if let (Some(layout), Some(plan)) = (handoff_layout, handoff) {
+        adopting.adopt_handoff(layout, Some(plan));
+    }
+    let graceful = axum::serve(listener, router)
     .with_graceful_shutdown(async move {
         while !*shutdown.borrow_and_update() {
             if shutdown.changed().await.is_err() {

@@ -16,6 +16,12 @@ impl Store {
     /// A single transaction retains the original targets even when there were
     /// none. Re-entering Apply/recovery must not capture a later Turn instead.
     pub(crate) fn queue_update_pause(&self, op: &Operation) -> Result<()> {
+        self.queue_update_pause_except(op, &Default::default())
+    }
+
+    /// `queue_update_pause`, asking none of `kept` to pause: the update keeps
+    /// their sessions running through it (handoff.rs, YN-266).
+    pub(crate) fn queue_update_pause_except(&self, op: &Operation, kept: &std::collections::HashSet<String>) -> Result<()> {
         let saved: Option<String> = self
             .db
             .read()?
@@ -30,7 +36,9 @@ impl Store {
         }
         let mut targets = vec![];
         for agent in self.agents()? {
-            if agent.closed_at.is_some() || !matches!(agent.status.as_str(), "working" | "waiting")
+            if agent.closed_at.is_some()
+                || !matches!(agent.status.as_str(), "working" | "waiting")
+                || kept.contains(&agent.id)
             {
                 continue;
             }

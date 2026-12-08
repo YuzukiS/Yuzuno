@@ -129,6 +129,9 @@ pub struct Workspace {
     pub(crate) reads: crate::reads::Reads,
     pub(crate) rpcs: std::sync::Mutex<HashMap<String, Connection>>,
     pub(crate) claudes: std::sync::Mutex<HashMap<String, crate::claude::Connection>>,
+    /// Claude sessions kept running through a Core update: parked here, or
+    /// being taken over from the Core this one replaced (YN-266).
+    pub(crate) handoff: crate::updates::handoff::State,
     /// Claude permission requests not shown yet because their Agent's record
     /// was busy, by Agent, runtime generation and native request ID: each is
     /// tried again until shown, cancelled or denied (`claude::Workspace::
@@ -193,6 +196,12 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(data_dir: PathBuf, cwd: String, program: String) -> Result<Arc<Self>> {
+        Self::new_keeping(data_dir, cwd, program, &HashSet::new())
+    }
+
+    /// `new`, with the Agents whose Claude sessions this Core is to take
+    /// over from the Core it replaces (`Store::open_keeping`, YN-266).
+    pub fn new_keeping(data_dir: PathBuf, cwd: String, program: String, kept: &HashSet<String>) -> Result<Arc<Self>> {
         std::fs::create_dir_all(&data_dir)?;
         crate::claude_sdk::set_cache(&data_dir);
         #[cfg(unix)]
@@ -200,7 +209,7 @@ impl Workspace {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700))?;
         }
-        let store = Arc::new(Store::open(&data_dir.join("workspace.sqlite"))?);
+        let store = Arc::new(Store::open_keeping(&data_dir.join("workspace.sqlite"), kept)?);
         store.rotate_collaboration_mcp_credentials()?;
         store.recover_pr_reviews()?;
         store.recover_pr_operations()?;
@@ -248,6 +257,7 @@ impl Workspace {
             runtime: Mutex::new(json!({"connected":false})),
             rpcs: std::sync::Mutex::new(HashMap::new()),
             claudes: std::sync::Mutex::new(HashMap::new()),
+            handoff: Default::default(),
             deferred_permissions: std::sync::Mutex::new(HashSet::new()),
             opencodes: std::sync::Mutex::new(HashMap::new()),
             dshs: std::sync::Mutex::new(HashMap::new()),

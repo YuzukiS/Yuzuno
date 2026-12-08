@@ -34,6 +34,16 @@ struct FakeRuntime {
     session: AtomicBool,
     restored_ids: std::sync::Mutex<Vec<String>>,
     ended: AtomicUsize,
+    /// The busy Agent's session is one the update keeps (YN-266).
+    keep: AtomicBool,
+    park_failed: AtomicBool,
+    parked: AtomicUsize,
+    unparked: AtomicUsize,
+    /// Other work shows up once the kept session is parked.
+    busy_after_park: AtomicBool,
+    /// By the time it is parked, the kept session has to be waited for
+    /// (an approval held, say), so it is not parked.
+    waits_once_parking: AtomicBool,
 }
 impl Runtime for FakeRuntime {
     fn update_ended(&self) {
@@ -43,15 +53,55 @@ impl Runtime for FakeRuntime {
         Ok("same-workspace".into())
     }
     fn blockers(&self) -> Result<Vec<Blocker>> {
-        Ok(if self.busy.load(Ordering::SeqCst) {
-            vec![Blocker {
+        let parked = self.parked.load(Ordering::SeqCst) > 0;
+        let mut blockers = vec![];
+        if self.busy.load(Ordering::SeqCst) && !parked {
+            blockers.push(Blocker {
                 agent_id: Some("agent".into()),
                 name: "Mori".into(),
                 reason: "Turn is running".into(),
-            }]
-        } else {
-            vec![]
-        })
+                handoff: self.keep.load(Ordering::SeqCst),
+                waits: None,
+            });
+        }
+        if self.busy_after_park.load(Ordering::SeqCst) && parked {
+            blockers.push(Blocker {
+                agent_id: Some("other".into()),
+                name: "Kai".into(),
+                reason: "Turn is running".into(),
+                handoff: false,
+                waits: Some("dsh".into()),
+            });
+        }
+        Ok(blockers)
+    }
+    fn park(&self) -> BoxFuture<'_, Result<usize>> {
+        async {
+            anyhow::ensure!(
+                !self.park_failed.load(Ordering::SeqCst),
+                "its Claude bridge is changing its session"
+            );
+            if self.waits_once_parking.load(Ordering::SeqCst) {
+                self.keep.store(false, Ordering::SeqCst);
+            }
+            let kept = usize::from(self.busy.load(Ordering::SeqCst) && self.keep.load(Ordering::SeqCst));
+            self.parked.store(kept, Ordering::SeqCst);
+            Ok(kept)
+        }
+        .boxed()
+    }
+    fn unpark(&self) -> BoxFuture<'_, usize> {
+        async {
+            self.unparked.fetch_add(1, Ordering::SeqCst);
+            self.parked.swap(0, Ordering::SeqCst)
+        }
+        .boxed()
+    }
+    fn handoff_write(&self, _layout: &Layout, _operation: &super::state::Operation) -> Result<usize> {
+        Ok(self.parked.load(Ordering::SeqCst))
+    }
+    fn handoff_take(&self) -> Vec<std::os::fd::OwnedFd> {
+        pipes(3 * self.parked.load(Ordering::SeqCst))
     }
     fn sessions(&self) -> Result<Vec<SessionRef>> {
         Ok(if self.session.load(Ordering::SeqCst) {
@@ -979,7 +1029,7 @@ async fn a_core_that_cannot_start_names_its_release_and_launch_directory() {
     let f = fixture_in(|temp| temp.join("launch"));
     let op = waiting(&f).await;
     let candidate = f.layout.release(&op.candidate).unwrap();
-    let message = format!("{:#}", super::helper::launch(&f.layout, &op, &candidate).unwrap_err());
+    let message = format!("{:#}", super::helper::launch(&f.layout, &op, &candidate, vec![]).unwrap_err());
     assert!(message.starts_with("Cannot start packaged Core b") && message.contains(&format!("{} is missing", op.launch.cwd.display())), "{message}");
 }
 
@@ -1130,4 +1180,204 @@ async fn stop_waits_out_a_late_writer_and_still_refuses_native_work() {
     let error = send(&f, &op, Command::Stop).await.unwrap_err().to_string();
     assert!(error.contains("Core still has accepted work"), "{error}");
     assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Flushing);
+}
+
+fn pipes(count: usize) -> Vec<std::os::fd::OwnedFd> {
+    (0..count).map(|_| std::io::pipe().unwrap().0.into()).collect()
+}
+
+/// A busy session the update keeps (YN-266) does not hold the seal: it is
+/// parked once admission is sealed, and Stop hands its pipes over with its
+/// answer, three a session, once Stopping is recorded.
+#[tokio::test]
+async fn a_kept_busy_session_does_not_hold_the_seal_and_goes_with_stop() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    let sealed = send(&f, &op, Command::Seal).await.unwrap();
+    assert_eq!(sealed["sealed"], true, "{sealed}");
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 1);
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Flushing);
+    assert!(f.controller.handoff_fds.lock().unwrap().is_empty(), "nothing leaves before Stop");
+    let stopped = send(&f, &op, Command::Stop).await.unwrap();
+    assert_eq!(stopped, json!({"stopping":true,"handoff":1}));
+    assert_eq!(f.controller.handoff_fds.lock().unwrap().len(), 3);
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Stopping);
+    assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 0);
+}
+
+/// The same busy session holds the seal as before when the update does
+/// not keep it.
+#[tokio::test]
+async fn a_busy_session_the_update_does_not_keep_holds_the_seal() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap(), json!({"sealed":false}));
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+}
+
+/// A kept session that cannot be parked leaves the update waiting, its
+/// admission draining again, and the helper's next round tries again.
+#[tokio::test]
+async fn a_session_that_cannot_be_parked_leaves_the_update_waiting() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    f.runtime.park_failed.store(true, Ordering::SeqCst);
+    let back = send(&f, &op, Command::Seal).await.unwrap();
+    assert_eq!(back["sealed"], false);
+    assert!(back["reason"].as_str().unwrap().contains("changing its session"), "{back}");
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+    let admission = f.controller.admission.snapshot();
+    assert!(!admission.sealed);
+    assert_eq!(admission.operation_id.as_deref(), Some(op.id.as_str()));
+    assert!(f.controller.admission.enter_work().is_err(), "new work still waits");
+    f.runtime.park_failed.store(false, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap()["sealed"], true);
+}
+
+/// Other work found once the kept session is parked resumes it in this
+/// Core, and the seal waits as for any busy Agent.
+#[tokio::test]
+async fn other_work_after_parking_resumes_the_kept_session() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    f.runtime.busy_after_park.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap(), json!({"sealed":false}));
+    assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 1);
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
+    assert!(!f.controller.admission.snapshot().sealed);
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+}
+
+/// A kept session that has to be waited for by the time it is parked is not
+/// parked, and still holds the seal: no session parked does not mean none
+/// busy. The update waits, its admission draining again, before anything
+/// is detached.
+#[tokio::test]
+async fn a_session_that_must_wait_by_parking_time_holds_the_seal() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    f.runtime.waits_once_parking.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap(), json!({"sealed":false}));
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
+    assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 0, "nothing was parked");
+    let admission = f.controller.admission.snapshot();
+    assert!(!admission.sealed);
+    assert_eq!(admission.operation_id.as_deref(), Some(op.id.as_str()));
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+    // Once its Turn is over, the next round seals as before.
+    f.runtime.busy.store(false, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap()["sealed"], true);
+}
+
+/// The switch turns on only where an update can keep busy sessions, Linux
+/// and WSL (YN-266). On macOS it is refused and stays off, so every busy
+/// session is waited for as before; CI runs this on both.
+#[tokio::test]
+async fn the_switch_turns_on_only_where_updates_keep_sessions() {
+    let f = fixture();
+    let switch = |enabled: bool| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/updates/handoff")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(json!({"enabled":enabled}).to_string()))
+            .unwrap()
+    };
+    let supported = super::handoff::SUPPORTED;
+    assert_eq!(supported, cfg!(target_os = "linux"));
+    let on = api::router::<()>(f.controller.clone()).oneshot(switch(true)).await.unwrap();
+    assert_eq!(on.status().is_success(), supported, "{}", on.status());
+    let handoff = f.controller.status().await.unwrap()["handoff"].clone();
+    assert_eq!(handoff["supported"], supported);
+    assert_eq!(handoff["enabled"], supported);
+    assert_eq!(handoff["planned"], false);
+    let off = api::router::<()>(f.controller.clone()).oneshot(switch(false)).await.unwrap();
+    assert!(off.status().is_success(), "{}", off.status());
+    assert_eq!(f.controller.status().await.unwrap()["handoff"]["enabled"], false);
+}
+
+/// An update that fails before its seal recorded Flushing resumes what the
+/// seal parked; once Flushing, restore does (lifecycle.rs).
+#[tokio::test]
+async fn abort_while_waiting_resumes_what_a_seal_parked() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.parked.store(1, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Abort).await.unwrap()["reopened"], true);
+    assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 1);
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Failed);
+    assert!(f.controller.admission.enter_work().is_ok());
+}
+
+/// The candidate takes handed-over sessions over only for this update,
+/// while it starts, from a manifest that matches the old Core and its pipes.
+#[tokio::test]
+async fn a_candidate_takes_over_only_this_updates_matching_sessions() {
+    use super::handoff::{self, Inherited, Manifest, Session};
+    let f = fixture();
+    let op = prepared(&f).await;
+    let starting = |phase| {
+        f.layout
+            .edit_operation(&op.id, |op| {
+                op.phase = phase;
+                Ok(())
+            })
+            .unwrap()
+    };
+    starting(Phase::Starting);
+    let manifest = Manifest {
+        format: handoff::FORMAT,
+        operation_id: op.id.clone(),
+        workspace_id: op.workspace_id.clone(),
+        old_process: op.old_process.clone(),
+        sessions: vec![Session {
+            agent_id: "agent".into(),
+            session_id: "session-1".into(),
+            turn_id: Some("turn-1".into()),
+            native_turn_id: None,
+            bridge: op.old_process.clone(),
+            next_request: 4,
+            generation: 2,
+            pending: vec![],
+            collaboration: true,
+            diagnostics: String::new(),
+        }],
+    };
+    let dir = f.layout.updates().join(format!("handoff-{}", op.id));
+    std::fs::create_dir(&dir).unwrap();
+    let write = |manifest: &Manifest| package::atomic_json(&dir.join("manifest.json"), manifest).unwrap();
+    let named = |operation: &str, count| Inherited { operation: operation.into(), fds: pipes(count) };
+    write(&manifest);
+    let (taken, fds) = handoff::plan(&f.layout, named(&op.id, 3)).unwrap();
+    assert_eq!((taken.sessions[0].next_request, fds.len()), (4, 3));
+    assert!(handoff::plan(&f.layout, named(&op.id, 6)).is_none(), "pipes it does not name");
+    assert!(handoff::plan(&f.layout, named(&uuid::Uuid::new_v4().to_string(), 3)).is_none());
+    let mut other = manifest.clone();
+    other.workspace_id = "elsewhere".into();
+    write(&other);
+    assert!(handoff::plan(&f.layout, named(&op.id, 3)).is_none(), "another Workspace's");
+    let mut other = manifest.clone();
+    other.old_process.start_ticks += 1;
+    write(&other);
+    assert!(handoff::plan(&f.layout, named(&op.id, 3)).is_none(), "another Core's");
+    write(&manifest);
+    starting(Phase::Restoring);
+    assert!(handoff::plan(&f.layout, named(&op.id, 3)).is_none(), "only while it starts");
 }

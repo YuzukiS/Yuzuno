@@ -603,6 +603,9 @@ export class ClaudeBridge {
     this.exitEmitted = false;
     this.mailboxEnabled = false;
     this.mailboxPending = null;
+    // The Workspace MCP endpoint this runtime started with (set_collaboration).
+    this.collaborationUrl = null;
+    this.collaborationUpdate = null;
     // Whether Core requires each turn to end with an accepted brief_update,
     // and that check for the Yuzuno turn running: { turnId, done (the
     // receipt's kind, or null), blocked (its stop was held once),
@@ -639,6 +642,7 @@ export class ClaudeBridge {
         case 'set_model': result = await this.setModel(command); break;
         case 'set_effort': result = await this.setEffort(command); break;
         case 'set_permission_mode': result = await this.setPermissionMode(command); break;
+        case 'set_collaboration': result = await this.setCollaboration(command); break;
         case 'respond': result = this.respond(command); break;
         case 'interrupt': result = await this.interrupt(); break;
         case 'stop_task': result = await this.stopTask(command); break;
@@ -787,6 +791,7 @@ export class ClaudeBridge {
     this.readOnly = Boolean(readOnly);
     this.catalogOnly = command.catalogOnly === true;
     this.mailboxEnabled = Boolean(collaboration) && !this.catalogOnly;
+    this.collaborationUrl = collaboration && !this.catalogOnly ? collaboration.url : null;
     this.briefRequired = brief?.required === true && !this.catalogOnly;
     this.briefRecheck = brief?.recheck === true && !this.catalogOnly;
     this.model = command.model ?? '';
@@ -1103,6 +1108,36 @@ export class ClaudeBridge {
     await this.query.setPermissionMode(command.permissionMode);
     if (this.closed) throw new Error('Claude exited while changing permission mode');
     return { configured: true, permissionMode: command.permissionMode };
+  }
+
+  /**
+   * A new Core's credential for the Workspace MCP this runtime started with,
+   * after a Core update kept the runtime running (YN-266): the new Core
+   * revoked every earlier credential when it started, so the old one no
+   * longer works. Through the same official control channel as at start; a
+   * running turn is not interrupted. Same endpoint only: a credential for
+   * another Core or Agent is refused.
+   */
+  async setCollaboration(command) {
+    if (!this.ready) throw new Error('Runtime has not finished initialization');
+    if (!this.collaborationUrl) throw new Error('This runtime has no Workspace MCP to update');
+    const collaboration = command.collaborationMcp;
+    if (!collaboration || typeof collaboration.url !== 'string'
+      || !/^Bearer [A-Za-z0-9._~-]{1,256}$/.test(collaboration.headers?.Authorization ?? '')) {
+      throw new Error('Invalid Workspace MCP configuration');
+    }
+    if (collaboration.url !== this.collaborationUrl) throw new Error('Workspace MCP endpoint differs from the one this runtime started with');
+    this.credentialMask.add(collaboration.headers.Authorization);
+    const previous = this.collaborationUpdate ?? Promise.resolve();
+    const update = previous.catch(() => {}).then(async () => {
+      const result = await this.query.setMcpServers({ ...this.internalOptions.mcpServers,
+        yuzuno: { type: 'http', url: collaboration.url, headers: collaboration.headers } });
+      if (this.closed) throw new Error('Claude exited while updating Workspace MCP');
+      if (Object.keys(result.errors ?? {}).length) throw new Error('Workspace MCP connection could not be established');
+      return { updated: true, added: result.added ?? [], removed: result.removed ?? [] };
+    });
+    this.collaborationUpdate = update;
+    return update;
   }
 
   async setModel(command) {

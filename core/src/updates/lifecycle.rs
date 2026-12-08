@@ -75,7 +75,17 @@ impl Runtime for WorkspaceRuntime {
     fn request_update_pause<'a>(&'a self, op: &'a super::state::Operation) -> BoxFuture<'a, Result<()>> {
         async move {
             let op = op.clone();
-            self.0.stored(move |store| store.queue_update_pause(&op)).await?;
+            // A busy session the update keeps running is not asked to stop.
+            let kept = crate::db::blocking({
+                let runtime = WorkspaceRuntime(self.0.clone());
+                move || runtime.blockers()
+            })
+            .await?
+            .into_iter()
+            .filter(|blocker| blocker.handoff)
+            .filter_map(|blocker| blocker.agent_id)
+            .collect::<std::collections::HashSet<_>>();
+            self.0.stored(move |store| store.queue_update_pause_except(&op, &kept)).await?;
             self.0.collaboration_wakeup.notify_one();
             Ok(())
         }.boxed()
@@ -84,6 +94,7 @@ impl Runtime for WorkspaceRuntime {
         self.0.update_pause_status(op)
     }
     fn update_ended(&self) {
+        self.0.handoff_plan(None);
         self.0.collaboration_wakeup.notify_one();
     }
     fn update_resume_status(&self, op: &super::state::Operation) -> Result<Value> {
@@ -96,14 +107,31 @@ impl Runtime for WorkspaceRuntime {
         let mut result = vec![];
         for agent in self.0.store.agents()? {
             if agent.closed_at.is_some() { continue; }
+            // Parked for the update: its session runs on, handed over at Stop.
+            if self.0.handoff_parked(&agent.id) { continue; }
             let (agent, activity) = self.0.store.update_readiness(&agent.id)?;
             if agent.closed_at.is_some() { continue; }
-            if let Some(reason) = blocked_activity(&agent, activity).or_else(||
-                background_blocker(crate::background_shells::shells(&self.0, &agent.id))) {
+            let shells = || background_blocker(crate::background_shells::shells(&self.0, &agent.id));
+            let (reason, handoff, waits) = match blocked_activity(&agent, activity) {
+                Some(reason) => {
+                    let (handoff, waits) = match self.0.handoff_keep(&agent, activity) {
+                        // A background shell's state lives in this Core only.
+                        super::handoff::Keep::Kept if shells().is_some() => (false, Some("backgroundShells")),
+                        super::handoff::Keep::Kept => (true, None),
+                        super::handoff::Keep::Waits(code) => (false, Some(code)),
+                        super::handoff::Keep::Unplanned => (false, None),
+                    };
+                    (Some(reason), handoff, waits)
+                }
+                None => (shells(), false, None),
+            };
+            if let Some(reason) = reason {
                 result.push(Blocker {
                     agent_id: Some(agent.id),
                     name: agent.name,
                     reason,
+                    handoff,
+                    waits: waits.map(str::to_owned),
                 });
             }
         }
@@ -113,6 +141,11 @@ impl Runtime for WorkspaceRuntime {
         let mut sessions = vec![];
         for agent in self.0.store.agents()? {
             if agent.closed_at.is_some() || agent.connection_state != "connected" {
+                continue;
+            }
+            // Handed over at Stop and taken over, not reconnected, by the
+            // next Core (handoff.rs).
+            if self.0.handoff_parked(&agent.id) {
                 continue;
             }
             if let Some(id) = agent_native_id(&agent).map(str::to_owned) {
@@ -128,6 +161,24 @@ impl Runtime for WorkspaceRuntime {
     fn health(&self) -> Result<Value> {
         storage_ready(&self.0.store)
     }
+    fn plan_handoff(&self, operation: Option<&str>) {
+        self.0.handoff_plan(operation);
+    }
+    fn handoff_planned(&self) -> Option<String> {
+        self.0.handoff_planned()
+    }
+    fn park(&self) -> BoxFuture<'_, Result<usize>> {
+        self.0.park_for_update().boxed()
+    }
+    fn unpark(&self) -> BoxFuture<'_, usize> {
+        self.0.unpark_for_update().boxed()
+    }
+    fn handoff_write(&self, layout: &super::state::Layout, operation: &super::state::Operation) -> Result<usize> {
+        self.0.handoff_write(layout, operation)
+    }
+    fn handoff_take(&self) -> Vec<std::os::fd::OwnedFd> {
+        self.0.handoff_take()
+    }
     fn flush(&self) -> BoxFuture<'_, Result<()>> {
         self.0.flush_for_update().boxed()
     }
@@ -136,6 +187,14 @@ impl Runtime for WorkspaceRuntime {
     }
     fn restore<'a>(&'a self, sessions: &'a [SessionRef]) -> BoxFuture<'a, Result<usize>> {
         async move {
+            // In the Core the update leaves running: what it parked runs on
+            // here. In the next Core: what it takes over is taken over first,
+            // so none of it is reconnected beside its bridge.
+            let resumed = self.0.unpark_for_update().await;
+            if resumed > 0 {
+                eprintln!("Update: {resumed} kept Claude session(s) resumed in this Core");
+            }
+            self.0.handoff_settled().await;
             let mut restored = 0;
             let mut errors = vec![];
             for session in sessions {
@@ -494,6 +553,97 @@ mod tests {
         let mut detail = super::super::storage::tests::record();
         detail.turns.insert(0, json!({"id":"native-continuation","status":"inProgress","items":[]}));
         assert!(blocked(&detail).unwrap().contains("Turn"), "all turns, not just the latest user turn");
+    }
+
+    /// While an update keeps busy sessions, each busy Agent it still waits
+    /// for says why (YN-266); while it keeps none, nothing more is said.
+    #[test]
+    fn busy_agents_an_update_still_waits_for_say_why() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        for (id, harness) in [("c", "claude"), ("d", "dsh"), ("o", "opencode")] {
+            let mut detail = super::super::storage::tests::record();
+            detail.agent.id = id.into();
+            detail.agent.harness = harness.into();
+            detail.agent.status = "working".into();
+            detail.agent.connection_state = "connected".into();
+            detail.agent.claude_session_id = (harness == "claude").then(|| "session".into());
+            ws.store.insert(&detail).unwrap();
+        }
+        let runtime = WorkspaceRuntime(ws.clone());
+        let rows = |runtime: &WorkspaceRuntime| {
+            let mut rows = runtime
+                .blockers()
+                .unwrap()
+                .into_iter()
+                .map(|b| (b.agent_id.unwrap(), b.handoff, b.waits))
+                .collect::<Vec<_>>();
+            rows.sort();
+            rows
+        };
+        assert!(rows(&runtime).iter().all(|(_, kept, why)| !kept && why.is_none()));
+        ws.handoff_plan(Some("op"));
+        // The Claude Agent's connection is not live in this Core.
+        assert_eq!(
+            rows(&runtime),
+            vec![
+                ("c".into(), false, Some("notReady".into())),
+                ("d".into(), false, Some("dsh".into())),
+                ("o".into(), false, Some("harness".into())),
+            ]
+        );
+    }
+
+    /// A session handed over at Stop is not waited for or reconnected by the
+    /// Core it left, in the moments before that Core exits, and no other
+    /// bridge starts for it there (YN-266).
+    #[test]
+    fn a_session_handed_over_at_stop_is_not_waited_for_by_the_core_it_left() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        let mut detail = super::super::storage::tests::record();
+        detail.agent.id = "c".into();
+        detail.agent.harness = "claude".into();
+        detail.agent.status = "working".into();
+        detail.agent.connection_state = "connected".into();
+        detail.agent.claude_session_id = Some("session".into());
+        ws.store.insert(&detail).unwrap();
+        let runtime = WorkspaceRuntime(ws.clone());
+        ws.handoff_plan(Some("op"));
+        // Its connection is no longer live here: without the handoff it
+        // would be waited for.
+        let rows = || runtime.blockers().unwrap().into_iter().map(|b| (b.handoff, b.waits)).collect::<Vec<_>>();
+        assert_eq!(rows(), vec![(false, Some("notReady".into()))]);
+        assert_eq!(runtime.sessions().unwrap().len(), 1);
+        ws.handoff_handed("c");
+        assert!(rows().is_empty(), "handed over, not waited for");
+        assert!(runtime.sessions().unwrap().is_empty(), "not reconnected here");
+        assert!(ws.handoff_holds("c"), "no other bridge starts for it here");
+    }
+
+    /// A session the new Core took over is kept, not waited for, while the
+    /// update that handed it over finishes there; once that update has
+    /// ended, the next one waits for it (YN-266).
+    #[test]
+    fn a_session_taken_over_is_kept_while_its_update_finishes() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        let mut detail = super::super::storage::tests::record();
+        detail.agent.id = "c".into();
+        detail.agent.harness = "claude".into();
+        detail.agent.status = "working".into();
+        detail.agent.connection_state = "connected".into();
+        detail.agent.claude_session_id = Some("session".into());
+        ws.store.insert(&detail).unwrap();
+        let runtime = WorkspaceRuntime(ws.clone());
+        let rows = || runtime.blockers().unwrap().into_iter().map(|b| (b.handoff, b.waits)).collect::<Vec<_>>();
+        assert_eq!(rows(), vec![(false, None)], "busy, and no update keeps it");
+        ws.handoff_taken_over("op", "c");
+        assert_eq!(rows(), vec![(true, None)], "kept while the update that handed it over finishes");
+        runtime.update_ended();
+        assert_eq!(rows(), vec![(false, None)], "an ended update keeps nothing");
+        ws.handoff_plan(Some("next"));
+        assert_eq!(rows(), vec![(false, Some("takenOver".into()))], "the next update waits for it");
     }
 
     #[tokio::test]
