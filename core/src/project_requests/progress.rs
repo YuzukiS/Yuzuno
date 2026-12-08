@@ -161,6 +161,23 @@ struct Ended {
     /// user's Confirm done, or its holder setting it done), that result's,
     /// which delivered it already.
     delivered: String,
+    /// The write was a request's Confirm done (accept_for_request).
+    by_confirm: bool,
+}
+
+impl Ended {
+    /// What it delivered to a request whose newest follow-up not answered
+    /// as a question alone came at `followed`: what it accepted, unless that
+    /// follow-up came after the accepted result and before its holder set it
+    /// done: work done since the follow-up, so the write itself delivers. A
+    /// Confirm done of another request sharing the task accepts the result
+    /// alone and delivers nothing to this one.
+    fn delivered_to(&self, followed: Option<&str>) -> String {
+        match followed {
+            Some(followed) if !self.by_confirm && self.delivered.as_str() < followed && followed < self.at.as_str() => self.at.clone(),
+            _ => self.delivered.clone(),
+        }
+    }
 }
 
 /// When a task done or cancelled now became so: the first of the writes
@@ -172,19 +189,20 @@ fn set_ended(db: &Connection, id: &str, task: &Task) -> Result<Option<Ended>> {
     if !matches!(task.status.as_str(), "done" | "cancelled") {
         return Ok(None);
     }
-    let row: Option<(Option<String>, Option<String>)> = db
+    let row: Option<(Option<String>, Option<String>, bool)> = db
         .query_row(
-            "SELECT json_extract(data,'$.at'),json_extract(data,'$.accepts.deliveredAt') FROM collaboration_task_activity
+            "SELECT json_extract(data,'$.at'),json_extract(data,'$.accepts.deliveredAt'),
+                    COALESCE(json_extract(data,'$.source.via')='requestConfirm',0) FROM collaboration_task_activity
              WHERE task_id=?1 AND json_extract(data,'$.changes.status')=?2 AND seq>COALESCE((SELECT MAX(seq)
                FROM collaboration_task_activity WHERE task_id=?1 AND json_extract(data,'$.changes.status')<>?2),0)
              ORDER BY seq LIMIT 1",
             params![id, task.status],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?;
-    Ok(row.and_then(|(at, accepted)| {
+    Ok(row.and_then(|(at, accepted, by_confirm)| {
         let at = at?;
-        Some(Ended { delivered: accepted.unwrap_or_else(|| at.clone()), at })
+        Some(Ended { delivered: accepted.unwrap_or_else(|| at.clone()), at, by_confirm })
     }))
 }
 
@@ -414,7 +432,9 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
 /// delivers nothing new, and setting it done from a result waiting for the
 /// user counts as that result, R-86) and a result submitted as done; and of
 /// each card whose result waits for the user with nobody to review it
-/// first, that result (R-86 ①). A follow-up the front desk answered as a
+/// first, that result (R-86 ①; set done by its holder after a follow-up
+/// that came since that result, the write itself delivers). A follow-up
+/// the front desk answered as a
 /// question alone (`answerOnly`, R-86 ③) takes back nothing: the delivery
 /// before it stands as it was, unless another follow-up takes it back. A
 /// note or a reply to a follow-up (an "I'll redo it" as much as any), a
@@ -482,7 +502,7 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
                 deliver(task.awaits_since(), with);
                 continue;
             }
-            deliver(set_ended(db, &id, &task)?.map(|ended| ended.delivered), with.clone());
+            deliver(set_ended(db, &id, &task)?.map(|ended| ended.delivered_to(followed.as_deref())), with.clone());
             if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
                 deliver(result["reportedAt"].as_str().map(str::to_owned), with);
             }

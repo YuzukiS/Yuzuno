@@ -315,6 +315,50 @@ async fn an_answer_only_gives_back_the_delivery_unless_rework_waits() {
     assert_eq!(lab.task(&key)["status"], json!("done"));
 }
 
+// Review 7b91a134: a self-claimed review delivered R-1, the user asks for a
+// change, and its holder sets the task done without a new result: work done
+// since the follow-up, so that write delivers anew and R-1 is the user's
+// again. A task two requests share, one of them followed up: the user's
+// Confirm done of the other completes it and gives the followed-up one
+// nothing back.
+#[tokio::test]
+async fn a_holder_setting_done_after_a_follow_up_delivers_anew_but_another_requests_confirm_does_not() {
+    let lab = lab();
+    let n = lab.say("压缩日志", "m1").await;
+    lab.words_reached();
+    let key = lab.route("desk", n, "日志压缩", "我来。", vec![to_agent("日志压缩", "desk", "自接")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.turn_in("desk", &key, "r1", "review");
+    let first = lab.request(n)["deliveredAt"].clone();
+    follow_up(&lab.ws, &lab.project, n, lab.words("改用 zstd", "f1")).await.unwrap();
+    lab.words_reached();
+    assert_eq!((lab.request(n)["reopenedBy"].clone(), lab.accepting().await), (json!(1), vec![]));
+    let done = lab.set(Some("desk"), &key, "d1", "done");
+    let said = Lab::said(&done, n);
+    assert_eq!((said["delivered"].clone(), said["acceptable"].clone()), (json!(true), json!(true)), "{said}");
+    let shown = lab.request(n);
+    assert_eq!(shown["reopenedBy"], Value::Null);
+    assert!(shown["deliveredAt"].as_str() > first.as_str(), "the done write's own time: {shown}");
+    assert_eq!(lab.accepting().await, vec![n]);
+    lab.confirm_done(n).await;
+
+    // Shared: R-2 and R-3 on one self-claimed task; R-3 followed up after its review; confirming R-2 restores nothing on R-3.
+    let a = lab.say("统一时间格式", "m2").await;
+    let b = lab.say("时间加时区", "m3").await;
+    lab.words_reached();
+    let shared = lab.route("desk", a, "时间格式", "我来。", vec![to_agent("时间格式", "desk", "自接")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.route("desk", b, "时区", "并到时间格式。", vec![join(&shared.to_lowercase(), "同一件事")]).await.unwrap();
+    lab.turn_in("desk", &shared, "r2", "review");
+    follow_up(&lab.ws, &lab.project, b, lab.words("时区要可选", "f2")).await.unwrap();
+    lab.words_reached();
+    assert_eq!(lab.accepting().await, vec![a]);
+    let (status, confirmed) = lab.confirm_with(a, json!({"workspaceId":lab.workspace})).await;
+    assert_eq!((status, confirmed["completed"].clone()), (StatusCode::OK, json!([shared])), "{confirmed}");
+    assert_eq!(lab.request(b)["reopenedBy"], json!(1), "R-3's follow-up still waits");
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+}
+
 // An executor the user dispatched delivers on its request's confirmation:
 // Needs you lists it there once, not as an executor item of its own.
 #[test]
