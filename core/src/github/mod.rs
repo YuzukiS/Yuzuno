@@ -227,6 +227,18 @@ pub(crate) fn release(ws: &Workspace, key: String, rate_limited: bool) {
     ws.github.jobs.lock().unwrap().insert(key, (false, Instant::now() + cooldown));
 }
 
+/// A CI watch saw something new on PR `number` of repository `repo` (a run, a run's end, a new head): the PR is read
+/// again, as github_refresh reads it and sharing its cooldown, when a task links it and it has not merged
+/// (pull_stage.rs `reread`). So a request's card says the checks of the PR's current head without anyone calling
+/// github_refresh or writing them by hand (YN-274, R-88).
+pub(crate) async fn pull_changed(ws: &Arc<Workspace>, repo: i64, number: u64) {
+    match ws.stored(move |s| pull_stage::reread(&*s.db.read()?, repo, number)).await {
+        Ok(true) => schedule(ws, format!("{repo}:pull:{number}")),
+        Ok(false) => {}
+        Err(error) => eprintln!("Whether a CI watch's PR is read again: {error:#}"),
+    }
+}
+
 fn schedule(ws: &Arc<Workspace>, key: String) {
     if !claim(ws, &key) {
         return;

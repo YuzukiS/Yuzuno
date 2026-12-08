@@ -880,6 +880,7 @@ async fn tick(ws: &Arc<Workspace>) -> Result<bool> {
     .map_err(|e| e.to_string());
     let id = w["id"].as_str().unwrap().to_owned();
     let update_id = id.clone();
+    let read = result.is_ok();
     let seen = match ws.stored(move |s| s.ci_observe(&update_id, result)).await {
         Ok(seen) => seen,
         Err(e) => {
@@ -892,6 +893,11 @@ async fn tick(ws: &Arc<Workspace>) -> Result<bool> {
     // each announcement has every client read Jobs, reviews and CI again.
     if seen {
         changed(ws);
+        // GitHub showed a PR's runs or head changed: its task's request card reads that head's checks from the PR
+        // (YN-274). A failed observation asks nothing more of GitHub.
+        if let (true, true, Some(repo), Some(number)) = (read, w["kind"] == "pull", w["repositoryId"].as_i64(), w["number"].as_u64()) {
+            crate::github::pull_changed(ws, repo, number).await;
+        }
     }
     Ok(true)
 }
