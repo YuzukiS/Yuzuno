@@ -3,6 +3,7 @@
 pub(crate) mod activity;
 pub(crate) mod client;
 pub(crate) mod installed;
+pub(crate) mod pull_stage;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
@@ -13,13 +14,15 @@ use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 pub struct SyncState {
     jobs: Mutex<HashMap<String, (bool, Instant)>>,
+    /// Keys owed one more read, once the read of them running and its cooldown end (`schedule_after`).
+    owed: Mutex<HashSet<String>>,
     pub(crate) slots: tokio::sync::Semaphore,
     pub(crate) client: client::Client,
     /// Home's repository activity, cached per repository.
@@ -32,11 +35,54 @@ impl Default for SyncState {
     fn default() -> Self {
         Self {
             jobs: Mutex::default(),
+            owed: Mutex::default(),
             slots: tokio::sync::Semaphore::new(2),
             client: Default::default(),
             activity: Default::default(),
             release: installed::Installed::current,
         }
+    }
+}
+
+impl SyncState {
+    fn claim(&self, key: &str) -> bool {
+        let mut jobs = self.jobs.lock().unwrap();
+        jobs.retain(|_, (busy, until)| *busy || *until > Instant::now());
+        if jobs.contains_key(key) {
+            return false;
+        }
+        jobs.insert(key.to_owned(), (true, Instant::now()));
+        true
+    }
+
+    fn release(&self, key: String, rate_limited: bool) {
+        let cooldown = Duration::from_secs(if rate_limited { 300 } else { 30 });
+        self.jobs.lock().unwrap().insert(key, (false, Instant::now() + cooldown));
+    }
+
+    /// Owes `key` one more read: true for the first change that does, which waits for it; false while one is owed.
+    fn owe(&self, key: &str) -> bool {
+        self.owed.lock().unwrap().insert(key.to_owned())
+    }
+
+    /// How long a read owed on `key` waits before it tries again: a second while a read of it runs, the rest of its
+    /// cooldown while it cools down, else nothing.
+    fn owed_wait(&self, key: &str) -> Duration {
+        match self.jobs.lock().unwrap().get(key) {
+            Some((true, _)) => Duration::from_secs(1),
+            Some((false, until)) => until.saturating_duration_since(Instant::now()),
+            None => Duration::ZERO,
+        }
+    }
+
+    /// Claims `key` for the read owed on it, which is then no longer owed: false while a read of it runs or cools.
+    /// A change seen after this is owed anew, so the read that follows it covers it.
+    fn claim_owed(&self, key: &str) -> bool {
+        let claimed = self.claim(key);
+        if claimed {
+            self.owed.lock().unwrap().remove(key);
+        }
+        claimed
     }
 }
 
@@ -206,13 +252,7 @@ pub async fn call(
 
 /// Claims `key` for one read: false while one runs, or until its cooldown has passed.
 pub(crate) fn claim(ws: &Workspace, key: &str) -> bool {
-    let mut jobs = ws.github.jobs.lock().unwrap();
-    jobs.retain(|_, (busy, until)| *busy || *until > Instant::now());
-    if jobs.contains_key(key) {
-        return false;
-    }
-    jobs.insert(key.to_owned(), (true, Instant::now()));
-    true
+    ws.github.claim(key)
 }
 
 /// Whether `key` waits out its cooldown now, with no read of it running.
@@ -222,14 +262,52 @@ pub(crate) fn cooling(ws: &Workspace, key: &str) -> bool {
 
 /// Ends `key`'s read: its cooldown, five minutes after GitHub's rate limit, else 30 seconds.
 pub(crate) fn release(ws: &Workspace, key: String, rate_limited: bool) {
-    let cooldown = Duration::from_secs(if rate_limited { 300 } else { 30 });
-    ws.github.jobs.lock().unwrap().insert(key, (false, Instant::now() + cooldown));
+    ws.github.release(key, rate_limited)
+}
+
+/// A CI watch saw something new on PR `number` of repository `repo` (a run, a run's end, a new head): the PR is read
+/// again, as github_refresh reads it and sharing its cooldown, when a task links it and it has not merged
+/// (pull_stage.rs `reread`). A change seen while a read of it runs or cools down is read once that ends
+/// (`schedule_after`), so the last change of a run is never dropped. So a request's card says the checks of the PR's
+/// current head without anyone calling github_refresh or writing them by hand (YN-274, R-88).
+pub(crate) async fn pull_changed(ws: &Arc<Workspace>, repo: i64, number: u64) {
+    match ws.stored(move |s| pull_stage::reread(&*s.db.read()?, repo, number)).await {
+        Ok(true) => schedule_after(ws, format!("{repo}:pull:{number}")),
+        Ok(false) => {}
+        Err(error) => eprintln!("Whether a CI watch's PR is read again: {error:#}"),
+    }
 }
 
 fn schedule(ws: &Arc<Workspace>, key: String) {
-    if !claim(ws, &key) {
+    if claim(ws, &key) {
+        read(ws, key);
+    }
+}
+
+/// Reads `key` now or, while a read of it runs or cools down, once that ends (review 9b623af4): one read is owed
+/// however many changes come meanwhile, and it starts after all of them were seen.
+fn schedule_after(ws: &Arc<Workspace>, key: String) {
+    if ws.github.claim(&key) {
+        return read(ws, key);
+    }
+    if !ws.github.owe(&key) {
         return;
     }
+    let weak = Arc::downgrade(ws);
+    tokio::spawn(async move {
+        loop {
+            let Some(wait) = weak.upgrade().map(|ws| ws.github.owed_wait(&key)) else { return };
+            tokio::time::sleep(wait.max(Duration::from_millis(100))).await;
+            let Some(ws) = weak.upgrade() else { return };
+            if ws.github.claim_owed(&key) {
+                return read(&ws, key);
+            }
+        }
+    });
+}
+
+/// Reads `key`, which this caller claimed, then releases it to its cooldown.
+fn read(ws: &Arc<Workspace>, key: String) {
     let weak = Arc::downgrade(ws);
     tokio::spawn(async move {
         let Some(ws) = weak.upgrade() else { return };

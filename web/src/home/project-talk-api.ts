@@ -85,6 +85,48 @@ export type RequestPull = {
   state: "open" | "draft" | "closed" | "merged" | "unknown";
   mergedAt: string | null;
   installed: boolean | null;
+  /** What Core keeps of delivering it, while neither merged nor closed (YN-274); absent from an older Core. */
+  delivery?: PullDelivery;
+};
+
+/**
+ * What Core knows of delivering an open PR (github/pull_stage.rs, YN-274), from its own records: the head it last read
+ * and when (`observedAt`, not GitHub's updated_at); whether that read is old (`stale`) or its last refresh failed
+ * (`readFailed`, when `lastAttemptAt`); that head's checks only (`checks`, null when none was read for it); the newest
+ * review of that head (`review`, null with none; `earlierReview`: reviews of the PR exist, none of this head); and its
+ * newest merge entry (`mergeQueue`).
+ */
+export type PullDelivery = {
+  headSha: string | null;
+  observedAt: string | null;
+  stale: boolean;
+  readFailed: boolean;
+  lastAttemptAt: string | null;
+  checks: PullChecks | null;
+  review: PullReview | null;
+  earlierReview: boolean;
+  mergeQueue: { state: string; reason?: string | null; blocker?: { code?: string; detail?: string } | null } | null;
+};
+
+/** A head's checks as GitHub reported them when Core last read the PR: their one state, and by name those not passing. */
+export type PullChecks = {
+  state: "success" | "failure" | "pending" | "cancelled" | "neutral" | "none" | "unknown";
+  complete?: boolean;
+  observedAt?: string;
+  failed: string[];
+  cancelled: string[];
+  pending: string[];
+  passed: number;
+};
+
+/** A review of the head: its status, conclusion and its findings still standing by priority ("P2": 1). */
+export type PullReview = {
+  reviewId: string;
+  round?: number;
+  status: string;
+  conclusion?: string | null;
+  findings: Record<string, number>;
+  finishedAt?: string;
 };
 
 /** One card a request went to (progress.rs): as Home shows it, and who answers for it now. */

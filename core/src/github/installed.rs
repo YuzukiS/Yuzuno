@@ -123,7 +123,9 @@ pub(crate) fn kept(db: &Connection, repo: i64, merge: Option<&str>, installed: O
 /// number, each as Core last read it: its number, title, URL, repository,
 /// state (open, draft, closed or merged), when it merged where Core read it,
 /// and `installed`: true only once its merge commit is kept as in
-/// `installed`, false once kept as not, else null.
+/// `installed`, false once kept as not, else null. One neither merged nor
+/// closed also has `delivery` (pull_stage.rs, YN-274): its head's checks,
+/// that head's review and its merge entry, as Core keeps them.
 pub(crate) fn task_pulls(db: &Connection, task: &str, installed: Option<&Installed>) -> Result<Vec<Value>> {
     let mut pulls = vec![];
     for link in super::store::task_links(db, task)?.into_iter().filter(|link| link["kind"] == "pull") {
@@ -134,12 +136,16 @@ pub(crate) fn task_pulls(db: &Connection, task: &str, installed: Option<&Install
         } else {
             Containment::Unknown
         };
-        pulls.push(json!({
+        let mut pull = json!({
             "number":link["number"],"title":snapshot["title"],"url":link["url"],"repository":link["repository"],
             "state":snapshot["state"].as_str().unwrap_or("unknown"),
             "mergedAt":if merged { snapshot["mergedAt"].clone() } else { Value::Null },
             "installed":containment.shown(),
-        }));
+        });
+        if !merged && snapshot["state"] != "closed" {
+            pull["delivery"] = super::pull_stage::delivery(db, task, &link)?;
+        }
+        pulls.push(pull);
     }
     Ok(pulls)
 }

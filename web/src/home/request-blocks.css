@@ -694,6 +694,74 @@
 .request-bar-detail:empty {
   display: none;
 }
+/* YN-274 (R-88): Yuzuno's delivery line under the bar, its label in the bar label's column; one row per open PR. */
+.request-delivery {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 2px 10px;
+}
+/* With the bar above it, the two labels share one column, so "Features done 4/4" and "Delivery" line up. */
+.request-block-now:has(> .request-bar):has(> .request-delivery) {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+}
+.request-block-now > :is(.request-bar, .request-delivery, .request-next) {
+  grid-column: 1 / -1;
+}
+.request-block-now:has(> .request-bar):has(> .request-delivery) > :is(.request-bar, .request-delivery) {
+  grid-template-columns: subgrid;
+}
+.request-delivery-label {
+  color: var(--home-ink-2);
+  white-space: nowrap;
+}
+.request-delivery ul {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+/* One flow of text per PR, its mark hanging before the first line: on a phone the words wrap under the words, not the mark. */
+.request-delivery li {
+  position: relative;
+  min-width: 0;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+.request-delivery-mark {
+  position: absolute;
+  top: calc((1lh - 8px) / 2);
+  left: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--state-waiting, var(--yellow));
+}
+.request-delivery li[data-tone="fix"] .request-delivery-mark {
+  background: var(--error-ink, var(--danger, #b55d53));
+}
+.request-delivery li[data-tone="run"] .request-delivery-mark {
+  background: var(--state-working, var(--green));
+}
+.request-delivery li[data-tone="done"] .request-delivery-mark {
+  background: var(--state-done, var(--green));
+}
+.request-delivery li[data-tone="fix"] .request-delivery-text {
+  color: var(--error-ink, var(--ink));
+}
+.request-delivery-at {
+  margin-left: 8px;
+  color: var(--home-ink-2);
+}
+.request-delivery-at time {
+  white-space: nowrap;
+}
+.request-delivery-at[data-stale] {
+  color: var(--home-error-ink);
+}
 .request-next {
   display: flex;
   flex-wrap: wrap;
@@ -782,7 +850,9 @@
   color: var(--home-ink-2);
 }
 @media (max-width: 640px) {
-  .request-bar {
+  .request-bar,
+  .request-delivery,
+  .request-block-now:has(> .request-bar):has(> .request-delivery) {
     grid-template-columns: minmax(0, 1fr);
   }
   .request-bar-detail {

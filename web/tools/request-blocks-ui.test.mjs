@@ -736,8 +736,8 @@ test("an answered Ask in Home's history index opens from its line to its card re
 });
 
 // R-38 §2.2, §3, unfolded (YN-237 ②): R-38 itself, its design delivered, the same task implementing; each outcome a
-// segment, a button that says it under the bar; its PRs under Details. Its PR 1121 merged: S1 is merged whatever its
-// author marked; 1122 open: S2 in progress.
+// segment, a button that says it under the bar; its PRs under Details. Its PR 1121 merged: S1 is merged; 1122 open: S2
+// in progress as its author marked it. With PRs, the bar counts features and Yuzuno's delivery line is under it (YN-274).
 test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next step; its PRs under Details", async () => {
   const page = mount({ opened: ["r38"] });
   const plan = (steps) => ({ root: "body", elements: {
@@ -756,7 +756,7 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   const b = page.block(38);
   assert.equal(b.dataset.group, "doing", "a design delivered is no request done");
   assert.equal(b.querySelector(".request-state"), null, "in progress: its group says it");
-  assert.equal(page.text(b.querySelector(".request-bar-label")), "Done 1/3 · 1 merged · install not verified");
+  assert.equal(page.text(b.querySelector(".request-bar-label")), "Features done 1/3 · 1 merged · install not verified");
   const segs = [...b.querySelectorAll(".request-bar-seg")];
   assert.deepEqual(segs.map((s) => [s.dataset.state, s.getAttribute("aria-label")]), [
     ["merged", "Contract: merged · install not verified"], ["doing", "Core: in progress"], ["todo", "View: planned"]]);
@@ -768,6 +768,64 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   assert.deepEqual([...b.querySelectorAll(".request-block-details .request-evidence section")].map((s) => [s.dataset.evidence, page.text(s.querySelector("h4"))]),
     [["pending", "Merged · install not verified 1"], ["open", "Not merged yet 1"]]);
   assert.deepEqual(page.errors, []);
+});
+
+// YN-274 (R-88): R-87's card as the user saw it, four features done and the delivery step naming #1198, whose Core
+// checks failed: the bar counts the features, and Yuzuno's delivery line under it says the failure, when it read it and
+// the PR already installed; folded and unfolded, in both languages. A running check read long ago is called out of date.
+test("YN-274 the delivery line under the bar: each PR once, in Yuzuno's words, when it read it, in both languages", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const plan = { root: "body", elements: {
+      body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+      lead: { type: "Markdown", props: { text: "Implementing." } },
+      plan: { type: "Plan", props: { steps: [{ id: "a", text: "Images", state: "done" }, { id: "b", text: "Replies", state: "done" },
+        { id: "c", text: "History", state: "done" }, { id: "d", text: "Browser check", state: "done" },
+        { id: "pr", text: "PR, CI and review", state: "doing", prs: [1198] }] } } } };
+    const card = section("yn-273", "status", "R-87 in progress", 4, { status: { asOf: ago(4), validFor: 86_400, stale: false }, card: bind("YN-273"), body: plan });
+    const facts = (checks, extra = {}) => ({ headSha: "a".repeat(40), observedAt: ago(3), stale: false, readFailed: false, lastAttemptAt: null,
+      checks: { complete: true, observedAt: ago(3), failed: [], cancelled: [], pending: [], passed: 5, ...checks }, review: null, earlierReview: false,
+      mergeQueue: null, ...extra });
+    const pr = (delivery) => ({ number: 1198, title: "Request conversation", url: "https://example.test/pull/1198", repository: "o/r", state: "open",
+      mergedAt: null, installed: null, delivery });
+    const installed = { number: 1190, title: "Earlier slice", url: "https://example.test/pull/1190", repository: "o/r", state: "merged",
+      mergedAt: ago(600), installed: true };
+    const data = (delivery) => ({ requests: [request(87, 300, "doing", [{ ...routed(card, "YN-273"), prs: { items: [pr(delivery), installed] } }])],
+      sections: [card] });
+    for (const opened of [[], ["r87"]]) {
+      const page = mount({ lang, opened });
+      page.window.renderPage(data(facts({ state: "failure", failed: ["Core build and test"] })));
+      await tick();
+      const b = page.block(87);
+      const now = b.querySelector(":scope > .request-block-now");
+      assert.equal(page.text(now.querySelector(".request-bar-label")), t("Features done 4/5", "功能已完成 4/5"));
+      assert.equal(page.text(now.querySelector(".request-delivery-label")), t("Delivery", "交付"));
+      assert.equal(now.querySelector(".request-delivery ul").getAttribute("aria-label"), t("Delivery, as Yuzuno read it", "交付，由 Yuzuno 核对"));
+      const rows = [...now.querySelectorAll(".request-delivery li")];
+      assert.deepEqual(rows.map((li) => [li.dataset.stage, li.dataset.tone]), [["checksFailed", "fix"], ["installed", "done"]]);
+      assert.equal(page.text(rows[0].querySelector(".request-delivery-text")),
+        t("#1198 Checks failed: Core build and test; needs a fix", "#1198 自动检查没过：Core build and test 失败，待修复"));
+      assert.equal(page.text(rows[0].querySelector(".request-delivery-at")), t("Yuzuno read it 3 min ago", "Yuzuno 核对于 3 分钟前"));
+      assert.equal(rows[0].querySelector(".request-delivery-at[data-stale]"), null);
+      assert.equal(rows[0].querySelector("a").getAttribute("href"), "https://example.test/pull/1198");
+      assert.equal(page.text(rows[1]), t("#1190 Installed", "#1190 已装"));
+      assert.equal(rows[1].querySelector(".request-delivery-at"), null, "a merged PR is settled: no read time");
+      assert.match(page.text(now.querySelector(".request-next")), /PR, CI and review$/, "its step in progress, as its author marked it");
+      assert.deepEqual(page.errors, []);
+    }
+    // Green now, waiting for review; a review of an earlier head is no review of this one.
+    const page = mount({ lang, opened: ["r87"] });
+    page.window.renderPage(data(facts({ state: "success" }, { earlierReview: true })));
+    await tick();
+    assert.equal(page.text(page.block(87).querySelector(".request-delivery li .request-delivery-text")),
+      t("#1198 Checks passed; waiting for review · the last review was of an earlier commit", "#1198 检查已过，等待审查 · 上一轮审查针对旧提交"));
+    // A check still running, read long ago: may be out of date.
+    page.window.renderPage(data(facts({ state: "pending", pending: ["Core build and test"] }, { stale: true })));
+    await tick();
+    const at = page.block(87).querySelector(".request-delivery li .request-delivery-at[data-stale]");
+    assert.equal(page.text(at), t("Yuzuno read it 3 min ago · may be out of date", "Yuzuno 核对于 3 分钟前 · 可能已过期"));
+    assert.deepEqual(page.errors, []);
+  }
 });
 
 // R-64: past five outcomes the bar goes on in a second row, at five columns; its cells keep the outcomes' order.
@@ -901,7 +959,7 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
       assert.equal(b.querySelectorAll(".request-bar-seg").length, 2, `R-${n}`);
       assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}: its next step`);
     }
-    assert.equal(page.text(page.block(41).querySelector(".request-bar-label")), t("Done 0/2", "完成 0/2"));
+    assert.equal(page.text(page.block(41).querySelector(".request-bar-label")), t("Features done 0/2", "功能已完成 0/2"));
     // The follow-up and the project's reply, readable unfolded, whichever way the block draws them.
     for (const said of ["JSON too, please", "Yes: JSON comes after CSV."]) assert.ok(page.text(page.block(41)).includes(said), said);
     // Folded: the now line's time, what came after it, the status's validity and the follow-up.

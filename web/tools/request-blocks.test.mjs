@@ -562,9 +562,10 @@ test("R-38 a request whose design is final and whose implementation goes on: in 
     return block(pageBlocks([req], [marked]).blocks, 38).now.segments[0];
   };
   const mixed = facts([pull(1121, true), pull(1124, null, "draft")]);
-  // YN-237 ③: the stages follow known evidence: marked done, but a PR it names is a draft, so it is in progress.
-  assert.deepEqual([mixed.state, mixed.facts.map((f) => [f.number, f.kind, f.pr?.state])], ["doing", [[1121, "linked", "merged"], [1124, "linked", "draft"]]],
-    "a merged PR and a draft: not done until the draft merges");
+  // YN-274 (R-88): marked done, and a PR it names is a draft: done as its author marked it; the draft is the delivery
+  // line's, never a reason to show the step in progress.
+  assert.deepEqual([mixed.state, mixed.facts.map((f) => [f.number, f.kind, f.pr?.state])], ["done", [[1121, "linked", "merged"], [1124, "linked", "draft"]]],
+    "a merged PR and a draft: as its author marked it");
   const missing = facts([pull(1121, true)]);
   assert.deepEqual([missing.state, missing.facts.map((f) => [f.number, f.kind])], ["done", [[1121, "linked"], [1124, "unlinked"]]], "a PR its task does not link");
   const twice = facts([pull(1121, true), pull(1121, true, "merged", "o/other")], [R38_STEPS[0]]);
@@ -575,9 +576,9 @@ test("R-38 a request whose design is final and whose implementation goes on: in 
   assert.deepEqual([settled.state, settled.next, settled.group], ["accept", { kind: "accept" }, "needs"]);
 });
 
-// YN-237 ③: the bar's stages follow what Core knows of the PRs a step names, whatever its author marked; with no Plan
-// at all, Core draws one from its tasks and PRs.
-test("YN-237 a step's PRs say its stage; with no Plan, Core draws the bar from its tasks and PRs", () => {
+// YN-237 ③, YN-274: a step's merged PRs move it forward (merged, usable); an open one never moves it back, its author's
+// mark stands; with no Plan at all, Core draws one from its tasks and PRs.
+test("YN-237 a step's merged PRs say its stage, open ones leave its mark; with no Plan, Core draws the bar from its tasks and PRs", () => {
   ids = 2500;
   const steps = [{ id: "a", text: "S1", state: "todo", prs: [1201] }, { id: "b", text: "S2", state: "doing", prs: [1202] },
     { id: "c", text: "S3", state: "done", prs: [1203] }, { id: "d", text: "S4", state: "blocked", prs: [1204] }];
@@ -585,8 +586,8 @@ test("YN-237 a step's PRs say its stage; with no Plan, Core draws the bar from i
   const r = request(70, 300, "doing", [withTask(routed(card, "YN-240", "doing", x227), {
     prs: [pull(1201, true), pull(1202, false), pull(1203, null, "open"), pull(1204, null, "draft")] })]);
   const now = block(pageBlocks([r], [card]).blocks, 70).now;
-  assert.deepEqual(now.segments.map((s) => s.state), ["available", "merged", "doing", "blocked"],
-    "merged and installed, merged, open (marked done), a draft of a blocked step");
+  assert.deepEqual(now.segments.map((s) => s.state), ["available", "merged", "done", "blocked"],
+    "merged and installed, merged, open (marked done: done), a draft of a blocked step");
   assert.equal(block(pageBlocks([r], [card]).blocks, 70).track, null, "a Plan names its outcomes: no second bar");
   // No Plan: a segment per PR a task links (closed ones left out), one per task linking none, by its own record.
   const one = section("yn-241", "status", "YN-241", 1, 4, lead, { status: status(4), card: binding("YN-241", "doing", x227) });
