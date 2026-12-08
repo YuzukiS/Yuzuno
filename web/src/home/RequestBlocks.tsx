@@ -33,6 +33,7 @@ import {
 } from "./RequestProgress";
 import { LookLines, RelatedLine, lookText } from "./RequestLook";
 import { NoteText } from "./NoteText";
+import { ReplyAbout } from "./ReplyAbout";
 import type { Section } from "./types";
 import "./project-talk.css";
 import "./request-blocks.css";
@@ -846,7 +847,7 @@ export function RequestBlockView({
               </div>
             </>
           ) : (
-            <RequestThread request={request} follow={block.follow} focus={focus} landed={landed} />
+            <RequestThread request={request} follow={block.follow} focus={focus} landed={landed} common={common} />
           )}
         </div>
       )}
@@ -976,8 +977,8 @@ function Tags({ tags }: { tags: (ReactNode | null)[] | null }) {
  * the dock, with the focus; that line and the ones it names stay marked, and flash once as it lands (not under reduced
  * motion). A follow-up it does not have lands on the conversation itself.
  */
-function RequestThread({ request, follow, focus, landed }: {
-  request: ProjectRequest; follow: BlockFollowUp | null; focus: ThreadFocus | null; landed: MutableRefObject<number>;
+function RequestThread({ request, follow, focus, landed, common }: {
+  request: ProjectRequest; follow: BlockFollowUp | null; focus: ThreadFocus | null; landed: MutableRefObject<number>; common: BlockCommon;
 }) {
   const language = useLanguage();
   const t = blockText(language);
@@ -1049,7 +1050,10 @@ function RequestThread({ request, follow, focus, landed }: {
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
-                <Tags tags={[...(followTags(item.reply.n) ?? []), item.reply.splitTo ? tag(t.tag.splitTo(item.reply.splitTo.n), "link") : null]} />
+                <Tags tags={[...(followTags(item.reply.n) ?? []), item.reply.splitTo ? tag(t.tag.splitTo(item.reply.splitTo.n), "link") : null,
+                  // YN-269: the report version it was written beside, which opens as it was.
+                  item.reply.about ? <ReplyAbout key="about" about={item.reply.about} workspaceId={common.workspaceId} projectId={common.projectId}
+                    className="request-thread-tag request-thread-about" /> : null]} />
               </li>
             );
           case "note":

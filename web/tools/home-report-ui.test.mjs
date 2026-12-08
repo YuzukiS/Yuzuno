@@ -40,7 +40,9 @@ function Shell({report,revision,workspaceId,visit,arrival}){
   const [jump,setJump]=React.useState(null);
   return <MessageLinks.Provider value={links}><Home workspaceId={workspaceId} revision={revision} jobsRevision={0} agents={[]} projects={[]} readOnly={false} onNavigate={()=>{}} onChanged={()=>{}} onBackToReply={(link)=>window.actions.push(['back',link])}
     project={project} jumpTo={jump} onCloseProject={()=>setProject(null)}
-    onOpenProject={(id,key)=>{window.actions.push(['project',id,key]);setProject(id);setJump((j)=>({projectId:id,sectionKey:key,n:(j?.n??0)+1}));}} report={report} visit={visit} arrival={arrival}/></MessageLinks.Provider>;
+    onOpenProject={(id,key)=>{window.actions.push(['project',id,key]);setProject(id);setJump((j)=>({projectId:id,sectionKey:key,n:(j?.n??0)+1}));}}
+    onOpenRequest={(id,n,follow,words,reply)=>{window.actions.push(['request',id,n,!!follow,reply??null]);setProject(id);setJump((j)=>({projectId:id,request:n,follow,words,reply,n:(j?.n??0)+1}));}}
+    report={report} visit={visit} arrival={arrival}/></MessageLinks.Provider>;
 }
 const home=(report,revision,workspaceId,visit,arrival)=><Shell report={report} revision={revision} workspaceId={workspaceId} visit={visit} arrival={arrival}/>;
 // visit: bumped on each explicit way to Home (App's goHome); arrival: a reply's Open on Home.
@@ -130,6 +132,9 @@ function mount(read, answer = () => undefined) {
   window.HTMLElement.prototype.scrollIntoView = function () {};
   // jsdom has no element scrolling; a Project's page starts at its top (Home.tsx).
   window.HTMLElement.prototype.scrollTo = function () {};
+  // The composer (CodeMirror) measures text ranges when it scrolls its caret into view; jsdom has no layout.
+  window.Range.prototype.getClientRects ||= () => [];
+  window.Range.prototype.getBoundingClientRect ||= () => ({ x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 });
   Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied.push(text); } } });
   window.actions = [];
   window.fetch = async (url, init = {}) => {
@@ -864,4 +869,262 @@ test("a Home read Core never answers ends at the snapshot deadline, and the read
   } finally {
     page.close();
   }
+});
+
+// R-82: reading a report of the page's project while writing to it. The page's one composer stays in the dock below
+// the report, the same draft; another project's report covers the dock, out of reach.
+const deskAnswer = (extra = () => undefined) => (url) => {
+  const path = new URL(url, "https://report.test/").pathname;
+  if (path === "/api/projects/p1/front-desk") return { version: 1, agentId: null, effectiveAgentId: "lead-a" };
+  if (path === "/api/projects/p1/requests") return { requests: [], hasMore: false };
+  return extra(url);
+};
+const stage = (page) => page.document.querySelector(".home-stage");
+const dock = (page) => page.document.querySelector(".home-dock");
+
+test("R-82 S1: a report of the page's project leaves the dock live below it, after it in the DOM, the same composer", async (t) => {
+  const page = await openHome(() => homeData([section("eval", 7, 3)]), null, deskAnswer());
+  t.after(page.close);
+  const form = await until(() => dock(page)?.querySelector(".project-dock-form"), "the page's composer in the dock");
+  page.card("eval").querySelector(".home-report-open").click();
+  const report = await until(page.report, "the report");
+  assert.ok(stage(page).hasAttribute("data-report") && stage(page).hasAttribute("data-dock-live"));
+  assert.ok(!dock(page).hasAttribute("inert"), "the dock is in reach");
+  assert.equal(dock(page).querySelector(".project-dock-form"), form, "the same composer, never mounted again");
+  const children = [...stage(page).children];
+  assert.deepEqual(children.map((el) => el.className.split(" ")[0]), ["home-view", "home-report", "home-dock"], "the report, then the dock");
+  assert.ok(children.indexOf(report) < children.indexOf(dock(page)));
+  assert.ok(page.document.querySelector(".home-view").hasAttribute("inert"), "the page itself is still out of reach");
+  // Escape in the field is the field's: the report stays open.
+  form.querySelector("[data-composer-input]").dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await tick();
+  assert.ok(page.report(), "Escape in the dock's field leaves the report open");
+  // Closed, the dock is the page's as before.
+  report.querySelector(".report-back").click();
+  await until(() => !page.report(), "the report closed");
+  assert.ok(!stage(page).hasAttribute("data-report") && !stage(page).hasAttribute("data-dock-live"));
+  assert.ok(!dock(page).hasAttribute("inert"));
+  assert.equal(dock(page).querySelector(".project-dock-form"), form);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 S1/S3 A15: another project's report has that project's composer in the dock, never the page's own", async (t) => {
+  const data = homeData([section("eval", 7, 3)]);
+  data.order.push("p2");
+  data.projects.push({ ...data.projects[0], project: { id: "p2", name: "beta-notes" }, brief: { version: 1, sections: [section("other", 70, 2)], history: [] } });
+  const page = await openHome(() => data, null, deskAnswer());
+  t.after(page.close);
+  await until(() => dock(page)?.querySelector(".project-dock-form"), "the page's composer in the dock");
+  page.window.renderHome({ link: { workspaceId: "ws-1", projectId: "p2", key: "other", version: 2, sectionId: 70 }, back: null, fromAddress: false, n: 1 });
+  await until(() => page.report()?.querySelector(".report-head h1"), "p2's report");
+  await until(() => dock(page)?.querySelector(".project-dock-form"), "p2's composer");
+  assert.ok(stage(page).hasAttribute("data-report") && stage(page).hasAttribute("data-dock-live"));
+  assert.ok(!dock(page).hasAttribute("inert"));
+  const forms = page.document.querySelectorAll(".project-dock-form");
+  assert.equal(forms.length, 1, "one composer only");
+  assert.match(forms[0].querySelector(".cm-placeholder")?.textContent ?? forms[0].textContent, /beta-notes/, "p2's, not p1's");
+  // Closed, p1's own composer is back.
+  page.report().querySelector(".report-back").click();
+  await until(() => !page.report(), "the report closed");
+  await until(() => /atlas-notes/.test(dock(page)?.querySelector(".cm-placeholder")?.textContent ?? ""), "p1's composer again");
+  assert.deepEqual(page.errors, []);
+});
+
+// R-82 S2: the requests a report came from, followed up from the report or above the field, with the page's one draft.
+const DRAFTS = "yuzuno.project-talk-drafts.v1";
+const SLOT = JSON.stringify(["ws-1", "p1", "request"]);
+const asked = (n, title) => ({ n, title, at: "2026-11-01T09:00:00Z", merged: false, messageId: `m${n}` });
+const cardOf = (requests, status = "doing") => ({ task: { id: "YN-266", title: "Standalone check", status, archived: false },
+  responsible: { agentId: "x", name: "YN-266 · executor", kind: "executor", state: "released" },
+  handoffs: { requests: requests.map(([n, title]) => asked(n, title)), events: [] } });
+const requestRow = (n, title, replies = []) => ({ id: `r${n}`, n, text: `words of R-${n}`, textBlocks: null, title, createdAt: "2026-11-01T09:00:00Z",
+  frontAgentId: "lead-a", messageId: `m${n}`, delivery: "accepted", replies, notes: [], routes: [], cards: [], state: "doing",
+  progress: { cards: 0, ended: 0 }, lines: [] });
+/** Home with p1's page, its draft as given, Core's requests and front desk answered here, and a report link opened. */
+async function openReading({ sections = [], history = [], draft = null, desk = "lead-a", link, rows = () => [requestRow(77, "Paging"), requestRow(79, "Standalone check")], post = () => undefined }) {
+  const page = mount(() => homeData(sections, history), (url) => {
+    const path = new URL(url, "https://report.test/").pathname;
+    if (path === "/api/projects/p1/front-desk") return { version: 1, agentId: null, effectiveAgentId: desk };
+    if (path === "/api/projects/p1/requests") return { requests: rows(), hasMore: false };
+    return post(path);
+  });
+  if (draft) page.window.localStorage.setItem(DRAFTS, JSON.stringify({ [SLOT]: { at: "2026-11-02T10:00:00Z", ...draft } }));
+  page.window.startProject = "p1";
+  page.window.renderHome();
+  await until(() => page.document.querySelector(".home-dock .project-dock-form"), "the page's composer in the dock");
+  await until(() => page.document.querySelector('[data-request-block="79"]'), "the requests read");
+  page.window.renderHome({ link, back: null, fromAddress: false, n: 1 });
+  await until(() => page.report()?.querySelector(".report-head h1"), "the report");
+  await tick(40);
+  return page;
+}
+const savedDraft = (page) => JSON.parse(page.window.localStorage.getItem(DRAFTS) ?? "{}")[SLOT] ?? null;
+const sourceRows = (page) => [...page.report().querySelectorAll(".report-source li")].map((li) => [...li.children].map((el) => el.textContent.trim()).join(" "));
+const suggestions = (page) => [...page.document.querySelectorAll(".home-dock .project-talk-suggest button")].map((b) => b.textContent.trim());
+const chip = (page) => page.document.querySelector(".home-dock .project-talk-quoting span")?.textContent ?? null;
+
+test("R-82 A1/A7/A13: an archived report of R-79 read while its follow-up is half written: the same draft below it, sent to R-79 by the front desk, and Show lands on that follow-up", async (t) => {
+  const archived = section("yn-266", 266, 4, { history: true, historyReason: "archived", owner: { ...owner, state: "released" },
+    card: cardOf([[79, "Standalone check"]], "done") });
+  let replies = [];
+  const posts = [];
+  const page = await openReading({
+    history: [archived],
+    draft: { text: "你觉得独立", quote: 79 },
+    link: { workspaceId: "ws-1", projectId: "p1", key: "yn-266", version: 4, sectionId: 266 },
+    rows: () => [requestRow(77, "Paging"), requestRow(79, "Standalone check", replies)],
+    post: (path) => {
+      if (path !== "/api/projects/p1/requests/79/replies") return undefined;
+      posts.push(path);
+      replies = [{ n: 2, text: "你觉得独立", textBlocks: null, images: [], files: [], at: "2026-11-02T10:31:00Z", messageId: "f2", deliveredTo: [] }];
+      return { reply: { n: 2 }, receipts: [] };
+    },
+  });
+  t.after(page.close);
+  // The report says where it came from, by number, that the draft follows it up already, and that it ended.
+  assert.deepEqual(sourceRows(page), ["From request R-79 “Standalone check” Following up R-79 · back to the field"]);
+  assert.ok(page.report().querySelector(".report-source-follow[data-following]"));
+  assert.match(page.report().querySelector(".report-source-note").textContent, /front desk/);
+  // The dock below is the page's own, its draft and tag as they were; nothing to suggest while it follows R-79 up.
+  assert.match(chip(page), /^Follow-up to R-79/);
+  assert.deepEqual(suggestions(page), []);
+  const form = page.document.querySelector(".home-dock .project-dock-form");
+  assert.match(form.querySelector(".project-talk-hint").textContent, /front desk .* R-79/);
+  assert.equal(form.querySelector(".project-talk-send").getAttribute("aria-label"), "Send the follow-up to R-79");
+  // Sent: to R-79's follow-ups, which Core gives the front desk; the report stays open and says nothing changed.
+  form.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
+  const show = await until(() => form.querySelector(".project-talk-notice .talk-link"), "where it went");
+  assert.deepEqual(posts, ["/api/projects/p1/requests/79/replies"]);
+  assert.match(form.querySelector(".project-talk-notice").textContent, /Added to R-79/);
+  assert.equal(show.getAttribute("aria-label"), "Show this follow-up to R-79");
+  assert.ok(page.report(), "the report is still open");
+  assert.equal(page.report().querySelector(".home-unmaintained")?.textContent, "Not maintained", "still not maintained");
+  // Show: the report goes, and R-79's conversation opens at that follow-up, marked.
+  await until(() => page.document.querySelector('[data-request-block="79"]') && replies.length, "the reply listed");
+  show.click();
+  await until(() => !page.report(), "the report closed");
+  const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="2"]'), "R-79's follow-up 2");
+  await until(() => page.document.activeElement === landed, "the follow-up focused");
+  assert.ok(landed.hasAttribute("data-focus"), "and marked");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 A2/A5: an empty draft is not touched by reading; two requests each by number, above the field too; one chosen there follows it up", async (t) => {
+  const page = await openReading({
+    sections: [section("yn-270", 270, 2, { card: cardOf([[79, "Standalone check"], [77, null]]) })],
+    link: { workspaceId: "ws-1", projectId: "p1", key: "yn-270", version: 2, sectionId: 270 },
+  });
+  t.after(page.close);
+  assert.equal(savedDraft(page), null, "opening the report wrote no draft");
+  assert.deepEqual(sourceRows(page), ["From request R-77 Follow up R-77", "From request R-79 “Standalone check” Follow up R-79"]);
+  assert.deepEqual(suggestions(page), ["↳ Make it a follow-up to R-77", "↳ Make it a follow-up to R-79"]);
+  assert.equal(chip(page), null, "nothing chosen for the user");
+  page.document.querySelector('.home-dock [data-suggest="79"]').click();
+  await until(() => chip(page), "the tag");
+  assert.match(chip(page), /^Follow-up to R-79/);
+  assert.equal(savedDraft(page)?.quote, 79);
+  assert.deepEqual(suggestions(page), [], "a draft with a target is offered nothing");
+  await until(() => page.report().querySelector('.report-source li[data-request="79"] .report-source-follow[data-following]'), "the report says so");
+  assert.equal(page.report().querySelector('.report-source li[data-request="77"] .report-source-follow[data-following]'), null);
+  assert.equal(page.document.querySelector(".home-dock .project-talk-send").getAttribute("aria-label"), "Send the follow-up to R-79");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 A3/A4: a draft following up R-77 is never moved unasked: the report's Follow up R-79 asks, Keep keeps it, Move changes only its target", async (t) => {
+  const page = await openReading({
+    sections: [section("yn-270", 270, 2, { card: cardOf([[79, "Standalone check"]]) })],
+    draft: { text: "about paging", quote: 77 },
+    link: { workspaceId: "ws-1", projectId: "p1", key: "yn-270", version: 2, sectionId: 270 },
+  });
+  t.after(page.close);
+  assert.match(chip(page), /^Follow-up to R-77/);
+  assert.deepEqual(suggestions(page), [], "no suggestion over another request's follow-up");
+  const follow = page.report().querySelector('.report-source li[data-request="79"] .report-source-follow');
+  follow.click();
+  const offer = await until(() => page.document.querySelector(".home-dock .project-talk-offer"), "the question");
+  assert.match(offer.textContent, /Your draft follows up R-77\. Follow up R-79 with it instead\?/);
+  offer.querySelector('[data-offer="keep"]').click();
+  await tick();
+  assert.equal(savedDraft(page).quote, 77);
+  assert.ok(page.report(), "the report stays");
+  follow.click();
+  (await until(() => page.document.querySelector('.home-dock .project-talk-offer [data-offer="move"]'), "the question again")).click();
+  await until(() => savedDraft(page)?.quote === 79, "moved to R-79");
+  assert.equal(savedDraft(page).text, "about paging", "its words as they were");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 A6/A13: a report no request came to offers no follow-up; with no front desk a follow-up cannot be sent, and says why", async (t) => {
+  const page = await openReading({
+    sections: [section("lead-note", 280, 1), section("yn-270", 270, 2, { card: cardOf([[79, "Standalone check"]]) })],
+    desk: null,
+    draft: { text: "still here", quote: 79 },
+    link: { workspaceId: "ws-1", projectId: "p1", key: "lead-note", version: 1, sectionId: 280 },
+  });
+  t.after(page.close);
+  assert.equal(page.report().querySelector(".report-source"), null, "no requests, no source");
+  const form = page.document.querySelector(".home-dock .project-dock-form");
+  assert.ok(form.querySelector(".project-talk-send").disabled, "a follow-up with no front desk is not sent");
+  assert.ok(form.querySelector('.project-talk-hint[data-missing]'), "and the field says why");
+  assert.equal(savedDraft(page).text, "still here");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 S3 A1/A10: a report opened on the whole of Home has its project's composer below it, that project's draft; Show opens the project at the follow-up; closed, the dock goes", async (t) => {
+  let replies = [];
+  const posts = [];
+  const page = mount(() => homeData([section("yn-270", 270, 2, { card: cardOf([[79, "Standalone check"]]) })]), (url) => {
+    const path = new URL(url, "https://report.test/").pathname;
+    if (path === "/api/projects/p1/front-desk") return { version: 1, agentId: null, effectiveAgentId: "lead-a" };
+    if (path === "/api/projects/p1/requests") return { requests: [requestRow(77, "Paging"), requestRow(79, "Standalone check", replies)], hasMore: false };
+    if (path === "/api/projects/p1/requests/79/replies") {
+      posts.push(path);
+      replies = [{ n: 3, text: "one more", textBlocks: null, images: [], files: [], at: "2026-11-02T10:31:00Z", messageId: "f3", deliveredTo: [] }];
+      return { reply: { n: 3 }, receipts: [] };
+    }
+  });
+  t.after(page.close);
+  page.window.localStorage.setItem(DRAFTS, JSON.stringify({ [SLOT]: { at: "2026-11-02T10:00:00Z", text: "one more", quote: 79 } }));
+  page.window.startProject = null;
+  page.window.renderHome();
+  await until(() => page.document.querySelector(".home-layout"), "the whole of Home");
+  assert.equal(dock(page), null, "no dock on the whole of Home");
+  page.window.renderHome({ link: { workspaceId: "ws-1", projectId: "p1", key: "yn-270", version: 2, sectionId: 270 }, back: null, fromAddress: false, n: 1 });
+  await until(() => page.report()?.querySelector(".report-head h1"), "the report");
+  const form = await until(() => dock(page)?.querySelector(".project-dock-form"), "p1's composer below the report");
+  assert.ok(stage(page).hasAttribute("data-dock-live") && !dock(page).hasAttribute("inert"));
+  assert.match(chip(page), /^Follow-up to R-79/, "p1's draft, its target kept");
+  await until(() => page.report().querySelector(".report-source-follow[data-following]"), "the report says the draft follows R-79 up");
+  assert.equal(page.document.querySelector(".project-talk-page"), null, "the composer alone, no conversation");
+  form.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
+  const show = await until(() => form.querySelector(".project-talk-notice .talk-link"), "where it went");
+  assert.deepEqual(posts, ["/api/projects/p1/requests/79/replies"]);
+  assert.equal(show.getAttribute("aria-label"), "Show this follow-up to R-79");
+  show.click();
+  await until(() => !page.report(), "the report closed");
+  await until(() => page.window.actions.some((a) => a[0] === "request"), "the request asked for");
+  assert.deepEqual([...page.window.actions.find((a) => a[0] === "request")], ["request", "p1", 79, false, 3]);
+  const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="3"]'), "R-79's follow-up 3 on p1's page");
+  await until(() => page.document.activeElement === landed, "the follow-up focused");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 S3: closing a report on the whole of Home takes its dock away; the report's Follow up asks the composer, never the page", async (t) => {
+  const page = mount(() => homeData([section("yn-270", 270, 2, { card: cardOf([[79, "Standalone check"]]) })]), deskAnswer());
+  t.after(page.close);
+  page.window.localStorage.setItem(DRAFTS, JSON.stringify({ [SLOT]: { at: "2026-11-02T10:00:00Z", text: "new idea" } }));
+  page.window.startProject = null;
+  page.window.renderHome({ link: { workspaceId: "ws-1", projectId: "p1", key: "yn-270", version: 2, sectionId: 270 }, back: null, fromAddress: false, n: 1 });
+  await until(() => dock(page)?.querySelector(".project-dock-form"), "the composer below the report");
+  await until(() => page.report()?.querySelector(".report-source-follow"), "the source");
+  // A new request's words: Follow up asks first, in the composer here; nothing navigates.
+  page.report().querySelector(".report-source-follow").click();
+  const offer = await until(() => dock(page).querySelector(".project-talk-offer"), "the question");
+  assert.match(offer.textContent, /Your draft is a new request\. Follow up R-79 with it instead\?/);
+  assert.ok(page.report(), "still reading");
+  assert.equal(page.window.actions.filter((a) => a[0] === "request").length, 0);
+  page.report().querySelector(".report-back").click();
+  await until(() => !page.report(), "the report closed");
+  assert.equal(dock(page), null, "the dock went with it");
+  assert.deepEqual(page.errors, []);
 });

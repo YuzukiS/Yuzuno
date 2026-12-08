@@ -14,9 +14,21 @@
 .home-stage > .home-dock {
   grid-area: 2 / 1;
 }
-/* Over Home and its dock alike. */
+/* Over Home and its dock alike; a layer of its own (R-82), so nothing positioned of Home's or its dock's is ever
+   drawn over it, before, during or after its opening motion. */
 .home-stage > .home-report {
+  position: relative;
+  z-index: 1;
   grid-area: 1 / 1 / -1 / -1;
+}
+/* A report of the page's own project leaves the second row to its dock (R-82 S1): all the height but the dock's,
+   which grows and shrinks with the draft, so the report's last line is always above the field. */
+.home-stage[data-dock-live] > .home-report {
+  grid-area: 1 / 1;
+}
+/* Another project's report covers the dock: out of reach (inert) and not drawn, its notices included. */
+.home-stage[data-report]:not([data-dock-live]) > .home-dock {
+  visibility: hidden;
 }
 /* Kept laid out, so its scroll place is kept too, but neither seen nor reached. */
 .home-view.is-under-report {
@@ -208,6 +220,75 @@
   color: var(--home-ink-2);
   font-size: calc(9.5px + var(--font-adjust, 3px));
 }
+/* Where the report's card came from, and Follow up from here (R-82 §2.2): amber, as the dock's follow-up tag. */
+.report-source {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  font-size: calc(10px + var(--font-adjust, 3px));
+}
+.report-source ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.report-source li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.report-source-from {
+  color: var(--home-ink-2);
+}
+.report-source-name {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+button.report-source-name {
+  cursor: pointer;
+}
+button.report-source-name:hover {
+  text-decoration: underline;
+}
+.report-source-follow {
+  min-height: 28px;
+  padding: 2px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--home-attention) 16%, transparent);
+  color: var(--home-attention-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.report-source-follow:hover {
+  background: color-mix(in srgb, var(--home-attention) 26%, transparent);
+}
+.report-source-follow[data-following] {
+  border: 1px dashed color-mix(in srgb, var(--home-attention-ink) 60%, transparent);
+  background: transparent;
+}
+.report-source :is(button):focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 2px;
+}
+.report-source-note {
+  margin: 0;
+  color: var(--home-ink-2);
+}
+.app.phone .report-source-follow {
+  min-height: 44px;
+}
 .report-meta > span + span::before {
   content: "·";
   margin: 0 6px;
@@ -289,7 +370,8 @@
     position: sticky;
     top: 76px;
     align-self: start;
-    max-height: calc(100vh - 120px);
+    /* The report's own height (ReportPage writes --report-height), not the window's: a dock below takes the rest. */
+    max-height: calc(var(--report-height, 100vh) - 120px);
     overflow: auto;
   }
   .report-wide {
@@ -511,4 +593,10 @@
   [data-report-return] {
     animation: home-highlight 1.2s ease-out;
   }
+}
+
+/* A phone's keyboard up (keyboard-viewport.ts): the bar scrolls away with the page, a line more of it to read
+   above the dock; it is sticky again once the keyboard goes (R-82 §2.11). */
+:root[data-keyboard] .home-report .report-bar {
+  position: static;
 }

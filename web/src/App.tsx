@@ -665,7 +665,7 @@ export function App() {
    * or the whole of Home it is a history entry of its own, which Back leaves;
    * an address or a notification opens it in the entry it came in.
    */
-  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push", request?: { n: number; follow?: boolean; words?: string }) {
+  function enterProject(projectId: string, sectionKey?: string, mode: "push" | "replace" = "push", request?: { n: number; follow?: boolean; words?: string; reply?: number }) {
     setHomeReport(null);
     setHomeProject(projectId);
     setHomeOpen(true);
@@ -679,7 +679,7 @@ export function App() {
       if (mode === "replace") history.replaceState(state, "", href);
       else history.pushState(state, "", href);
     }
-    setHomeJump((last) => ({ projectId, sectionKey, request: request?.n, follow: request?.follow, words: request?.words, n: (last?.n ?? 0) + 1 }));
+    setHomeJump((last) => ({ projectId, sectionKey, request: request?.n, follow: request?.follow, words: request?.words, reply: request?.reply, n: (last?.n ?? 0) + 1 }));
   }
   /** The Project's page from the rail or from Home, one more press on the same page being a fresh jump. */
   function openProject(projectId: string, sectionKey?: string) {
@@ -690,13 +690,14 @@ export function App() {
     enterProject(projectId, sectionKey, "push");
   }
   /** A request's block on its Project's page (YN-241), from Needs you, a notification or "next needs you"; `follow`:
-   * with the composer following it up, `words` (a suggested follow-up, R-72) written there, nothing sent. */
-  function openRequest(projectId: string, n: number, follow = false, words?: string) {
+   * with the composer following it up, `words` (a suggested follow-up, R-72) written there, nothing sent; `reply`: its
+   * conversation, at that follow-up (R-82). */
+  function openRequest(projectId: string, n: number, follow = false, words?: string, reply?: number) {
     if (homeOpen && homeProject === projectId) {
-      setHomeJump((last) => ({ projectId, request: n, follow, words, n: (last?.n ?? 0) + 1 }));
+      setHomeJump((last) => ({ projectId, request: n, follow, words, reply, n: (last?.n ?? 0) + 1 }));
       return;
     }
-    enterProject(projectId, undefined, "push", { n, follow, words });
+    enterProject(projectId, undefined, "push", { n, follow, words, reply });
   }
   const [collaborationOpen, setCollaborationOpen] = useState(false);
   const [taskFocus, setTaskFocus] = useState<{ taskId: string; reviewId?: string; section?: "workspaces"; at: number } | null>(null);
@@ -2122,7 +2123,7 @@ export function App() {
     [needsYouItems, activeAgents],
   );
   const lastNeedsJump = useRef<NeedsJump | null>(null);
-  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; words?: string; n: number } | null>(null);
+  const [homeJump, setHomeJump] = useState<{ projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; words?: string; reply?: number; n: number } | null>(null);
   const goNextNeedsYou = () => {
     const shown: NeedsTarget | null = homeOpen
       ? lastNeedsJump.current && lastNeedsJump.current.target.kind !== "agent" ? lastNeedsJump.current.target : null

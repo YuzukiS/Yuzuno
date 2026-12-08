@@ -33,6 +33,7 @@ import {ProjectTalk} from ${JSON.stringify(path.join(root, "src/home/ProjectTalk
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
 import {ProjectTalkLink} from ${JSON.stringify(path.join(root, "src/home/talk-link.ts"))};
 import {ProjectMembers} from ${JSON.stringify(path.join(root, "src/ProjectLeads.tsx"))};
+import {MessageLinks} from ${JSON.stringify(path.join(root, "src/deep-link.ts"))};
 const root=createRoot(document.getElementById('root'));
 window.navigated=[];
 window.shownRequests=[];
@@ -43,7 +44,10 @@ window.arrivals=[];
 window.dismissed=0;
 window.mentioned=[];
 const linked=(talk)=>window.linkRequests?<ProjectTalkLink.Provider value={{requests:window.linkRequests,reveal(){},showCard(){},showRequest:(n)=>{window.mentioned.push(n);return window.mentionAnswer?window.mentionAnswer(n):Promise.resolve("shown");}}}>{talk}</ProjectTalkLink.Provider>:talk;
-window.renderTalk=(props={})=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>{linked(<ProjectTalk projectId="p1" projectName="Atlas" workspaceId="ws" readOnly={false} revision={0} leadCount={1} onArrival={(arrival)=>window.arrivals.push(arrival)} onDismissNotice={()=>window.dismissed++} onNavigate={(target)=>window.navigated.push(target)} onShowRequest={(n)=>window.shownRequests.push(n)} onShowChat={()=>window.chats++} onBusy={(busy)=>{window.busy={confirming:[...busy.confirming],resending:[...busy.resending],errors:[...busy.errors]};}} onRequests={(requests)=>{window.read=requests.map((r)=>r.n);}} {...props}/>)}</CardAgents.Provider>));
+window.openedReports=[];
+// YN-269: with window.reportLinks, the app's report links, which record each report version opened.
+const reportLinked=(talk)=>window.reportLinks?<MessageLinks.Provider value={{href:()=>null,open(){},reportHref:()=>null,openReport:(link)=>window.openedReports.push(link)}}>{talk}</MessageLinks.Provider>:talk;
+window.renderTalk=(props={})=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>{reportLinked(linked(<ProjectTalk projectId="p1" projectName="Atlas" workspaceId="ws" readOnly={false} revision={0} leadCount={1} onArrival={(arrival)=>window.arrivals.push(arrival)} onDismissNotice={()=>window.dismissed++} onNavigate={(target)=>window.navigated.push(target)} onShowRequest={(n)=>window.shownRequests.push(n)} onShowChat={()=>window.chats++} onBusy={(busy)=>{window.busy={confirming:[...busy.confirming],resending:[...busy.resending],errors:[...busy.errors]};}} onRequests={(requests)=>{window.read=requests.map((r)=>r.n);}} {...props}/>))}</CardAgents.Provider>));
 window.renderMembers=(props)=>flushSync(()=>root.render(<ProjectMembers {...props}/>));`,
   );
   const result = await build({
@@ -153,6 +157,9 @@ function mount({ width = 1440, lang = "en", storage = {}, front = { version: 1, 
     }
     if (method === "GET" && call.url.endsWith("/leads")) return answer({ version: 1, leadAgentIds: ["d", "e"] });
     if (method === "GET" && /\/requests(\?|$)/.test(call.url)) {
+      // YN-269: a read held until state.holdRead settles; state.takesAbout, a Core that says it takes `about`.
+      if (state.holdRead) await state.holdRead;
+      if (state.takesAbout) return answer({ requests: state.requests, hasMore: false, followUpAbout: true });
       // R-70: with state.older, the requests below the first page, read by number (before, limit) as Core pages them;
       // state.failOne fails that many reads of one request.
       if (!state.older) return answer({ requests: state.requests, hasMore: false });
@@ -179,7 +186,17 @@ function mount({ width = 1440, lang = "en", storage = {}, front = { version: 1, 
       return answer({ request: state.requests.find((r) => r.n === n) });
     }
     const receipt = { input: { text: call.body?.text, clientMessageId: call.body?.clientMessageId }, status: "accepted", turnId: "t1", error: null };
-    if (method === "POST" && call.url.endsWith("/replies")) return answer({ reply: { n: 2 }, receipts: [receipt] });
+    // YN-269: state.replyAnswers scripts the follow-ups' answers, one each: "older" is an older Core's refusal of `about`
+    // (axum's plain-text 422), "network" no answer, "busy" a 503; then Core keeps it.
+    if (method === "POST" && call.url.endsWith("/replies")) {
+      const next = state.replyAnswers?.shift();
+      if (next === "older")
+        return { ok: false, status: 422, json: async () => { throw new SyntaxError("not JSON"); },
+          text: async () => "Failed to deserialize the JSON body into the target type: unknown field `about`, expected one of `workspaceId`, `text`, `textBlocks`, `clientMessageId`, `images`, `files` at line 1 column 140" };
+      if (next === "network") throw new TypeError("Failed to fetch");
+      if (next === "busy") return answer({ error: "Core is busy" }, 503);
+      return answer({ reply: { n: 2 }, receipts: [receipt] });
+    }
     // A new request (YN-226): Core keeps it, lists it from then on when state.listOnPost, answers when state.hold
     // lets it, with the whole request when state.full (as project_requests.rs does), else with its number only.
     if (method === "POST" && call.url.endsWith("/requests")) {
@@ -668,7 +685,8 @@ test("a follow-up lands on its request; a request Core kept but did not deliver 
   await tick();
   page.document.querySelector(".project-talk-send").click();
   await until(() => page.window.arrivals.length, "it lands");
-  assert.deepEqual(plain(page.window.arrivals), [{ kind: "follow", n: 3, seq: 1, fresh: false, delivered: true }]);
+  // With the follow-up's number, for Show to land on it (R-82 §2.7).
+  assert.deepEqual(plain(page.window.arrivals), [{ kind: "follow", n: 3, seq: 1, fresh: false, delivered: true, reply: 2 }]);
   Object.assign(page.state, { full: true, delivery: "uncertain" });
   setComposerText(page.field(), "Make the export faster");
   await tick();
@@ -827,5 +845,149 @@ test("R-72 Follow up and a suggestion move a draft held for another request, a n
   await until(() => keptDraft(page)?.text === "Try it on a phone", "its own, empty: at once");
   assert.equal(offerOf(page), null);
   assert.deepEqual(page.posts(), [], "nothing sent");
+  assert.deepEqual(page.errors, []);
+});
+
+// YN-269 (R-82 §2.6): a follow-up written while reading a report of R-3 names the version on the screen, as far as
+// this Core says it takes one (`followUpAbout` on its page of requests).
+const READING = { projectId: "p1", key: "yn-91", sectionId: 21, version: 3, title: "Settings layout", requests: [{ n: 3, title: "Settings page layout" }] };
+const OUTBOX = "yuzuno.project-talk-outbox.v1";
+
+/** ProjectTalk with `state` set on its stand-in Core before the first read; `read`: wait for the requests' read. */
+async function aboutTalk({ state = {}, props = {}, lang = "en", read = true } = {}) {
+  const page = mount({ lang });
+  Object.assign(page.state, state);
+  page.window.renderTalk({ reading: READING, ...props });
+  if (read) await until(() => page.window.read?.length, "the requests are read");
+  await tick();
+  return page;
+}
+
+/** Follow up R-3 from the report's suggestion, write `text` and send it. */
+async function followFromReport(page, text) {
+  page.document.querySelector('.project-talk-suggest [data-suggest="3"]').click();
+  await until(() => page.document.querySelector(".project-talk-quoting"), "quoted");
+  setComposerText(page.field(), text);
+  await until(() => !page.document.querySelector(".project-talk-send").disabled, "ready to send");
+  page.document.querySelector(".project-talk-send").click();
+}
+
+const aboutHint = (page) => page.document.querySelector(".project-talk-hint [data-about-hint]");
+const replies = (page) => page.posts().filter((post) => post.url.endsWith("/replies"));
+
+test("R-82 a follow-up from a report names the version on the screen when this Core takes one; another request's does not", async (t) => {
+  const page = await aboutTalk({ state: { takesAbout: true } });
+  t.after(page.close);
+  page.document.querySelector('.project-talk-suggest [data-suggest="3"]').click();
+  await until(() => aboutHint(page), "the hint says the version goes");
+  assert.equal(aboutHint(page).textContent.trim(), "It will say you were reading version 3.");
+  assert.equal(aboutHint(page).dataset.aboutHint, "");
+  setComposerText(page.field(), "And the phone");
+  await until(() => !page.document.querySelector(".project-talk-send").disabled, "ready");
+  page.document.querySelector(".project-talk-send").click();
+  await until(() => replies(page).length === 1 && !page.document.querySelector(".project-talk-quoting"), "sent");
+  assert.match(replies(page)[0].url, /\/requests\/3\/replies$/);
+  assert.deepEqual(plain(replies(page)[0].body.about), { sectionId: 21, version: 3 });
+  assert.equal(page.window.localStorage.getItem(OUTBOX), null, "Core keeps it");
+  // R-1 is not one of the report's requests: no version, nothing said of one.
+  page.window.renderTalk({ reading: READING, command: { kind: "follow", n: 1, seq: 1 } });
+  await until(() => page.document.querySelector(".project-talk-quoting"), "R-1 quoted");
+  assert.equal(aboutHint(page), null);
+  setComposerText(page.field(), "Same for exports");
+  await until(() => !page.document.querySelector(".project-talk-send").disabled, "ready");
+  page.document.querySelector(".project-talk-send").click();
+  await until(() => replies(page).length === 2, "sent");
+  assert.equal("about" in replies(page)[1].body, false);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 a Core whose page does not say it takes a version gets none, and the hint says so", async (t) => {
+  for (const lang of ["en", "zh"]) {
+    const page = await aboutTalk({ lang });
+    t.after(page.close);
+    page.document.querySelector('.project-talk-suggest [data-suggest="3"]').click();
+    await until(() => aboutHint(page), "the hint");
+    assert.equal(aboutHint(page).dataset.aboutHint, "older");
+    assert.equal(aboutHint(page).textContent.trim(), lang === "en" ? "This Core can't note the report version yet." : "这个 Core 还不能注明报告版本。");
+    setComposerText(page.field(), "And the phone");
+    await until(() => !page.document.querySelector(".project-talk-send").disabled, "ready");
+    page.document.querySelector(".project-talk-send").click();
+    await until(() => replies(page).length === 1, "sent");
+    assert.deepEqual(Object.keys(replies(page)[0].body).sort(), ["clientMessageId", "text", "workspaceId"], "as to any older Core");
+    assert.equal(page.document.querySelector("[data-about-dropped]"), null);
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-82 before the page is read the version goes; only an older Core's explicit refusal of it sends the same follow-up again without it, once", async (t) => {
+  let release;
+  const page = await aboutTalk({ state: { holdRead: new Promise((resolve) => (release = resolve)), replyAnswers: ["older"] }, read: false });
+  t.after(() => {
+    release();
+    page.close();
+  });
+  await followFromReport(page, "And the phone");
+  await until(() => replies(page).length === 2, "sent again without the version");
+  const [first, again] = replies(page);
+  assert.deepEqual(plain(first.body.about), { sectionId: 21, version: 3 });
+  assert.equal("about" in again.body, false);
+  assert.equal(again.body.clientMessageId, first.body.clientMessageId, "the same follow-up, never a second one");
+  assert.equal(again.body.text, first.body.text);
+  const note = await until(() => page.document.querySelector("[data-about-dropped]"), "it says so");
+  assert.equal(note.textContent, "Follow-up to R-3 sent, without the report version: this Core can't note it yet.");
+  assert.equal(page.document.querySelector('.project-talk-compose [role="alert"]'), null, "nothing failed");
+  assert.equal(page.window.localStorage.getItem(OUTBOX), null, "Core keeps it");
+  // That Core takes none: the next follow-up goes without one, and the hint says so.
+  await followFromReport(page, "And the tablet");
+  await until(() => replies(page).length === 3, "sent");
+  assert.equal("about" in replies(page)[2].body, false);
+  assert.equal(replies(page)[2].body.text, "And the tablet");
+  assert.equal(page.document.querySelector("[data-about-dropped]"), null, "said only for the one it was dropped from");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 no answer or a 5xx changes nothing: the slot keeps the version, and it goes again as it was, the report closed or not", async (t) => {
+  const page = await aboutTalk({ state: { takesAbout: true, replyAnswers: ["network", "busy"] } });
+  t.after(page.close);
+  await followFromReport(page, "And the phone");
+  await until(() => page.document.querySelector('.project-talk-compose [role="alert"]'), "the failure is shown");
+  const kept = () => Object.values(JSON.parse(page.window.localStorage.getItem(OUTBOX) ?? "{}"))[0];
+  assert.deepEqual(plain(kept()?.about), { sectionId: 21, version: 3 }, "kept with its version");
+  // The report closed meanwhile: the same words still go as kept, with the version they first went with.
+  page.window.renderTalk({ reading: null });
+  await tick();
+  page.document.querySelector(".project-talk-send").click();
+  // The POST is counted as the click returns, while the first failure's alert may still be drawn: wait for the 503's
+  // own words and the send over, or the next click lands while it still goes.
+  await until(() => replies(page).length === 2 &&
+    /Core is busy/.test(page.document.querySelector('.project-talk-compose [role="alert"]')?.textContent ?? "") &&
+    !page.document.querySelector(".project-talk-send").disabled, "refused with a 503");
+  assert.deepEqual(plain(kept()?.about), { sectionId: 21, version: 3 });
+  page.document.querySelector(".project-talk-send").click();
+  await until(() => replies(page).length === 3 && !page.document.querySelector(".project-talk-quoting"), "sent");
+  const bodies = replies(page).map((post) => plain(post.body));
+  assert.deepEqual(bodies[1], bodies[0], "after no answer: the same body");
+  assert.deepEqual(bodies[2], bodies[0], "after a 503: the same body");
+  assert.deepEqual(bodies[0].about, { sectionId: 21, version: 3 });
+  assert.equal(page.window.localStorage.getItem(OUTBOX), null, "Core keeps it");
+  assert.equal(page.document.querySelector("[data-about-dropped]"), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 a follow-up written beside a report says which version under it, and that version opens", async (t) => {
+  const page = mount();
+  t.after(page.close);
+  page.window.reportLinks = true;
+  const about = { sectionId: 21, key: "yn-91", version: 3, title: "Settings layout" };
+  page.state.requests = page.state.requests.map((r) => (r.n === 3 ? { ...r, replies: r.replies.map((reply) => ({ ...reply, about })) } : r));
+  page.window.renderTalk({ mode: "chat" });
+  await until(() => page.window.read?.length, "read");
+  const link = await until(() => page.document.querySelector('.project-talk-mine[data-reply="3:1"] .project-talk-about'), "the version under it");
+  assert.equal(link.textContent, "Written while reading “Settings layout” v3");
+  assert.equal(link.getAttribute("aria-label"), "Open version 3 of the report “Settings layout”, read as this follow-up was written");
+  link.click();
+  // The version it was written beside, by its identity on Home, whatever version the report is at now.
+  assert.deepEqual(plain(page.window.openedReports), [{ workspaceId: "ws", projectId: "p1", key: "yn-91", version: 3, sectionId: 21 }]);
+  assert.equal(page.document.querySelectorAll(".project-talk-about").length, 1, "only the follow-up that named one");
   assert.deepEqual(page.errors, []);
 });

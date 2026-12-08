@@ -116,7 +116,7 @@ fn answer(why: &str) -> Value {
 
 impl Lab {
     fn words(&self, text: &str, id: &str) -> Words {
-        Words { workspace_id: self.workspace.clone(), text: text.into(), text_blocks: None, client_message_id: id.into(), images: vec![], files: vec![] }
+        Words { workspace_id: self.workspace.clone(), text: text.into(), text_blocks: None, client_message_id: id.into(), images: vec![], files: vec![], about: None }
     }
 
     /// The user says `text`: its request number.
@@ -1027,6 +1027,8 @@ mod route_deliverable_tests;
 mod route_suggested_tests;
 #[path = "route_pending_tests.rs"]
 mod route_pending_tests;
+#[path = "route_about_tests.rs"]
+mod route_about_tests;
 #[path = "route_join_tests.rs"]
 mod route_join_tests;
 #[path = "route_progress_tests.rs"]

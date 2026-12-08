@@ -32,6 +32,7 @@ import {
   askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
+import type { ReportReading } from "./report/report-model";
 import { useLeaveOut } from "./confirm-leave";
 import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
@@ -134,6 +135,7 @@ export function ProjectHome({
   needsYou,
   readOnly,
   covered = false,
+  onUncover,
   historyEpoch = "",
   refreshing,
   onRefresh,
@@ -146,6 +148,9 @@ export function ProjectHome({
   refreshRevision = 0,
   onExit,
   dock,
+  reading = null,
+  followUp = null,
+  onDraftTarget,
 }: {
   projectId: string;
   /** The project's facts as read; null when Core no longer lists it. */
@@ -156,7 +161,10 @@ export function ProjectHome({
   /** Core's Needs you, for this project only. */
   needsYou: NeedsYouItem[];
   readOnly: boolean;
+  /** Under a report (Home.tsx): the page is out of sight, its composer in the dock below the report (R-82). */
   covered?: boolean;
+  /** Closes the report over the page, then `then` once it has gone: what the composer shows is on the page. */
+  onUncover?: (then: () => void) => void;
   historyEpoch?: string;
   refreshing: boolean;
   onRefresh: () => void;
@@ -166,7 +174,7 @@ export function ProjectHome({
   /** A card to show, or the top of the page: another jump is another `n`. */
   /** A jump to the page (`n`, each its own): to a card (`key`), or to request `request`'s block (YN-241), `follow`
    * with the composer following it up, `words` (a suggested follow-up, R-72) written there. */
-  focus?: { key?: string; n: number; request?: number; follow?: boolean; words?: string } | null;
+  focus?: { key?: string; n: number; request?: number; follow?: boolean; words?: string; reply?: number } | null;
   /** Where a reply's "Open on Home" landed on this page (T-9): the note in the card it answered, or above the
    * requests when that card is gone. */
   arrival?: { key: string; inCard: boolean; note: ReactNode } | null;
@@ -179,6 +187,12 @@ export function ProjectHome({
   /** Home's dock under its scroller (YN-212 §4.1), where "Talk to the project" keeps its composer; null until it is
    * laid out. Without one the composer stays in the conversation. */
   dock?: HTMLElement | null;
+  /** The report of this project open above the dock, if any (R-82): its version and the requests it came from. */
+  reading?: ReportReading | null;
+  /** The report's Follow up of request `n` (R-82 §2.2): R-72's Follow up in the composer; another `seq` is another. */
+  followUp?: { n: number; seq: number } | null;
+  /** The request the draft follows up, each time it changes. */
+  onDraftTarget?: (n: number | null) => void;
 }) {
   const language = useLanguage();
   const t = homeText(language);
@@ -498,9 +512,27 @@ export function ProjectHome({
     if (action === "answer") return showBlock(n);
     setCommand((was) => ({ kind: action, n, ...(action === "follow" && words ? { words } : {}), seq: (was?.seq ?? 0) + 1 }));
   }
-  /** The composer took focus following up request `n` (§4.4): its block stays in view above the dock and keyboard. */
+  // The report's Follow up (R-82): the block's Follow up, run where the draft is kept, once for each press.
+  const followed = useRef(followUp?.seq ?? 0);
+  useEffect(() => {
+    if (!followUp || followed.current === followUp.seq) return;
+    followed.current = followUp.seq;
+    setCommand((was) => ({ kind: "follow", n: followUp.n, seq: (was?.seq ?? 0) + 1 }));
+  }, [followUp]);
+  /** A follow-up just added (R-82 §2.7): its request's conversation, landed on it; under a report, once it has gone. */
+  const showFollowUp = (n: number, reply: number) => {
+    const go = () => showThread(n, { reply });
+    if (covered && onUncover) onUncover(() => requestAnimationFrame(go));
+    else go();
+  };
+  /** The composer took focus following up request `n` (§4.4): its block stays in view above the dock and keyboard.
+   * Not under a report (R-82 §2.9): the page is out of sight, and the report is what is read. */
+  const coveredNow = useRef(covered);
+  coveredNow.current = covered;
   const keepTarget = useCallback((n: number) => {
+    if (coveredNow.current) return;
     window.setTimeout(() => {
+      if (coveredNow.current) return;
       const element = document.querySelector<HTMLElement>(`[data-request-block="${n}"]`);
       if (element) scrollWithinHome(element, "nearest", !reducedMotion());
     }, 320);
@@ -576,6 +608,8 @@ export function ProjectHome({
     jumped.current = focus.n;
     // A request from Home's Needs you (YN-241): its block, opened at its cards; Follow up as its own button does.
     if (focus.request !== undefined) {
+      // A follow-up just added, from a report's composer elsewhere (R-82): its conversation, at it.
+      if (focus.reply !== undefined) return showThread(focus.request, { reply: focus.reply });
       showBlock(focus.request);
       if (focus.follow) blockAction("follow", focus.request, undefined, focus.words);
       return;
@@ -795,12 +829,15 @@ export function ProjectHome({
         dock={dock}
         mode={view === "chat" ? "chat" : "requests"}
         command={command}
-        onShowRequest={showBlock}
+        onShowRequest={covered && onUncover ? (n) => onUncover(() => requestAnimationFrame(() => showBlock(n))) : showBlock}
         onShowChat={() => setView("chat")}
         onFocusTarget={keepTarget}
         onArrival={setJustSent}
         notice={sentNotice}
         onDismissNotice={dismissNotice}
+        reading={reading}
+        onDraftTarget={onDraftTarget}
+        onShowFollowUp={showFollowUp}
       />
       <div className="project-home-body" hidden={view === "chat"}>
         <div className="project-home-main" id={`project-requests-${id}`}>

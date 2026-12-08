@@ -12,6 +12,8 @@
   border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   background: var(--paper);
   color: var(--ink);
+  /* Its width, for the field under a report (R-82). */
+  container: dock / inline-size;
 }
 /* Nothing to dock yet (the page is reading, or the Project is gone). */
 .home-dock:empty {
@@ -36,6 +38,28 @@
 }
 .project-dock-form .home-composer {
   box-shadow: 0 3px 12px #384e2410;
+}
+/* Under a report of the page's project (R-82 S1): the field lines up with the report's body, its left edge with the
+   body's, as wide as the body's column. The numbers are report.css's: .report-page is at most 1240 px with 32 px each
+   side (14 px from 720 px down, where the dock keeps its own gutters), and .report-layout's rail is 248 px after a
+   32 px gap from 1100 px up. The dock gives up its own gutters so 100cqi is the report's width. */
+.home-stage[data-dock-live] > .home-dock {
+  padding-inline: 0;
+}
+.home-stage[data-dock-live] > .home-dock .project-dock-form {
+  margin-left: max(32px, (100cqi - 1240px) / 2 + 32px);
+  max-width: calc(min(100cqi, 1240px) - 64px);
+}
+@container dock (min-width: 1100px) {
+  .home-stage[data-dock-live] > .home-dock .project-dock-form {
+    max-width: calc(min(100cqi, 1240px) - 64px - 248px - 32px);
+  }
+}
+@container dock (max-width: 720px) {
+  .home-stage[data-dock-live] > .home-dock .project-dock-form {
+    max-width: none;
+    margin-inline: var(--dock-x);
+  }
 }
 /* The request followed up, above the field: amber, as Home's attention (§4.2). */
 .project-dock-form[data-quoting] .project-talk-quoting {

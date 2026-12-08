@@ -195,3 +195,23 @@ export function linkTo(projectId: string, section: Section): Omit<ReportLink, "w
     ...(typeof section.id === "number" ? { sectionId: section.id } : {}),
   };
 }
+
+/** A request a report's card came from (R-82): its number and title, null while it has none. */
+export type ReportRequest = { n: number; title: string | null };
+
+/**
+ * The requests a report's card came from (R-82 §2.2): those routed to its task's card (`card.handoffs.requests`,
+ * which Core sends with live and History entries alike), each once, in number order. None for a section that is no
+ * task's card, or one no request was routed to: nothing is guessed from elsewhere.
+ */
+export function reportRequests(section: Section | null | undefined): ReportRequest[] {
+  const listed = section?.card?.handoffs?.requests ?? [];
+  const byN = new Map<number, ReportRequest>();
+  for (const request of listed)
+    if (Number.isInteger(request.n) && !byN.has(request.n)) byN.set(request.n, { n: request.n, title: request.title?.trim() || null });
+  return [...byN.values()].sort((a, b) => a.n - b.n);
+}
+
+/** The report version on screen (R-82): what the composer below it may follow up, and, where Core takes it, the
+ * version a follow-up names. `sectionId` is the card's identity, null where Core gave none. */
+export type ReportReading = { projectId: string; key: string; sectionId: number | null; version: number; title: string; requests: ReportRequest[] };
