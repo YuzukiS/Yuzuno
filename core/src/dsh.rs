@@ -439,13 +439,15 @@ pub(crate) struct Prepared {
     pub(crate) start: PathBuf,
     /// dsh_fence::FILE in the folder, with a fence.
     pub(crate) fence: Option<PathBuf>,
+    /// This start's folder for the fence's marks (`dsh_fence::ready_for_start`), with a fence.
+    pub(crate) ready: Option<PathBuf>,
     pub(crate) rows: Vec<Row>,
 }
 
 /// Writes the Agent's dsh folder for a start (§3.1): the folder and its
-/// `home/` (0700), the overlay, NODE_START, with a fence dsh_fence::FILE (its
-/// STATE of an earlier start removed), and `home/AGENTS.md` (0600), each
-/// replaced whole.
+/// `home/` (0700), the overlay, NODE_START, with a fence dsh_fence::FILE and
+/// a new folder for this start's marks (each earlier start's removed), and
+/// `home/AGENTS.md` (0600), each replaced whole.
 pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     ensure!(launch.directory.is_absolute() && launch.directory.is_dir(), "The Agent's folder must be an existing absolute path");
     let root = std::fs::canonicalize(&launch.directory).context("The Agent's folder cannot be resolved")?;
@@ -462,21 +464,17 @@ pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     replace(&overlay, overlay_text(&rows).as_bytes())?;
     let start = folder.join(NODE_START);
     replace(&start, node_start(std::env::var_os("NODE_OPTIONS").as_deref()).as_bytes())?;
-    let fence = match &launch.fence {
+    let (fence, ready) = match &launch.fence {
         Some(fence) => {
+            let ready = crate::dsh_fence::ready_for_start(&folder)?;
             let path = folder.join(crate::dsh_fence::FILE);
-            replace(&path, crate::dsh_fence::text_of(fence, &folder.join(crate::dsh_fence::STATE))?.as_bytes())?;
-            match std::fs::remove_file(folder.join(crate::dsh_fence::STATE)) {
-                Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
-                    return Err(error).context("The read fence's state of an earlier start cannot be removed"),
-                _ => {}
-            }
-            Some(path)
+            replace(&path, crate::dsh_fence::text_of(fence, &ready)?.as_bytes())?;
+            (Some(path), Some(ready))
         }
-        None => None,
+        None => (None, None),
     };
     replace(&home.join("AGENTS.md"), launch.instructions.as_bytes())?;
-    Ok(Prepared { home, overlay, start, fence, rows })
+    Ok(Prepared { home, overlay, start, fence, ready, rows })
 }
 
 fn private(path: &Path, mode: u32) -> Result<()> {
@@ -1136,9 +1134,8 @@ impl Dsh {
             }
         };
         check_initialize(&answer).context("dsh start check 4 of 5 (initialize)")?;
-        if launch.fence.is_some() {
-            let folder = checked.prepared.start.parent().context("The dsh folder is unknown")?;
-            crate::dsh_fence::engaged(folder).context("dsh start check 4 of 5 (initialize)")?;
+        if let Some(ready) = &checked.prepared.ready {
+            crate::dsh_fence::engaged(ready).context("dsh start check 4 of 5 (initialize)")?;
         }
         dsh.initialized = answer;
         Ok(dsh)

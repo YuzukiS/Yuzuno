@@ -57,6 +57,7 @@ A test may leave $DSH_HOME/fixture.json before the start, an object of:
   child         starts `sleep 300`, which stays in its process group
   commandsUpdate  sends available_commands_update as each session opens
   fenceUnloaded leaves Yuzuno's read fence unloaded (see below)
+  fenceMarks    the fence's marks it writes (default both, see below)
 It appends what it saw to $DSH_HOME/fixture-log.jsonl: per run its argv,
 working directory, the DSH_*/DEEPSEEK_* variable names it was given, the
 values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED,
@@ -65,11 +66,12 @@ DEEPSEEK_BASE_URL, NODE_OPTIONS, TMPDIR, TMP and TEMP, and the SHA-256 of DEEPSE
 per ACP message its method. It runs on Python 3.9 (macOS's /usr/bin/python3).
 
 YN-277: where NODE_OPTIONS requires Yuzuno's read fence (`--require "PATH"`,
-PATH a `node-fence.cjs`), the ACP run writes the fence's state beside it,
-`fence-state.json` = {"ripgrep": true, "writes": true}, as the fence does once
-real dsh imports its search module and its file tools' sandbox, before it
-answers initialize; `fenceUnloaded`
-leaves it out, as a dsh whose searches the fence can't find. So does a file
+PATH a `node-fence.cjs`), the ACP run writes the fence's marks, a file each
+(`ripgrep`, `writes`), in the start's folder the fence file names
+(`const READY = "...";`), as the fence does once real dsh imports its search
+module and its file tools' sandbox, before it answers initialize;
+`fenceMarks` lists those it writes, and `fenceUnloaded`
+leaves them all out, as a dsh whose searches the fence can't find. So does a file
 `fence-unloaded-once` beside the program as run (the stand-in's link), for
 the first such run only: that run removes it (a routed executor's folder
 isn't known before its start).
@@ -113,14 +115,18 @@ def unloaded_once():
 
 
 def fenced():
-    """The read fence's state, as real dsh's Node writes it once the fence it requires has fenced its searches."""
+    """The read fence's marks, as real dsh's Node writes them once the fence it requires has fenced its searches and writes."""
     words = shlex.split(os.environ.get("NODE_OPTIONS") or "")
     for at, word in enumerate(words[:-1]):
         if word == "--require" and os.path.basename(words[at + 1]) == "node-fence.cjs":
             if CONTROL.get("fenceUnloaded") or unloaded_once():
                 return
-            with open(os.path.join(os.path.dirname(words[at + 1]), "fence-state.json"), "w", encoding="utf-8") as f:
-                f.write(json.dumps({"ripgrep": True, "writes": True}))
+            with open(words[at + 1], encoding="utf-8") as f:
+                ready = next(json.loads(line[len("const READY = "):-1]) for line in f.read().splitlines()
+                             if line.startswith("const READY = ") and line.endswith(";"))
+            for key in CONTROL.get("fenceMarks", ["ripgrep", "writes"]):
+                with open(os.path.join(ready, key), "w", encoding="utf-8"):
+                    pass
 
 
 def started():

@@ -1188,9 +1188,10 @@ async fn real_dsh_read_back_refuses_what_dsh_takes_without_a_word() {
 
 /// YN-277: with a read fence, `prepare` writes its file, only the dsh that
 /// runs Turns requires it (a check runs no tool), and start check 4 finds the
-/// state it writes. Its temporary directory is each run's TMPDIR, TMP and
-/// TEMP. A dsh whose searches the fence can't find is refused, the state of
-/// the start before it removed first.
+/// marks it writes, in a folder of that start's own. Its temporary directory
+/// is each run's TMPDIR, TMP and TEMP. A start missing either mark is
+/// refused, naming it, the marks of the start before it never counting; a
+/// start after the refusals that has both starts again.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_dsh_with_a_read_fence_requires_it_and_its_start_checks_it_is_in_place() {
@@ -1212,11 +1213,30 @@ async fn a_dsh_with_a_read_fence_requires_it_and_its_start_checks_it_is_in_place
             assert_eq!(run["env"][name].as_str(), temp.to_str(), "{name}: {run}");
         }
     }
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep", "writes"]);
+    let first = crate::dsh_fence::this_start(&rig.launch.folder);
+    assert!(std::fs::read_to_string(&fence).unwrap().contains(&format!("const READY = {};", serde_json::to_string(first.to_str().unwrap()).unwrap())));
     within(dsh.shutdown()).await.unwrap();
 
-    std::fs::write(rig.launch.folder.join("home/fixture.json"), json!({"fenceUnloaded": true}).to_string()).unwrap();
+    // Its searches fenced but not its file tools' writes: refused, naming the writes; the first start's marks are gone.
+    let control = rig.launch.folder.join("home/fixture.json");
+    std::fs::write(&control, json!({"fenceMarks": ["ripgrep"]}).to_string()).unwrap();
     let refused = rig.refused().await;
-    contains_all(&refused, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+    contains_all(&refused, &["dsh start check 4 of 5 (initialize)", "did not keep dsh's file tools' writes"]);
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep"], "this start's own marks only");
+    assert!(!first.exists(), "the earlier start's marks are removed");
+    // Its file tools' writes but not its searches, then none: refused, naming the searches.
+    std::fs::write(&control, json!({"fenceMarks": ["writes"]}).to_string()).unwrap();
+    contains_all(&rig.refused().await, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+    std::fs::write(&control, json!({"fenceUnloaded": true}).to_string()).unwrap();
+    contains_all(&rig.refused().await, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), Vec::<String>::new());
+    // Both again: it starts, in a folder of its own.
+    std::fs::remove_file(&control).unwrap();
+    let (dsh, _events) = rig.start().await;
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep", "writes"]);
+    assert_ne!(crate::dsh_fence::this_start(&rig.launch.folder), first);
+    within(dsh.shutdown()).await.unwrap();
 }
 
 /// YN-277: a real dsh with Yuzuno's file fence, as a dsh executor at

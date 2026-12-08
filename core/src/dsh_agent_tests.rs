@@ -410,8 +410,8 @@ async fn a_dsh_executor_at_auto_approve_starts_only_with_its_own_temporary_direc
     let work = std::fs::canonicalize(lab.root.join("work")).unwrap();
     assert!(fence.contains(&format!(r#""writes":[{},{}]"#, serde_json::to_string(work.to_str().unwrap()).unwrap(),
         serde_json::to_string(temp.to_str().unwrap()).unwrap())), "its file tools write the project and it: {fence}");
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
-    assert_eq!(state, json!({"ripgrep": true, "writes": true}));
+    assert_eq!(crate::dsh_fence::marks(&folder), ["ripgrep", "writes"]);
+    let first = crate::dsh_fence::this_start(&folder);
     assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains(&format!("your own temporary folder, `$TMPDIR`: `{}`, `{}`",
         work.display(), temp.display())), "the model is told");
 
@@ -429,6 +429,8 @@ async fn a_dsh_executor_at_auto_approve_starts_only_with_its_own_temporary_direc
     }
     let again = lab.ws.store.executor_temp_dir(&workspace, ID).unwrap().unwrap();
     assert_eq!((again.path, again.dev, again.ino, again.released_at), (record.path, record.dev, record.ino, None), "the same directory");
+    assert_eq!(crate::dsh_fence::marks(&folder), ["ripgrep", "writes"], "the reconnect's own marks");
+    assert_ne!(crate::dsh_fence::this_start(&folder), first, "in a folder of its own");
     let next = lab.send("c1", "again").await.unwrap();
     assert_eq!(lab.turn_ended(next.turn_id.as_deref().unwrap()).await["status"], "completed");
     lab.ws.close_agent(ID).await.unwrap();

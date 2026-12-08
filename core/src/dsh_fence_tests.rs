@@ -136,22 +136,30 @@ said('dsh-sandbox writes for another', JSON.stringify(writableRoots(policy)));
 /// The driver run in a Node that loads the fence as dsh's does
 /// (`dsh::node_options`), its outcomes by label.
 fn run(tree: &Tree) -> BTreeMap<String, String> {
-    let folder = tree.root.join("data/dsh/agent-1");
-    let fence = folder.join(FILE);
-    std::fs::write(&fence, text_of(&tree.fence, &folder.join(STATE)).unwrap()).unwrap();
-    let start = folder.join(crate::dsh::NODE_START);
-    std::fs::write(&start, crate::dsh::node_start(None)).unwrap();
     let driver = tree.root.join("driver.mjs");
     std::fs::write(&driver, DRIVER).unwrap();
-    let node = std::env::var("YUZUNO_NODE").unwrap_or_else(|_| "node".into());
-    // A shared temporary folder, only named: Node's temporary folder as dsh would get Core's.
-    let output = Command::new(&node).arg(&driver).arg(&tree.root).current_dir(tree.root.join("project"))
-        .env("NODE_OPTIONS", crate::dsh::node_options(None, &start, Some(&fence))).env("TMPDIR", tree.root.join("shared-tmp"))
-        .output().unwrap_or_else(|error| panic!("the fence's checks need Node 22.15 or later as `{node}` (YUZUNO_NODE): {error}"));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{}\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    let stdout = node(tree, &driver);
     eprintln!("{stdout}");
     stdout.lines().filter_map(|line| line.split_once(": ")).map(|(label, outcome)| (label.to_owned(), outcome.to_owned())).collect()
+}
+
+/// `script` run in a Node that loads the fence as dsh's does, for a new
+/// start (`ready_for_start`), in the project; its stdout.
+fn node(tree: &Tree, script: &Path) -> String {
+    let folder = tree.root.join("data/dsh/agent-1");
+    let fence = folder.join(FILE);
+    let ready = ready_for_start(&folder).unwrap();
+    std::fs::write(&fence, text_of(&tree.fence, &ready).unwrap()).unwrap();
+    let start = folder.join(crate::dsh::NODE_START);
+    std::fs::write(&start, crate::dsh::node_start(None)).unwrap();
+    let node = std::env::var("YUZUNO_NODE").unwrap_or_else(|_| "node".into());
+    // A shared temporary folder, only named: Node's temporary folder as dsh would get Core's.
+    let output = Command::new(&node).arg(script).arg(&tree.root).current_dir(tree.root.join("project"))
+        .env("NODE_OPTIONS", crate::dsh::node_options(None, &start, Some(&fence))).env("TMPDIR", tree.root.join("shared-tmp"))
+        .output().unwrap_or_else(|error| panic!("the fence's checks need Node 22.15 or later as `{node}` (YUZUNO_NODE): {error}"));
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(output.status.success(), "{}\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
+    stdout
 }
 
 fn refused(outcomes: &BTreeMap<String, String>, label: &str, why: &str) {
@@ -211,8 +219,7 @@ fn dshs_searches_leave_env_files_out_and_are_refused_what_holds_a_protected_loca
     refused(&outcomes, "grep a word not an option", "a search whose folders Core cannot tell");
     assert_eq!(outcomes["readRipgrepLines"], "function", "the rest of the module is dsh's own");
     assert_eq!(outcomes["ripgrep imported elsewhere"], "EACCES");
-    let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tree.root.join("data/dsh/agent-1").join(STATE)).unwrap()).unwrap();
-    assert_eq!(state, serde_json::json!({"ripgrep": true, "writes": true}));
+    assert_eq!(marks(&tree.root.join("data/dsh/agent-1")), ["ripgrep", "writes"]);
 }
 
 /// dsh-fs-sandbox, and it alone, gets dsh-sandbox's writable folders cut to
@@ -229,21 +236,89 @@ fn dshs_file_tools_write_only_the_project_and_the_executors_own_temporary_direct
     assert_eq!(outcomes["dsh-sandbox writes for another"], r#"["<R>/project","<R>/data/t/agent-1","<R>/decoy","/tmp","<R>/shared-tmp"]"#);
 }
 
-/// Start check 4's part: the state the fence writes once it has fenced dsh's
-/// searches and its file tools' writable folders, each.
+/// Start check 4's part: the marks the fence writes once it has fenced dsh's
+/// searches and its file tools' writable folders, each a file of its own in
+/// its start's folder. A start missing either is refused, naming it; a new
+/// start's folder holds none of an earlier start's marks, and a mark written
+/// late into an earlier start's folder doesn't reach it.
 #[test]
-fn the_start_needs_the_state_the_fence_writes() {
+fn the_start_needs_both_marks_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
-    let missing = format!("{:#}", engaged(dir.path()).unwrap_err());
-    assert!(missing.contains("did not fence dsh's searches") && missing.contains(crate::dsh::VERIFIED), "{missing}");
-    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":false,"writes":true}"#).unwrap();
-    assert!(format!("{:#}", engaged(dir.path()).unwrap_err()).contains("did not fence dsh's searches"));
-    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":true}"#).unwrap();
-    let writes = format!("{:#}", engaged(dir.path()).unwrap_err());
-    assert!(writes.contains("did not keep dsh's file tools' writes to the project and the executor's own temporary folder")
-        && writes.contains("@deepseek-ai/dsh-sandbox") && writes.contains(crate::dsh::VERIFIED), "{writes}");
-    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":true,"writes":true}"#).unwrap();
-    engaged(dir.path()).unwrap();
+    let first = ready_for_start(dir.path()).unwrap();
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&first).unwrap().permissions()) & 0o777, 0o700);
+    let searches = |ready: &Path| {
+        let error = format!("{:#}", engaged(ready).unwrap_err());
+        assert!(error.contains("did not fence dsh's searches") && error.contains(crate::dsh::VERIFIED), "{error}");
+    };
+    let writes = |ready: &Path| {
+        let error = format!("{:#}", engaged(ready).unwrap_err());
+        assert!(error.contains("did not keep dsh's file tools' writes to the project and the executor's own temporary folder")
+            && error.contains("@deepseek-ai/dsh-sandbox") && error.contains(crate::dsh::VERIFIED), "{error}");
+    };
+    searches(&first);
+    std::fs::write(first.join("writes"), "").unwrap();
+    searches(&first);
+    std::fs::remove_file(first.join("writes")).unwrap();
+    std::fs::write(first.join("ripgrep"), "").unwrap();
+    writes(&first);
+    std::fs::create_dir(first.join("writes")).unwrap();
+    writes(&first);
+    std::fs::remove_dir(first.join("writes")).unwrap();
+    std::fs::write(first.join("writes"), "").unwrap();
+    engaged(&first).unwrap();
+
+    let second = ready_for_start(dir.path()).unwrap();
+    assert_ne!(first, second);
+    assert!(!first.exists(), "the earlier start's marks are removed");
+    assert!(std::fs::write(first.join("ripgrep"), "").is_err(), "a late mark of the earlier start lands nowhere");
+    searches(&second);
+    assert_eq!(std::fs::read_dir(dir.path().join(READY)).unwrap().count(), 1, "this start's folder only");
+}
+
+/// A thread waiting at a gate, then importing a module of dsh's (`workerData.module`).
+const RACER: &str = r#"import { workerData } from 'node:worker_threads';
+const { gate, module } = workerData;
+Atomics.add(gate, 1, 1);
+Atomics.wait(gate, 0, 0);
+await import(module);
+"#;
+
+/// 16 threads at the gate, half importing dsh's ripgrep module and half its
+/// file tools' sandbox, let go at once.
+const RACE: &str = r#"import { Worker } from 'node:worker_threads';
+const N = 16;
+const gate = new Int32Array(new SharedArrayBuffer(8));
+const modules = ['@deepseek-ai/dsh-util-ripgrep', '@deepseek-ai/dsh-fs-sandbox'];
+const ended = Array.from({ length: N }, (_, i) => new Promise((done, failed) => {
+  new Worker(new URL('./racer.mjs', import.meta.url), { workerData: { gate, module: modules[i % 2] } })
+    .on('error', failed).on('exit', (code) => (code === 0 ? done() : failed(new Error(`a thread exited with ${code}`))));
+}));
+while (Atomics.load(gate, 1) < N) await new Promise((wait) => setTimeout(wait, 1));
+Atomics.store(gate, 0, 1);
+Atomics.notify(gate, 0);
+await Promise.all(ended);
+console.log('raced');
+"#;
+
+/// YN-277 regression: dsh's threads each load the fence, so each marks what
+/// it fenced, and they may do so at once. Marks written by 16 threads let go
+/// together, half fencing dsh's searches and half its file tools' writes, all
+/// stay, start after start: each is a file of its own, so no thread's write
+/// undoes another's. (With one state file read, merged and written again,
+/// the last writer dropped what another thread had marked meanwhile, and a
+/// dsh whose fence was in place was refused its start.)
+#[test]
+fn marks_written_at_once_by_dshs_threads_all_stay() {
+    let tree = tree();
+    std::fs::write(tree.root.join("racer.mjs"), RACER).unwrap();
+    let race = tree.root.join("race.mjs");
+    std::fs::write(&race, RACE).unwrap();
+    let folder = tree.root.join("data/dsh/agent-1");
+    for round in 0..12 {
+        assert_eq!(node(&tree, &race).trim(), "raced");
+        assert_eq!(marks(&folder), ["ripgrep", "writes"], "start {round}");
+    }
 }
 
 /// What the model is told names Core's data directory and each protected location,

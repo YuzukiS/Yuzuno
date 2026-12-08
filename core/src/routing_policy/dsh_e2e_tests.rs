@@ -187,8 +187,8 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     // YN-277: it started with Yuzuno's file fence, which fenced its searches and its file tools' writes, and the project's
     // `.env` is in no process of it. Its own temporary directory, as an OpenCode executor's, is its dsh's TMPDIR, TMP and TEMP.
     let folder = crate::dsh::folder(&data, &agent).unwrap();
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
-    assert_eq!(state, json!({"ripgrep": true, "writes": true}), "the fence fenced its searches and its file tools' writes");
+    assert_eq!(crate::dsh_fence::marks(&folder), ["ripgrep", "writes"], "the fence fenced its searches and its file tools' writes");
+    let first_start = crate::dsh_fence::this_start(&folder);
     assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's file fence"), "the model is told");
     let workspace = ws.store.workspace_id().unwrap();
     let temp = ws.store.executor_temp_dir(&workspace, &agent).unwrap().expect("its temporary directory").path;
@@ -263,6 +263,8 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     assert_ne!(again, pid, "a new dsh");
     assert!(environ(again).contains(&format!("TMPDIR={temp}").into_bytes()), "the same temporary directory");
     assert_eq!(ws.store.executor_temp_dir(&workspace, &agent).unwrap().unwrap().path, temp);
+    assert_eq!(crate::dsh_fence::marks(&folder), ["ripgrep", "writes"], "the new dsh's fence marked both, for this start");
+    assert_ne!(crate::dsh_fence::this_start(&folder), first_start, "in a folder of its own");
     let before = ws.store.detail(&agent).unwrap().turns.len();
     let note = format!("One more step for task {task}, in the same lab: with your file write tool, write the same sum, digits only, \
         to the file sum.txt in your own temporary folder, {temp}/sum.txt. Don't commit it, and don't submit another result. Then reply \"done\".");

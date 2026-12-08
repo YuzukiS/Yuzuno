@@ -39,12 +39,16 @@
 //!   `additionalWritableRoots` (dsh_agent). `/tmp` and any other shared
 //!   temporary folder are dropped, so a write there is denied as one outside
 //!   the project is, by dsh's own check, before anything is written.
-//! - **Checked at the start.** The hook writes STATE as it fences dsh's
-//!   ripgrep module and dsh-fs-sandbox's writable folders; dsh imports both
-//!   as it starts, before `initialize` is answered. Without either, start
-//!   check 4 refuses the start (`engaged`), a definite failure, so a routed
-//!   executor is rebuilt on its next candidate before any Turn. A Node without
-//!   module hooks fails the start the same way.
+//! - **Checked at the start.** As the hook fences dsh's ripgrep module and
+//!   dsh-fs-sandbox's writable folders, it marks each with a file of its own,
+//!   `ripgrep` and `writes`, in a folder made for this start alone (READY,
+//!   `ready_for_start`); dsh imports both as it starts, before `initialize` is
+//!   answered. Each mark is written whole by the thread that fenced it and
+//!   touches no other, so marks that dsh's threads write at once never undo
+//!   each other, and a mark of an earlier start never counts. Without either,
+//!   start check 4 refuses the start (`engaged`), a definite failure, so a
+//!   routed executor is rebuilt on its next candidate before any Turn. A Node
+//!   without module hooks fails the start the same way.
 //!
 //! What is refused is decided by the real path of what a call names (its
 //! links followed, a missing tail kept as written) as well as by its path as
@@ -65,15 +69,18 @@
 //! 2.2.5 asks for a command's directory changes only, and lets a command in
 //! the project read and write anywhere. A hard link to a protected file under another name, and a
 //! search's file names (not contents) through `fs.glob`, are not recognized.
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 /// The file Node loads before dsh, in the Agent's dsh folder.
 pub(crate) const FILE: &str = "node-fence.cjs";
-/// What the fence writes, in the same folder, as it fences dsh's searches
-/// (`ripgrep`) and its file tools' writable folders (`writes`).
-pub(crate) const STATE: &str = "fence-state.json";
+/// The folder, beside FILE, of each start's marks: READY/<start>/`ripgrep`
+/// once the fence has fenced dsh's searches, READY/<start>/`writes` once it
+/// has cut its file tools' writable folders.
+pub(crate) const READY: &str = "fence-ready";
+/// The marks a start needs, each a file of its own.
+const MARKS: [&str; 2] = ["ripgrep", "writes"];
 
 /// What the fence refuses and lets through, each an absolute path fixed when
 /// the executor starts.
@@ -149,24 +156,65 @@ fn text(path: &Path) -> Result<String> {
     Ok(text.to_owned())
 }
 
-/// Start check 4's part with a fence: the fence wrote STATE in `folder`,
-/// so dsh's searches run through it and its file tools write only where
-/// Fence::writes says.
-pub(crate) fn engaged(folder: &Path) -> Result<()> {
-    let path = folder.join(STATE);
-    let written = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
-            bail!("Yuzuno's read fence did not fence dsh's searches: this dsh doesn't search through @deepseek-ai/dsh-util-ripgrep as dsh {} does",
-                crate::dsh::VERIFIED),
-        Err(error) => return Err(error).with_context(|| format!("{} can't be read", path.display())),
-    };
-    let state: serde_json::Value = serde_json::from_slice(&written).with_context(|| format!("{} is not JSON", path.display()))?;
-    ensure!(state["ripgrep"] == true, "Yuzuno's read fence did not fence dsh's searches ({state})");
-    ensure!(state["writes"] == true,
+/// A folder of its own for this start's marks, READY/<random> in `folder`
+/// (the Agent's dsh folder), 0700, every earlier start's removed first: a
+/// mark of an earlier start, or one a Node of it writes late (into a folder
+/// no longer there), is never this start's.
+pub(crate) fn ready_for_start(folder: &Path) -> Result<PathBuf> {
+    let all = folder.join(READY);
+    match std::fs::remove_dir_all(&all) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound =>
+            return Err(error).with_context(|| format!("The file fence's marks of an earlier start, {}, can't be removed", all.display())),
+        _ => {}
+    }
+    let ready = all.join(uuid::Uuid::new_v4().simple().to_string());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(&ready).with_context(|| format!("{} can't be created", ready.display()))?;
+    Ok(ready)
+}
+
+/// Start check 4's part with a fence: the fence marked, in this start's
+/// `ready` folder, that dsh's searches run through it (`ripgrep`) and that
+/// its file tools write only where Fence::writes says (`writes`). Each mark
+/// is checked on its own; a start missing either is refused, naming it.
+pub(crate) fn engaged(ready: &Path) -> Result<()> {
+    let [ripgrep, writes] = MARKS.map(|key| marked(ready, key));
+    ensure!(ripgrep?, "Yuzuno's read fence did not fence dsh's searches: this dsh doesn't search through @deepseek-ai/dsh-util-ripgrep as dsh {} does",
+        crate::dsh::VERIFIED);
+    ensure!(writes?,
         "Yuzuno's file fence did not keep dsh's file tools' writes to the project and the executor's own temporary folder: \
-        this dsh's file tools don't take their writable folders from @deepseek-ai/dsh-sandbox as dsh {} does ({state})", crate::dsh::VERIFIED);
+        this dsh's file tools don't take their writable folders from @deepseek-ai/dsh-sandbox as dsh {} does", crate::dsh::VERIFIED);
     Ok(())
+}
+
+/// Whether `ready` holds the mark `key`, a file.
+fn marked(ready: &Path, key: &str) -> Result<bool> {
+    let path = ready.join(key);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => Ok(meta.is_file()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("{} can't be read", path.display())),
+    }
+}
+
+/// The folder of the one start in `folder` (the Agent's dsh folder); it
+/// fails unless there is exactly one start's folder in READY.
+#[cfg(test)]
+pub(crate) fn this_start(folder: &Path) -> PathBuf {
+    let starts: Vec<PathBuf> = std::fs::read_dir(folder.join(READY)).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(starts.len(), 1, "one start's marks only: {starts:?}");
+    starts.into_iter().next().unwrap()
+}
+
+/// The marks of the one start in `folder` (`this_start`), sorted.
+#[cfg(test)]
+pub(crate) fn marks(folder: &Path) -> Vec<String> {
+    let mut marks: Vec<String> = std::fs::read_dir(this_start(folder)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    marks.sort();
+    marks
 }
 
 /// What the model is told, after the session notice
@@ -200,15 +248,16 @@ pub(crate) fn instructions(fence: &Fence) -> String {
     text
 }
 
-/// FILE's text: the fence's paths and STATE's path (`state`), then its code.
-pub(crate) fn text_of(fence: &Fence, state: &Path) -> Result<String> {
+/// FILE's text: the fence's paths and this start's folder for its marks
+/// (`ready`, `ready_for_start`), then its code.
+pub(crate) fn text_of(fence: &Fence, ready: &Path) -> Result<String> {
     let fence = serde_json::to_string(fence).expect("a fence serializes");
-    let state = serde_json::to_string(&text(state)?).expect("a string serializes");
+    let ready = serde_json::to_string(&text(ready)?).expect("a string serializes");
     Ok(format!("// Yuzuno Core's read fence for this Agent's dsh (YN-277), rewritten at each start.\n\
-        'use strict';\nconst FENCE = {fence};\nconst STATE = {state};\n{CODE}"))
+        'use strict';\nconst FENCE = {fence};\nconst READY = {ready};\n{CODE}"))
 }
 
-/// The fence's code, after FENCE and STATE.
+/// The fence's code, after FENCE and READY.
 const CODE: &str = r#"const fs = require('node:fs');
 const { registerHooks, syncBuiltinESMExports } = require('node:module');
 const path = require('node:path');
@@ -217,7 +266,6 @@ const { fileURLToPath } = require('node:url');
 if (typeof registerHooks !== 'function') throw new Error("Yuzuno's read fence needs a Node with module.registerHooks");
 
 const realpath = fs.realpathSync.native;
-const readFileSync = fs.readFileSync;
 const writeFileSync = fs.writeFileSync;
 const isEnv = (name) => { const n = name.toLowerCase(); return (n.endsWith('.env') || n.includes('.env.')) && !n.endsWith('.env.example'); };
 const under = (p, root) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
@@ -353,15 +401,13 @@ Object.defineProperty(globalThis, Symbol.for('yuzuno.dshFence'), { value: fenceR
 const writable = (roots) => roots.filter((root) => FENCE.writes.some((w) => under(root, w)));
 Object.defineProperty(globalThis, Symbol.for('yuzuno.dshWritable'), { value: writable });
 
-// What the fence has done, for start check 4 (`engaged`): STATE's keys, kept with what another thread wrote.
+// What the fence has done, for start check 4 (`engaged`): a file of its own for each, in this start's READY folder.
+// A mark is written whole and reads or rewrites no other, so the marks dsh's threads write at once all stay.
 const marked = new Set();
 function mark(key) {
   if (marked.has(key)) return;
+  writeFileSync(path.join(READY, key), '', { mode: 0o600 });
   marked.add(key);
-  let state = {};
-  try { state = JSON.parse(readFileSync(STATE, 'utf8')); } catch {}
-  state[key] = true;
-  writeFileSync(STATE, JSON.stringify(state), { mode: 0o600 });
 }
 
 let fenced = null;

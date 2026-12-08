@@ -258,8 +258,7 @@ async fn a_routed_dsh_executor_whose_read_fence_misses_its_searches_is_rebuilt_o
     let started = lab.until(&rebuilt, "the rebuilt executor starts", |d| d.agent.connection_state == "connected").await;
     assert_eq!(started.agent.settings.permission_level.as_deref(), Some("auto"));
     let folder = lab.root.join("data/dsh").join(&rebuilt);
-    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
-    assert_eq!(state, json!({"ripgrep": true, "writes": true}), "its searches and its file tools' writes fenced");
+    assert_eq!(crate::dsh_fence::marks(&folder), ["ripgrep", "writes"], "its searches and its file tools' writes fenced");
     assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's file fence"), "the model is told");
     let log = lab.log(&rebuilt);
     assert!(required(&log), "its dsh was given the fence: {log:#?}");
