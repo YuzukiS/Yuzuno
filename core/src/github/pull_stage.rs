@@ -11,9 +11,10 @@ use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
-/// The newest review of one head of a link on a task (pr_reviews_task reads the task's rows).
-const HEAD_REVIEW: &str = "SELECT data FROM pr_reviews WHERE task_id=?1 AND link_id=?2 AND json_extract(data,'$.headSha')=?3 \
-    ORDER BY rowid DESC LIMIT 1";
+/// The newest review of one head of a link on a task (pr_reviews_task reads the task's rows): a round still fetching
+/// its fixed revision has only the head it was asked for (review 9b623af4, as store.rs `pr_rounds_with_heads`).
+const HEAD_REVIEW: &str = "SELECT data FROM pr_reviews WHERE task_id=?1 AND link_id=?2 \
+    AND COALESCE(json_extract(data,'$.headSha'),json_extract(data,'$.requestedHeadSha'))=?3 ORDER BY rowid DESC LIMIT 1";
 /// Whether the link has a review on the task at all.
 const ANY_REVIEW: &str = "SELECT 1 FROM pr_reviews WHERE task_id=?1 AND link_id=?2 LIMIT 1";
 /// The PR's newest merge entry on the task (merge_entries_task), and its repository's queue.

@@ -81,8 +81,15 @@ fn an_open_prs_delivery_is_its_current_heads_checks_review_and_merge_entry() {
     let running = checks(NEW, json!([{"name":"Core build and test","state":"pending"},{"name":"Web tests","state":"success"}]), "pending");
     lab.pull(json!({"title":"#7","state":"open","headSha":NEW,"observedAt":"2026-12-08T05:32:31Z","ci":running}), 0, None);
     assert_eq!(lab.delivery()["checks"]["pending"], json!(["Core build and test"]));
-    // A review of the new head, then the merge queue holding it.
-    lab.review("r2", NEW, "running", None, json!([]));
+    // A review asked for the new head, still fetching its fixed revision (only the head it was asked for), then running
+    // on it; then the merge queue holding it.
+    lab.store.db.write().unwrap().execute("INSERT INTO pr_reviews(id,task_id,link_id,status,data) VALUES('r2',?1,'123:pull:7','preparing',?2)",
+        params![lab.task, json!({"id":"r2","round":2,"status":"preparing","conclusion":"unknown","headSha":null,"requestedHeadSha":NEW,
+            "findings":[]}).to_string()]).unwrap();
+    let preparing = lab.delivery();
+    assert_eq!((preparing["review"]["status"].clone(), preparing["earlierReview"].clone()), (json!("preparing"), json!(false)), "{preparing}");
+    lab.store.db.write().unwrap().execute("UPDATE pr_reviews SET status='running',data=json_set(data,'$.status','running','$.headSha',?1) WHERE id='r2'",
+        [NEW]).unwrap();
     assert_eq!(lab.delivery()["review"]["status"], "running");
     lab.store.db.write().unwrap().execute("INSERT INTO merge_entries(id,task_id,repository_id,number,state,data) VALUES('m1',?1,123,7,'waiting',?2)",
         params![lab.task, json!({"id":"m1","repositoryId":123,"number":7,"state":"waiting","reason":null,"detail":"main CI running",
@@ -115,4 +122,30 @@ fn a_ci_watch_reads_again_only_a_linked_pr_that_has_not_merged() {
     assert!(!reread(&db(), 124, 7).unwrap(), "another repository");
     lab.pull(json!({"title":"#7","state":"merged","headSha":OLD}), 0, None);
     assert!(!reread(&db(), 123, 7).unwrap(), "a merged PR never changes");
+}
+
+// Review 9b623af4: a CI change seen while the PR is read, or while that read cools down, is owed one read once that
+// ends, however many such changes come; the owed read starts after them, and a change seen during it is owed anew.
+#[test]
+fn a_change_seen_while_its_pr_is_read_or_cools_down_is_read_once_that_ends() {
+    use std::time::{Duration, Instant};
+    let s = crate::github::SyncState::default();
+    let key = "123:pull:7";
+    assert!(s.claim(key), "a read starts");
+    assert!(!s.claim(key), "a second waits");
+    assert!(s.owe(key), "a change seen meanwhile is owed a read");
+    assert!(!s.owe(key), "however many come, one read is owed");
+    assert_eq!(s.owed_wait(key), Duration::from_secs(1), "while the read runs");
+    s.release(key.into(), false);
+    let wait = s.owed_wait(key);
+    assert!(wait > Duration::from_secs(29) && wait <= Duration::from_secs(30), "the rest of its cooldown: {wait:?}");
+    assert!(!s.claim_owed(key), "not while it cools down");
+    assert!(s.owed.lock().unwrap().contains(key));
+    // Its cooldown over.
+    s.jobs.lock().unwrap().insert(key.into(), (false, Instant::now() - Duration::from_secs(1)));
+    assert_eq!(s.owed_wait(key), Duration::ZERO);
+    assert!(s.claim_owed(key), "the owed read starts");
+    assert!(!s.owed.lock().unwrap().contains(key), "and is owed no longer");
+    assert!(s.owe(key), "a change seen during it is owed anew");
+    assert!(!s.claim(key), "while that read runs");
 }
