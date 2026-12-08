@@ -21,10 +21,11 @@ pub(crate) mod receipt;
 pub(crate) mod routes;
 mod split;
 mod suggested;
+mod updates;
 pub(crate) use acceptance::{awaiting, awaiting_numbers};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
-pub(crate) use progress::{handoffs, task_requests};
+pub(crate) use progress::{actor as recorded_actor, handoffs, task_requests};
 pub(crate) use suggested::requests_of_task;
 
 use crate::{
@@ -1442,6 +1443,7 @@ pub fn router() -> Router<Arc<Workspace>> {
         .route("/api/projects/{id}/requests", get(list).post(post_request))
         .route("/api/projects/{id}/requests/{n}/replies", post(post_reply))
         .route("/api/projects/{id}/requests/{n}/confirm", post(post_confirm))
+        .route("/api/projects/{id}/requests/{n}/updates", get(get_updates))
         .route("/api/projects/{id}/cards/{section}/reassign", post(post_reassign))
         .layer(middleware::from_fn(crate::routing_keys::routes::no_agent_credential))
 }
@@ -1475,6 +1477,11 @@ struct PageQuery {
 
 async fn list(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Query(query): Query<PageQuery>) -> ApiResult<Json<Value>> {
     Ok(Json(ws.stored(move |store| page(&*store.db.read()?, &id, query.before, query.limit)).await?))
+}
+
+/// What request R-n's tasks said and delivered on the way (updates.rs, R-87), read when its conversation opens.
+async fn get_updates(State(ws): State<Arc<Workspace>>, Path((id, n)): Path<(String, i64)>) -> ApiResult<Json<Value>> {
+    Ok(Json(ws.stored(move |store| updates::updates(&*store.db.read()?, &id, n)).await?))
 }
 
 async fn post_request(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, Json(words): Json<Words>) -> ApiResult<Json<Value>> {

@@ -189,9 +189,9 @@ async function talk(options) {
 test("R-18's shape: the review's report opens from its request at the version named while the release goes on", async (t) => {
   const page = await talk();
   t.after(page.close);
-  // R-55 §4: the request's result, said in its first look, opens from there; Details doesn't list it a second time.
-  const line = page.cardOf(9).querySelector('.request-look-line[data-look="result"]');
-  assert.match(line.querySelector(".request-look-said").textContent, /^Atlas review$/);
+  // R-55 §4, R-87 §3.2: the request's delivery, said in its first look, opens from there; Details doesn't list it again.
+  const line = page.cardOf(9).querySelector('.request-look-line[data-look="delivery"]');
+  assert.match(line.querySelector(".request-look-said").textContent, /^Atlas review · version 2$/);
   const open = line.querySelector('[data-step="deliverable"]');
   assert.equal(open.tagName, "BUTTON");
   assert.equal(open.getAttribute("aria-label"), "Open the full text of “Atlas review”");
@@ -211,8 +211,10 @@ test("each report as it stands, PRs with when GitHub was read, releases unchecke
   // R-8's result, said in its first look: a report in History with a newer version current. Its Full text opens the
   // version delivered, as its line under Details does, never the current one (Lead 13004); that line stays, saying where
   // it stands.
-  const line = page.cardOf(8).querySelector('.request-look-line[data-look="result"]');
-  assert.equal(line.querySelector(".request-look-said").textContent, "Backup time");
+  const line = page.cardOf(8).querySelector('.request-look-line[data-look="delivery"]');
+  assert.equal(line.querySelector(".request-look-said").textContent, "Backup time · version 1");
+  assert.deepEqual([...line.querySelectorAll(".request-look-item")].map((row) => row.querySelector(".request-look-said").textContent),
+    ["Backup time · version 1", "Export formats · version 2", "Old notes · version 1"], "R-87: each report its result named");
   line.querySelector('[data-step="deliverable"]').click();
   const items = page.delivered(8, "YN-81");
   // In History with a newer version: still the version named.

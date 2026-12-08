@@ -5,8 +5,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followUpsOf, isPlaceholder, pageBlocks,
-  projectLine, reportOpens, splitLead,
+  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
+  projectLine, replyOf, reportOpens, sameWords, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
 
@@ -421,17 +421,17 @@ test("YN-237 the first look: now from the newest status or progress, the open As
   assert.deepEqual([working.look.now.kind, working.look.now.text, working.look.now.at, working.look.now.task],
     ["status", "正在用 v3 脚本重签：3/5 个文件已签", at(2), "YN-181"], "its card's title, as of its asOf");
   assert.equal(working.look.ask, null);
-  assert.equal(working.look.result, null, "nothing delivered yet");
+  assert.equal(working.look.delivery, null, "nothing delivered yet");
   const asked = block(page("asked").blocks, 7);
   assert.deepEqual(asked.look.ask, { key: "yn-181/sign", title: "desktop-0.7.0：用 v3 脚本重签一次并发布？", count: 1, home: null });
   const result = block(page("result").blocks, 7);
-  assert.deepEqual([result.look.result.task, result.look.result.text, result.look.result.at, result.look.result.section?.key, result.look.result.item],
+  assert.deepEqual([result.look.delivery.task, result.look.delivery.text, result.look.delivery.at, result.look.delivery.section?.key, result.look.delivery.item],
     ["YN-181", "R-7 · Mac 桌面版 0.7.0 已发布", at(6), "yn-181", null], "the delivered report, opened from its line");
   assert.equal(result.look.now.kind, "fact", "its task ended: no status or progress says what goes on now");
   // R-19: YN-207 goes on (its slices status is now); its PR came after YN-205's report, but the report is what is read.
   const r19 = block(page("working").blocks, 19);
   assert.deepEqual([r19.look.now.kind, r19.look.now.text], ["status", "两个切片已写出，第一片正在补兼容性修复"]);
-  assert.deepEqual([r19.look.result.task, r19.look.result.section?.key], ["YN-205", "yn-205"]);
+  assert.deepEqual([r19.look.delivery.task, r19.look.delivery.section?.key], ["YN-205", "yn-205"]);
   // A report's line is its lead's first sentence when it has one.
   ids = 2200;
   const written = section("yn-50", "report", "R-50 · 设计意见", 1, 3, lead, {
@@ -442,11 +442,11 @@ test("YN-237 the first look: now from the newest status or progress, the open As
     } },
   });
   const r50 = request(50, 30, "ended", [routed(written, "YN-50", "done", null, [report("yn-50", 1, written.id), pr(1146)], 3)]);
-  assert.equal(block(pageBlocks([r50], [written]).blocks, 50).look.result.text, "请求是看进度的唯一入口。");
+  assert.equal(block(pageBlocks([r50], [written]).blocks, 50).look.delivery.text, "请求是看进度的唯一入口。");
   // An answer delivered, and no report: its words are the result.
   const answered = request(51, 30, "ended", [routed(null, "YN-51", "done", null,
     [{ kind: "answer", title: null, note: null, text: "不用改：已在 core.40 里。" }], 2)]);
-  assert.deepEqual([block(pageBlocks([answered], []).blocks, 51).look.result.text, block(pageBlocks([answered], []).blocks, 51).look.result.item.kind],
+  assert.deepEqual([block(pageBlocks([answered], []).blocks, 51).look.delivery.text, block(pageBlocks([answered], []).blocks, 51).look.delivery.item.kind],
     ["不用改：已在 core.40 里。", "answer"]);
 });
 
@@ -459,7 +459,7 @@ test("R-55 the result is the version delivered: one in History, not the newer cu
     { id: live.id, history: true, historyReason: "replaced", card: binding("YN-70", "done", null) });
   const named = (version, state) => ({ ...report("yn-70", version, live.id, state), currentVersion: state === "gone" ? null : 3 });
   const look = (item, sections) =>
-    block(pageBlocks([request(70, 300, "ended", [routed(live, "YN-70", "done", null, [item], 2)])], sections).blocks, 70).look.result;
+    block(pageBlocks([request(70, 300, "ended", [routed(live, "YN-70", "done", null, [item], 2)])], sections).blocks, 70).look.delivery;
   // In History, a newer version current on Home: the version delivered, said by its title and opened as it is
   // (reportOpens), never in the current one's words; Home's History entry of it changes nothing.
   for (const sections of [[live], [live, first]]) {
@@ -499,7 +499,7 @@ test("YN-237 a delivered report leaves the Project's own cards", () => {
   const r47 = request(47, 300, "doing", [routed(exec, "YN-236", "doing", x227, [report("yn-235", 2, outcome.id)], 30)]);
   const { blocks, project } = pageBlocks([r47], [overview, outcome, exec]);
   assert.deepEqual(project.sections.map((s) => s.key), ["development"], "the report is R-47's, not the Project's");
-  assert.equal(block(blocks, 47).look.result.section?.key, "yn-235");
+  assert.equal(block(blocks, 47).look.delivery.section?.key, "yn-235");
   assert.equal(blockOfSection("yn-235", blocks, project), "r47", "a jump to it opens R-47");
   assert.equal(projectLine(project.sections, ["lead"]).key, "development");
 });
@@ -975,19 +975,21 @@ test("R-45 a note answers only the follow-ups its replyTo names, the newest such
   assert.deepEqual(empty.follow.items.map((i) => i.state), ["waiting", "waiting"]);
 });
 
-test("R-45 an unmarked note after follow-ups is said after them all alike, never matched by time; then the user's turn", () => {
+// R-87 §3.2 rule 1: only a note's replyTo answers a follow-up. A note naming none (an older Core's, or one written before
+// replyTo) answers none, whenever it came: the follow-ups still wait for the project's reply.
+test("R-87 an unmarked note after follow-ups answers none of them, never matched by time; they still wait", () => {
   const late = { note: "可以继续在 R-44 追问。之前我只交了报告，漏了回来答你。", by: desk, at: at(3) };
   const { b } = r44({ notes: [late] });
-  assert.deepEqual(b.follow.items.map((i) => [i.state, i.note?.n, i.together]), [["later", 2, [1, 2]], ["later", 2, [1, 2]]],
-    "together 2: which it answers is not known");
-  assert.deepEqual([b.state, b.group], ["accept", "needs"], "someone spoke: the user decides");
+  assert.deepEqual(b.follow.items.map((i) => [i.state, i.note]), [["waiting", undefined], ["waiting", undefined]]);
+  assert.deepEqual([b.state, b.group, b.look.reply], ["followUp", "doing", null], "no reply: still the project's turn");
   assert.equal(b.follow.answered, 0, "not counted as answered");
-  // A note before a follow-up is no answer to it.
-  const before = r44({ replies: [followUp(1, 2, F1, [deskTo])], notes: [late] }).b;
-  assert.equal(before.follow.latest.state, "waiting");
+  assert.deepEqual(followMarks(b.follow.latest), [], "a jump marks nothing with it");
   // An older Core: no replyTo, no n, no names; the same.
   const older = r44({ replies: [{ ...followUp(1, 12, F1, []), deliveredTo: [{ agentId: "x232", delivery: "accepted" }] }], notes: [late] }).b;
-  assert.deepEqual([older.follow.latest.state, older.follow.latest.to], ["later", [{ agentId: "x232", name: null }]]);
+  assert.deepEqual([older.follow.latest.state, older.follow.latest.to], ["waiting", [{ agentId: "x232", name: null }]]);
+  // replyOf: only a note whose replyTo names it, the newest such.
+  const req = r44({ notes: [late, { note: "答 #2。", by: desk, at: at(2), replyTo: [2] }, { note: "再答 #2。", by: desk, at: at(1), replyTo: [1, 2] }] }).req;
+  assert.deepEqual([replyOf(req, 2)?.note, replyOf(req, 2)?.n, replyOf(req, 1)?.note, replyOf(req, 3)], ["再答 #2。", 4, "再答 #2。", null]);
 });
 
 test("R-45 a follow-up not confirmed delivered, or refused; waiting replaces only For you to accept", () => {
@@ -1060,4 +1062,102 @@ test("R-70 each R-n in a front desk's words: alone, before punctuation, in Chine
   assert.deepEqual(found("见R-7，和R-8。"), [[7, "R-7"], [8, "R-8"]]);
   assert.deepEqual(found("PR-12, R-12a, R-0, xR-4, R-4-2, R-1234567890123456"), []);
   assert.deepEqual(found("no request here"), []);
+});
+
+// R-87 §3.2, §3.5: R-79's follow-up #6 at its six arrivals (synthetic data in its shape). The project's reply is only a
+// note naming #6; the delivery says who delivered it, each thing it delivered with whether it came before the
+// follow-up, and this round's words, which a reply in other words never hides.
+const X266 = { agentId: "x266", name: "Codex · executor" };
+const DESK = { agentId: "lead", name: "Dev Lead" };
+const Q6 = "那你觉得现在可以进入详细设计独立宿主架构的阶段了吗？";
+function r79(scenario) {
+  ids = 1700;
+  const leadText = (text) => ({ root: "body", elements: {
+    body: { type: "BriefBody", props: { summary: { lead: "lead", size: "wide" } }, children: ["lead"] },
+    lead: { type: "Markdown", props: { text } } } });
+  const v9 = scenario === 6;
+  const report79 = section("yn-266", "report", "Core 换版时原回合能否继续", v9 ? 9 : 8, v9 ? 2.2 : 14, lead, {
+    author: X266, authorKnown: true, card: binding("YN-266", "done", null),
+    body: leadText(v9 ? "第 9 版补上宿主接口草图。" : "现有 Core 会等工具收尾再换版。") });
+  const v8 = { ...report("yn-266", 8, report79.id), title: "Core 换版时原回合能否继续", since: at(14) };
+  const answers = { 3: "先设计本机 Claude，同时用 dsh 验证共用接口。", 4: "先设计本机 Claude，同时用 dsh 验证共用接口。",
+    5: "复核发现 dsh 在等待审批时接管失败，暂不建议开始。" };
+  const second = scenario >= 3;
+  const items = !second ? [v8]
+    : v9 ? [{ ...report("yn-266", 9, report79.id), title: report79.title, since: at(2.1) }]
+      : [{ kind: "answer", title: scenario === 5 ? "暂不建议开始" : "可以开始独立宿主的详细设计", note: null, text: answers[scenario], since: at(2.1) }, v8];
+  const reportedAt = at(second ? 2.1 : 14);
+  const card = {
+    ...routed(report79, "YN-266", scenario === 2 ? "doing" : "done", null),
+    task: { id: "YN-266", status: scenario === 2 ? "doing" : "done", archived: false, progress: scenario >= 2 ? "依据第 8 版复核本机 Claude 和 dsh。" : null,
+      progressAt: scenario >= 2 ? at(2.4) : null, progressBy: scenario >= 2 ? { ...DESK, kind: "agent" } : null, blocker: null },
+    result: { id: second ? "res-2" : "res-1", status: "done", reportedAt, reportedBy: second ? DESK : X266 },
+    deliverables: { resultId: second ? "res-2" : "res-1", reportedAt, reportedBy: second ? DESK : X266, items },
+  };
+  const reply = scenario === 5 ? "正在按第 8 版复核两个运行器，确认后再答复。" : "可以。建议先详细设计本机 Claude，dsh 同时校验接口。";
+  const notes = [2, 4, 5, 6].includes(scenario) ? [{ note: reply, by: DESK, at: at(8.9), replyTo: [6] }] : [];
+  const req = request(79, 600, "ended", [card], {
+    replies: [followUp(6, 9.2, Q6, [deskTo])], notes: [{ note: "好。", by: DESK, at: at(599) }, ...notes],
+    deliveredAt: reportedAt, reopenedBy: second ? null : 6,
+  });
+  return block(pageBlocks([req], [report79]).blocks, 79);
+}
+
+test("R-87 the six arrivals of a follow-up: the reply only by replyTo, the delivery by who and when, before or new", () => {
+  const items = (b) => b.look.delivery.items.map((one) => [one.version, one.before, one.item?.kind ?? "report"]);
+  // ① No reply yet: the follow-up waits; the delivery before it, by its executor, its report delivered before.
+  const one = r79(1);
+  assert.deepEqual([one.follow.latest.state, one.look.reply, one.state], ["waiting", null, "followUp"]);
+  assert.deepEqual([one.look.delivery.round, one.look.delivery.by, one.look.delivery.answer, one.look.delivery.lead], ["before", X266, null, null]);
+  assert.deepEqual(items(one), [[8, true, "report"]]);
+  // ② Replied, nothing new delivered: the reply stands, Now by who wrote it, the delivery still the earlier one.
+  const two = r79(2);
+  assert.deepEqual([two.follow.latest.state, two.look.reply?.n, two.state], ["answered", 2, "followUp"]);
+  assert.deepEqual([two.look.now.kind, two.look.now.by], ["progress", DESK]);
+  assert.equal(two.look.delivery.round, "before");
+  // ③ The result first: no reply (its answer names no follow-up), the follow-up still waits; this round's answer shown,
+  // the report it named again delivered before the follow-up; its Now gave way to it.
+  const three = r79(3);
+  assert.deepEqual([three.follow.latest.state, three.look.reply, three.state, three.look.now.kind], ["waiting", null, "accept", "fact"]);
+  assert.deepEqual([three.look.delivery.round, three.look.delivery.by, three.look.delivery.answer],
+    ["this", DESK, { title: "可以开始独立宿主的详细设计", text: "先设计本机 Claude，同时用 dsh 验证共用接口。", same: false }]);
+  assert.deepEqual([items(three), three.look.delivery.lead], [[[8, true, "report"]], null], "a report delivered before: no lead again");
+  // ④ Both: the reply and the answer in other words, both said.
+  const four = r79(4);
+  assert.deepEqual([four.look.reply?.note, four.look.delivery.answer.same], ["可以。建议先详细设计本机 Claude，dsh 同时校验接口。", false]);
+  // ⑤ The same author, checking and then a finding: both, neither hides the other.
+  const five = r79(5);
+  assert.deepEqual([five.look.reply?.note, five.look.delivery.answer.text, five.look.delivery.answer.same],
+    ["正在按第 8 版复核两个运行器，确认后再答复。", "复核发现 dsh 在等待审批时接管失败，暂不建议开始。", false]);
+  // ⑥ A new version after the follow-up: new, with its lead.
+  const six = r79(6);
+  assert.deepEqual([items(six), six.look.delivery.lead, six.look.delivery.round], [[[9, false, "report"]], "第 9 版补上宿主接口草图。", "this"]);
+});
+
+test("R-87 a short answer in the reply's words is said once; only the same words, spaces aside, never alike ones", () => {
+  assert.equal(sameWords("可以。 先设计\n本机。", "可以。先设计本机。"), true);
+  assert.equal(sameWords("可以开始。", "可以开始"), false, "a stop is a word");
+  assert.equal(sameWords("", ""), false);
+  const b = r79(4);
+  const req = { ...b.request, notes: [...b.request.notes.slice(0, -1), { ...b.request.notes.at(-1), note: "先设计本机 Claude， 同时用 dsh 验证共用接口。" }] };
+  const same = block(pageBlocks([req], []).blocks, 79);
+  assert.equal(same.look.delivery.answer.same, true);
+});
+
+test("R-87 who wrote what goes on now: the version's author Core recorded, the progress's writer; none recorded, none", () => {
+  ids = 1800;
+  const card = (extra) => section("yn-5", "status", "进行中", 2, 3, lead, { status: status(3), card: binding("YN-5", "doing", x207),
+    author: { agentId: "x207", name: x207.name }, ...extra });
+  const nowOf = (s, task = {}) => block(pageBlocks([request(5, 60, "doing", [withTask(routed(s, "YN-5", "doing", x207), task)])], [s]).blocks, 5).look.now;
+  assert.deepEqual(nowOf(card({ authorKnown: true })).by, { agentId: "x207", name: x207.name });
+  assert.equal(nowOf(card({ authorKnown: false })).by, null, "its owner taken in its place: not said as the writer");
+  assert.equal(nowOf(card({})).by, null, "an older Core: not known");
+  // A progress newer than the card: who wrote it, as its activity recorded; none recorded, none.
+  const routedWith = (by) => ({ ...withTask(routed(card({ authorKnown: true }), "YN-5", "doing", x207), { progress: "S2 开发中。", progressAt: at(1) }),
+    task: { id: "YN-5", status: "doing", archived: false, progress: "S2 开发中。", progressAt: at(1), progressBy: by, blocker: null } });
+  const progressNow = (by) => block(pageBlocks([request(5, 60, "doing", [routedWith(by)])], [card({ authorKnown: true })]).blocks, 5).look.now;
+  assert.deepEqual([progressNow({ agentId: "lead", name: "Dev Lead", kind: "agent" }).kind, progressNow({ agentId: "lead", name: "Dev Lead", kind: "agent" }).by],
+    ["progress", { agentId: "lead", name: "Dev Lead" }]);
+  assert.equal(progressNow(null).by, null);
+  assert.equal(progressNow(undefined).by, null);
 });

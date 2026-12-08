@@ -905,6 +905,14 @@
   text-underline-offset: 3px;
   cursor: help;
 }
+/* R-87 §3.1: the images and files a message of the user's took, under its words. */
+.request-thread-attached {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+.request-thread-attached .input-files {
+  padding: 4px 0 0;
+}
 /* R-45 §3.4: what each line of the conversation is, as to the follow-ups, on a row under its words. */
 .request-thread-tags {
   grid-column: 2 / -1;
@@ -929,6 +937,50 @@
 }
 .request-thread-tag[data-tag="link"] {
   border-style: dashed;
+}
+/* R-87 §3.3 R6: the entry the first look's Now shows. */
+.request-thread-tag[data-tag="now"] {
+  border-color: color-mix(in srgb, var(--home-new) 60%, var(--line));
+  color: var(--home-new);
+}
+/* R-87 §3.3: what its tasks said and delivered on the way, quieter than what the user and the project said. */
+.request-thread > li[data-who="progress"] > b,
+.request-thread > li[data-who="result"] > b {
+  color: var(--home-ink-2);
+  font-weight: 500;
+}
+.request-thread > li[data-who="more"],
+.request-thread > li[data-who="fold"] {
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--home-ink-2);
+}
+.request-thread-result {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.request-thread-kind {
+  margin-inline-end: 4px;
+  color: var(--home-ink-2);
+}
+.request-thread-closing {
+  color: var(--home-ink-2);
+}
+.request-thread-step {
+  white-space: nowrap;
+}
+.request-thread-fold > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.request-thread-fold > summary:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.request-thread-folded {
+  padding-top: 2px;
 }
 
 /* YN-237 ②, R-55 design A: a request is its head and its first look (now, needs you, result, follow-up), each line with
@@ -993,26 +1045,32 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
-/* The latest question is readable in either state. Only the project's answer folds. */
-.request-look-line[data-look="follow"] .request-look-said,
-.request-follow-disclosure .request-look-reply {
+/* The latest question is readable whole. */
+.request-look-line[data-look="follow"] .request-look-said {
   display: block;
   overflow: visible;
   white-space: pre-wrap;
 }
-.request-follow-disclosure {
-  width: 100%;
-  min-width: 0;
+/* R-87 §3.2: a delivery's rows, one or two lines each; words opened in place with More are whole. */
+.request-look-said[data-lines="1"] {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
 }
-.request-follow-disclosure > summary {
-  width: fit-content;
-  max-width: 100%;
-  cursor: pointer;
+.request-look-said[data-lines="2"] {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
-.request-follow-disclosure .request-look-reply {
-  margin-block-start: 0.3em;
-  padding-inline-start: 0.7em;
-  border-inline-start: 2px solid var(--line);
+.request-look-said[data-open] {
+  display: block;
+  overflow: visible;
+  white-space: pre-wrap;
+}
+.request-look-more {
+  color: var(--home-ink-2);
+}
+/* The project's reply to the newest follow-up (R-87 §3.2 rule 2): right under it, in its words, never folded. */
+.request-look-line[data-look="project"] .request-look-said {
+  white-space: pre-wrap;
 }
 /* A quiet row under a line: its task once (key, who answers for it, its state), or its PRs. */
 .request-look-sub {
@@ -1024,21 +1082,6 @@
 }
 .request-look-task {
   font-variant-numeric: tabular-nums;
-}
-/* What came of a follow-up (design A "有答复"): the project's reply in its words, then replied and not delivered yet. */
-.request-look-answer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
-  min-width: 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--line);
-}
-.request-look-answer > .request-follow-project {
-  color: var(--home-ink-2);
-  font-weight: 600;
-  white-space: nowrap;
 }
 .request-look-before {
   color: var(--home-attention-ink);
@@ -1077,8 +1120,49 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--home-attention) 14%, transparent);
 }
-.request-look-line[data-look="result"] .request-look-label {
+/* The newest delivery (R-87 §3.2 rule 4): this round's in the colour of what is new; one before the follow-up, quiet.
+   Each thing delivered on a row of its own; who delivered it and when at the line's end. */
+.request-look-line[data-look="delivery"][data-round="this"] .request-look-label {
   color: var(--home-new);
+}
+.request-look-items {
+  display: grid;
+  flex: 1 1 100%;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.request-look-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  min-width: 0;
+}
+.request-look-kind {
+  color: var(--home-ink-2);
+  white-space: nowrap;
+}
+.request-look-item-title {
+  color: var(--ink);
+}
+/* A short answer's title, then its words: told apart without punctuation of our own. */
+.request-look-item[data-item="answer"] .request-look-item-title {
+  font-weight: 600;
+}
+.request-look-version {
+  color: var(--home-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.request-look-lead {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.request-look-line > .request-look-by {
+  justify-self: end;
+  white-space: nowrap;
 }
 .request-look-step {
   display: inline-flex;
@@ -1113,8 +1197,13 @@
 .request-look-tag[data-state="unsent"] {
   color: var(--home-attention-ink);
 }
-.request-look-tag[data-state="undelivered"] {
+.request-look-tag[data-state="undelivered"],
+.request-look-tag[data-state="before"],
+.request-look-tag[data-state="same"] {
   color: var(--home-ink-2);
+}
+.request-look-tag[data-state="new"] {
+  color: var(--home-new);
 }
 /* Unfolded: its Asks, then its Details, one under another. The parts that were the folded block's own grid areas
    (asks, delivered) are plain rows here: a name the grid does not have would make an implicit track and lay one part
@@ -1175,11 +1264,6 @@
   gap: 4px;
 }
 @media (max-width: 640px) {
-  /* Allow room for the conclusion at the reader’s chosen conversation size. */
-  .request-look[data-accepting] [data-look="result"] .request-look-said {
-    -webkit-line-clamp: 5;
-    line-clamp: 5;
-  }
   /* A phone: the label above what it says, the step on the same line as the label. */
   .request-look-line {
     grid-template-columns: minmax(0, 1fr) auto;
@@ -1193,7 +1277,8 @@
   .request-look-text {
     grid-area: text;
   }
-  .request-look-line > .request-look-step {
+  .request-look-line > .request-look-step,
+  .request-look-line > .request-look-by {
     grid-area: step;
   }
   .request-look-card {

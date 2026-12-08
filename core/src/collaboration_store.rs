@@ -1983,7 +1983,8 @@ pub fn tool_definitions() -> Vec<Value> {
     // YN-248 ⑦: what each says to the user, and where.
     const PROGRESS: &str = "Where the task stands, in a sentence or two the user reads: while none of its cards names a Plan in \
         summary.progress, its request shows the first sentence as its progress. It replaces the earlier text; null or \"\" clears it. \
-        At most 8192 UTF-8 bytes (a CJK character takes 3).";
+        At most 8192 UTF-8 bytes (a CJK character takes 3). Each change is kept in its request's conversation; write when what the user \
+        should know changes.";
     const BLOCKER: &str = "What the task waits for that its executor cannot do itself (a decision, a release, an install), in a few words: \
         while set, its request is Waiting on a condition with these words as its next step. Clear it (null or \"\") once it no longer holds. \
         At most 8192 UTF-8 bytes.";

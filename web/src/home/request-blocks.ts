@@ -3,7 +3,7 @@ import { runsText, visibleRuns } from "./card-face.ts";
 import { sectionSummary } from "./card-summary.ts";
 import { summaryOf } from "./report/report-model.ts";
 import { deliveryOf, type BlockDelivery } from "./request-delivery.ts";
-import type { Deliverable, Delivery, ProjectRequest, RequestCard, RequestPull, RequestReply, RouteAgent } from "./project-talk-api";
+import type { DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, RequestCard, RequestPull, RequestReply, RouteAgent } from "./project-talk-api";
 import type { Section } from "./types";
 
 /**
@@ -171,6 +171,10 @@ export type RequestBlock = {
   look: BlockLook;
 };
 
+/** Who wrote or did what a line says (R-87): the Agent a record names; null where none does, never its owner or who
+ * answers for its task now. */
+export type Actor = { agentId: string; name: string } | null;
+
 /**
  * What goes on in a request now (YN-237 ②, the design's "现在"), with when it was so: the newest of its own tasks' live
  * statuses (`status`: its lead, else its title, as of its asOf; `stale` past its validity; its page opens from the
@@ -178,21 +182,48 @@ export type RequestBlock = {
  * design A §4: the result takes its place, it is under Details with its date), the block's fact (`fact`), as Core
  * states it. `text` is its first sentence; `body` all of its lead as plain text, which
  * the block's first look shows up to three lines (R-55 §4 rule 1). `undelivered`: its task goes on and has delivered no
- * result yet, which the line says as Core's fact after the author's words, never rewriting them (§4 rule 7).
+ * result yet, which the line says as Core's fact after the author's words, never rewriting them (§4 rule 7). `by`: who
+ * wrote it (R-87 §3.2 rule 3), the status version's author Core recorded, or the actor of the activity that wrote the
+ * progress; null where no record says.
  */
 export type LookNow =
-  | { kind: "status"; text: string; body: string; at: string; stale: boolean; section: Section; task: string; undelivered: boolean }
-  | { kind: "progress"; text: string; body: string; at: string | null; task: string; undelivered: boolean }
+  | { kind: "status"; text: string; body: string; at: string; stale: boolean; section: Section; task: string; undelivered: boolean; by: Actor }
+  | { kind: "progress"; text: string; body: string; at: string | null; task: string; undelivered: boolean; by: Actor }
   | { kind: "fact" };
 
 /**
- * A request's newest result (YN-237 ②, "结果"): of what its own tasks delivered and the reports they wrote, the newest;
- * its line is a report's first sentence (else its title), an answer's words, or what was delivered; `body`, as the
- * block's first look shows it up to three lines (R-55), its conclusion whole as plain text. `section`: the
- * report as Home has it, whose page the line opens; `item`: the deliverable, opened as its line opens it, when Home
- * has no such section.
+ * One thing a delivery delivered other than a short answer (R-87 §3.2 rule 4): a report (`section` as Home has it at
+ * the version delivered, else none; `version` the one delivered), a PR or a release (`item`). `before`: delivered
+ * before the user's newest follow-up (a report's version written then, a PR or release first delivered then), or not;
+ * null with no follow-up.
  */
-export type LookResult = { task: string; text: string; body: string; title: string; at: string; section: Section | null; item: Deliverable | null };
+export type DeliveryItem = { item: (Deliverable & DeliveredSince) | null; section: Section | null; title: string; version: number | null; before: boolean | null };
+
+/**
+ * A request's newest delivery (R-87 §3.2 rule 4, replacing R-55's "结果"): of what its own tasks' newest results
+ * delivered and the reports they wrote that no result named, the newest that has a report or an answer, else the
+ * newest; who reported it (`by`, null where no record says) and when. `round`: "this" when it came after the user's
+ * newest follow-up (or with none), "before" when before it. `items`: its reports, PRs and releases in the order named;
+ * `answer`: its short answer, `same` when its words are the reply on the card's own words, spaces aside; `lead`: in
+ * this round, the lead of the report it newly delivered, as plain text.
+ *
+ * `text`, `body`, `title`, `section` and `item` say it in one: its report first, then its answer, then what it named
+ * first (a report's first sentence, else its title; an answer's words), as R-55's result line did.
+ */
+export type LookDelivery = {
+  task: string;
+  at: string;
+  by: Actor;
+  round: "this" | "before";
+  items: DeliveryItem[];
+  answer: { title: string | null; text: string; same: boolean } | null;
+  lead: string | null;
+  text: string;
+  body: string;
+  title: string;
+  section: Section | null;
+  item: Deliverable | null;
+};
 
 /** An open Ask the user decides on (YN-237 ②, "需要你"): the oldest of its own tasks', how many, and (`home`) the
  * request it is shown under when it is a task it joined. */
@@ -208,9 +239,10 @@ export type LookSource = { task: string; title: string; home: number };
  * A request's first look (YN-237 ②): each line one step from the whole of it. `later`: what Core knows that came after
  * the now line (PRs merged, results, tasks ended, the user's follow-ups), said after it, at most three kinds. `source`:
  * with no task of its own, the tasks it joined, each one step to the request that shows its progress (YN-249); none
- * with a task of its own, whose progress it shows (the tasks it joined are under its Details).
+ * with a task of its own, whose progress it shows (the tasks it joined are under its Details). `reply`: the project's
+ * reply to the newest follow-up (R-87 §3.2 rule 2), the newest note whose replyTo names it; none without.
  */
-export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null; result: LookResult | null; source: LookSource[] };
+export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null; delivery: LookDelivery | null; reply: FollowUpNote | null; source: LookSource[] };
 
 /**
  * A request's status label (R-38 §2.3), the first of these that holds: done (the user confirmed it); its words'
@@ -313,11 +345,10 @@ export type FollowUpNote = { n: number; note: string; by: RouteAgent; at: string
  * What came of one of the user's follow-ups (R-45 §3.1), the first of these that holds:
  * - answered: a note names it in its `replyTo` (the newest such note);
  * - unsent: none of its messages is known to have reached its Agent (`failed`: one was refused);
- * - later: a note came after it that names no follow-up (an older Core's, or one written before replyTo), the first
- *   such; `together` is how many follow-ups between that note and the one before it no note answered, this one among
- *   them: which of them it answers is not known;
  * - waiting: none of these, its Agents named.
- * Core's lines, cards, reports and a task's progress never answer it.
+ * Only a note's replyTo answers it (R-87 §3.2 rule 1): a note naming none (an older Core's, or one written before
+ * replyTo) answers no follow-up, whenever it came, and Core's lines, cards, reports, results and a task's progress never
+ * do.
  */
 export type FollowUpItem = {
   n: number;
@@ -327,18 +358,11 @@ export type FollowUpItem = {
 } & (
   | { state: "answered"; note: FollowUpNote }
   | { state: "unsent"; failed: boolean }
-  | { state: "later"; note: FollowUpNote; together: number[] }
   | { state: "waiting" }
 );
 
-/**
- * The lines a jump to follow-up `item` marks with it (R-45 §3.4): the note that answers it, or the later note and the
- * follow-ups it came after alike; none while it waits.
- */
-export const followMarks = (item: FollowUpItem): string[] =>
-  item.state === "answered" ? [`note:${item.note.n}`]
-    : item.state === "later" ? [`note:${item.note.n}`, ...item.together.filter((n) => n !== item.n).map((n) => `reply:${n}`)]
-      : [];
+/** The lines a jump to follow-up `item` marks with it (R-45 §3.4): the note that answers it; none while it waits. */
+export const followMarks = (item: FollowUpItem): string[] => (item.state === "answered" ? [`note:${item.note.n}`] : []);
 
 /** A request's follow-ups (R-45 §3.1): each, oldest first; the newest; how many are answered and how many wait. */
 export type BlockFollowUp = { latest: FollowUpItem; items: FollowUpItem[]; answered: number; waiting: number };
@@ -378,31 +402,28 @@ const toOf = (reply: RequestReply): FollowUpTo[] =>
  * one. Only a note's own `replyTo` answers a follow-up: never its time, and never a card, a report, a result, a
  * task's progress or Core's lines.
  */
+/**
+ * The front desk's note that replies to follow-up `m` of `request` (R-87 §3.2 rule 2): of the notes whose replyTo names
+ * it, the newest; none else. A note's time never makes it a reply.
+ */
+export function replyOf(request: ProjectRequest, m: number): FollowUpNote | null {
+  let newest: FollowUpNote | null = null;
+  request.notes.forEach((note, index) => {
+    if (!Array.isArray(note.replyTo) || !note.replyTo.includes(m)) return;
+    if (!newest || time(note.at) >= time(newest.at)) newest = { n: index + 1, note: note.note, by: note.by, at: note.at };
+  });
+  return newest;
+}
+
 export function followUpsOf(request: ProjectRequest): BlockFollowUp | null {
   const replies = [...request.replies].sort((a, b) => a.n - b.n);
   if (!replies.length) return null;
-  const notes = request.notes.map((note, index) => ({
-    shown: { n: index + 1, note: note.note, by: note.by, at: note.at } satisfies FollowUpNote,
-    replyTo: Array.isArray(note.replyTo) ? note.replyTo : null,
-  }));
-  const answerOf = (m: number) =>
-    notes.filter((note) => note.replyTo?.includes(m)).reduce<(typeof notes)[number] | null>((newest, note) =>
-      !newest || time(note.shown.at) >= time(newest.shown.at) ? note : newest, null);
   const items = replies.map((reply): FollowUpItem => {
     const base = { n: reply.n, text: reply.text, at: reply.at, to: toOf(reply) };
-    const answer = answerOf(reply.n);
-    if (answer) return { ...base, state: "answered", note: answer.shown };
+    const answer = replyOf(request, reply.n);
+    if (answer) return { ...base, state: "answered", note: answer };
     if (!reply.deliveredTo.some((d) => reached(d.delivery)))
       return { ...base, state: "unsent", failed: reply.deliveredTo.some((d) => d.delivery === "rejected") };
-    const later = notes.find((note) => note.replyTo === null && time(note.shown.at) > time(reply.at));
-    if (later) {
-      // The follow-ups since the note before it that no note answers: it is said after each of them alike.
-      const since = Math.max(0, ...notes.filter((note) => time(note.shown.at) < time(later.shown.at)).map((note) => time(note.shown.at)));
-      const together = replies
-        .filter((other) => other.n === reply.n || (time(other.at) > since && time(other.at) < time(later.shown.at) && !answerOf(other.n)))
-        .map((other) => other.n);
-      return { ...base, state: "later", note: later.shown, together };
-    }
     return { ...base, state: "waiting" };
   });
   return {
@@ -991,37 +1012,78 @@ function deliveredSection(item: Deliverable & { kind: "report" }, sections: read
       ?? null;
 }
 
+/** A recorded actor as a line names it (R-87): its Agent and name; none without both. */
+const actorOf = (recorded: RecordedActor | undefined): Actor =>
+  recorded && recorded.agentId && recorded.name ? { agentId: recorded.agentId, name: recorded.name } : null;
+
+/** Who wrote a card's version as Core recorded it (R-87): never its owner taken in its place, nor on an older Core. */
+export const writerOf = (section: Section): Actor =>
+  section.authorKnown === true && section.author ? { agentId: section.author.agentId, name: section.author.name } : null;
+
+/** Whether two texts are the same words, spaces aside (R-87 §5: only the same words, never alike ones). */
+export const sameWords = (a: string | null | undefined, b: string | null | undefined) =>
+  !!a && !!b && a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+
 /**
- * A request's newest result (`LookResult`): what its own tasks' newest results delivered, and the reports they wrote
- * that no result named. A report or an answer is what the user reads (the design's result box), so the newest of those;
- * with none, the newest PR or release delivered. Within one result, its report first, then its answer, then what it
- * named first.
+ * A request's newest delivery (`LookDelivery`): of what its own tasks' newest results delivered, and the reports they
+ * wrote that no result named, the newest with a report or an answer (what the user reads), else the newest. Each item
+ * is said delivered before the newest follow-up or new (R-87 §3.2 rule 4): a report by when the version delivered was
+ * written, a PR or release by when it was first delivered (`since`). Its short answer is said as the same as the
+ * project's reply only in the same words.
  */
-function resultOf(own: readonly TaskRow[], request: ProjectRequest, sections: readonly Section[]): LookResult | null {
-  const found: { result: LookResult; at: number; read: boolean }[] = [];
+function deliveredOf(own: readonly TaskRow[], request: ProjectRequest, sections: readonly Section[], follow: BlockFollowUp | null,
+  reply: FollowUpNote | null): LookDelivery | null {
+  type Found = { task: string; at: string; by: Actor; items: (Deliverable & DeliveredSince)[]; report: Section | null; read: boolean };
+  const found: Found[] = [];
   const named = new Set<string>();
   const ids = new Set(own.map((row) => row.task.id));
   for (const card of request.cards) {
     if (!ids.has(card.task.id) || !card.deliverables?.items.length) continue;
-    const reportedAt = card.deliverables.reportedAt;
     const items = card.deliverables.items;
-    const item = items.find((d) => d.kind === "report") ?? items.find((d) => d.kind === "answer") ?? items[0];
     for (const d of items) if (d.kind === "report") named.add(`${d.sectionId}:${d.version}`);
-    const section = item.kind === "report" ? deliveredSection(item, sections) : null;
-    const text = section ? reportLine(section) : item.kind === "answer" ? item.text : item.title || "";
-    const body = section ? leadOf(section) : text;
-    found.push({ result: { task: card.task.id, text, body, title: section?.title ?? item.title ?? card.task.id, at: reportedAt, section,
-      item: section ? null : item }, at: time(reportedAt), read: item.kind === "report" || item.kind === "answer" });
+    found.push({ task: card.task.id, at: card.deliverables.reportedAt, by: actorOf(card.deliverables.reportedBy), items, report: null,
+      read: items.some((d) => d.kind === "report" || d.kind === "answer") });
   }
   for (const row of own) {
     for (const report of [row.card, ...row.earlier].filter((s): s is Section => s?.kind === "report")) {
       if (named.has(`${report.id}:${report.version}`)) continue;
-      found.push({ result: { task: row.task.id, text: reportLine(report), body: leadOf(report), title: report.title, at: report.updatedAt, section: report,
-        item: null }, at: time(report.updatedAt), read: true });
+      found.push({ task: row.task.id, at: report.updatedAt, by: writerOf(report), items: [], report, read: true });
     }
   }
   const pool = found.some((one) => one.read) ? found.filter((one) => one.read) : found;
-  return pool.reduce<(typeof found)[number] | null>((best, one) => (!best || one.at > best.at ? one : best), null)?.result ?? null;
+  const newest = pool.reduce<Found | null>((best, one) => (!best || time(one.at) > time(best.at) ? one : best), null);
+  if (!newest) return null;
+  const asked = follow ? time(follow.latest.at) : null;
+  const before = (at: string | null | undefined) => (asked === null ? null : time(at) <= asked);
+  const items: DeliveryItem[] = newest.report
+    ? [{ item: null, section: newest.report, title: newest.report.title, version: newest.report.version, before: before(newest.report.updatedAt) }]
+    : newest.items.filter((d) => d.kind !== "answer").map((d) => {
+        if (d.kind !== "report") return { item: d, section: null, title: d.title, version: null, before: before(d.since ?? newest.at) };
+        const section = deliveredSection(d, sections);
+        const written = section && section.version === d.version ? section.updatedAt : d.since ?? newest.at;
+        return { item: d, section, title: section?.title ?? d.title, version: d.version, before: before(written) };
+      });
+  const round = asked !== null && time(newest.at) <= asked ? "before" : "this";
+  const said = newest.items.find((d): d is Extract<Deliverable, { kind: "answer" }> => d.kind === "answer");
+  const fresh = round === "this" ? items.find((one) => one.section && one.before !== true) : undefined;
+  // As R-55's result line said it: its report first, then its answer, then what it named first.
+  const first = newest.report ? null : newest.items.find((d) => d.kind === "report") ?? said ?? newest.items[0];
+  const section = newest.report ?? (first?.kind === "report" ? deliveredSection(first, sections) : null);
+  const text = section ? reportLine(section) : first?.kind === "answer" ? first.text : first?.title || "";
+  return {
+    task: newest.task,
+    at: newest.at,
+    by: newest.by,
+    round,
+    items,
+    answer: said ? { title: said.title, text: said.text, same: sameWords(said.text, reply?.note) } : null,
+    lead: fresh?.section ? plainOf(sectionSummary(fresh.section)) || null : null,
+    text,
+    body: section ? leadOf(section) : text,
+    title: section?.title ?? first?.title ?? newest.task,
+    section,
+    item: section ? null : first ?? null,
+  };
 }
 
 /** What goes on now (`LookNow`): the newest of its own tasks' live statuses and own progress, those going on first. */
@@ -1036,28 +1098,31 @@ function nowOf(own: readonly TaskRow[]): LookNow {
       const at = status.status?.asOf ?? status.updatedAt;
       const text = lineOf(sectionSummary(status)) || status.title;
       if (!best || time(at) > best.at)
-        best = { now: { kind: "status", text, body: leadOf(status), at, stale: !!status.status?.stale, section: status, task: row.task.id, undelivered },
-          at: time(at) };
+        best = { now: { kind: "status", text, body: leadOf(status), at, stale: !!status.status?.stale, section: status, task: row.task.id, undelivered,
+          by: writerOf(status) }, at: time(at) };
     }
     const progress = splitLead(row.task.progress)?.head;
     if (progress) {
       const at = row.task.progressAt ?? null;
       // A progress with no known time counts as older than any known one (progressRow).
       if (!best || time(at) > best.at)
-        best = { now: { kind: "progress", text: progress, body: plainOf(row.task.progress), at, task: row.task.id, undelivered }, at: time(at) };
+        best = { now: { kind: "progress", text: progress, body: plainOf(row.task.progress), at, task: row.task.id, undelivered,
+          by: actorOf(row.task.progressBy) }, at: time(at) };
     }
   }
   return best?.now ?? { kind: "fact" };
 }
 
 /** A request's first look (YN-237 ②): `BlockLook`, from its own tasks, else (none of its own) those it joined. */
-function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readonly TaskRow[], sections: readonly Section[]): BlockLook {
+function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readonly TaskRow[], sections: readonly Section[],
+  follow: BlockFollowUp | null): BlockLook {
   const rows = own.length ? own : joined;
-  const result = resultOf(rows, request, sections);
-  // A result after what was said to go on takes its place (R-55, design A §4): the older status or progress is under
-  // Details with its date, never said beside the result as if it were still so.
+  const reply = follow?.latest.state === "answered" ? follow.latest.note : null;
+  const delivery = deliveredOf(rows, request, sections, follow, reply);
+  // A delivery after what was said to go on takes its place (R-55, design A §4): the older status or progress is under
+  // Details with its date, never said beside the delivery as if it were still so.
   const said = nowOf(rows);
-  const now: LookNow = said.kind !== "fact" && result && time(result.at) >= time(said.at) ? { kind: "fact" } : said;
+  const now: LookNow = said.kind !== "fact" && delivery && time(delivery.at) >= time(said.at) ? { kind: "fact" } : said;
   const at = now.kind === "fact" ? null : now.at;
   const later = at ? staleOf(request, rows, at, false)?.facts ?? [] : [];
   const mine = openAsks(own);
@@ -1066,7 +1131,7 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
     ? { key: open[0].ask.key, title: open[0].ask.ask?.question || open[0].ask.title, count: open.length, home: mine.length ? null : open[0].row.home }
     : null;
   const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
-  return { now, later, ask, result, source };
+  return { now, later, ask, delivery, reply, source };
 }
 
 /** Within Needs you: an Ask first, then words not delivered, then what waits for a confirmation. */
@@ -1097,7 +1162,8 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
     const tasks = mine.filter((row) => row.home === request.n);
     const joined = mine.filter((row) => row.home !== request.n);
     const elsewhere = openAsks(joined);
-    const progress = requestProgress(request, tasks, joined, followUpsOf(request));
+    const follow = followUpsOf(request);
+    const progress = requestProgress(request, tasks, joined, follow);
     const group = groupOf(request, fact, progress.state);
     blocks.push({
       kind: "request",
@@ -1116,7 +1182,7 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
       joined,
       unread: own.some(changedSinceSeen),
       ...progress,
-      look: lookOf(request, tasks, joined, all),
+      look: lookOf(request, tasks, joined, all, follow),
       track: trackOf(tasks),
       last: Math.max(
         time(request.createdAt),
@@ -1200,8 +1266,8 @@ export function blockOfSection(key: string, blocks: readonly RequestBlock[], pro
     for (const row of block.tasks) {
       if ([row.card, row.placeholder, ...row.earlier, ...row.asks].some((s) => s?.key === key)) return block.key;
     }
-    // A report its tasks delivered is its result (YN-237 ①), shown unfolded; a lead's proposal is asked in it (YN-237 ④).
-    if (block.look.result?.section?.key === key || block.asks.some((s) => s.key === key)) return block.key;
+    // A report its tasks delivered is in its delivery (YN-237 ①), shown unfolded; a lead's proposal is asked in it (YN-237 ④).
+    if (block.look.delivery?.items.some((one) => one.section?.key === key) || block.asks.some((s) => s.key === key)) return block.key;
   }
   if (project && [...project.sections, ...project.asks].some((s) => s.key === key)) return project.key;
   return null;

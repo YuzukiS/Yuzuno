@@ -62,6 +62,16 @@ export type Deliverable =
   | { kind: "answer"; title: string | null; note: null; text: string };
 
 /**
+ * When a deliverable was first delivered on its task (R-87 §3.2 rule 4): the first result that named the same item (a
+ * report by its identity and version, a PR or release by its link, an answer by its words), as Core keeps the task's
+ * results. Absent from an older Core.
+ */
+export type DeliveredSince = { since?: string };
+
+/** Who a record says did it (R-87): an Agent as Core recorded it then; null where no record says, never guessed. */
+export type RecordedActor = { agentId: string; name: string; kind?: string } | null;
+
+/**
  * A pull request a card's task links (R-38 §2.6, github/installed.rs), as Core last read it. `installed` is true
  * only once Core kept GitHub's compare saying its merge commit is in the release this Core runs, false once it kept
  * that it is not; null otherwise: not merged, its merge commit not read, no compare kept, a repository without the
@@ -133,12 +143,17 @@ export type RequestCard = {
    * delivered though the task is not done; Confirm done completes it. Absent from an older Core.
    */
   task: { id: string; status: string; archived: boolean; progress?: string | null; progressAt?: string | null; blocker?: string | null;
+    /** Who wrote the progress (R-87 §3.2 rule 3): the actor of the activity that wrote it; null without such a record,
+     * absent from an older Core. */
+    progressBy?: RecordedActor;
+    /** R-86: its result waits for the user's acceptance. */
     awaitsAcceptance?: boolean };
   responsible: { agentId: string; name: string; kind: "executor" | "lead" | "agent"; state: string } | null;
   /** The task's newest result (YN-208), or null without one; absent from an older Core. */
-  result?: { id: string; status: string; reportedAt: string } | null;
-  /** What the newest result that named deliverables named (YN-208), or null; absent from an older Core. */
-  deliverables?: { resultId: string; reportedAt: string; items: Deliverable[] } | null;
+  result?: { id: string; status: string; reportedAt: string; reportedBy?: RecordedActor } | null;
+  /** What the newest result that named deliverables named (YN-208), or null; absent from an older Core. `reportedBy`:
+   * who reported that result (R-87), null where no record says; each item's `since`, when it was first delivered. */
+  deliverables?: { resultId: string; reportedAt: string; reportedBy?: RecordedActor; items: (Deliverable & DeliveredSince)[] } | null;
   /** The pull requests its task links, by repository and number (R-38); absent from an older Core. */
   prs?: { items: RequestPull[] };
 };
@@ -299,6 +314,43 @@ export const readRequests = (projectId: string, before?: number, signal?: AbortS
 /** Request R-n alone (R-70): the one request numbered below n + 1, so n itself, or null where the Project has no R-n. */
 export const readRequest = (projectId: string, n: number, signal?: AbortSignal) =>
   readRequests(projectId, n + 1, signal, 1).then((page) => page.requests.find((request) => request.n === n) ?? null);
+
+/**
+ * A deliverable as a result named it when it was submitted (R-87 §3.3; collaboration_store/deliverables.rs): never read
+ * again, so what the result said then, without where it stands now.
+ */
+export type NamedDeliverable =
+  | { kind: "report"; title: string; note: string | null; key: string; version: number; sectionId: number }
+  | { kind: "pr"; title: string; note: string | null; url: string; repository: string; number: number }
+  | { kind: "release"; title: string; note: string | null; url: string; repository: string; tag: string }
+  | { kind: "answer"; title: string | null; text: string };
+
+/**
+ * What a request's tasks said and delivered on the way (R-87 §3.3, project_requests/updates.rs), each by the task's key
+ * and who the record says did it (`by`, null where it names no one), `seq` its activity record's, so entries one record
+ * wrote are known as one:
+ * - progress: a write of the task's progress (`status`: the task's status that record set too, if any);
+ * - status: a version of its status card, with its lead as plain text;
+ * - result: a result submitted, what it named (`deliverables`, null when it named none) and the status it set;
+ * - state: the task became done or cancelled, or went on again after (`from`, `to`).
+ */
+export type RequestUpdate =
+  | { kind: "progress"; task: string; seq: number; at: string; by: RecordedActor; text: string; status: string | null }
+  | { kind: "status"; task: string; seq?: undefined; at: string; by: RecordedActor; sectionId: number; key: string; version: number; title: string;
+      lead: string; asOf: string | null }
+  | { kind: "result"; task: string; seq: number; at: string; by: RecordedActor; resultId: string | null; status: string | null;
+      deliverables: NamedDeliverable[] | null }
+  | { kind: "state"; task: string; seq: number; at: string; by: RecordedActor; from: string | null; to: string };
+
+/** A request's updates, oldest first; `more`: each task and kind with older ones than shown, which its task keeps. */
+export type RequestUpdates = { items: RequestUpdate[]; more: { task: string; kind: RequestUpdate["kind"] }[] };
+
+/** Request R-n's updates (R-87 §3.3), read when its conversation is opened; an older Core has no such read (404). */
+export const readRequestUpdates = (projectId: string, n: number, signal?: AbortSignal) =>
+  api<RequestUpdates>(`${base(projectId)}/requests/${n}/updates`, { signal }).then((page) => ({
+    items: Array.isArray(page?.items) ? page.items : [],
+    more: Array.isArray(page?.more) ? page.more : [],
+  }));
 
 /**
  * The request Core answered a new request with (project_requests.rs `submit`), as the page reads it: only one whole

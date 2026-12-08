@@ -7,6 +7,15 @@
 //! name, repository and report here is synthetic.
 use super::*;
 
+/// Listed deliverables without each one's `since` (R-87: when a result of the task first named it, the time of this
+/// run), which route_updates_tests checks.
+fn bare(mut items: Value) -> Value {
+    for item in items.as_array_mut().into_iter().flatten() {
+        item.as_object_mut().map(|item| item.remove("since"));
+    }
+    items
+}
+
 impl Lab {
     /// `agent` submits a result on `key` with `extra` (deliverables, status),
     /// with the dispatch a card's route made, as its Agent was given it.
@@ -27,9 +36,9 @@ impl Lab {
         self.request(n)["cards"].as_array().unwrap().iter().find(|card| card["task"]["id"] == key).cloned().unwrap()
     }
 
-    /// The deliverables R-n's card for `key` shows, as listed.
+    /// The deliverables R-n's card for `key` shows, as listed (`bare`).
     fn delivered(&self, n: i64, key: &str) -> Value {
-        self.card(n, key)["deliverables"]["items"].clone()
+        bare(self.card(n, key)["deliverables"]["items"].clone())
     }
 
     /// A report `key` the lead puts (a new one, or its next version).
@@ -105,7 +114,7 @@ async fn a_review_s_report_opens_from_its_request_while_the_release_goes_on() {
         (json!("doing"), json!({"cards":2,"ended":1}), Value::Null));
     let card = lab.card(n, &review);
     assert_eq!(card["result"]["status"], "done");
-    assert_eq!(card["deliverables"]["items"], json!([{"kind":"report","title":"深度审查","note":"六项改进，按证据与验收排序",
+    assert_eq!(bare(card["deliverables"]["items"].clone()), json!([{"kind":"report","title":"深度审查","note":"六项改进，按证据与验收排序",
         "key":"audit-review","version":1,"sectionId":identity,"state":"live","currentVersion":1}]));
     assert_eq!(card["deliverables"]["resultId"], card["result"]["id"]);
     let going = lab.card(n, &release);

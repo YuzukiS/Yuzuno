@@ -2,6 +2,8 @@ import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, 
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
+import { ImageAttachments } from "../ImageAttachments";
+import { FileAttachments } from "../FileAttachments";
 import { Tip, TipText } from "../Tip";
 import { settleWhenLanded } from "../settle";
 import { useTimeDisplay } from "../time-preferences";
@@ -14,15 +16,18 @@ import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
 import { scrollWithinHome } from "./HomeJumps";
+import { homeFileUrl, type HomeFile } from "./home-files";
+import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
-import type { Deliverable, ProjectRequest } from "./project-talk-api";
+import { readRequestUpdates, type Deliverable, type ProjectRequest, type RequestUpdates } from "./project-talk-api";
+import { threadEntries, updateEntries, type ThreadUpdate } from "./request-updates";
 import { AcceptSuggestions } from "./AcceptSuggestions";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
   authorOf, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
-  type LookResult, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
+  type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
 import { withoutFormIds } from "./AskReply";
@@ -126,12 +131,37 @@ export const blockText = strings(
       unsent: "Not confirmed delivered",
       failed: "Not delivered",
       answers: (ns: number[]) => `Replies to ${ns.map((n) => `#${n}`).join(", ")}`,
-      unlinked: "Later note",
+      unlinked: "Doesn't say which it replies to",
       answerOnly: "Judged a question only · earlier delivery restored",
       core: "Core's record · not a reply",
       splitTo: (n: number) => `Opened as R-${n}`,
     },
     line: { ask: (title: string) => `Asked: ${title}`, done: (title: string) => `Done: ${title}` },
+    /** R-87 §3.3: what its tasks said and delivered on the way, each by who the record names. */
+    update: {
+      progress: (who: string) => `Progress · ${who}`,
+      result: (who: string) => `Result · ${who}`,
+      unknown: "Task progress",
+      cancelled: (title: string) => `Cancelled: ${title}`,
+      reopened: (title: string) => `Reopened: ${title}`,
+      answer: "Short answer",
+      report: (title: string, version: number) => `Report “${title}” version ${version}`,
+      pr: (title: string, number: number) => `PR #${number} ${title}`,
+      release: (title: string, tag: string) => (title === tag ? `Release ${tag}` : `Release ${tag} ${title}`),
+      none: (task: string) => `Result given, see ${task}`,
+      reusedReport: (version: number) => `Version ${version} again`,
+      reusedPr: (number: number) => `PR #${number} again`,
+      reusedRelease: (tag: string) => `${tag} again`,
+      sameAsReply: (ns: number[]) => `Short answer same as the reply to ${ns.map((n) => `#${n}`).join(", ")}`,
+      sameAsNote: "Same as the note above",
+      taskDone: "Task done",
+      taskReopened: "Task reopened",
+      now: "Now",
+      fold: (n: number) => (n === 1 ? "1 earlier progress update" : `${n} earlier progress updates`),
+      more: (task: string) => `Earlier ones are on ${task}`,
+      whole: "Full text",
+      wholeLabel: (title: string, version: number) => `Open “${title}” version ${version}`,
+    },
     delivered: (title: string) => `What “${title}” delivered`,
     olderRequests: "Read older requests",
     needsNone: "Needs you · none",
@@ -215,12 +245,36 @@ export const blockText = strings(
       unsent: "没确认送达",
       failed: "送达失败",
       answers: (ns) => `回复追问 ${ns.map((n) => `#${n}`).join("、")}`,
-      unlinked: "后续留言",
+      unlinked: "未标明回复哪条",
       answerOnly: "前台判断为答疑 · 已恢复原交付",
       core: "Core 记录 · 不是回复",
       splitTo: (n) => `已另开为 R-${n}`,
     },
     line: { ask: (title) => `提问：${title}`, done: (title) => `完成：${title}` },
+    update: {
+      progress: (who) => `进展 · ${who}`,
+      result: (who) => `结果 · ${who}`,
+      unknown: "任务进展",
+      cancelled: (title) => `取消：${title}`,
+      reopened: (title) => `重开：${title}`,
+      answer: "短答",
+      report: (title, version) => `报告「${title}」第 ${version} 版`,
+      pr: (title, number) => `PR #${number} ${title}`,
+      release: (title, tag) => (title === tag ? `发布 ${tag}` : `发布 ${tag} ${title}`),
+      none: (task) => `交了结果，见 ${task}`,
+      reusedReport: (version) => `沿用第 ${version} 版`,
+      reusedPr: (number) => `沿用 PR #${number}`,
+      reusedRelease: (tag) => `沿用 ${tag}`,
+      sameAsReply: (ns) => `短答同回复 ${ns.map((n) => `#${n}`).join("、")}`,
+      sameAsNote: "同上方留言",
+      taskDone: "任务完成",
+      taskReopened: "任务重开",
+      now: "现在",
+      fold: (n) => `更早 ${n} 条进展`,
+      more: (task) => `更早的在 ${task} 上`,
+      whole: "全文",
+      wholeLabel: (title, version) => `打开「${title}」第 ${version} 版`,
+    },
     delivered: (title) => `「${title}」交付的结果`,
     olderRequests: "读更早的请求",
     needsNone: "等你 · 无",
@@ -281,7 +335,7 @@ export const requestTitle = (request: ProjectRequest, untitled: (hint: string) =
 /** Followed up and that follow-up replied, with nothing delivered since (R-61): it waits for the new delivery, not for a
  * reply, and is not the user's to accept. */
 const redone = (block: RequestBlock) =>
-  block.state === "followUp" && (block.follow?.latest.state === "answered" || block.follow?.latest.state === "later");
+  block.state === "followUp" && block.follow?.latest.state === "answered";
 
 /**
  * The states a block's head says (R-55, design A §4 rule 6): what the user needs to know. Its group says the rest (In
@@ -627,15 +681,13 @@ export function RequestBlockView({
   // what the project said (R-43).
   // Waiting for the user's confirmation is said by its state and its Confirm done; with a result line the fact line
   // would only say it again (R-55, design A "R-54 今天"). Confirmed by them, when, is said.
-  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.result);
-  const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.result && (fact.kind === "result" || fact.kind === "card"));
+  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.delivery);
+  const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.delivery && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
   const factLine = factSaid || settleSaid ? <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
-  const openResult = (result: LookResult, from: HTMLElement) => {
-    const item = result.item;
-    if (!item) return;
+  const openResult = (item: Deliverable, from: HTMLElement) => {
     if (item.kind === "report") {
       // The version the line says, as its line under Details opens it (reportOpens): one in History is that one, never
       // the current. Focus first, as that line's button does (DeliverableLine): Back from the report returns here.
@@ -651,14 +703,16 @@ export function RequestBlockView({
   const rowAsks = new Set(ofTasks);
   const answered = [...ofTasks, ...block.asks.filter((a) => !rowAsks.has(a))].filter((a) => a.ask?.state !== "open" && !common.upFront(a));
   // What its Details lists, as its way in counts it: its tasks, its PRs, what was delivered besides the first look's
-  // result (the same report at the same version, current, or its PR or release), and the decisions the user made. A
+  // delivery (the same report at the same version, current, or its PR or release), and the decisions the user made. A
   // report no longer current (in History, replaced, gone), whose line there says where it stands, and an answer, which
-  // the result cuts to three lines, stay.
-  const first = look.result;
+  // the delivery cuts to two lines, stay.
+  const shownItems = look.delivery?.items ?? [];
   const opened = (item: Deliverable) =>
-    item.kind === "report"
-      ? item.state === "live" && (first?.section ? item.key === first.section.key && item.version === first.section.version : item === first?.item)
-      : item === first?.item && item.kind !== "answer";
+    shownItems.some(({ item: one, section }) =>
+      item.kind === "report"
+        ? item.state === "live" && (one?.kind === "report" ? one.sectionId === item.sectionId && one.version === item.version
+          : section?.key === item.key && section.version === item.version)
+        : (item.kind === "pr" || item.kind === "release") && one?.kind === item.kind && one.url === item.url);
   const delivered = block.delivered
     .map((group) => ({ ...group, items: group.items.filter((item) => !opened(item)) }))
     .filter((group) => group.items.length > 0);
@@ -737,6 +791,10 @@ export function RequestBlockView({
       onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
       resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
       readOnly={common.readOnly}
+      onShowFollowUp={onShowThread ? (m) => {
+        const item = block.follow?.items.find((one) => one.n === m);
+        onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
+      } : undefined}
     />
   );
   // YN-274 (R-88): under the bar of what its Agents marked done, what Yuzuno knows of delivering its PRs, each once.
@@ -888,7 +946,7 @@ export function RequestBlockView({
               </div>
             </>
           ) : (
-            <RequestThread request={request} follow={block.follow} focus={focus} landed={landed} common={common} />
+            <RequestThread request={request} follow={block.follow} now={look.now} stamp={block.last} focus={focus} landed={landed} common={common} />
           )}
         </div>
       )}
@@ -1013,19 +1071,33 @@ function Tags({ tags }: { tags: (ReactNode | null)[] | null }) {
 }
 
 /**
- * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words, the project's notes,
- * follow-ups and Core's lines. A jump (`focus`) lands once on its follow-up, in the middle of Home's scroller clear of
- * the dock, with the focus; that line and the ones it names stay marked, and flash once as it lands (not under reduced
- * motion). A follow-up it does not have lands on the conversation itself.
+ * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
+ * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
+ * again as the request changes, `stamp`), what its tasks said and delivered on the way, each by who the record names,
+ * the one its first look's Now shows (`now`) marked. A Core without them shows the rest as before. A jump (`focus`)
+ * lands once on its follow-up, in the middle of Home's scroller clear of the dock, with the focus; that line and the
+ * ones it names stay marked, and flash once as it lands (not under reduced motion). A follow-up it does not have lands
+ * on the conversation itself.
  */
-function RequestThread({ request, follow, focus, landed, common }: {
-  request: ProjectRequest; follow: BlockFollowUp | null; focus: ThreadFocus | null; landed: MutableRefObject<number>; common: BlockCommon;
+function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
+  request: ProjectRequest; follow: BlockFollowUp | null; now: RequestBlock["look"]["now"]; stamp: number; focus: ThreadFocus | null;
+  landed: MutableRefObject<number>; common: BlockCommon;
 }) {
   const language = useLanguage();
   const t = blockText(language);
+  const u = t.update;
+  // Read when it opens and again as the request changes; one that cannot be read (an older Core) keeps what it had.
+  const [updates, setUpdates] = useState<RequestUpdates | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    readRequestUpdates(common.projectId, request.n, controller.signal).then((read) => {
+      if (!controller.signal.aborted) setUpdates(read);
+    }, () => undefined);
+    return () => controller.abort();
+  }, [common.projectId, request.n, stamp]);
   const p = progressText(language).follow;
   const nameOf = useFollowUpName();
-  const tag = (text: string, kind?: "ok" | "wait" | "link") => <span key={text} className="request-thread-tag" data-tag={kind}>{text}</span>;
+  const tag = (text: string, kind?: "ok" | "wait" | "link" | "now") => <span key={text} className="request-thread-tag" data-tag={kind}>{text}</span>;
   // What each line is, as to the follow-ups (R-45 §3.4): a follow-up's delivery (whom, in its tip) and whether the
   // project replied; a note, which follow-ups it replies to, or a later note naming none; Core's ending after the
   // first follow-up, no reply. Only "the project" speaks; who that was is in its tip.
@@ -1049,9 +1121,106 @@ function RequestThread({ request, follow, focus, landed, common }: {
       ? [tag(t.tag.answers(note.replyTo), "ok"), ...(note.answerOnly ? [tag(t.tag.answerOnly, "ok")] : [])]
       : !Array.isArray(note.replyTo) && Date.parse(note.at) > firstFollowUp ? [tag(t.tag.unlinked, "link")]
         : null;
+  // The images and files the user's own message took (R-87 §3.1): only its own, in the order Core keeps them, the images
+  // whole and numbered as the words name them ("image 1, 2, 3"); nothing for one that took none, or from an older Core.
+  const attached = (images: readonly string[] | undefined, files: readonly HomeFile[] | undefined) =>
+    images?.length || files?.length ? (
+      <div className="request-thread-attached">
+        <ImageAttachments layout="whole" images={(images ?? []).map((id) => ({ id }))}
+          imageUrl={(id, thumb) => homeImageUrl(common.projectId, id, thumb)} />
+        <FileAttachments files={files ?? []} href={(file) => homeFileUrl(common.projectId, file.id, file.name)} projectId={common.projectId} />
+      </div>
+    ) : null;
   const list = useRef<HTMLOListElement>(null);
   const flash = useRef<(() => void) | null>(null);
-  const items = conversation([request]).filter((item) => item.kind !== "looking");
+  const shownUpdates = updateEntries(updates, request, now);
+  // Each ending is an update of its own once Core gives them: Core's line of a task's last ending is not said again.
+  const ends = new Set(shownUpdates.flatMap((update) => (update.kind === "state" || (update.kind === "result" && update.done) ? [update.task] : [])));
+  const items = conversation([request]).filter((item) => item.kind !== "looking" && !(item.kind === "line" && item.line.kind === "done" && ends.has(item.line.task)));
+  const entries = threadEntries(items, shownUpdates);
+  const titleOf = (task: string) => request.cards.find((card) => card.task.id === task)?.title || task;
+  const who = (update: ThreadUpdate) => (update.kind === "more" ? "" : update.by?.name || u.unknown);
+  const openVersion = (key: string, version: number, sectionId: number) => common.onReport({ key, version, sectionId });
+  const progressItem = (update: Extract<ThreadUpdate, { kind: "progress" }>) => (
+    <li key={update.id} data-who="progress" data-update={update.id} data-now={update.now ? "" : undefined}>
+      <b>{u.progress(who(update))}</b>
+      <span>{update.text}</span>
+      <When at={update.at} />
+      <Tags tags={[update.reopened ? tag(u.taskReopened, "link") : null, update.now ? tag(u.now, "now") : null,
+        update.status ? (
+          <button key="whole" type="button" className="talk-link request-thread-step" aria-label={u.wholeLabel(update.status.title, update.status.version)}
+            onClick={() => openVersion(update.status!.key, update.status!.version, update.status!.sectionId)}>
+            {u.whole}
+          </button>
+        ) : null]} />
+    </li>
+  );
+  const named = (d: Extract<ThreadUpdate, { kind: "result" }>["listed"][number]) =>
+    d.kind === "report" ? u.report(d.title, d.version) : d.kind === "pr" ? u.pr(d.title, d.number) : u.release(d.title, d.tag);
+  const resultItem = (update: Extract<ThreadUpdate, { kind: "result" }>) => {
+    const report = update.listed.find((d) => d.kind === "report");
+    return (
+      <li key={update.id} data-who="result" data-update={update.id}>
+        <b>{u.result(who(update))}</b>
+        <span className="request-thread-result">
+          {update.answer && (
+            <span className="request-thread-answer" data-same={update.same ? "" : undefined}>
+              <span className="request-thread-kind">{u.answer}</span>
+              {update.answer.title && <>「{update.answer.title}」</>}
+              {!update.same && <> {update.answer.text}</>}
+            </span>
+          )}
+          {update.listed.map((d) => (
+            <span key={d.kind === "report" ? `${d.sectionId}:${d.version}` : d.url} className="request-thread-delivered" data-item={d.kind}>
+              {d.kind === "report" ? named(d) : <a href={d.url} target="_blank" rel="noreferrer noopener">{named(d)}</a>}
+            </span>
+          ))}
+          {update.none && <span className="request-thread-delivered" data-item="none">{u.none(update.task)}</span>}
+          {update.closing && <span className="request-thread-closing">{update.closing}</span>}
+        </span>
+        <When at={update.at} />
+        <Tags tags={[
+          update.same ? tag(update.same.replyTo ? u.sameAsReply(update.same.replyTo) : u.sameAsNote, "link") : null,
+          ...update.reused.map((d) => tag(d.kind === "report" ? u.reusedReport(d.version) : d.kind === "pr" ? u.reusedPr(d.number) : u.reusedRelease(d.tag), "link")),
+          update.done ? tag(u.taskDone) : null,
+          report && report.kind === "report" ? (
+            <button key="whole" type="button" className="talk-link request-thread-step" aria-label={u.wholeLabel(report.title, report.version)}
+              onClick={() => openVersion(report.key, report.version, report.sectionId)}>
+              {u.whole}
+            </button>
+          ) : null,
+        ]} />
+      </li>
+    );
+  };
+  const updateItem = (update: ThreadUpdate) => {
+    switch (update.kind) {
+      case "progress":
+        return progressItem(update);
+      case "result":
+        return resultItem(update);
+      case "state": {
+        const title = titleOf(update.task);
+        const said = update.to === "done" ? t.line.done(title) : update.to === "cancelled" ? u.cancelled(title) : u.reopened(title);
+        return (
+          <li key={update.id} data-who="core" data-update={update.id}>
+            <span>
+              {said}
+              {update.closing && <> — {update.closing}</>}
+              {Date.parse(update.at) > firstFollowUp && <> {tag(t.tag.core, "link")}</>}
+            </span>
+            <When at={update.at} />
+          </li>
+        );
+      }
+      case "more":
+        return (
+          <li key={update.id} data-who="more" data-update={update.id}>
+            <span>{u.more(update.task)}</span>
+          </li>
+        );
+    }
+  };
   const marked = new Set(focus ? [threadItem.reply(focus.reply), ...(focus.with ?? [])] : []);
   // Each jump lands once; its flash ends with the conversation's view.
   useEffect(() => () => flash.current?.(), []);
@@ -1073,7 +1242,19 @@ function RequestThread({ request, follow, focus, landed, common }: {
           : threadItem.mine;
   return (
     <ol ref={list} className="request-thread" tabIndex={-1}>
-      {items.map((item, index) => {
+      {entries.map((entry, index) => {
+        if (entry.kind === "update") return updateItem(entry.update);
+        if (entry.kind === "fold") {
+          return (
+            <li key={`fold:${entry.updates[0].id}`} data-who="fold">
+              <details className="request-thread-fold">
+                <summary>{u.fold(entry.updates.length)}</summary>
+                <ol className="request-thread request-thread-folded">{entry.updates.map(progressItem)}</ol>
+              </details>
+            </li>
+          );
+        }
+        const item = entry.item;
         const at = new Date(item.at).toISOString();
         const key = keyOf(item);
         const mark = { "data-thread-item": key, "data-focus": marked.has(key) ? "" : undefined };
@@ -1085,6 +1266,7 @@ function RequestThread({ request, follow, focus, landed, common }: {
                 <b>{request.from ? t.proposed(request.from.n) : t.you}</b>
                 <MessageContent text={request.text} blocks={request.textBlocks ?? undefined} />
                 <When at={at} />
+                {attached(request.images, request.files)}
               </li>
             );
           case "reply":
@@ -1093,6 +1275,7 @@ function RequestThread({ request, follow, focus, landed, common }: {
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
+                {attached(item.reply.images, item.reply.files)}
                 <Tags tags={[...(followTags(item.reply.n) ?? []), item.reply.splitTo ? tag(t.tag.splitTo(item.reply.splitTo.n), "link") : null,
                   // YN-269: the report version it was written beside, which opens as it was.
                   item.reply.about ? <ReplyAbout key="about" about={item.reply.about} workspaceId={common.workspaceId} projectId={common.projectId}

@@ -416,7 +416,7 @@ async fn a_section_without_a_task_reads_as_before_and_the_migration_runs_again_u
         let mut fields: Vec<&str> = section.as_object().unwrap().keys().map(String::as_str).collect();
         fields.sort();
         assert!(!fields.contains(&"card"), "{fields:?}");
-        let known = ["ask", "attachments", "author", "body", "history", "id", "key", "kind", "opened", "owner", "refs", "seen", "status", "title", "updatedAt", "updatedTurnId", "version"];
+        let known = ["ask", "attachments", "author", "authorKnown", "body", "history", "id", "key", "kind", "opened", "owner", "refs", "seen", "status", "title", "updatedAt", "updatedTurnId", "version"];
         assert!(fields.iter().all(|field| known.contains(field)), "{fields:?}");
     }
 }

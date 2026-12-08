@@ -24,6 +24,10 @@ const text = strings({
   markUpButton: "Mark up",
   closeDialog: "Close dialog",
   pixels: (width: number, height: number) => `${width} × ${height} px`,
+  /** A message's image shown whole (R-87): numbered as the user's words name them, "image 1, 2, 3". */
+  figure: (n: number) => `Image ${n}`,
+  openFigure: (n: number, name: string | null) => (name ? `Open image ${n}: ${name}` : `Open image ${n}`),
+  missing: (n: number) => `Image ${n} unavailable`,
 }, {
   open: (n, name) => `打开图片 ${n}：${name}`,
   image: (n) => `图片 ${n}`,
@@ -36,6 +40,9 @@ const text = strings({
   markUpButton: "标注",
   closeDialog: "关闭对话框",
   pixels: (width, height) => `${width} × ${height} 像素`,
+  figure: (n) => `图 ${n}`,
+  openFigure: (n, name) => (name ? `打开图 ${n}：${name}` : `打开图 ${n}`),
+  missing: (n) => `图 ${n} 取不到`,
 });
 export function ImageAttachments<Image extends PreviewImage>({
   images,
@@ -44,6 +51,7 @@ export function ImageAttachments<Image extends PreviewImage>({
   annotateThumbnails = false,
   description,
   imageUrl,
+  layout = "square",
 }: {
   images: readonly Image[];
   onRemove?: (id: string) => void;
@@ -55,12 +63,61 @@ export function ImageAttachments<Image extends PreviewImage>({
   description?: string;
   /** Where an image is read, or its thumbnail: unset, its Agent's own images (`inputImageUrl`). */
   imageUrl?: (id: string, thumb: boolean) => string;
+  /**
+   * square: 52 px squares, cropped, as a draft and a conversation show them. whole (R-87): each thumbnail whole, at its
+   * own proportions, numbered from 1 in the order given when there are several; one whose thumbnail cannot be read
+   * keeps its place and number and says so, and still opens the viewer, which says why.
+   */
+  layout?: "square" | "whole";
 }) {
   const [opened, setOpened] = useState<Image | null>(null);
+  // The whole layout's number of the opened image, kept as clicked: the images may come again as new objects while
+  // the viewer is open (a page that re-renders), so it is never looked up by identity.
+  const [figure, setFigure] = useState(0);
+  const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const t = useStrings(text);
   const url = (image: PreviewImage, thumb = false) =>
     imageUrl ? imageUrl(image.id, thumb) : inputImageUrl(image.agentId ?? "", image.id, thumb);
   if (!images.length) return null;
+  if (layout === "whole") {
+    return (
+      <div className="input-images" data-layout="whole">
+        {images.map((image, i) => {
+          const n = i + 1;
+          const lost = missing.has(image.id);
+          return (
+            <div className="input-image" key={`${i}:${image.id}`} data-figure={n} data-missing={lost ? "" : undefined}>
+              <button type="button" className="input-image-open" aria-label={lost ? `${t.openFigure(n, image.name || null)} · ${t.missing(n)}` : t.openFigure(n, image.name || null)} onClick={() => {
+                setFigure(n);
+                setOpened(image);
+              }}>
+                {lost ? (
+                  <span className="input-image-missing">{t.missing(n)}</span>
+                ) : (
+                  <img
+                    src={url(image, true)}
+                    alt={image.name || t.figure(n)}
+                    loading="lazy"
+                    decoding="async"
+                    onError={() => setMissing((was) => new Set(was).add(image.id))}
+                  />
+                )}
+                {images.length > 1 && <span className="input-image-n" aria-hidden="true">{n}</span>}
+              </button>
+            </div>
+          );
+        })}
+        <ImagePreview
+          open={!!opened}
+          src={opened ? url(opened) : ""}
+          name={opened ? opened.name || t.figure(figure) : t.attached}
+          description={description ?? t.original}
+          unavailable={t.unavailable}
+          onClose={() => setOpened(null)}
+        />
+      </div>
+    );
+  }
   return (
     <div className="input-images">
       {images.map((image, index) => (
