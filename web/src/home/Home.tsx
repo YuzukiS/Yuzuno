@@ -39,7 +39,7 @@ import "./project-dock.css";
 import { CardFoldWorkspace, unfoldAround } from "./card-fold";
 import { homeText } from "./home-text";
 import { ReportPage } from "./report/ReportPage";
-import { linkTo } from "./report/report-model";
+import { linkTo, type ReportReading } from "./report/report-model";
 import { ReportOpen, type ReportOpener } from "./report/report-open";
 import { RefreshChangedContext } from "./refresh-changed";
 import { settleWhenLanded } from "../settle";
@@ -521,6 +521,12 @@ export function Home({
   const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
   // The page's own dock stays usable under a report of its project (R-82 S1): the report takes the first row only.
   const dockLive = !!project && !!report && report.link.projectId === project;
+  // What the report shows and what the composer below follows up (R-82 S2): the report's Follow up is the block's,
+  // run in the composer; its version and requests are what the composer offers.
+  const [reportReading, setReportReading] = useState<ReportReading | null>(null);
+  const [draftTarget, setDraftTarget] = useState<number | null>(null);
+  const [reportFollow, setReportFollow] = useState<{ n: number; seq: number } | null>(null);
+  const shownReading = report && dockLive && reportReading?.projectId === report.link.projectId ? reportReading : null;
   const arrivalRows = useHistoryPages(workspaceId, origin?.projectId ?? "", historyRevision(replyPanel, visibleHistoryEpoch),
     lookupArrival ? new URLSearchParams({ key: origin.key!, limit: "1", ...(origin.sectionId != null
       ? { sectionId: String(origin.sectionId) } : { version: String(origin.version) }) }).toString() : null, false, !report && (arrived.current !== arrival?.n || project === origin?.projectId));
@@ -1031,6 +1037,9 @@ export function Home({
           panel={projectPanel ?? null}
           covered={!!report}
           onUncover={(then) => closeReport(then)}
+          reading={shownReading}
+          followUp={reportFollow}
+          onDraftTarget={setDraftTarget}
           historyEpoch={visibleHistoryEpoch}
           workspaceId={workspaceId}
           agents={projectAgents(project)}
@@ -1127,6 +1136,20 @@ export function Home({
         onRefreshChanged={changed}
         readError={error?.kind === "read" || error?.kind === "unavailable" ? error : null}
         onRetry={explicitRefresh}
+        draftTarget={dockLive ? draftTarget : null}
+        onReading={setReportReading}
+        onFollowUp={(n) => {
+          // The composer below takes it; with none for this project (yet), its page, following it up (YN-241).
+          if (dockLive) setReportFollow((was) => ({ n, seq: (was?.seq ?? 0) + 1 }));
+          else {
+            const projectId = report.link.projectId;
+            closeReport(() => onOpenRequest?.(projectId, n, true));
+          }
+        }}
+        onShowRequest={(n) => {
+          const projectId = report.link.projectId;
+          closeReport(() => onOpenRequest?.(projectId, n));
+        }}
       />
     )}
     {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it. A report

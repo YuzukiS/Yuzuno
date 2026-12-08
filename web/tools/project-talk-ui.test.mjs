@@ -668,7 +668,8 @@ test("a follow-up lands on its request; a request Core kept but did not deliver 
   await tick();
   page.document.querySelector(".project-talk-send").click();
   await until(() => page.window.arrivals.length, "it lands");
-  assert.deepEqual(plain(page.window.arrivals), [{ kind: "follow", n: 3, seq: 1, fresh: false, delivered: true }]);
+  // With the follow-up's number, for Show to land on it (R-82 §2.7).
+  assert.deepEqual(plain(page.window.arrivals), [{ kind: "follow", n: 3, seq: 1, fresh: false, delivered: true, reply: 2 }]);
   Object.assign(page.state, { full: true, delivery: "uncertain" });
   setComposerText(page.field(), "Make the export faster");
   await tick();

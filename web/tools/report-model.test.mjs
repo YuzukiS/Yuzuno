@@ -3,7 +3,7 @@
 // Home now. Synthetic sections only.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, summaryOf } from "../src/home/report/report-model.ts";
+import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, reportRequests, summaryOf } from "../src/home/report/report-model.ts";
 
 const owner = { agentId: "a", name: "Mori", state: "active" };
 const md = (text) => ({ type: "Markdown", props: { text } });
@@ -162,4 +162,16 @@ test("YN-113 R6 a Tabs is a part of the page's outline by its label; its figures
   assert.deepEqual(figuresOf(labelled, partsOf(labelled).flow).map((entry) => [entry.id, entry.title]), [["more", "Loss by step"], ["more", "Runs"]]);
   const bare = tabs({ id: "more" });
   assert.deepEqual(outlineOf(bare, partsOf(bare).flow), [], "without a label it has no name of its own to list");
+});
+
+test("R-82: the requests a report's card came from, each once, by number; none for a card no request was routed to", () => {
+  const card = (requests) => ({ task: { id: "YN-1", title: "t", status: "done", archived: false }, responsible: null,
+    handoffs: { requests, events: [] } });
+  const asked = (n, title, merged = false) => ({ n, title, at: "2026-11-02T10:00:00Z", merged, messageId: `m${n}` });
+  assert.deepEqual(reportRequests({ card: card([asked(79, " Standalone check "), asked(77, null, true), asked(79, "again")]) }),
+    [{ n: 77, title: null }, { n: 79, title: "Standalone check" }]);
+  assert.deepEqual(reportRequests({ card: card([]) }), []);
+  assert.deepEqual(reportRequests({ card: { task: { id: "YN-2" }, responsible: null } }), [], "a card no request was routed to");
+  assert.deepEqual(reportRequests({ key: "lead-note" }), [], "no task's card");
+  assert.deepEqual(reportRequests(null), []);
 });
