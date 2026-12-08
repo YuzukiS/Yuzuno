@@ -45,9 +45,9 @@ const DOCK_MOTION_MS = 180 + 100;
  * its button's strip, 62px from the foot, and a margin above. */
 const PANEL_FOOT = 72;
 /** The least room a panel opens into above its button: the Turns list's head
- * (59px) and two whole rows of two lines (about 80px each) with its padding,
- * the 240px phone-docks.css already gives a panel that rises over the
- * header. */
+ * (59px) and two whole rows of two lines (74px each on a 320px phone) with
+ * its padding, about 220px; the 240px phone-docks.css already gives a panel
+ * that rises over the header. */
 const SHORT_ROOM = 240;
 
 /**

@@ -623,6 +623,16 @@ async function phone(shape) {
         reading: say(document.querySelector(".turn-dock.touch-list .touch-list-row[aria-current='location']")),
         scroll: Math.round(document.querySelector(".main-panel .conversation-scroll")?.scrollTop ?? -1) };
     });
+    // After Back to latest the reading place catches up a moment later: it
+    // still named the Turn left behind some 2s on (job 9d9479bb), and a panel
+    // opened then has that row as the one being read. It is the conversation's
+    // own reading place, which R-92 does not change; wait for it to name the
+    // last Turn, as it does at the end.
+    const caughtUp = await page.waitForFunction(() => {
+      const n = (document.querySelector(".phone-dock-turns")?.getAttribute("aria-label") ?? "").match(/\d+/g);
+      return !!n && n.length >= 2 && n.at(-2) === n.at(-1);
+    }, null, { timeout: 6000 }).then(() => true, () => false);
+    report.measures[`${shape.name}-reading-caught-up`] = caughtUp;
     await turnsButton.focus();
     await page.keyboard.press("Enter");
     await page.waitForTimeout(150);
