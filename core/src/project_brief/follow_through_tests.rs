@@ -174,12 +174,15 @@ async fn an_answer_to_a_tasks_ask_is_kept_in_its_activity_once_per_message() {
     let before = ws.store.collaboration_call(None, "task_get", json!({"taskId":task})).unwrap();
     let identity = sections::live_key(&ws.store.db.read().unwrap(), &project, "page/install").unwrap().unwrap().identity;
 
-    answered(&ws, &project, answer(&ws, "page/install", 1, "m1", "允许，两版都装"), "accepted").await.unwrap();
+    let first = answer(&ws, "page/install", 1, "m1", "允许，两版都装");
+    let said = home::input_digest(&first);
+    answered(&ws, &project, first, "accepted").await.unwrap();
     let kept = answers(&ws, &task);
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!((kept[0]["kind"].clone(), kept[0]["actor"]["kind"].clone()), (json!("comment"), json!("user")));
+    // All the user said is kept as its reply's digest, which tells it apart from another answer (the receipt keeps it too).
     assert_eq!(kept[0]["source"]["askReply"], json!({"projectId":project,"key":"page/install","sectionId":identity,"version":1,
-        "agentId":"a","clientMessageId":"m1"}));
+        "agentId":"a","clientMessageId":"m1","said":said}));
     let body = kept[0]["body"].as_str().unwrap();
     assert!(body.contains("«About page/install»") && body.contains("`page/install`, version 1"), "{body}");
     assert!(body.ends_with("Left: 允许，两版都装"), "the user's words as they gave them: {body}");

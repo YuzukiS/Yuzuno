@@ -1397,16 +1397,19 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
             announce(ws, Some(&project));
         }
     }
-    // The answer goes into the activity of the task the ask is the card of (R-84 ④), once per message: a retry of
-    // the same reply finds it there. The reply was delivered whatever happens to the record, so a failure to write it
+    // The answer goes into the activity of the task the ask is the card of (R-84 ④), once per message, in the order
+    // Core accepted the messages: a retry of the same reply finds it there, and one of an earlier reply is not
+    // written after a newer answer. The reply was delivered whatever happens to the record, so a failure to write it
     // is logged rather than returned: Home keeps no draft of a delivered answer, and a proposal's request still opens.
     if let Some(row) = shown.as_ref().filter(|_| delivered(&receipt)) {
-        let (store, row, id, words) = (ws.store.clone(), row.clone(), project.clone(), words.clone());
-        let (agent, client) = (input.agent_id.clone(), input.client_message_id.clone());
+        let (store, row, id, words, said) = (ws.store.clone(), row.clone(), project.clone(), words.clone(), digest.clone());
+        let (agent, client, images, files) =
+            (input.agent_id.clone(), input.client_message_id.clone(), input.images.clone(), input.files.clone());
         let recorded = crate::db::blocking(move || {
             let title = row.data["title"].as_str().unwrap_or_default().to_owned();
             super::reply_record::record(&store, &row, &super::reply_record::Answer {
-                project: &id, version, title: &title, words: &words, agent: &agent, client: &client,
+                project: &id, version, title: &title, words: &words, said: &said, images: &images, files: &files,
+                agent: &agent, client: &client,
             })
         }).await;
         match recorded {

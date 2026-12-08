@@ -865,13 +865,9 @@ pub(super) fn mark_replied_form(store: &Store, project: &str, key: &str, version
 /// place nothing (the shown reply's went with its Agent, or none is found), only a reply this send made marks it:
 /// accepted just now, it is the newest, while a retry can't be placed and the answer shown is kept.
 fn newest(db: &Connection, project: &str, key: &str, version: i64, sent: &Sent, shown: Option<&(String, String)>) -> Result<bool> {
-    let order = |agent: &str, client: &str| -> Result<Option<i64>> {
-        Ok(db.prepare_cached("SELECT rowid FROM agent_receipts WHERE agent_id=?1 AND client_id=?2")?
-            .query_row(params![agent, client], |r| r.get(0)).optional()?)
-    };
-    let Some(mine) = order(sent.agent, sent.client)? else { return Ok(false) };
+    let Some(mine) = accepted(db, sent.agent, sent.client)? else { return Ok(false) };
     let before = match shown {
-        Some((agent, client)) => order(agent, client)?,
+        Some((agent, client)) => accepted(db, agent, client)?,
         None => db.prepare_cached(
             "SELECT MAX(rowid) FROM agent_receipts WHERE agent_id=?1 AND client_id!=?2
              AND json_extract(data,'$.origin.kind')='home' AND json_extract(data,'$.origin.projectId')=?3
@@ -880,6 +876,14 @@ fn newest(db: &Connection, project: &str, key: &str, version: i64, sent: &Sent, 
         )?.query_row(params![sent.agent, sent.client, project, key, version], |r| r.get(0))?,
     };
     Ok(before.map_or(sent.fresh, |before| mine >= before))
+}
+
+/// Where the message (Agent, clientMessageId) stands among those Core accepted: its receipt's row, each written under
+/// its Agent's send lock as it was accepted, so a later one is greater. None once Core has no receipt of it. The
+/// order a replied ask shows the user's newest reply by (`newest`), and its task's history keeps (reply_record).
+pub(super) fn accepted(db: &Connection, agent: &str, client: &str) -> Result<Option<i64>> {
+    Ok(db.prepare_cached("SELECT rowid FROM agent_receipts WHERE agent_id=?1 AND client_id=?2")?
+        .query_row(params![agent, client], |r| r.get(0)).optional()?)
 }
 
 /// What Core kept of an answered ask's reply, by its row (YN-223): the reply as the user gave it (`snapshot`), and
