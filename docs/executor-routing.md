@@ -620,7 +620,7 @@ to each harness's own setting, so it holds whichever harness routing chooses.
 | Level | | Codex (`permissionPreset`) | Claude Code (`permissionMode`) | OpenCode (support stops at 2.2.5) | DeepSeek Harness (`dsh`) |
 | --- | --- | --- | --- | --- | --- |
 | `ask` | Ask you first | `ask`: its workspace-write sandbox; leaving it asks you | `default`: what its settings don't allow asks you | Everything asks but reading (a `.env` file asks), searching, listing, asking you and its to-do list | `workspace-write` sandbox, approval `ask`: leaving it asks you (a card). Inside it, commands and edits run without asking, and reads go anywhere, where OpenCode asks before each, so routing gives dsh no executor at this level (`askNotRouted`, see [dsh as the Flash executor](#dsh-as-the-flash-executor-yn-277)) |
-| `auto` | Auto-approve | `auto`: the same sandbox; its automatic reviewer decides leaving it | `auto`: its classifier decides each action | A local executor on Unix: Core answers every permission request itself, never you (see [Core answers an OpenCode executor at Auto-approve](#core-answers-an-opencode-executor-at-auto-approve-yn-78)). Another OpenCode Agent at this level: everything is allowed but a folder outside its own and a loop of the same failing call, which ask; reading a `.env` file asks | The same sandbox: Core refuses leaving it and asks no one. dsh has no reviewer. An executor's file tools are refused what an OpenCode executor's are: a `.env` file, a protected location, Core's data directory; any other file reads, as it does for OpenCode (see [Yuzuno's read fence](dsh.md#yuzunos-read-fence-yn-277)). Another dsh Agent at this level reads as dsh does |
+| `auto` | Auto-approve | `auto`: the same sandbox; its automatic reviewer decides leaving it | `auto`: its classifier decides each action | A local executor on Unix: Core answers every permission request itself, never you (see [Core answers an OpenCode executor at Auto-approve](#core-answers-an-opencode-executor-at-auto-approve-yn-78)). Another OpenCode Agent at this level: everything is allowed but a folder outside its own and a loop of the same failing call, which ask; reading a `.env` file asks | The same sandbox: Core refuses leaving it and asks no one. dsh has no reviewer. An executor's file tools are refused what an OpenCode executor's are: reading a `.env` file, a protected location, Core's data directory, and writing outside the project and its own temporary directory; any other file reads, as it does for OpenCode (see [Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277)). Another dsh Agent at this level reads and writes as dsh does |
 | `full` | Full access | `full`: no sandbox, never asks | Doesn't keep it: Yuzuno never starts it in a mode that skips its checks | Everything is allowed | `danger-full-access`, approval `never`: nothing is sandboxed |
 | `read-only` | Read only | `read-only`: its read-only sandbox without network, never asks; see [Read only](#read-only-yn-74) | `default`, without its shell, file writes, web or sub-agents; see [Read only](#read-only-yn-74) | Everything is denied but reading (not a `.env` file), searching, listing and the Yuzuno tools below | Doesn't keep it: its network, `web_fetch` and MCP tools are open at every level |
 
@@ -928,10 +928,11 @@ and the test checks that:
 - routing passes over OpenCode's Flash candidate, which is off, and chooses dsh's;
 - the executor is dsh on `deepseek-flash` at Auto-approve, with the key's profile;
 - the key is in its own dsh and what that started, and in no other process of the lab Core;
-- it starts with [Yuzuno's read fence](dsh.md#yuzunos-read-fence-yn-277) in place, which an executor at Auto-approve gets;
+- it starts with [Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277) in place, which an executor at Auto-approve gets, and with its own temporary directory as its dsh's `TMPDIR`, `TMP` and `TEMP`;
 - the project's `.env` is in none of its processes;
 - its first Turn reads the task's mail, works through the Workspace MCP, commits and submits its result with the dispatch's ID;
 - the dispatcher gets that result's mail;
+- after a disconnect, a reconnect resumes its session in a new dsh with the same temporary directory, and a second Turn, from the lead's mail, writes a file there with its file tool;
 - no file of the lab Core but its key store holds the key.
 
 ```sh
@@ -959,16 +960,20 @@ first). The executor goes to the next candidate, at its dispatch and again at
 a waiting executor's start. With none, it waits as `whenNone` says, and dsh
 never stands in for it. A preview that names no level judges none. A dsh Agent
 made at Ask you first another way, by hand or from a fixed template that names
-dsh, starts as before: dsh's own Ask you first, without the read fence, which
+dsh, starts as before: dsh's own Ask you first, without the file fence, which
 is not OpenCode's.
 
 Where else it falls back to another candidate:
 - **Read only.** dsh doesn't keep it (`levelNotKept`).
 - **Another machine.** dsh runs on the Core host only (`hostOnly`).
 - **A dsh the fence can't fence.** At Auto-approve, its start is refused, and the executor is rebuilt once on its next candidate before the task's mail reaches it.
+- **No temporary directory of its own.** At Auto-approve, an executor Core can't give one (as for OpenCode: its path too long for the platform, Core's temporary root unusable) fails its start before its dsh runs, naming why, and is rebuilt the same way.
 
-dsh's shell, and the other programs it runs, are not fenced, as OpenCode's
-shell isn't (see the read fence).
+dsh's shell, and the other programs it runs, are not read-fenced, as
+OpenCode's shell isn't. They write where dsh's own sandbox lets them: the
+project and the executor's temporary directory, and a `/tmp` of their own
+with bubblewrap, the host's `/tmp` with Landlock or on macOS (see
+[Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277)).
 
 **A spend cap falls back only with `unknown: "skip"`.** Core counts no spend
 of dsh ([The daily API spend](#the-daily-api-spend)), so the Workspace's daily

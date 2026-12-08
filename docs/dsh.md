@@ -165,46 +165,74 @@ justification and the folder. **Allow once** sends dsh's allow-once option,
 goes once, only to the dsh that asked. An interrupt or a close answers an
 open card `cancelled`. A card's Turn ending takes the card with it.
 
-### Yuzuno's read fence (YN-277)
+### Yuzuno's file fence (YN-277)
 
-A dsh executor at Auto-approve starts with Yuzuno's read fence. Its own file
-tools are refused what Core refuses an OpenCode executor's at that level
+A dsh executor at Auto-approve starts with Yuzuno's file fence, in a temporary
+directory of its own. Its own file tools are refused the reads Core refuses an
+OpenCode executor's at that level
 ([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)),
 and read any other file, outside its folder included, as OpenCode's do there.
-No other dsh Agent has the fence: one you make, at any level, and an executor
-at Ask you first or Full access, from a fixed template, read as dsh does.
-Routing gives dsh no executor at Ask you first.
+They write only where an OpenCode executor's write without asking: the
+project and that temporary directory. No other dsh Agent has the fence or the
+directory: one you make, at any level, and an executor at Ask you first or
+Full access, from a fixed template, read and write as dsh does. Routing gives
+dsh no executor at Ask you first.
 
-What the fence refuses:
+What the fence refuses its file tools:
 
 - reading a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read),
   anywhere, the project's included;
 - reading a protected location, the same list as OpenCode's, whether or not
   it exists;
-- reading Core's data directory, but the executor's own dsh folder, its
+- reading Core's data directory, except the executor's own dsh folder, its
   attached files and its temporary directory;
 - a search (`grep`, `glob`) of a `.env` file, or of a folder that is or holds
   a protected location or Core's data directory, or of `/`. Every other
-  search leaves `.env` files out.
+  search leaves `.env` files out;
+- writing anywhere but the project (the Agent's folder and the Git folder of
+  its worktree) and its own temporary directory: `/tmp`, Core's `$TMPDIR`
+  and another executor's temporary directory included.
 
 What it allows: reading and searching any other file, a file in a folder
-outside the project included; a search there leaves its `.env` files out.
+outside the project included (a search there leaves its `.env` files out),
+and writing the project and the executor's own temporary directory.
 
-The fence is for reads. Writes are dsh's sandbox's: its file tools and its
-commands write in the project, its Git folder, `/tmp` and the temporary
-directory dsh gets from Core (`$TMPDIR`). Anywhere else, its sandbox denies
-a file tool's write outright, and Core refuses a command's request to go past
-the sandbox at Auto-approve. An
-OpenCode executor at Auto-approve writes outside its folder only in a
-temporary directory of its own, so a dsh executor may write in `/tmp` and
-Core's `$TMPDIR` where an OpenCode one is refused.
+**Its temporary directory** is the one an OpenCode executor gets, from the
+same place and with the same life
+([its own temporary directory](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)):
+`<data>/t/<a prefix of its ID>`, 0700, recorded with its identity, reused by
+each start of the same executor (a reconnect, a new Core) while it is still
+that directory, and released, never deleted, with the executor. dsh gets it as
+`TMPDIR`, `TMP` and `TEMP` and as a folder its sandbox may write
+(`additionalWritableRoots`). When Core can't give one (its path too long for
+the platform, Core's temporary root unusable, a record that no longer
+matches), the start fails before dsh runs, so before any session or mail,
+and names why. A routed executor is then rebuilt on its next candidate.
 
-Each check looks at the path the tool names and at its real path, links
-followed. A refusal fails only that tool call, with `EACCES`, the operation
-refused (reading or searching) and the path. The executor's `AGENTS.md` lists
-the rules and the protected locations. It tells the model not to call a
-refused operation again or reach the same file another way, and to tell its
-lead which operation and path were refused when its work needs them.
+**What the shell may write.** The fence is in dsh's own Node, so it holds for
+its file tools only. dsh's commands (`bash`, background jobs, `workflow`
+programs) write where dsh's own sandbox lets them: the project, its Git folder
+and the executor's temporary directory, and also
+
+- on Linux with bubblewrap, a `/tmp` of their own that no other process sees;
+- on Linux with Landlock, when bubblewrap can't run, and on macOS, the
+  host's `/tmp`.
+
+Anywhere else a command's write is denied, and Core refuses its request to go
+past the sandbox at Auto-approve. Commands get `TMPDIR` as dsh does, so tools
+that make temporary files make them in the executor's own directory.
+OpenCode's commands run without a sandbox: OpenCode 2.2.5 asks only for a
+command's directory changes.
+
+Each read check looks at the path the tool names and at its real path, links
+followed. A refused read fails only that tool call, with `EACCES`, the
+operation refused (reading or searching) and the path. A refused write fails
+with dsh's own `[sandbox: file access denied under workspace-write mode]` and
+the path, before anything is written. The executor's `AGENTS.md` lists the
+rules, the folders its file tools write and the protected locations. It tells
+the model not to call a refused operation again or reach the same file
+another way, and to tell its lead which operation and path were refused when
+its work needs them.
 
 **How.** dsh's sandbox limits writes only, so the fence is in dsh's own Node.
 Each fenced start writes `node-fence.cjs` in the Agent's dsh
@@ -218,47 +246,64 @@ dsh's worker threads too.
 - dsh's `grep` and `glob` run ripgrep through one function. A module hook
   gives dsh a fenced copy of it. Any other import of ripgrep's package is
   refused.
+- dsh's file tools check each write against one list of writable folders
+  (`writableRoots` of `@deepseek-ai/dsh-sandbox`): the project, its extra
+  folders, `/tmp` and Node's temporary folder. The same module hook gives
+  the file tools' sandbox (`@deepseek-ai/dsh-fs-sandbox`), and it alone, a
+  list cut to the project and the executor's temporary directory. dsh's
+  command sandbox keeps its own list, as described above.
 - dsh loads the project's `.env` and its home's into its environment as it
   starts. With the fence those reads are refused too, so neither reaches dsh
   or the commands it runs. dsh says so on its stderr.
 
-**Checked before any Turn.** Once the fence has fenced dsh's searches, it
-writes `fence-state.json` beside the fence file. dsh 0.2.2-rc.5 does that
-before it answers `initialize`. Without the file, start check 4 refuses the
-start. A Node without module hooks fails the start the same way. A refused
-start is a definite failure, so a routed executor is rebuilt once on its next
-candidate, before the task's mail reaches it. The checks Core runs before that
-(`--version`, the configuration and its schema) run no tool and don't load
-the fence.
+**Checked before any Turn.** As the fence takes over dsh's searches and its
+file tools' list of writable folders, it records each in `fence-state.json`
+beside the fence file. dsh 0.2.2-rc.5 loads both before it answers
+`initialize`. Without both, start check 4 refuses the start and says which
+is missing. A Node without module hooks fails the start the same way. A
+refused start is a definite failure, so a routed executor is rebuilt once on
+its next candidate, before the task's mail reaches it. The checks Core runs
+before that (`--version`, the configuration and its schema) run no tool and
+don't load the fence.
 
 **What it is not.**
-- It is no sandbox, as OpenCode's answers are none. What dsh runs outside
-  its own Node doesn't load the fence and can read whatever your account
-  can: the commands of its `bash` and its background jobs, the programs of
-  its `workflow` tool (a Node process of their own), and what they start.
-  `cat .env` in the project reads it. OpenCode 2.2.5 asks only for a
-  command's directory changes, so a command it runs in the project reads
-  anywhere too.
+- It is no sandbox for reads, as OpenCode's answers are none. What dsh runs
+  outside its own Node doesn't load the fence and can read whatever your
+  account can: the commands of its `bash` and its background jobs, the
+  programs of its `workflow` tool (a Node process of their own), and what
+  they start. `cat .env` in the project reads it. A command OpenCode runs in
+  the project reads anywhere too.
 - A hard link to a protected file under another name is not recognized,
   as on OpenCode.
 - Nothing is fenced for a dsh Agent other than an executor at Auto-approve.
 
-Tests: `dsh_fence::tests` runs the fence in Node against synthetic files, in
-CI. With the stand-in dsh, `routing_policy::dsh_start_tests` routes an
-executor at Auto-approve: its dsh starts fenced, and one whose fence missed
-dsh's searches is refused at its start and rebuilt on the next candidate.
-`dsh_agent::tests` starts a dsh Agent that isn't an executor, at Ask you first
-and at Auto-approve, without the fence. `routing_policy::start_tests` routes
-executors at Ask you first, and with no level, past dsh to the next candidate.
-Two lab tests use a real dsh:
+Tests: `dsh_fence::tests` runs the fence in Node against synthetic files and
+stand-ins of dsh's ripgrep and sandbox packages, in CI: the file tools'
+sandbox gets the list without `/tmp`, Core's `$TMPDIR` or an extra folder the
+fence leaves out, and any other importer gets dsh's own. With the stand-in
+dsh, `routing_policy::dsh_start_tests` routes an executor at Auto-approve: its
+dsh starts fenced, with its own temporary directory, and one whose fence
+missed dsh's searches is refused at its start and rebuilt on the next
+candidate. `dsh_agent::tests` starts a dsh Agent that isn't an executor, at
+Ask you first and at Auto-approve, without the fence or a temporary directory
+of its own, and an executor at Auto-approve that Core can't give a temporary
+directory, whose start fails before its dsh runs; given one, it starts with
+it, and a reconnect after a disconnect resumes its session with the same one.
+`routing_policy::start_tests` routes executors at Ask you first, and with no
+level, past dsh to the next candidate. Two lab tests use a real dsh:
 - `dsh_tests::real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused`
   has the stand-in model call each tool, on synthetic files: the protected
   ones are refused, and an ordinary file in a folder outside the project and
   the temporary areas (`YUZUNO_LAB_OUTSIDE_DIR`) reads and searches, while
-  that folder's `.env` is refused and an edit there changes nothing. An edit
-  in `$TMPDIR` goes through.
+  that folder's `.env` is refused and an edit there changes nothing. Its file
+  tools write the project and its own temporary directory, and are denied
+  Core's `$TMPDIR`, another executor's temporary directory and a folder dsh
+  is given as writable that the fence leaves out, which shows the cut that
+  drops `/tmp` is in place; the test never touches `/tmp`. Its shell writes
+  its temporary directory and is denied Core's `$TMPDIR`.
 - `routing_policy::dsh_e2e_tests` runs a real Flash Turn with the fence in
-  place.
+  place, then a disconnect and a reconnect with the same temporary directory,
+  and a second Turn from the lead's mail that writes a file there.
 
 ## Workspace MCP
 
@@ -311,8 +356,9 @@ finds without an update gets one reminder Turn, as a Codex Turn does.
   resources, so Core sends none (dsh-acp `content.ts`, the same from
   0.2.2-rc.1 to rc.5). Its sandbox lets its tools read anywhere but write only
   in the Agent's folder, Git's for a worktree, `/tmp` and the temporary folder
-  it inherits (TMPDIR, else TMP or TEMP), so at Ask you first and Auto-approve
-  the files are read-only to it. A dsh whose writable folders overlap Core's
+  it inherits (TMPDIR, else TMP or TEMP; an executor's at Auto-approve is its
+  own, and its file tools don't write `/tmp`), so at Ask you first and
+  Auto-approve the files are read-only to it. A dsh whose writable folders overlap Core's
   folder of its files (an Agent's folder above Core's data, or inside that
   folder) is refused them: the message isn't sent and the draft is kept. At
   Full access nothing is sandboxed, as for every harness; Core checks each
