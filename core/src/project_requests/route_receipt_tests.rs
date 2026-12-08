@@ -125,7 +125,7 @@ async fn a_self_claimed_review_is_the_users_to_confirm_and_confirming_completes_
         task["result"]["id"].as_str().unwrap()));
     assert_eq!(accepted, 1, "recorded as the user's acceptance of that result");
     let (status, again) = lab.confirm_with(m, json!({"workspaceId":lab.workspace})).await;
-    assert_eq!((status, again["completed"].clone()), (StatusCode::OK, Value::Null), "confirmed again: nothing more {again}");
+    assert_eq!((status, again["completed"].clone()), (StatusCode::OK, json!([])), "confirmed again: nothing more {again}");
 }
 
 // The front desk routes R-1 to Member: the route dispatches it, so Member's
