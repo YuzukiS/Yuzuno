@@ -257,14 +257,18 @@ dsh's worker threads too.
   or the commands it runs. dsh says so on its stderr.
 
 **Checked before any Turn.** As the fence takes over dsh's searches and its
-file tools' list of writable folders, it records each in `fence-state.json`
-beside the fence file. dsh 0.2.2-rc.5 loads both before it answers
-`initialize`. Without both, start check 4 refuses the start and says which
-is missing. A Node without module hooks fails the start the same way. A
-refused start is a definite failure, so a routed executor is rebuilt once on
-its next candidate, before the task's mail reaches it. The checks Core runs
-before that (`--version`, the configuration and its schema) run no tool and
-don't load the fence.
+file tools' list of writable folders, it marks each with a file of its own,
+`ripgrep` and `writes`, in a folder Core makes new for each start
+(`fence-ready/<start>/` beside the fence file, every earlier start's removed
+first). Each of dsh's threads loads the fence and may write a mark at the
+same moment as another; since no mark reads or rewrites another, none is
+lost, and no mark of an earlier start counts. dsh 0.2.2-rc.5 loads both
+before it answers `initialize`. Without both, start check 4 refuses the start
+and says which is missing. A Node without module hooks fails the start the
+same way. A refused start is a definite failure, so a routed executor is
+rebuilt once on its next candidate, before the task's mail reaches it. The
+checks Core runs before that (`--version`, the configuration and its schema)
+run no tool and don't load the fence.
 
 **What it is not.**
 - It is no sandbox for reads, as OpenCode's answers are none. What dsh runs
@@ -280,8 +284,11 @@ don't load the fence.
 Tests: `dsh_fence::tests` runs the fence in Node against synthetic files and
 stand-ins of dsh's ripgrep and sandbox packages, in CI: the file tools'
 sandbox gets the list without `/tmp`, Core's `$TMPDIR` or an extra folder the
-fence leaves out, and any other importer gets dsh's own. With the stand-in
-dsh, `routing_policy::dsh_start_tests` routes an executor at Auto-approve: its
+fence leaves out, and any other importer gets dsh's own. There, 16 threads let
+go at once, half importing each package, leave both marks, start after
+start. With the stand-in dsh, `dsh_tests` refuses a start missing either
+mark, never counting an earlier start's, and
+`routing_policy::dsh_start_tests` routes an executor at Auto-approve: its
 dsh starts fenced, with its own temporary directory, and one whose fence
 missed dsh's searches is refused at its start and rebuilt on the next
 candidate. `dsh_agent::tests` starts a dsh Agent that isn't an executor, at
