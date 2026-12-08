@@ -924,6 +924,7 @@ run as the OpenCode one above, with `YUZUNO_DSH_BIN` (a real dsh) instead of
 `YUZUNO_OPENCODE_BIN`. A lead dispatches with a fast Auto-approve template,
 and the test checks that:
 
+- for a fast executor at Ask you first, the same policy gives dsh nothing (`askNotRouted`);
 - routing passes over OpenCode's Flash candidate, which is off, and chooses dsh's;
 - the executor is dsh on `deepseek-flash` at Auto-approve, with the key's profile;
 - the key is in its own dsh and what that started, and in no other process of the lab Core;

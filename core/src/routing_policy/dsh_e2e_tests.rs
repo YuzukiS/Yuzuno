@@ -135,6 +135,19 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
         3. Commit answer.txt with git, with the message \"lab: answer\".\n\
         4. Submit your result for task {task} with the Yuzuno tool task_submit_result: status review, the summary \"sum=<the sum>\", \
         and this message's dispatchId.\nDo nothing else.");
+    // The Ask comparison (YN-277): this policy gives a fast executor at Ask you first no dsh, and at
+    // Auto-approve dsh's Flash candidate, as Core's evaluator judges a dispatch now.
+    let gathered = ws.routing_gathered().await.unwrap();
+    let stored = ws.store.routing_policy().unwrap();
+    let assume = super::evaluate::Assume::default();
+    for (level, chosen, dsh) in [("ask", Value::Null, ("skipped", "askNotRouted")), ("auto", json!("c-dsh-flash"), ("chosen", ""))] {
+        let mut inputs = gathered.inputs(chrono::Utc::now(), Some("local"), &[], None, Some(level), &assume);
+        inputs.tier = Some("fast");
+        let route = super::evaluate::evaluate(stored.version, &stored.policy, "dispatch", &inputs).record;
+        eprintln!("at {level}: chosen {}, dsh Flash {} {}", route["chosen"], route["candidates"][1]["state"], route["candidates"][1]["reasons"]);
+        assert_eq!((route["chosen"].clone(), route["candidates"][1]["state"].clone(), route["candidates"][1]["reasons"][0]["code"].as_str().unwrap_or_default()),
+            (chosen, json!(dsh.0), dsh.1), "at {level}: {route}");
+    }
     let started = Instant::now();
     let dispatched = ws.collaboration_call(Some("lead"), "task_dispatch", json!({"requestId": "yn277 e2e dispatch", "taskId": task,
         "expectedVersion": 1, "executor": {"templateId": "fast-auto"}, "body": body})).await.expect("the dispatch");
