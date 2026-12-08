@@ -404,20 +404,35 @@ pub(super) fn archive(db: &Connection, row: &Row, at: &str) -> Result<()> {
 /// cancelled or archived (collaboration_store.rs `save_task`). Every live
 /// section bound to it by its own `task` or its topic's leaves the live
 /// Brief as archived, a report the user has not read yet too (YN-195: Home
-/// shows it in Done for its 30 days, no longer counted as new), but an
-/// unresolved ask, which leaves only when its owner resolves it. A report
-/// an older Core kept live unread still leaves when it is opened
-/// (`mark_opened`). Implicit bindings archive nothing. No section, version,
-/// Seen or opened mark changes, nor the Brief's version, as with a Seen
-/// mark; a release later hands what stays to the executor's dispatcher
-/// (`hand_over`).
+/// shows it in Done for its 30 days, no longer counted as new), and so does
+/// an ask the user has answered (R-84 ③): it stays replied, with its answer
+/// readable in History, and nobody needs to resolve it once its task is
+/// over. An ask still open stays, the user's to answer, and Home says its
+/// task has ended. A report an older Core kept live unread still leaves
+/// when it is opened (`mark_opened`). Implicit bindings archive nothing. No
+/// section, version, Seen or opened mark changes, nor the Brief's version,
+/// as with a Seen mark; a release later hands what stays to the executor's
+/// dispatcher (`hand_over`).
 pub(crate) fn task_closed(db: &Connection, task: &str) -> Result<()> {
     let rows = sections::bound_to(db, task)?;
     let at = now();
-    for row in rows.iter().filter(|row| !row.unresolved_ask()) {
+    for row in rows.iter().filter(|row| !row.unresolved_ask() || row.replied_ask()) {
         archive(db, row, &at)?;
     }
     Ok(())
+}
+
+/// In the transaction that marks the ask `row` replied (sections.rs `mark_replied_form`): an ask answered after the
+/// task it is the card of ended (by its own `task` or its topic's, as `task_closed` archives) leaves the live Brief
+/// at once, as it would have with its task (R-84 ③), so an answer and the task's end that cross never leave an
+/// answered ask live on an ended task.
+pub(super) fn answered_after_end(db: &Connection, row: &Row) -> Result<bool> {
+    let Some(task) = explicit(db, row)? else { return Ok(false) };
+    if !task_ended(db, &task)? {
+        return Ok(false);
+    }
+    archive(db, row, &now())?;
+    Ok(true)
 }
 
 /// In the transaction that saves the user's choice of `project`'s leads
@@ -515,7 +530,12 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
         if row.kind != "ask" || !seen.insert(row.identity) || cards.binding(&row)?.as_deref() != Some(task) {
             continue;
         }
-        let state = if row.live { row.ask_state.clone().unwrap_or_else(|| "open".into()) } else { "resolved".into() };
+        // One its task's end archived (R-84 ③) stays answered, never taken on by its owner.
+        let state = match row.history_reason.as_deref() {
+            _ if row.live => row.ask_state.clone().unwrap_or_else(|| "open".into()),
+            Some("archived") if row.replied_ask() => "replied".into(),
+            _ => "resolved".into(),
+        };
         asks.push(json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
             "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())}));
     }

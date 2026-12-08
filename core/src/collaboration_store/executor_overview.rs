@@ -289,7 +289,8 @@ fn jobs(db: &Connection, task: &str, agent: &str) -> Result<Vec<Value>> {
 
 /// Its own Home Asks for the gates of `task` (T-43 S4, the user's option
 /// D), oldest first, each as its newest row says: open, replied, or
-/// resolved. An ask names its task by any key it has.
+/// resolved. One the user answered stays replied once its task's end
+/// archived it (R-84 ③). An ask names its task by any key it has.
 fn gate_asks(db: &Connection, agent: &str, task: &str) -> Result<Vec<Value>> {
     let mut query = db.prepare(
         "SELECT project_id,key,version,live,ask_state,history_reason,COALESCE(ask_since,updated_at),replied_at,
@@ -318,7 +319,7 @@ fn gate_asks(db: &Connection, agent: &str, task: &str) -> Result<Vec<Value>> {
             continue;
         }
         let state = match (live, ask_state.as_deref(), history.as_deref()) {
-            (true, Some("replied"), _) => "replied",
+            (true, Some("replied"), _) | (false, Some("replied"), Some("archived")) => "replied",
             (true, Some("resolved"), _) | (false, _, Some("resolved")) => "resolved",
             (true, _, _) => "open",
             // Taken down some other way: no answer of yours.
