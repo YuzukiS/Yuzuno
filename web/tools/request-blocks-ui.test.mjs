@@ -1451,3 +1451,92 @@ test("a proposal bound to no task: answered, an Answered line under Details once
   assert.equal(page.document.querySelector(".project-ask"), null, "neither is the Project's");
   assert.deepEqual(page.errors, []);
 });
+
+// R-87 §3.1 (YN-273 A): the images and files the user attached, under their own message in the request's conversation:
+// the request's under its words, a follow-up's under that follow-up, whole, numbered in the order kept; one that cannot be
+// read keeps its place and number. Synthetic image IDs; the page reads them from the Project's images.
+function r87({ older = false } = {}) {
+  id = 870;
+  const card = section("yn-273", "status", "R-87 · images in the conversation", 5, { status: { asOf: ago(5), validFor: 3600, stale: false },
+    card: bind("YN-273") });
+  const follow = (n, minutes, text, images = []) => ({ n, text, textBlocks: null, images, files: [], at: ago(minutes), messageId: `f87-${n}`,
+    deliveredTo: [{ agentId: "d", name: "Dev Lead", delivery: "accepted" }] });
+  const r = request(87, 60, "doing", [routed(card, "YN-273")], {
+    text: "See images 1 and 2: the project's answer is needed too. See image 3.",
+    images: ["aaa1.png", "bbb2.png", "ccc3.png"],
+    files: [{ id: "f-1", name: "notes.txt", bytes: 120 }],
+    replies: [follow(1, 50, "Show my images in the conversation too."), follow(2, 10, "And this one, from the phone.", ["ddd4.png"])],
+  });
+  if (older) {
+    delete r.images;
+    delete r.files;
+    r.replies = r.replies.map(({ images, files, ...rest }) => rest);
+  }
+  return { requests: [r], sections: [card] };
+}
+
+test("R-87 the request's images under its words, a follow-up's under it, whole and numbered; one unreadable keeps its place", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const page = mount({ lang });
+    page.window.renderPage(r87());
+    await tick();
+    // Folded: the newest follow-up says it took an image, one step to it in the conversation.
+    const figures = lineOf(page, 87, "follow").querySelector(".request-look-figures");
+    assert.equal(page.text(figures), t("1 image ↓", "附图 1 ↓"));
+    figures.click();
+    await tick();
+    const b = page.block(87);
+    assert.equal(b.querySelector(".request-block-body").dataset.view, "thread");
+    assert.equal(page.document.activeElement, b.querySelector('.request-thread > li[data-reply="2"]'), "it lands on that follow-up");
+    const shots = (selector) => [...b.querySelectorAll(`${selector} .input-images[data-layout="whole"] > .input-image`)];
+    const mine = shots('.request-thread > li[data-thread-item="mine"]');
+    assert.deepEqual(mine.map((el) => el.dataset.figure), ["1", "2", "3"]);
+    assert.deepEqual(mine.map((el) => el.querySelector("img").getAttribute("src")),
+      ["aaa1.png", "bbb2.png", "ccc3.png"].map((image) => `/api/projects/p1/images/${image}?thumb=true`), "the thumbnails, in the order kept");
+    assert.deepEqual(mine.map((el) => page.text(el.querySelector(".input-image-n"))), ["1", "2", "3"]);
+    assert.deepEqual(mine.map((el) => el.querySelector("button").getAttribute("aria-label")),
+      [1, 2, 3].map((n) => t(`Open image ${n}`, `打开图 ${n}`)));
+    assert.ok(mine.every((el) => el.querySelector("img").getAttribute("decoding") === "async"));
+    assert.equal(page.text(b.querySelector('.request-thread > li[data-thread-item="mine"] .input-file-name')), "notes.txt");
+    assert.equal(shots('.request-thread > li[data-reply="1"]').length, 0, "follow-up #1 took none");
+    const second = shots('.request-thread > li[data-reply="2"]');
+    assert.deepEqual(second.map((el) => el.querySelector("img").getAttribute("src")), ["/api/projects/p1/images/ddd4.png?thumb=true"]);
+    assert.equal(second[0].querySelector(".input-image-n"), null, "one image is not numbered");
+    // Image 2's thumbnail cannot be read: its place and number stay, it says so, the others are as they were.
+    mine[1].querySelector("img").dispatchEvent(new page.window.Event("error"));
+    await tick();
+    const after = shots('.request-thread > li[data-thread-item="mine"]');
+    assert.deepEqual(after.map((el) => el.dataset.figure), ["1", "2", "3"]);
+    assert.equal(page.text(after[1].querySelector(".input-image-missing")), t("Image 2 unavailable", "图 2 取不到"));
+    assert.ok(after[1].hasAttribute("data-missing"));
+    assert.ok(after[0].querySelector("img") && after[2].querySelector("img"));
+    // It opens the viewer on the original, named by its number; closing it puts the focus back on the thumbnail.
+    const open = after[0].querySelector("button");
+    open.focus();
+    open.click();
+    await tick();
+    const dialog = () => page.document.querySelector('[role="dialog"]');
+    assert.ok(dialog(), "the viewer opens");
+    assert.match(page.text(dialog()), lang === "en" ? /Image 1/ : /图 1/);
+    assert.ok([...dialog().querySelectorAll("img")].some((img) => img.getAttribute("src") === "/api/projects/p1/images/aaa1.png"), "the original");
+    dialog().dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await tick(50);
+    assert.equal(dialog(), null);
+    assert.equal(page.document.activeElement, open, "focus back on image 1");
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-87 a request from an older Core, without images or files, draws its conversation as before", async () => {
+  const page = mount();
+  page.window.renderPage(r87({ older: true }));
+  await tick();
+  assert.equal(lineOf(page, 87, "follow").querySelector(".request-look-figures"), null);
+  page.block(87).querySelector('.request-block-foot > .request-block-more[data-view="thread"]').click();
+  await tick();
+  const thread = page.block(87).querySelector(".request-thread");
+  assert.ok(thread);
+  assert.equal(thread.querySelector(".input-images, .input-files, .request-thread-attached"), null);
+  assert.deepEqual(page.errors, []);
+});

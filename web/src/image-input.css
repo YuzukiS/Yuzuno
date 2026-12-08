@@ -57,3 +57,70 @@
   background: var(--paper);
   cursor: pointer;
 }
+/* A message's images shown whole (R-87, ImageAttachments layout="whole"): each at its own proportions, never cropped,
+   at most 64 px high and 240 px wide (48 px high and the row's width on a narrow screen), numbered when there are
+   several; one that cannot be read keeps its place. Sized by max-height and max-width, so the frame is never wider than
+   its image. */
+.input-images[data-layout="whole"] {
+  gap: 8px;
+  padding: 6px 0 2px;
+  align-items: flex-start;
+}
+.input-images[data-layout="whole"] .input-image {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+.input-images[data-layout="whole"] .input-image-open {
+  position: relative;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  cursor: zoom-in;
+}
+.input-images[data-layout="whole"] .input-image-open > img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-height: 64px;
+  max-width: 240px;
+  object-fit: initial;
+  border-radius: 0;
+}
+.input-images[data-layout="whole"] .input-image[data-missing] .input-image-open {
+  display: grid;
+  place-items: center;
+  min-width: 132px;
+  height: 64px;
+  border-style: dashed;
+  cursor: pointer;
+}
+.input-image-missing {
+  padding: 0 8px 0 24px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.input-image-n {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--paper) 86%, transparent);
+  color: var(--ink);
+  font-size: 11px;
+  line-height: 18px;
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .input-images[data-layout="whole"] .input-image-open > img {
+    max-height: 48px;
+    max-width: 100%;
+  }
+  .input-images[data-layout="whole"] .input-image[data-missing] .input-image-open {
+    height: 48px;
+  }
+}

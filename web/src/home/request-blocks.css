@@ -823,6 +823,14 @@
   text-underline-offset: 3px;
   cursor: help;
 }
+/* R-87 §3.1: the images and files a message of the user's took, under its words. */
+.request-thread-attached {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+.request-thread-attached .input-files {
+  padding: 4px 0 0;
+}
 /* R-45 §3.4: what each line of the conversation is, as to the follow-ups, on a row under its words. */
 .request-thread-tags {
   grid-column: 2 / -1;

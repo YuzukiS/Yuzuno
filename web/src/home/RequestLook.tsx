@@ -51,6 +51,9 @@ export const lookText = strings(
     /** Replied, and nothing delivered since the follow-up (R-61): what came before it is taken back. */
     redo: "Nothing new delivered yet",
     project1: "Project",
+    /** The newest follow-up took images (R-87 §3.1 rule 7): the conversation opens at it. */
+    figures: (n: number) => (n === 1 ? "1 image ↓" : `${n} images ↓`),
+    figuresLabel: (n: number, m: number) => `Show the ${n === 1 ? "image" : `${n} images`} of follow-up #${m} in the conversation`,
     related: "Related",
     openedFrom: (n: number) => `Opened from a proposal in R-${n}`,
     openedHere: (n: number) => `R-${n}, opened from a proposal here`,
@@ -90,6 +93,8 @@ export const lookText = strings(
     undelivered: "未交付",
     redo: "还没有新交付",
     project1: "项目",
+    figures: (n) => `附图 ${n} ↓`,
+    figuresLabel: (n, m) => `在对话里查看追问 #${m} 的 ${n} 张附图`,
     related: "相关",
     openedFrom: (n) => `从 R-${n} 的提议拆出`,
     openedHere: (n) => `R-${n} 从这里的提议拆出`,
@@ -183,7 +188,7 @@ function NotYet() {
  */
 export function LookLines({
   block, projectId, fact, reply = false, askCard = null, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend, resending = false,
-  readOnly = false, acceptActions,
+  readOnly = false, acceptActions, onShowFollowUp,
 }: {
   block: RequestBlock;
   projectId: string;
@@ -203,6 +208,8 @@ export function LookLines({
   resending?: boolean;
   readOnly?: boolean;
   acceptActions?: ReactNode;
+  /** Opens its conversation at follow-up `m`, for the images it took (R-87 §3.1 rule 7). */
+  onShowFollowUp?: (m: number) => void;
 }) {
   const language = useLanguage();
   const t = lookText(language);
@@ -232,7 +239,7 @@ export function LookLines({
     (Date.parse(latest.note.at) <= resultAt || latest.note.note.trim() === result.body.trim());
   const followLine = follow && (
     <FollowLine key={follow.latest.n} follow={follow} block={block} replyInConversation={!!replyInConversation}
-      onResend={onResend} resending={resending} readOnly={readOnly} />
+      onResend={onResend} resending={resending} readOnly={readOnly} onShowFollowUp={onShowFollowUp} />
   );
   const covered = accepting && result && now.kind !== "fact" && now.task === result.task &&
     (now.body.trim() === result.body.trim() || (now.kind === "progress" && row?.task.status === "done"));
@@ -388,14 +395,17 @@ export function RelatedLine({ block, onShowBlock }: { block: RequestBlock; onSho
  * again. Only "the project" speaks; who that was, in its tip. The foot's "Conversation" opens it there, at that
  * follow-up, marked as R-45 marks it.
  */
-function FollowLine({ follow, block, replyInConversation, onResend, resending, readOnly }: {
+function FollowLine({ follow, block, replyInConversation, onResend, resending, readOnly, onShowFollowUp }: {
   follow: BlockFollowUp; block: RequestBlock; replyInConversation: boolean; onResend?: (m: number) => void; resending: boolean; readOnly: boolean;
+  onShowFollowUp?: (m: number) => void;
 }) {
   const language = useLanguage();
   const t = lookText(language);
   const p = progressText(language);
   const nameOf = useFollowUpName();
   const { latest } = follow;
+  // Its own images only, as Core keeps them with it; the request's own are under its words in the conversation.
+  const figures = block.request.replies.find((reply) => reply.n === latest.n)?.images?.length ?? 0;
   const note = latest.state === "answered" || latest.state === "later" ? latest.note : null;
   // Followed up and replied, nothing delivered since (R-61): said as such, not as settled.
   const redo = block.state === "followUp" && note !== null;
@@ -416,6 +426,12 @@ function FollowLine({ follow, block, replyInConversation, onResend, resending, r
           {latest.state === "unsent" && onResend && !readOnly && (
             <button type="button" className="talk-link" disabled={resending} onClick={() => onResend(latest.n)}>
               {p.follow.resend}
+            </button>
+          )}
+          {figures > 0 && onShowFollowUp && (
+            <button type="button" className="talk-link request-look-figures" data-figures={figures} aria-label={t.figuresLabel(figures, latest.n)}
+              onClick={() => onShowFollowUp(latest.n)}>
+              {t.figures(figures)}
             </button>
           )}
         </>

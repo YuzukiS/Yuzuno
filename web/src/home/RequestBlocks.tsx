@@ -2,6 +2,8 @@ import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, 
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
+import { ImageAttachments } from "../ImageAttachments";
+import { FileAttachments } from "../FileAttachments";
 import { Tip, TipText } from "../Tip";
 import { settleWhenLanded } from "../settle";
 import { useTimeDisplay } from "../time-preferences";
@@ -14,6 +16,8 @@ import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
 import { scrollWithinHome } from "./HomeJumps";
+import { homeFileUrl, type HomeFile } from "./home-files";
+import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
 import type { Deliverable, ProjectRequest } from "./project-talk-api";
 import { AcceptSuggestions } from "./AcceptSuggestions";
@@ -706,6 +710,10 @@ export function RequestBlockView({
       onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
       resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
       readOnly={common.readOnly}
+      onShowFollowUp={onShowThread ? (m) => {
+        const item = block.follow?.items.find((one) => one.n === m);
+        onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
+      } : undefined}
     />
   );
   const progress = bar && (
@@ -1006,6 +1014,16 @@ function RequestThread({ request, follow, focus, landed, common }: {
     Array.isArray(note.replyTo) && note.replyTo.length ? [tag(t.tag.answers(note.replyTo), "ok")]
       : !Array.isArray(note.replyTo) && Date.parse(note.at) > firstFollowUp ? [tag(t.tag.unlinked, "link")]
         : null;
+  // The images and files the user's own message took (R-87 §3.1): only its own, in the order Core keeps them, the images
+  // whole and numbered as the words name them ("image 1, 2, 3"); nothing for one that took none, or from an older Core.
+  const attached = (images: readonly string[] | undefined, files: readonly HomeFile[] | undefined) =>
+    images?.length || files?.length ? (
+      <div className="request-thread-attached">
+        <ImageAttachments layout="whole" images={(images ?? []).map((id) => ({ id }))}
+          imageUrl={(id, thumb) => homeImageUrl(common.projectId, id, thumb)} />
+        <FileAttachments files={files ?? []} href={(file) => homeFileUrl(common.projectId, file.id, file.name)} projectId={common.projectId} />
+      </div>
+    ) : null;
   const list = useRef<HTMLOListElement>(null);
   const flash = useRef<(() => void) | null>(null);
   const items = conversation([request]).filter((item) => item.kind !== "looking");
@@ -1042,6 +1060,7 @@ function RequestThread({ request, follow, focus, landed, common }: {
                 <b>{request.from ? t.proposed(request.from.n) : t.you}</b>
                 <MessageContent text={request.text} blocks={request.textBlocks ?? undefined} />
                 <When at={at} />
+                {attached(request.images, request.files)}
               </li>
             );
           case "reply":
@@ -1050,6 +1069,7 @@ function RequestThread({ request, follow, focus, landed, common }: {
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
+                {attached(item.reply.images, item.reply.files)}
                 <Tags tags={[...(followTags(item.reply.n) ?? []), item.reply.splitTo ? tag(t.tag.splitTo(item.reply.splitTo.n), "link") : null,
                   // YN-269: the report version it was written beside, which opens as it was.
                   item.reply.about ? <ReplyAbout key="about" about={item.reply.about} workspaceId={common.workspaceId} projectId={common.projectId}
