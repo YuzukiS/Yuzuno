@@ -42,6 +42,49 @@ wait for agents; during preparation it only stops the steps after it.
    it to pause gets one message to continue that work; the rules are in
    `core/src/updates/resume.rs`.
 
+### Keeping busy Claude sessions running
+
+Off by default. With "Keep busy Claude sessions running through updates" on
+(`POST /api/updates/handoff`, `{"enabled":true}`; Linux and WSL only), Apply
+no longer waits for a local Claude Agent whose Turn is running or waiting for
+an approval, when the new release says it can take such sessions over and runs
+the same Claude bridge (`core/src/updates/handoff.rs`). Such an Agent is listed
+with the other busy ones, marked as kept (`handoff: true`), and is not asked to
+pause. Everything else waits as before, each busy Agent with a code saying why
+(`waits`): dsh (`dsh`: it takes its Workspace credential only when a session
+starts, and the new Core revokes the old one), OpenCode and Codex (`harness`),
+Claude Agents on another machine (`remote`), a message still being sent
+(`sending`), a connection still starting (`notReady`), an uncertain result
+(`uncertain`), an approval held in this Core only (`heldApproval`), known
+background shells (`backgroundShells`), and a session this Core took over in an
+earlier update (`takenOver`). An update that keeps no session says why in
+`handoff.reason`: the setting is off (`off`), the platform is not supported
+(`platform`), the new release runs another Claude bridge (`bridge`) or cannot
+take sessions over (`release`).
+
+When nothing else is busy, the seal stops reading each kept bridge on a line
+boundary; its process, Claude CLI, tools and pending approvals run on. At Stop
+the old Core writes what the new one needs into `updates/handoff-<operation>/`
+(no credentials) and passes the bridges' pipes, with what it had read but not
+yet taken, to the update helper, which hands them to the new Core when it starts
+it. The new Core checks each session's Agent, process, session and Turn,
+replaces its Workspace MCP credential (every earlier one is revoked when a Core
+starts), and only then restores the other sessions. An approval shown before
+the switch can be answered after it; one whose answer was recorded but may not
+have reached Claude is not offered again.
+
+Nothing is sent twice. A session whose check fails has its pipes closed, which
+ends its bridge, and is marked as after any Core restart: its Turn's outcome is
+unknown and its prompt is not sent again. If the update stops before Stop, the
+kept sessions run on in the old Core. A failed new Core or a rollback hands no
+session over again: what it had taken over ends with it, and a session a Core
+took over is waited for in that Core's next update. A Workspace tool call
+made during the switch, about a second, can fail once. A kept bridge stays in
+the old Core's process group. Sub-agent file previews held in memory are not
+carried over. `/api/updates` reports `handoff` (`supported`, `enabled`,
+`planned` for the current update, `reason` when it keeps none, and the new
+Core's `outcome` per session).
+
 Closing a browser does not cancel an accepted operation. Reopening reads its
 durable progress. A timed-out POST is an uncertain response: inspect saved
 status before retrying; a retry uses the same request ID. Waiting and helper

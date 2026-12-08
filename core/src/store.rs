@@ -1385,6 +1385,14 @@ fn event_turns(db: &Connection, id: &str, kind: &str, data: &Value) -> Result<Ve
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_keeping(path, &HashSet::new())
+    }
+
+    /// `open`, leaving the Agents in `kept` as their records say: their
+    /// Claude sessions ran on through a Core update and this Core is to take
+    /// them over (updates/handoff.rs, YN-266). Each one it cannot take over
+    /// is marked restarted then (`mark_restarted`), as `open` marks the rest.
+    pub fn open_keeping(path: &Path, kept: &HashSet<String>) -> Result<Self> {
         let workspace_lock = lock_workspace(path)?;
         let db = Connection::open(path)?;
         db.busy_timeout(BUSY_TIMEOUT)?;
@@ -1469,7 +1477,7 @@ impl Store {
         }
         // Disk is historical evidence, never proof a process is still running.
         for a in store.agents()? {
-            if a.closed_at.is_some() { continue; }
+            if a.closed_at.is_some() || kept.contains(&a.id) { continue; }
             if let Err(error) = store.mark_restarted(&a.id) {
                 eprintln!("Workspace could not mark Agent {} restarted: {error:#}", a.id);
             }
@@ -1481,7 +1489,7 @@ impl Store {
     /// `Store::open`'s restart marking: the metadata, the receipts still
     /// being sent and the newest Turn's status are all it reads, and it
     /// changes only the metadata and those receipts.
-    fn mark_restarted(&self, id: &str) -> Result<()> {
+    pub(crate) fn mark_restarted(&self, id: &str) -> Result<()> {
         let lock = self.record_lock(id);
         let _record = lock.lock();
         let (mut d, newest_in_progress) = {

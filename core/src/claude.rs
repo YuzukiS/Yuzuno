@@ -720,6 +720,9 @@ impl Workspace {
         if let Some(c) = existing {
             return Ok(c);
         }
+        // Its bridge runs on, kept for a Core update: never a second one.
+        #[cfg(unix)]
+        anyhow::ensure!(!self.handoff_holds(id), "Claude 会话正在随 Core 更新交接，请稍候再试");
         let d = self.send_view(id).await?;
         if d.agent.claude_session_id.is_none() && !d.turns.is_empty() {
             bail!(

@@ -23,6 +23,23 @@ pub struct Blocker {
     pub agent_id: Option<String>,
     pub name: String,
     pub reason: String,
+    /// Busy, but the update keeps its session running instead of waiting
+    /// for it (handoff.rs, YN-266): it does not hold the seal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub handoff: bool,
+    /// Why it is waited for although the update keeps busy sessions: a code
+    /// the UI words (handoff.rs `Keep::Waits`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waits: Option<String>,
+}
+
+/// Why an update does not keep busy sessions: a code the UI words, and what
+/// was found.
+pub type Refusal = (&'static str, String);
+
+/// Whether nothing but sessions the update keeps is busy.
+pub fn only_kept(blockers: &[Blocker]) -> bool {
+    blockers.iter().all(|blocker| blocker.handoff)
 }
 
 /// The only bridge into Workspace's persistence/native-session lifecycle. The
@@ -45,6 +62,31 @@ pub trait Runtime: Send + Sync {
     fn flush(&self) -> BoxFuture<'_, Result<()>>;
     fn detach(&self) -> BoxFuture<'_, Result<()>>;
     fn restore<'a>(&'a self, sessions: &'a [SessionRef]) -> BoxFuture<'a, Result<usize>>;
+    /// The update whose busy sessions may be kept running (handoff.rs), or
+    /// none; set at Apply, cleared when it ends.
+    fn plan_handoff(&self, _operation: Option<&str>) {}
+    fn handoff_planned(&self) -> Option<String> {
+        None
+    }
+    /// At Seal, sealed: parks the sessions the update keeps; how many.
+    fn park(&self) -> BoxFuture<'_, Result<usize>> {
+        Box::pin(async { Ok(0) })
+    }
+    /// Resumes what `park` parked: the update stopped before Stop.
+    fn unpark(&self) -> BoxFuture<'_, usize> {
+        Box::pin(async { 0 })
+    }
+    /// At Stop, before its phase is recorded: what the next Core needs to
+    /// know of them; how many.
+    #[cfg(unix)]
+    fn handoff_write(&self, _layout: &Layout, _operation: &Operation) -> Result<usize> {
+        Ok(0)
+    }
+    /// Once Stop is recorded: their pipes, for the helper.
+    #[cfg(unix)]
+    fn handoff_take(&self) -> Vec<std::os::fd::OwnedFd> {
+        vec![]
+    }
 }
 
 pub struct Controller {
@@ -63,6 +105,12 @@ pub struct Controller {
     /// How often this update's seal went back to Waiting (YN-169), with its
     /// operation. In memory only: a restarted Core fails the update anyway.
     seal_retries: std::sync::Mutex<(String, usize)>,
+    /// The kept sessions' pipes Stop hands to the helper with its answer
+    /// (control.rs, YN-266).
+    #[cfg(unix)]
+    pub(super) handoff_fds: std::sync::Mutex<Vec<std::os::fd::OwnedFd>>,
+    /// Why this update does not keep busy sessions, by its operation.
+    handoff_refusal: std::sync::Mutex<Option<(String, Refusal)>>,
 }
 
 impl Controller {
@@ -86,6 +134,9 @@ impl Controller {
             candidates: Mutex::new(vec![]),
             storage_cache: Mutex::new(None),
             seal_retries: Default::default(),
+            #[cfg(unix)]
+            handoff_fds: Default::default(),
+            handoff_refusal: Default::default(),
         });
         if let Some(layout) = &controller.layout {
             controller.runtime.configure_update_notices(layout);
@@ -140,6 +191,8 @@ impl Controller {
                 agent_id: None,
                 name: "Accepted requests".into(),
                 reason: format!("{in_flight} request(s) finishing"),
+                handoff: false,
+                waits: None,
             });
         }
         Ok(blockers)
@@ -189,8 +242,17 @@ impl Controller {
         }) {
             self.runtime_read(move |runtime| runtime.update_resume_status(&op)).await?
         } else { json!([]) };
+        let refusal = self.handoff_refusal.lock().unwrap().clone().filter(|(id, _)| {
+            journal.operation.as_ref().is_some_and(|op| &op.id == id)
+        });
+        let refusal = refusal.map(|(_, (code, detail))| json!({"code":code,"detail":detail}));
+        let handoff = match &self.layout {
+            #[cfg(unix)]
+            Some(layout) => super::handoff::status(layout, journal.operation.as_ref(), self.runtime.handoff_planned(), refusal),
+            _ => json!({"supported":false,"enabled":false,"planned":false,"outcome":null,"reason":refusal}),
+        };
         Ok(
-            json!({"managed":self.running.is_some(),"reason":if self.running.is_none() {Some("This Core uses a development checkout. Install a managed release to enable updates here.")} else {None},
+            json!({"managed":self.running.is_some(),"handoff":handoff,"reason":if self.running.is_none() {Some("This Core uses a development checkout. Install a managed release to enable updates here.")} else {None},
             "current":current,"candidates":candidates,"preparedReleaseId":journal.prepared.map(|p|p.release_id),"releaseSource":self.releases.status(),
             "operation":journal.operation.map(|o|o.public()),"blockers":blockers,"waitNotices":wait_notices,"resumes":resumes,
             "acceptingWork":self.admission.snapshot().operation_id.is_none(),"storage":storage}),
@@ -419,10 +481,19 @@ impl Controller {
         self.launch
             .check_cwd()
             .context("Before pausing new work: the update did not start, and this Core keeps working")?;
+        let handoff = self.handoff_allowed(&candidate).await;
         let op = self
             .operation(&candidate, request_id.into(), Phase::Waiting)
             .await?;
         let id = op.id.clone();
+        match handoff {
+            Ok(()) => self.runtime.plan_handoff(Some(&id)),
+            Err(refusal) => {
+                self.runtime.plan_handoff(None);
+                eprintln!("Update {id}: busy sessions are waited for ({}): {}", refusal.0, refusal.1);
+                *self.handoff_refusal.lock().unwrap() = Some((id.clone(), refusal));
+            }
+        }
         self.admission.begin_drain(&id)?;
         let accepted = layout.edit(|j| {
             j.requests
@@ -453,6 +524,27 @@ impl Controller {
             return Err(error);
         }
         Ok(id)
+    }
+
+    /// Whether this update may keep busy sessions running (handoff.rs): the
+    /// user turned it on, and the candidate can take them over.
+    async fn handoff_allowed(&self, candidate: &Bundle) -> Result<(), Refusal> {
+        #[cfg(unix)]
+        {
+            let (layout, running) = self.managed().map_err(|error| ("unavailable", format!("{error:#}")))?;
+            if !super::handoff::settings(layout).enabled {
+                return Err(("off", "keeping sessions through updates is off".into()));
+            }
+            let (running, candidate) = (running.clone(), candidate.clone());
+            crate::db::blocking(move || Ok(super::handoff::candidate_adopts(&running, &candidate)))
+                .await
+                .unwrap_or_else(|error| Err(("unavailable", format!("{error:#}"))))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = candidate;
+            Err(("platform", "keeping sessions through updates is not available here".into()))
+        }
     }
 
     pub async fn cancel(&self, id: &str) -> Result<()> {
@@ -583,6 +675,9 @@ impl Controller {
                 .map_err(anyhow::Error::from)
                 .and_then(|r| r)
         } else {
+            // A seal that parked busy sessions (handoff.rs) and failed
+            // before it recorded Flushing: they run on here.
+            self.runtime.unpark().await;
             Ok(op.recovered_sessions)
         };
         // The actual packaged executable is verified on every boot. Recording

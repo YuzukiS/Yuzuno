@@ -38,6 +38,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(controller: Arc<Controller>) -> 
         .route("/api/updates/prepare", post(prepare))
         .route("/api/updates/apply", post(apply))
         .route("/api/updates/cancel", post(cancel))
+        .route("/api/updates/handoff", post(handoff))
         .route("/api/updates/desktop/{target}/manifest", get(desktop_manifest))
         .route("/api/updates/desktop/{target}/installer", get(desktop_installer))
         .with_state(controller)
@@ -158,4 +159,32 @@ async fn cancel(
 ) -> Result<Json<Value>> {
     controller.cancel(&input.operation_id).await?;
     Ok(Json(json!({"cancelled":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HandoffInput {
+    enabled: bool,
+}
+/// Whether an update keeps busy local Claude sessions running instead of
+/// waiting for them (handoff.rs, YN-266). From the next Apply on.
+async fn handoff(
+    State(controller): State<Arc<Controller>>,
+    Json(input): Json<HandoffInput>,
+) -> Result<Json<Value>> {
+    #[cfg(unix)]
+    {
+        let (layout, _) = controller.managed()?;
+        if input.enabled && !super::handoff::SUPPORTED {
+            return Err(anyhow::anyhow!("Keeping sessions through an update is available on Linux and WSL only").into());
+        }
+        super::handoff::save_settings(layout, &super::handoff::Settings { enabled: input.enabled })?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = input;
+        return Err(anyhow::anyhow!("Keeping sessions through an update is not available here").into());
+    }
+    #[allow(unreachable_code)]
+    Ok(Json(controller.status().await?))
 }

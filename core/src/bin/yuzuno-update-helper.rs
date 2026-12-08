@@ -36,6 +36,9 @@ enum Command {
         #[arg(long)]
         operation: String,
     },
+    /// What this release takes over from the Core it replaces in an update
+    /// (YN-266): prints one JSON object. A release without it takes nothing.
+    HandoffCapabilities,
     /// Install a signed release, unpacked at --bundle, as a new managed
     /// installation (as `register --initialize`), and allow its updates from
     /// --repository signed with --public-key (release-source.json). Prints
@@ -136,6 +139,10 @@ fn main() -> anyhow::Result<()> {
             install_dir,
             operation,
         } => yuzuno_workspace::updates::helper::run(&install_dir, &operation),
+        Command::HandoffCapabilities => {
+            println!("{}", yuzuno_workspace::updates::handoff::capabilities());
+            Ok(())
+        }
         Command::Install {
             install_dir,
             bundle,
