@@ -1,3 +1,10 @@
+// Core runs on Linux, WSL2 on Windows included, and on macOS (README,
+// Requirements); there is no native Windows build. Code that needs Unix,
+// such as a Claude bridge's pipes and their handoff in an update (YN-266),
+// relies on this boundary rather than a `cfg(unix)` of its own.
+#[cfg(not(unix))]
+compile_error!("Yuzuno Core builds only for Unix targets: Linux (WSL2 included) and macOS");
+
 mod codex_context;
 pub mod agent_defaults;
 pub mod agent_roles;

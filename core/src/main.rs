@@ -72,10 +72,7 @@ fn main() -> anyhow::Result<()> {
     }
     // Before any thread or child exists: the pipes of the Claude sessions
     // an update helper handed this Core, never inherited further (YN-266).
-    #[cfg(unix)]
-    let inherited: Inherited = updates::handoff::take_inherited(options.install_dir.is_some());
-    #[cfg(not(unix))]
-    let inherited: Inherited = None;
+    let inherited = updates::handoff::take_inherited(options.install_dir.is_some());
     let (layout, bundle) = if let Some(root) = &options.install_dir {
         let layout = Layout::open(root)?;
         let bundle = updates::helper::running_bundle(&layout)?;
@@ -111,10 +108,7 @@ fn main() -> anyhow::Result<()> {
         .block_on(run(options, layout, bundle, inherited))
 }
 
-#[cfg(unix)]
 type Inherited = Option<updates::handoff::Inherited>;
-#[cfg(not(unix))]
-type Inherited = Option<()>;
 
 /// Prints what a backup command did, as JSON.
 fn report(value: &impl serde::Serialize) -> anyhow::Result<()> {
@@ -176,20 +170,14 @@ async fn run(
     }
     // The sessions handed over, when they are this update's: their records
     // are kept as they are, not marked restarted, until each is taken over.
-    #[cfg(unix)]
     let handoff = match (&layout, inherited) {
         (Some(layout), Some(inherited)) => updates::handoff::plan(layout, inherited),
         _ => None,
     };
-    #[cfg(not(unix))]
-    let _ = inherited;
-    #[cfg(unix)]
     let kept = handoff
         .as_ref()
         .map(|(manifest, _)| manifest.sessions.iter().map(|s| s.agent_id.clone()).collect())
         .unwrap_or_default();
-    #[cfg(not(unix))]
-    let kept = std::collections::HashSet::new();
     let (workspace_data, workspace_cwd, program) = (data.clone(), cwd.to_string_lossy().into_owned(), options.codex.clone());
     let ws = yuzuno_workspace::db::blocking(move || Workspace::new_keeping(workspace_data, workspace_cwd, program, &kept)).await?;
     let launch = Launch {
@@ -198,7 +186,6 @@ async fn run(
         cwd: std::fs::canonicalize(&cwd)?,
         codex: options.codex,
     };
-    #[cfg(unix)]
     let handoff_layout = layout.clone();
     let updates = Controller::new(
         layout,
@@ -279,10 +266,8 @@ async fn run(
     // The router starts the Workspace MCP, which each session handed over
     // needs for its new credential: taken over once it serves, before the
     // update restores the other sessions (handoff.rs).
-    #[cfg(unix)]
     let adopting = ws.clone();
     let router = server::router_with_updates(ws, options.web_dir, options.port, Some(updates.clone()));
-    #[cfg(unix)]
     if let (Some(layout), Some(plan)) = (handoff_layout, handoff) {
         adopting.adopt_handoff(layout, Some(plan));
     }

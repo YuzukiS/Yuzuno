@@ -97,11 +97,9 @@ impl Runtime for FakeRuntime {
         }
         .boxed()
     }
-    #[cfg(unix)]
     fn handoff_write(&self, _layout: &Layout, _operation: &super::state::Operation) -> Result<usize> {
         Ok(self.parked.load(Ordering::SeqCst))
     }
-    #[cfg(unix)]
     fn handoff_take(&self) -> Vec<std::os::fd::OwnedFd> {
         pipes(3 * self.parked.load(Ordering::SeqCst))
     }
@@ -1184,7 +1182,6 @@ async fn stop_waits_out_a_late_writer_and_still_refuses_native_work() {
     assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Flushing);
 }
 
-#[cfg(unix)]
 fn pipes(count: usize) -> Vec<std::os::fd::OwnedFd> {
     (0..count).map(|_| std::io::pipe().unwrap().0.into()).collect()
 }
@@ -1192,7 +1189,6 @@ fn pipes(count: usize) -> Vec<std::os::fd::OwnedFd> {
 /// A busy session the update keeps (YN-266) does not hold the seal: it is
 /// parked once admission is sealed, and Stop hands its pipes over with its
 /// answer, three a session, once Stopping is recorded.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_kept_busy_session_does_not_hold_the_seal_and_goes_with_stop() {
     use super::control::Command;
@@ -1227,7 +1223,6 @@ async fn a_busy_session_the_update_does_not_keep_holds_the_seal() {
 
 /// A kept session that cannot be parked leaves the update waiting, its
 /// admission draining again, and the helper's next round tries again.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_session_that_cannot_be_parked_leaves_the_update_waiting() {
     use super::control::Command;
@@ -1250,7 +1245,6 @@ async fn a_session_that_cannot_be_parked_leaves_the_update_waiting() {
 
 /// Other work found once the kept session is parked resumes it in this
 /// Core, and the seal waits as for any busy Agent.
-#[cfg(unix)]
 #[tokio::test]
 async fn other_work_after_parking_resumes_the_kept_session() {
     use super::control::Command;
@@ -1270,7 +1264,6 @@ async fn other_work_after_parking_resumes_the_kept_session() {
 /// parked, and still holds the seal: no session parked does not mean none
 /// busy. The update waits, its admission draining again, before anything
 /// is detached.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_session_that_must_wait_by_parking_time_holds_the_seal() {
     use super::control::Command;
@@ -1291,9 +1284,35 @@ async fn a_session_that_must_wait_by_parking_time_holds_the_seal() {
     assert_eq!(send(&f, &op, Command::Seal).await.unwrap()["sealed"], true);
 }
 
+/// The switch turns on only where an update can keep busy sessions, Linux
+/// and WSL (YN-266). On macOS it is refused and stays off, so every busy
+/// session is waited for as before; CI runs this on both.
+#[tokio::test]
+async fn the_switch_turns_on_only_where_updates_keep_sessions() {
+    let f = fixture();
+    let switch = |enabled: bool| {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/updates/handoff")
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(json!({"enabled":enabled}).to_string()))
+            .unwrap()
+    };
+    let supported = super::handoff::SUPPORTED;
+    assert_eq!(supported, cfg!(target_os = "linux"));
+    let on = api::router::<()>(f.controller.clone()).oneshot(switch(true)).await.unwrap();
+    assert_eq!(on.status().is_success(), supported, "{}", on.status());
+    let handoff = f.controller.status().await.unwrap()["handoff"].clone();
+    assert_eq!(handoff["supported"], supported);
+    assert_eq!(handoff["enabled"], supported);
+    assert_eq!(handoff["planned"], false);
+    let off = api::router::<()>(f.controller.clone()).oneshot(switch(false)).await.unwrap();
+    assert!(off.status().is_success(), "{}", off.status());
+    assert_eq!(f.controller.status().await.unwrap()["handoff"]["enabled"], false);
+}
+
 /// An update that fails before its seal recorded Flushing resumes what the
 /// seal parked; once Flushing, restore does (lifecycle.rs).
-#[cfg(unix)]
 #[tokio::test]
 async fn abort_while_waiting_resumes_what_a_seal_parked() {
     use super::control::Command;
@@ -1309,7 +1328,6 @@ async fn abort_while_waiting_resumes_what_a_seal_parked() {
 
 /// The candidate takes handed-over sessions over only for this update,
 /// while it starts, from a manifest that matches the old Core and its pipes.
-#[cfg(unix)]
 #[tokio::test]
 async fn a_candidate_takes_over_only_this_updates_matching_sessions() {
     use super::handoff::{self, Inherited, Manifest, Session};

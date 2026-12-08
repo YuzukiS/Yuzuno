@@ -172,19 +172,10 @@ async fn handoff(
     State(controller): State<Arc<Controller>>,
     Json(input): Json<HandoffInput>,
 ) -> Result<Json<Value>> {
-    #[cfg(unix)]
-    {
-        let (layout, _) = controller.managed()?;
-        if input.enabled && !super::handoff::SUPPORTED {
-            return Err(anyhow::anyhow!("Keeping sessions through an update is available on Linux and WSL only").into());
-        }
-        super::handoff::save_settings(layout, &super::handoff::Settings { enabled: input.enabled })?;
+    let (layout, _) = controller.managed()?;
+    if input.enabled && !super::handoff::SUPPORTED {
+        return Err(anyhow::anyhow!("Keeping sessions through an update is available on Linux and WSL only").into());
     }
-    #[cfg(not(unix))]
-    {
-        let _ = input;
-        return Err(anyhow::anyhow!("Keeping sessions through an update is not available here").into());
-    }
-    #[allow(unreachable_code)]
+    super::handoff::save_settings(layout, &super::handoff::Settings { enabled: input.enabled })?;
     Ok(Json(controller.status().await?))
 }

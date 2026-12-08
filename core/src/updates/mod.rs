@@ -8,7 +8,6 @@ pub mod control;
 pub mod controller;
 pub mod desktop_releases;
 pub mod events;
-#[cfg(unix)]
 pub mod handoff;
 #[cfg(unix)]
 pub mod helper;

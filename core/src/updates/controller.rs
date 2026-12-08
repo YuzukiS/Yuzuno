@@ -78,12 +78,10 @@ pub trait Runtime: Send + Sync {
     }
     /// At Stop, before its phase is recorded: what the next Core needs to
     /// know of them; how many.
-    #[cfg(unix)]
     fn handoff_write(&self, _layout: &Layout, _operation: &Operation) -> Result<usize> {
         Ok(0)
     }
     /// Once Stop is recorded: their pipes, for the helper.
-    #[cfg(unix)]
     fn handoff_take(&self) -> Vec<std::os::fd::OwnedFd> {
         vec![]
     }
@@ -107,7 +105,6 @@ pub struct Controller {
     seal_retries: std::sync::Mutex<(String, usize)>,
     /// The kept sessions' pipes Stop hands to the helper with its answer
     /// (control.rs, YN-266).
-    #[cfg(unix)]
     pub(super) handoff_fds: std::sync::Mutex<Vec<std::os::fd::OwnedFd>>,
     /// Why this update does not keep busy sessions, by its operation.
     handoff_refusal: std::sync::Mutex<Option<(String, Refusal)>>,
@@ -134,7 +131,6 @@ impl Controller {
             candidates: Mutex::new(vec![]),
             storage_cache: Mutex::new(None),
             seal_retries: Default::default(),
-            #[cfg(unix)]
             handoff_fds: Default::default(),
             handoff_refusal: Default::default(),
         });
@@ -247,7 +243,6 @@ impl Controller {
         });
         let refusal = refusal.map(|(_, (code, detail))| json!({"code":code,"detail":detail}));
         let handoff = match &self.layout {
-            #[cfg(unix)]
             Some(layout) => super::handoff::status(layout, journal.operation.as_ref(), self.runtime.handoff_planned(), refusal),
             _ => json!({"supported":false,"enabled":false,"planned":false,"outcome":null,"reason":refusal}),
         };
@@ -529,22 +524,14 @@ impl Controller {
     /// Whether this update may keep busy sessions running (handoff.rs): the
     /// user turned it on, and the candidate can take them over.
     async fn handoff_allowed(&self, candidate: &Bundle) -> Result<(), Refusal> {
-        #[cfg(unix)]
-        {
-            let (layout, running) = self.managed().map_err(|error| ("unavailable", format!("{error:#}")))?;
-            if !super::handoff::settings(layout).enabled {
-                return Err(("off", "keeping sessions through updates is off".into()));
-            }
-            let (running, candidate) = (running.clone(), candidate.clone());
-            crate::db::blocking(move || Ok(super::handoff::candidate_adopts(&running, &candidate)))
-                .await
-                .unwrap_or_else(|error| Err(("unavailable", format!("{error:#}"))))
+        let (layout, running) = self.managed().map_err(|error| ("unavailable", format!("{error:#}")))?;
+        if !super::handoff::settings(layout).enabled {
+            return Err(("off", "keeping sessions through updates is off".into()));
         }
-        #[cfg(not(unix))]
-        {
-            let _ = candidate;
-            Err(("platform", "keeping sessions through updates is not available here".into()))
-        }
+        let (running, candidate) = (running.clone(), candidate.clone());
+        crate::db::blocking(move || Ok(super::handoff::candidate_adopts(&running, &candidate)))
+            .await
+            .unwrap_or_else(|error| Err(("unavailable", format!("{error:#}"))))
     }
 
     pub async fn cancel(&self, id: &str) -> Result<()> {
