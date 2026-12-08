@@ -1466,7 +1466,9 @@ test("an option, picked and sent with the one button, sends its id and no text; 
   }
 });
 
-test("an Ask answered in Needs you keeps its answer card where it was until the next visit; Needs you counts what still waits (YN-86 §2.1)", async () => {
+// R-84 ①: once Core has the reply, the answered Ask counts no more and leaves Needs you (useLeaveOut; at once here,
+// with no motion to play); what still waits keeps its order.
+test("an Ask answered in Needs you leaves it once Core has the reply; Needs you counts what still waits (YN-86 §2.1, R-84 ①)", async () => {
   const home = homeFixture();
   // Hana's Ask waits in Needs you too, after Mori's.
   home.needsYou.splice(1, 0, { kind: "ask", projectId: "p-app", agentId: "b", agentName: "Hana", sectionKey: "budget", title: "Which plan?", since: at(20) });
@@ -1484,9 +1486,9 @@ test("an Ask answered in Needs you keeps its answer card where it was until the 
     p.state.home.needsYou = p.state.home.needsYou.filter((item) => item.sectionKey !== "release");
     p.doc.querySelector('[aria-label="Refresh Home"]').click();
     await waitFor(() => count() === "2", "Needs you counts what still waits");
-    assert.deepEqual(keys(), ["ask:p-app:release", "ask:p-app:budget", "approval:r-1"], "the answered card stays where it was");
-    assert.ok(card(p, "p-app", "release").classList.contains("is-answer"), "as its answer card");
-    // The next visit to Home: only what waits.
+    await waitFor(() => keys().length === 2, "the answered card has left");
+    assert.deepEqual(keys(), ["ask:p-app:budget", "approval:r-1"], "what still waits, in its order");
+    // The next visit to Home: the same.
     await wholeHome(p);
     await waitFor(() => keys().length === 2, "the next visit");
     assert.deepEqual(keys(), ["ask:p-app:budget", "approval:r-1"]);
@@ -1662,9 +1664,10 @@ test("YN-3 a replied ask is an answer card, as R-41 settled it (YN-230): the que
 });
 
 // YN-21, the user's choice: an Ask the user answers from this Home turns into its answer card as soon as Core has
-// the reply, whichever way it was answered, Reply again too, keeping its place on the deck; one answered elsewhere
-// (another device or tab) keeps its card until the next visit, as before (YN-3).
-test("YN-21 an Ask answered here is its answer card as soon as Core has the reply: free text, a choice, a form, Reply again; its owner's update keeps it small; one answered elsewhere keeps its card until the next visit", async () => {
+// the reply, whichever way it was answered, Reply again too; one answered elsewhere (another device or tab) keeps its
+// card until the next visit, as before (YN-3). R-84 ①: answered, the Project's own Ask leaves Needs you for Other,
+// the focus going on to the next entry in Needs you (useLeaveOut).
+test("YN-21 an Ask answered here is its answer card as soon as Core has the reply: free text, a choice, a form, Reply again; its owner's update keeps it small; one answered elsewhere keeps its card until the next visit; answered, each leaves Needs you for Other (R-84 ①)", async () => {
   const home = homeFixture();
   const app = home.projects.find((entry) => entry.project.id === "p-app");
   app.brief.sections.push(section("seed", "ask", "Which seed?", 2, owner("b", "Hana"), {
@@ -1704,7 +1707,9 @@ test("YN-21 an Ask answered here is its answer card as soon as Core has the repl
     const seed = () => card(p, "p-app", "seed");
     const scope = () => card(p, "p-app", "scope");
     const deck = () => [...p.panel("p-app").querySelectorAll(".home-brief [data-section-key]")].map((el) => el.dataset.sectionKey);
+    const upFront = () => [...p.panel("p-app").querySelectorAll("[data-project-ask]")].map((el) => el.dataset.projectAsk);
     const order = deck();
+    assert.ok(["release", "budget", "scope", "seed"].every((key) => upFront().includes(key)), "open, each is up front in Needs you");
     // In the field, as the person writing is: the page's heading took the focus when the page opened (R-23), and
     // focus goes to the card only when it went with the reply's controls.
     replyField(release()).focus();
@@ -1712,6 +1717,8 @@ test("YN-21 an Ask answered here is its answer card as soon as Core has the repl
     p.button("Send", release()).click();
     // Core has it: the answer card at once, as a fresh visit shows it, with nothing held for the card it was.
     await waitFor(() => release().classList.contains("is-answer"), "an answer card as soon as Core has the reply");
+    await waitFor(() => !upFront().includes("release"), "answered, it has left Needs you");
+    assert.ok(release().closest(".home-brief"), "for Other, on its deck");
     assert.equal(release().dataset.cardSize, "small", "a small card on the deck");
     assert.ok(release().querySelector(":scope > .home-card-body").hidden, "its details folded");
     assert.equal(release().style.minHeight, "", "no height held for the card it was");
@@ -1720,16 +1727,18 @@ test("YN-21 an Ask answered here is its answer card as soon as Core has the repl
     assert.equal(release().querySelector(".home-answer-line .home-reply-words").textContent.trim(), "Ship it after the docs fix");
     // Its words whole on its line; the Ask's explanation is in its record, one toggle away.
     assert.deepEqual([...release().querySelectorAll(".home-answer-bar button")].map((b) => b.textContent.trim()), ["Show answer record", "Reply again"]);
-    assert.ok(p.doc.activeElement === release(), "focus, gone with the reply's controls, is on the card");
-    assert.deepEqual(deck(), order, "its place on the deck kept: only its size changed");
+    assert.ok(budget().contains(p.doc.activeElement), "focus, gone with the reply's controls, went on to the next entry in Needs you");
+    assert.deepEqual(deck().filter((key) => key !== "release"), order, "the cards already on the deck kept their order");
     // A choice.
     await pickAndSend(budget(), "Plan B");
     await waitFor(() => budget().classList.contains("is-answer"), "a choice: the answer card as soon as Core has it");
+    await waitFor(() => budget().closest(".home-brief"), "a choice: answered, it has left for Other");
     assert.equal(budget().querySelector(".home-answer-picks").textContent, "Plan B");
     // A form, sent at its defaults (it copies its answers as it sends them).
     p.w.structuredClone = structuredClone;
     scope().querySelector(".clarification footer .primary-button").click();
     await waitFor(() => scope().classList.contains("is-answer"), "a form: the answer card as soon as Core has it");
+    await waitFor(() => scope().closest(".home-brief"), "a form: answered, it has left for Other");
     assert.equal(p.posts(/\/brief\/reply$/).at(-1).body.form?.formId, "scope", "sent as the form's answers");
     assert.equal(scope().querySelector(".home-answer-picks").textContent, "Skipped", "nothing chosen: said so on its line");
     scope().querySelector(".home-answer-toggle").click();
@@ -1759,13 +1768,15 @@ test("YN-21 an Ask answered here is its answer card as soon as Core has the repl
     assert.ok(release().querySelector(":scope > .home-card-body").hidden);
     assert.equal(p.posts(/\/brief\/reply$/).at(-1).body.askVersion, 4, "the version on screen answered");
     assert.ok(p.doc.activeElement === release(), "focus on the card again");
-    // Answered elsewhere: Core reads it replied, and its card stays as it is in this visit.
+    // Answered elsewhere: Core reads it replied; it leaves Needs you as well, still its card in this visit.
+    const before = deck();
     replied(live("seed"), "Seed 7");
     p.doc.querySelector('[aria-label="Refresh Home"]').click();
     await waitFor(() => seed().classList.contains("is-replied"), "read as replied");
+    await waitFor(() => !upFront().includes("seed"), "answered elsewhere, it has left Needs you too");
     assert.ok(!seed().classList.contains("is-answer"), "answered elsewhere: still its card in this visit");
     assert.ok(!seed().querySelector(":scope > .home-card-body").hidden, "nothing folded under the user's hand");
-    assert.deepEqual(deck(), order, "no card moved on the deck");
+    assert.deepEqual(deck().filter((key) => key !== "seed"), before, "the other cards on the deck did not move");
     // The next visit to Home: every answered Ask is an answer card, under its heading.
     p.doc.querySelector('.agent-row[data-agent-id="b"] .agent-select').click();
     await waitFor(() => p.doc.querySelector(".conversation-title h1")?.textContent === "Hana", "away from Home");
