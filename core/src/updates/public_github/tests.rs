@@ -41,7 +41,7 @@ async fn reads_a_list_and_follows_an_asset_to_another_https_host_without_credent
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("asset");
     let progress = AtomicU64::new(0);
-    reader.download(&asset(7), &path, 64, WAIT, &progress).await.unwrap();
+    reader.download(&asset(7), &path, 64, WAIT, &progress, None).await.unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), b"asset bytes");
     assert_eq!(progress.load(Ordering::Relaxed), 11);
     let requests: Vec<_> = github.requests().iter().map(|head| head.to_ascii_lowercase()).collect();
@@ -74,7 +74,7 @@ async fn redirects_are_followed_only_to_https_and_at_most_five_times() {
     let reader = github.reader(&[]);
     let dir = tempfile::tempdir().unwrap();
     let progress = AtomicU64::new(0);
-    reader.download(&asset(5), &dir.path().join("5"), 64, WAIT, &progress).await.unwrap();
+    reader.download(&asset(5), &dir.path().join("5"), 64, WAIT, &progress, None).await.unwrap();
     assert_eq!(std::fs::read(dir.path().join("5")).unwrap(), b"arrived");
     assert_eq!(github.requests().len(), 6, "five redirects, then the answer");
     let refusals = [
@@ -85,7 +85,7 @@ async fn redirects_are_followed_only_to_https_and_at_most_five_times() {
     ];
     for (id, said, requests) in refusals {
         let before = github.requests().len();
-        let error = reader.download(&asset(id), &dir.path().join(id.to_string()), 64, WAIT, &progress).await.unwrap_err().to_string();
+        let error = reader.download(&asset(id), &dir.path().join(id.to_string()), 64, WAIT, &progress, None).await.unwrap_err().to_string();
         assert!(error.starts_with("unavailable:") && error.contains(said), "{id}: {error}");
         assert_eq!(github.requests().len() - before, requests, "{id}: the refused address was never asked");
         assert!(!dir.path().join(id.to_string()).exists());
@@ -104,12 +104,12 @@ async fn size_limits_and_deadlines_hold() {
     let mut reader = github.reader(&[]);
     let dir = tempfile::tempdir().unwrap();
     let progress = AtomicU64::new(0);
-    let error = reader.download(&asset(1), &dir.path().join("small"), 99, WAIT, &progress).await.unwrap_err();
+    let error = reader.download(&asset(1), &dir.path().join("small"), 99, WAIT, &progress, None).await.unwrap_err();
     assert!(error.to_string().contains("exceeded its size limit"), "{error}");
     assert!(!dir.path().join("small").exists());
-    reader.download(&asset(1), &dir.path().join("exact"), 100, WAIT, &progress).await.unwrap();
+    reader.download(&asset(1), &dir.path().join("exact"), 100, WAIT, &progress, None).await.unwrap();
     assert_eq!(std::fs::metadata(dir.path().join("exact")).unwrap().len(), 100);
-    let error = reader.download(&asset(2), &dir.path().join("late"), 64, Duration::from_millis(300), &progress).await.unwrap_err();
+    let error = reader.download(&asset(2), &dir.path().join("late"), 64, Duration::from_millis(300), &progress, None).await.unwrap_err();
     assert!(error.to_string().starts_with("timeout:"), "{error}");
     reader.deadline = Duration::from_millis(300);
     let error = reader.get_json(LIST).await.unwrap_err();
@@ -133,7 +133,7 @@ async fn refusals_keep_the_kinds_gh_reports() {
     let dir = tempfile::tempdir().unwrap();
     let kinds = [(1, "rate_limited:"), (2, "rate_limited:"), (3, "not_found:"), (4, "forbidden:"), (5, "unavailable:")];
     for (id, kind) in kinds {
-        let error = reader.download(&asset(id), &dir.path().join(id.to_string()), 64, WAIT, &AtomicU64::new(0)).await.unwrap_err().to_string();
+        let error = reader.download(&asset(id), &dir.path().join(id.to_string()), 64, WAIT, &AtomicU64::new(0), None).await.unwrap_err().to_string();
         assert!(error.starts_with(kind), "{id}: {error}");
         assert!(id == 5 || error.contains("sign in with gh on the Core host"), "{id}: {error}");
     }
@@ -170,7 +170,7 @@ async fn only_release_lists_and_release_assets_are_read() {
         "repos/owner/repo/releases/assets/7?x=1",
     ];
     for endpoint in assets {
-        assert!(reader.download(endpoint, &dir.path().join("a"), 64, WAIT, &AtomicU64::new(0)).await.is_err(), "{endpoint}");
+        assert!(reader.download(endpoint, &dir.path().join("a"), 64, WAIT, &AtomicU64::new(0), None).await.is_err(), "{endpoint}");
     }
     assert!(github.requests().is_empty(), "refused before any request");
 }
@@ -240,8 +240,12 @@ async fn only_a_missing_or_signed_out_gh_sends_the_operation_the_public_way() {
         // A download of its own asks gh first; a signed-out gh made the file it was refused for.
         let mut route = Route::new(gh, &public);
         let path = dir.path().join(format!("download-{ran}"));
-        route.download(&asset(7), &path, 64, WAIT, &AtomicU64::new(0)).await.unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"public bytes"));
+        route.download_archive(&asset(7), &path, 12, WAIT, &AtomicU64::new(0), &digest).await.unwrap();
         assert_eq!((route.via(), std::fs::read(&path).unwrap()), (Via::Public, b"public bytes".to_vec()));
+        let mismatch = dir.path().join(format!("invalid-{ran}"));
+        let err = route.download_archive(&asset(7), &mismatch, 12, WAIT, &AtomicU64::new(0), &"0".repeat(64)).await.unwrap_err();
+        assert!(err.to_string().contains("signed checksum"));
     }
     let signed_in = gh(dir.path(), "signed-in", r#"echo '["gh"]'"#);
     let mut route = Route::new(&signed_in, &public);

@@ -22,10 +22,13 @@ unanswered request is asked again from the next status, at most three times,
 Apply always with the same request ID. "Cancel update" stops a download or the
 wait for agents; during preparation it only stops the steps after it.
 
-1. Download and verify a signed release when it is not a local package yet
-   (see `acceptance/core-release/README.md`).
-2. Prepare it. Preparation verifies and stages the complete package while the
-   current Workspace continues accepting work.
+1. Download and verify the signed release. Core checks the archive checksum
+   as the bytes arrive. Settings shows how many files Core has verified and
+   written while unpacking, then reports when it is registering the local candidate.
+2. Prepare it. Core rechecks the stored candidate and promotes its directory
+   into the release store with a rename on the same filesystem. Across devices
+   it copies and verifies the destination. Registering a local build by path
+   always keeps the original. The running Workspace continues accepting work.
 3. Apply when idle. The browser saves drafts first. Core closes admission to new
    work, lists active Agents/approvals/requests and known running background
    shells, and waits up to 30 minutes. Background shells have their own reason;

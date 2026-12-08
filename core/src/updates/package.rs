@@ -98,14 +98,21 @@ fn relative(path: &str) -> Result<&Path> {
 }
 
 pub fn sha256(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
+    copy_sha256(&mut File::open(path)?, &mut std::io::sink())
+}
+
+pub(super) fn copy_sha256(reader: &mut impl Read, writer: &mut impl Write) -> Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer)?;
+        let n = match reader.read(&mut buffer) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
         if n == 0 {
             break;
         }
+        writer.write_all(&buffer[..n])?;
         hash.update(&buffer[..n]);
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -276,16 +283,17 @@ impl Bundle {
 
     pub fn stage(&self, releases: &Path, required_free: u64) -> Result<Self> {
         fs::create_dir_all(releases)?;
+        let destination = releases.join(&self.manifest.release_id);
+        if destination.try_exists()? {
+            ensure_space(releases, required_free)?;
+            return Self::verify(&destination, &self.manifest_sha256);
+        }
         ensure_space(
             releases,
             self.total_bytes()?
                 .checked_add(required_free)
                 .context("Required space overflow")?,
         )?;
-        let destination = releases.join(&self.manifest.release_id);
-        if destination.exists() {
-            return Self::verify(&destination, &self.manifest_sha256);
-        }
         let staging = releases.join(format!(".stage-{}", uuid::Uuid::new_v4()));
         fs::create_dir(&staging)?;
         let result = (|| -> Result<()> {
@@ -302,6 +310,7 @@ impl Bundle {
                 File::open(&to)?.sync_all()?;
             }
             Self::verify(&staging, &self.manifest_sha256)?;
+            sync_directories(&staging)?;
             fs::rename(&staging, &destination)?;
             File::open(releases)?.sync_all()?;
             Ok(())
@@ -312,6 +321,46 @@ impl Bundle {
         result?;
         Self::verify(&destination, &self.manifest_sha256)
     }
+
+    /// Publish an installer-owned, verified tree. The caller owns the catalog
+    /// lock and each file is already durable. Never move a caller's local build.
+    pub(super) fn promote_owned(mut self, releases: &Path, reserve: u64) -> Result<Self> {
+        let destination = releases.join(&self.manifest.release_id);
+        ensure_space(releases, reserve)?;
+        let parent = self.path.parent().context("Missing candidate directory")?;
+        let staged = if destination.try_exists()? {
+            Self::verify(&destination, &self.manifest_sha256)?
+        } else {
+            sync_directories(&self.path)?;
+            match fs::rename(&self.path, &destination) {
+                Ok(()) => {
+                    File::open(releases)?.sync_all()?;
+                    File::open(parent)?.sync_all()?;
+                    self.path = destination;
+                    return Ok(self);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => self.stage(releases, reserve)?,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if self.path != staged.path {
+            fs::remove_dir_all(&self.path)?;
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(staged)
+    }
+}
+
+/// Persist the names below the candidate before publishing its directory.
+fn sync_directories(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_directories(&entry.path())?;
+        }
+    }
+    File::open(root)?.sync_all()?;
+    Ok(())
 }
 
 pub fn ensure_space(path: &Path, required: u64) -> Result<()> {
@@ -457,5 +506,20 @@ mod tests {
         for path in ["../file", "/file", "a/../../file", "a\\file", ""] {
             assert!(relative(path).is_err(), "{path}");
         }
+    }
+
+    #[test]
+    fn promotion_preserves_the_candidate_on_low_space_or_a_bad_existing_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = fixture(&dir.path().join("external"), "a");
+        let incoming = source.stage(&dir.path().join("incoming"), 0).unwrap();
+        let releases = dir.path().join("releases");
+        fs::create_dir(&releases).unwrap();
+        assert!(incoming.clone().promote_owned(&releases, u64::MAX).is_err());
+        let existing = source.stage(&releases, 0).unwrap();
+        fs::write(existing.path.join("web/index.html"), "changed").unwrap();
+        assert!(incoming.clone().promote_owned(&releases, 0).is_err());
+        assert!(Bundle::verify(&incoming.path, &source.manifest_sha256).is_ok());
+        assert!(source.path.is_dir());
     }
 }

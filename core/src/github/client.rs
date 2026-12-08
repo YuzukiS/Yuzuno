@@ -3,6 +3,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     path::Path,
     process::Stdio,
@@ -217,6 +218,7 @@ impl Client {
         limit: u64,
         timeout: Duration,
         progress: &AtomicU64,
+        mut digest: Option<&mut Sha256>,
     ) -> Result<()> {
         let mut child = self.spawn(endpoint, "Accept: application/octet-stream")?;
         let mut stdout = child.stdout.take().context("gh stdout unavailable")?;
@@ -243,6 +245,9 @@ impl Client {
                     .context("Release size overflow")?;
                 ensure!(total <= limit, "Release download exceeded its size limit");
                 file.write_all(&buffer[..n]).await?;
+                if let Some(hash) = digest.as_deref_mut() {
+                    hash.update(&buffer[..n]);
+                }
                 progress.store(total, Ordering::Relaxed);
             }
             file.sync_all().await?;

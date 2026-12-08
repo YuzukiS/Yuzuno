@@ -82,6 +82,8 @@ export type UpdateStatus = {
     error?: string;
     receivedBytes: number;
     totalBytes?: number;
+    verifiedFiles?: number | null;
+    totalFiles?: number | null;
   };
 };
 

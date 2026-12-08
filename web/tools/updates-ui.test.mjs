@@ -888,6 +888,11 @@ test("one click carries a signed release through download, verification, prepara
     assert.equal(posts(f.calls, "download")[0].body.releaseId, "B");
     assert.ok(await until(() => !!f.w.document.querySelector('progress[aria-label="Release download"]')), "the transfer shows");
     assert.deepEqual(f.steps().slice(0, 2), ["Download:current", "Verify:next"]);
+    f.status.releaseSource.phase = "verifying";
+    f.status.releaseSource.verifiedFiles = 3;
+    f.status.releaseSource.totalFiles = 12;
+    await polls(f);
+    assert.ok(await until(() => f.w.document.body.textContent.includes("3 / 12 files verified and written")));
     // Accepting the download is not having it: nothing is prepared yet.
     await f.close();
     f.status.releaseSource.phase = "verifying";

@@ -2,7 +2,7 @@ use super::{
     admission::Admission,
     package::{self, Bundle, Catalog, CatalogEntry, STORAGE},
     state::{
-        Journal, Launch, Layout, Operation, Phase, ProcessIdentity, ReleaseRef, SessionRef,
+        self, Journal, Launch, Layout, Operation, Phase, ProcessIdentity, ReleaseRef, SessionRef,
         KEEP_RELEASES, WAIT_SECONDS,
     },
 };
@@ -329,10 +329,18 @@ impl Controller {
             let cleanup_layout = layout.clone();
             let cleanup_id = task_id.clone();
             let outcome = tokio::task::spawn_blocking(move || {
-                let staged = bundle.stage(&destination, reserve)?;
-                if bundle.path.parent() == Some(incoming.as_path()) {
-                    fs::remove_dir_all(&bundle.path)?;
-                }
+                let staged = {
+                    let catalog = state::private_file(&cleanup_layout.updates().join("catalog.lock"))?;
+                    catalog.lock()?;
+                    if bundle.path == incoming.join(&bundle.manifest.release_id) {
+                        // Recheck the persisted candidate under the catalog lock
+                        // before it can acquire its installed release name.
+                        Bundle::verify(&bundle.path, &bundle.manifest_sha256)?
+                            .promote_owned(&destination, reserve)?
+                    } else {
+                        bundle.stage(&destination, reserve)?
+                    }
+                };
                 // Preparing many candidates without applying must still keep
                 // storage bounded; preserve the running and prior prepared pair.
                 super::helper::retain(&cleanup_layout, &cleanup_id)?;
