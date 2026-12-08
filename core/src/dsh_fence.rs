@@ -1,12 +1,15 @@
-//! The read fence of a dsh executor at Auto-approve (YN-277).
+//! The file fence of a dsh executor at Auto-approve (YN-277): what its file
+//! tools read, and where they write.
 //!
 //! dsh's sandbox limits writes only, and dsh asks nothing before a read. An
 //! OpenCode executor at Auto-approve is refused, by Core's answers to its
 //! native tools (opencode_permissions), a read of a protected location, of
 //! Core's data directory (but its own folders) and of a `.env` file, and a
 //! search that reaches one of them; any other read outside its folder is
-//! allowed. A dsh executor at Auto-approve gets those refusals for its native
-//! file tools, and the same reads outside its folder, inside dsh's own Node,
+//! allowed. Outside its folder it writes only in its own temporary directory
+//! (executor_temp). A dsh executor at Auto-approve gets those refusals for its
+//! native file tools, the same reads outside its folder, and their writes kept
+//! to its project and that same temporary directory, inside dsh's own Node,
 //! from a file Core writes at each start and Node loads before dsh
 //! (`--require` in NODE_OPTIONS, which also runs in each of its worker
 //! threads; FILE). Any other dsh Agent starts without it, as before:
@@ -26,11 +29,22 @@
 //!   (`--iglob=!*.env`, `--iglob=!*.env.*`). Any other import of
 //!   `@vscode/ripgrep`, ripgrep's own package, is refused, so a search that
 //!   doesn't go through the fenced function fails rather than runs unfenced.
-//! - **Checked at the start.** The hook writes STATE when it fences dsh's
-//!   ripgrep module; dsh imports it as it starts, before `initialize` is
-//!   answered. Without it, start check 4 refuses the start (`engaged`), a
-//!   definite failure, so a routed executor is rebuilt on its next candidate
-//!   before any Turn. A Node without module hooks fails the start the same way.
+//! - **Writes of its file tools.** dsh's file tools (`write`, `edit` and the
+//!   rest that change a file, `@deepseek-ai/dsh-fs-sandbox`) write under the
+//!   folders `@deepseek-ai/dsh-sandbox`'s `writableRoots` lists: the project,
+//!   `additionalWritableRoots`, `/tmp` and Node's temporary folder. The same
+//!   hook gives dsh-fs-sandbox, and it alone, a `writableRoots` that keeps of
+//!   those only what is within Fence::writes, the project and the executor's
+//!   own temporary directory, which dsh gets as TMPDIR, TMP and TEMP and in
+//!   `additionalWritableRoots` (dsh_agent). `/tmp` and any other shared
+//!   temporary folder are dropped, so a write there is denied as one outside
+//!   the project is, by dsh's own check, before anything is written.
+//! - **Checked at the start.** The hook writes STATE as it fences dsh's
+//!   ripgrep module and dsh-fs-sandbox's writable folders; dsh imports both
+//!   as it starts, before `initialize` is answered. Without either, start
+//!   check 4 refuses the start (`engaged`), a definite failure, so a routed
+//!   executor is rebuilt on its next candidate before any Turn. A Node without
+//!   module hooks fails the start the same way.
 //!
 //! What is refused is decided by the real path of what a call names (its
 //! links followed, a missing tail kept as written) as well as by its path as
@@ -44,9 +58,12 @@
 //! **What it is not.** It is no sandbox, as OpenCode's answers are none: what
 //! dsh runs outside its Node (its `bash` commands and background jobs, its
 //! `workflow` programs) and what they start are not fenced (they don't load
-//! FILE), and can read whatever the user can. OpenCode 2.2.5 asks for
-//! a command's directory changes only, and lets a command in the project read
-//! anywhere. A hard link to a protected file under another name, and a
+//! FILE), and can read whatever the user can. They write where dsh's own
+//! sandbox lets them: the project, the Git folders and the executor's
+//! temporary directory, and a `/tmp` of their own on Linux with bubblewrap,
+//! but the host's `/tmp` with Landlock and on macOS (Seatbelt). OpenCode
+//! 2.2.5 asks for a command's directory changes only, and lets a command in
+//! the project read and write anywhere. A hard link to a protected file under another name, and a
 //! search's file names (not contents) through `fs.glob`, are not recognized.
 use anyhow::{bail, ensure, Context, Result};
 use serde::Serialize;
@@ -54,7 +71,8 @@ use std::path::{Path, PathBuf};
 
 /// The file Node loads before dsh, in the Agent's dsh folder.
 pub(crate) const FILE: &str = "node-fence.cjs";
-/// What the fence writes, in the same folder, once it has fenced dsh's searches.
+/// What the fence writes, in the same folder, as it fences dsh's searches
+/// (`ripgrep`) and its file tools' writable folders (`writes`).
 pub(crate) const STATE: &str = "fence-state.json";
 
 /// What the fence refuses and lets through, each an absolute path fixed when
@@ -71,6 +89,9 @@ pub struct Fence {
     pub allowed: Vec<String>,
     /// The project: the Agent's folder and the Git folders it writes, real.
     pub projects: Vec<String>,
+    /// Where its file tools may write: the project and its temporary
+    /// directory, real. dsh-fs-sandbox's own list is cut to these.
+    pub writes: Vec<String>,
 }
 
 /// The names Core gives a dsh alone besides Core's own environment (dsh::command):
@@ -79,8 +100,9 @@ const EXTRA: [&str; 6] = ["DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISA
 
 /// The fence of an executor whose dsh folder is `folder` (made here if it
 /// isn't yet), in Core's data directory `data_dir`, working in `directory`,
-/// whose sandbox also writes `writable`, with its attached files in
-/// `attachment` and its temporary directory `temp`. Protected locations as an
+/// whose sandbox also writes `writable` (its Git folders), with its attached
+/// files in `attachment` and its own temporary directory `temp`, which must
+/// exist (executor_temp). Protected locations as an
 /// OpenCode executor's are resolved (`opencode_agent::auto::path_env`); a resolution
 /// that fails fails the start rather than fence less. Reads metadata only.
 pub(crate) async fn resolve(data_dir: &Path, folder: &Path, directory: &Path, writable: &[PathBuf], attachment: Option<PathBuf>,
@@ -99,14 +121,14 @@ pub(crate) async fn resolve(data_dir: &Path, folder: &Path, directory: &Path, wr
         if let Some(attachment) = attachment {
             fence.allowed.push(real(&attachment)?);
         }
-        // Its temporary directory is Core's own: in the data directory only when Core's is.
-        if let Ok(temp) = real(&temp) {
-            push(&mut fence.allowed, temp);
-        }
+        let temp = real(&temp)?;
+        push(&mut fence.allowed, temp.clone());
         fence.projects.push(real(&directory)?);
         for root in &writable {
             push(&mut fence.projects, real(root)?);
         }
+        fence.writes = fence.projects.clone();
+        push(&mut fence.writes, temp);
         Ok(fence)
     }).await.context("the read fence could not be prepared")?
 }
@@ -128,7 +150,8 @@ fn text(path: &Path) -> Result<String> {
 }
 
 /// Start check 4's part with a fence: the fence wrote STATE in `folder`,
-/// so dsh's searches run through it.
+/// so dsh's searches run through it and its file tools write only where
+/// Fence::writes says.
 pub(crate) fn engaged(folder: &Path) -> Result<()> {
     let path = folder.join(STATE);
     let written = match std::fs::read(&path) {
@@ -140,25 +163,33 @@ pub(crate) fn engaged(folder: &Path) -> Result<()> {
     };
     let state: serde_json::Value = serde_json::from_slice(&written).with_context(|| format!("{} is not JSON", path.display()))?;
     ensure!(state["ripgrep"] == true, "Yuzuno's read fence did not fence dsh's searches ({state})");
+    ensure!(state["writes"] == true,
+        "Yuzuno's file fence did not keep dsh's file tools' writes to the project and the executor's own temporary folder: \
+        this dsh's file tools don't take their writable folders from @deepseek-ai/dsh-sandbox as dsh {} does ({state})", crate::dsh::VERIFIED);
     Ok(())
 }
 
 /// What the model is told, after the session notice
 /// (`$DSH_HOME/AGENTS.md`): dsh's tools report a refusal as their own
-/// failure, with the fence's EACCES text at most as its cause. It names what
-/// is refused and asks the model to report a refusal its work needs lifted,
+/// failure, with the fence's EACCES text, or dsh's sandbox's denial of a
+/// write, at most as its cause. It names what is refused and where its file
+/// tools write, asks the model to report a refusal its work needs lifted,
 /// and points to no other way to the same file.
 pub(crate) fn instructions(fence: &Fence) -> String {
     let data = fence.data.first().map(String::as_str).unwrap_or_default();
-    let mut text = format!("# Yuzuno's read fence\n\n\
-        Yuzuno Core fences what your file tools read, and asks nobody. \
-        A refused call fails with EACCES and names the operation and the path refused \
+    let writes = fence.writes.iter().map(|path| format!("`{path}`")).collect::<Vec<_>>().join(", ");
+    let mut text = format!("# Yuzuno's file fence\n\n\
+        Yuzuno Core fences what your file tools read and where they write, and asks nobody. \
+        A refused read fails with EACCES and names the operation and the path refused \
         (\"Yuzuno Core refuses this Agent reading ...\" or \"... searching ...\"); a search may also fail with the tool's own error. \
+        A refused write is denied by dsh's sandbox (\"file access denied under workspace-write mode\") and names the path. \
         The refusal stands for this task: don't call it again, and don't reach the same file through another tool or a command. \
         If your work needs it, tell your lead which operation and which path were refused, and that the work needs a permission for it.\n\n\
         - Your file tools (read, read_image, edit, grep, glob and skills) are refused a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read), \
         a protected location (listed below), and Yuzuno Core's data directory, `{data}`, but your own folders in it.\n\
         - grep and glob leave `.env` files out, and are refused a folder that holds a protected location or Core's data directory, and `/`.\n\
+        - Your file tools (write, edit and the others that change a file) write only in your project and your own temporary folder, \
+        `$TMPDIR`: {writes}. A write anywhere else, `/tmp` included, is denied.\n\
         - Your project's `.env` is not loaded into your environment.\n");
     if !(fence.dirs.is_empty() && fence.files.is_empty()) {
         text.push_str("\nProtected locations:\n");
@@ -186,6 +217,7 @@ const { fileURLToPath } = require('node:url');
 if (typeof registerHooks !== 'function') throw new Error("Yuzuno's read fence needs a Node with module.registerHooks");
 
 const realpath = fs.realpathSync.native;
+const readFileSync = fs.readFileSync;
 const writeFileSync = fs.writeFileSync;
 const isEnv = (name) => { const n = name.toLowerCase(); return (n.endsWith('.env') || n.includes('.env.')) && !n.endsWith('.env.example'); };
 const under = (p, root) => p === root || p.startsWith(root === '/' ? '/' : `${root}/`);
@@ -316,16 +348,41 @@ function fenceRipgrep(spec) {
 }
 Object.defineProperty(globalThis, Symbol.for('yuzuno.dshFence'), { value: fenceRipgrep });
 
+// dsh-fs-sandbox's writable folders (dsh-sandbox's `writableRoots`: the project, its extra roots, `/tmp` and
+// Node's temporary folder), cut to what is within FENCE.writes: the project and the executor's own temporary folder.
+const writable = (roots) => roots.filter((root) => FENCE.writes.some((w) => under(root, w)));
+Object.defineProperty(globalThis, Symbol.for('yuzuno.dshWritable'), { value: writable });
+
+// What the fence has done, for start check 4 (`engaged`): STATE's keys, kept with what another thread wrote.
+const marked = new Set();
+function mark(key) {
+  if (marked.has(key)) return;
+  marked.add(key);
+  let state = {};
+  try { state = JSON.parse(readFileSync(STATE, 'utf8')); } catch {}
+  state[key] = true;
+  writeFileSync(STATE, JSON.stringify(state), { mode: 0o600 });
+}
+
 let fenced = null;
 const RIPGREP = /\/@deepseek-ai\/dsh-util-ripgrep\/lib\/index\.js$/;
+const SANDBOX = /\/@deepseek-ai\/dsh-sandbox\/lib\/index\.js$/;
+const FS_SANDBOX = /\/@deepseek-ai\/dsh-fs-sandbox\/lib\/index\.js$/;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const resolved = nextResolve(specifier, context);
     const parent = context.parentURL ?? '';
+    if (SANDBOX.test(resolved.url) && FS_SANDBOX.test(parent)) {
+      mark('writes');
+      const real = JSON.stringify(resolved.url);
+      const source = `export * from ${real};\nimport { writableRoots as roots } from ${real};\n`
+        + 'export function writableRoots(policy) { return globalThis[Symbol.for("yuzuno.dshWritable")](roots(policy)); }\n';
+      return { url: `data:text/javascript,${encodeURIComponent(source)}`, format: 'module', shortCircuit: true };
+    }
     if (RIPGREP.test(resolved.url) && !parent.startsWith('data:')) {
       if (fenced === null) {
         fenced = resolved.url;
-        writeFileSync(STATE, JSON.stringify({ ripgrep: true }), { mode: 0o600 });
+        mark('ripgrep');
       }
       const real = JSON.stringify(resolved.url);
       const source = `export * from ${real};\nimport { spawnRipgrep as spawn } from ${real};\n`

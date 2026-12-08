@@ -145,7 +145,8 @@ struct Lab {
 #[cfg(unix)]
 impl Lab {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Short enough for an executor's own temporary directory (YN-277).
+        let dir = crate::executor_temp::short_tempdir();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         std::fs::create_dir(root.join("work")).unwrap();
         let ws = Self::open(&root);
@@ -360,10 +361,76 @@ async fn a_request_past_the_sandbox_is_refused_by_core_at_auto_approve() {
     assert_eq!(item(&turn, "commandExecution")[0]["permission"], json!({"answer": "refused", "by": "core"}));
     let d = lab.ws.store.detail(ID).unwrap();
     assert!(d.pending.is_empty(), "nothing waits for the user");
-    // YN-277: a dsh Agent at Auto-approve that isn't an executor starts as before, without the read fence.
-    assert!(!lab.root.join("data/dsh").join(ID).join(crate::dsh_fence::FILE).exists(), "no read fence");
+    // YN-277: a dsh Agent at Auto-approve that isn't an executor starts as before, without the file
+    // fence or a temporary directory of its own: Core's TMPDIR, TMP and TEMP, as Core has them.
+    assert!(!lab.root.join("data/dsh").join(ID).join(crate::dsh_fence::FILE).exists(), "no file fence");
     let runs = lab.acp_runs(ID);
     assert!(!runs.is_empty() && runs.iter().all(|r| !r.to_string().contains(crate::dsh_fence::FILE)), "no dsh of it loads one: {runs:?}");
+    assert_eq!(lab.ws.store.executor_temp_view(ID).unwrap(), None, "no temporary directory, nor a note");
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(runs[0]["env"][name].as_str().map(str::to_owned), std::env::var(name).ok(), "{name}");
+    }
+    lab.ws.close_agent(ID).await.unwrap();
+}
+
+/// YN-277: a dsh executor at Auto-approve starts only with its own temporary
+/// directory (executor_temp), as an OpenCode executor's: one Core can't give
+/// it fails its start before its dsh runs, so before any session or mail,
+/// naming why, the reason kept for its detail. Given one, its dsh gets it as
+/// TMPDIR, TMP and TEMP and as a folder its sandbox writes, its file tools
+/// are fenced to write there and in the project, and after a disconnect its
+/// reconnect resumes the session with the same directory, where its work
+/// goes on.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dsh_executor_at_auto_approve_starts_only_with_its_own_temporary_directory() {
+    let lab = Lab::new();
+    lab.agent(ID, Some("auto"), Some("deepseek"), json!({}), json!({}));
+    lab.ws.store.db.write().unwrap().execute(
+        "INSERT INTO agent_roles(agent_id,kind,template_id,created_by,state,created_at,updated_at)
+         VALUES(?1,'executor','template','lead','created','now','now')", [ID]).unwrap();
+    let root = lab.root.join("data/t");
+    std::fs::write(&root, "not a folder").unwrap();
+    let refused = format!("{:#}", lab.ws.reconnect(ID).await.unwrap_err());
+    assert!(refused.contains("can't give this executor a temporary folder of its own") && refused.contains("is not a directory"), "{refused}");
+    assert!(lab.log(ID).is_empty(), "its dsh never ran: {:?}", lab.log(ID));
+    let note = lab.ws.store.executor_temp_view(ID).unwrap().unwrap();
+    assert!(note["note"].as_str().unwrap().contains("is not a directory"), "kept for its detail: {note}");
+
+    std::fs::remove_file(&root).unwrap();
+    lab.ws.reconnect(ID).await.unwrap();
+    let workspace = lab.ws.store.workspace_id().unwrap();
+    let record = lab.ws.store.executor_temp_dir(&workspace, ID).unwrap().unwrap();
+    let temp = PathBuf::from(&record.path);
+    assert_eq!(temp.parent(), Some(std::fs::canonicalize(&root).unwrap().as_path()), "under Core's temporary root: {temp:?}");
+    let folder = lab.root.join("data/dsh").join(ID);
+    let overlay = std::fs::read_to_string(folder.join("overlay.yml")).unwrap();
+    assert!(overlay.contains(&serde_json::to_string(temp.to_str().unwrap()).unwrap()), "a folder its sandbox writes: {overlay}");
+    let fence = std::fs::read_to_string(folder.join(crate::dsh_fence::FILE)).unwrap();
+    let work = std::fs::canonicalize(lab.root.join("work")).unwrap();
+    assert!(fence.contains(&format!(r#""writes":[{},{}]"#, serde_json::to_string(work.to_str().unwrap()).unwrap(),
+        serde_json::to_string(temp.to_str().unwrap()).unwrap())), "its file tools write the project and it: {fence}");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
+    assert_eq!(state, json!({"ripgrep": true, "writes": true}));
+    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains(&format!("your own temporary folder, `$TMPDIR`: `{}`, `{}`",
+        work.display(), temp.display())), "the model is told");
+
+    // A disconnect, then a reconnect: the same session, the same directory, and its work goes on.
+    lab.ws.disconnect_agent(ID).await.unwrap();
+    let d = lab.ws.reconnect(ID).await.unwrap();
+    assert_eq!(d.agent.connection_state, "connected");
+    assert!(lab.log(ID).iter().any(|r| r["kind"] == "resumed" && r["sessionId"] == "ses-1"), "resumed");
+    let runs = lab.acp_runs(ID);
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for run in &runs {
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            assert_eq!(run["env"][name].as_str(), temp.to_str(), "{name}: {run}");
+        }
+    }
+    let again = lab.ws.store.executor_temp_dir(&workspace, ID).unwrap().unwrap();
+    assert_eq!((again.path, again.dev, again.ino, again.released_at), (record.path, record.dev, record.ino, None), "the same directory");
+    let next = lab.send("c1", "again").await.unwrap();
+    assert_eq!(lab.turn_ended(next.turn_id.as_deref().unwrap()).await["status"], "completed");
     lab.ws.close_agent(ID).await.unwrap();
 }
 
@@ -953,7 +1020,7 @@ async fn files_go_to_dsh_as_the_notice_and_resource_links_where_its_sandbox_cant
 
 /// YN-263: what a dsh at `workspace-write` may write, by dsh's own account:
 /// its folder and Git's, `/tmp` and Node's temporary folder, which is
-/// TMPDIR, else TMP, else TEMP, else `/tmp`.
+/// TMPDIR, else TMP, else TEMP, else `/tmp`, or an executor's own.
 #[cfg(unix)]
 #[test]
 fn a_sandboxed_dshs_writable_folders_are_its_own_gits_and_the_temporary_ones() {
@@ -970,6 +1037,11 @@ fn a_sandboxed_dshs_writable_folders_are_its_own_gits_and_the_temporary_ones() {
         .or_else(|| std::env::var_os("TEMP").filter(|v| !v.is_empty()))
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     assert_eq!(node_tmpdir(), node);
+    // YN-277: an executor's own temporary directory is Node's temporary folder for its dsh.
+    let own = root.join("own-temp");
+    std::fs::create_dir(&own).unwrap();
+    launch.temp = Some(own.clone());
+    assert_eq!(sandbox_writes(&launch).last(), Some(&own));
 }
 
 /// The user's disconnect (§3.8): only while idle; its dsh stopped, nothing

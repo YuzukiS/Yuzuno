@@ -60,14 +60,15 @@ A test may leave $DSH_HOME/fixture.json before the start, an object of:
 It appends what it saw to $DSH_HOME/fixture-log.jsonl: per run its argv,
 working directory, the DSH_*/DEEPSEEK_* variable names it was given, the
 values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED,
-DEEPSEEK_BASE_URL and NODE_OPTIONS, and the SHA-256 of DEEPSEEK_API_KEY
+DEEPSEEK_BASE_URL, NODE_OPTIONS, TMPDIR, TMP and TEMP, and the SHA-256 of DEEPSEEK_API_KEY
 (never the key);
 per ACP message its method. It runs on Python 3.9 (macOS's /usr/bin/python3).
 
 YN-277: where NODE_OPTIONS requires Yuzuno's read fence (`--require "PATH"`,
 PATH a `node-fence.cjs`), the ACP run writes the fence's state beside it,
-`fence-state.json` = {"ripgrep": true}, as the fence does once real dsh
-imports its search module, before it answers initialize; `fenceUnloaded`
+`fence-state.json` = {"ripgrep": true, "writes": true}, as the fence does once
+real dsh imports its search module and its file tools' sandbox, before it
+answers initialize; `fenceUnloaded`
 leaves it out, as a dsh whose searches the fence can't find. So does a file
 `fence-unloaded-once` beside the program as run (the stand-in's link), for
 the first such run only: that run removes it (a routed executor's folder
@@ -119,7 +120,7 @@ def fenced():
             if CONTROL.get("fenceUnloaded") or unloaded_once():
                 return
             with open(os.path.join(os.path.dirname(words[at + 1]), "fence-state.json"), "w", encoding="utf-8") as f:
-                f.write(json.dumps({"ripgrep": True}))
+                f.write(json.dumps({"ripgrep": True, "writes": True}))
 
 
 def started():
@@ -132,7 +133,8 @@ def started():
         "pid": os.getpid(),
         "names": names,
         "env": {n: os.environ.get(n) for n in
-                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL", "NODE_OPTIONS")},
+                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL", "NODE_OPTIONS",
+                 "TMPDIR", "TMP", "TEMP")},
         "keySha256": hashlib.sha256(key.encode()).hexdigest() if key is not None else None,
     })
 

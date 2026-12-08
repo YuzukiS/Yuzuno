@@ -3,7 +3,10 @@
 //! dispatch from a fast template at Auto-approve, routing choosing the dsh
 //! candidate, the slot pass starting it, its task's mail as its first Turn,
 //! its tools working in the Project's folder, and its result submitted with
-//! the Workspace MCP and mailed back to the lead.
+//! the Workspace MCP and mailed back to the lead. Then, as an executor's work
+//! goes on: a disconnect and a reconnect, which resume its session with the
+//! same temporary directory of its own, and the lead's mail asking for one
+//! more file there, which its file tool writes.
 //!
 //! Ignored by default. It needs:
 //! - a real dsh (`YUZUNO_DSH_BIN`, else `dsh` on `PATH`);
@@ -82,7 +85,8 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     let key_file = std::env::var("YN34_DEEPSEEK_KEY_FILE").expect("YN34_DEEPSEEK_KEY_FILE names the lab key file");
     let key = std::fs::read_to_string(&key_file).expect("the lab key file can be read").trim().to_owned();
     assert!(key.len() >= 16, "the lab key file holds a key");
-    let dir = tempfile::tempdir().unwrap();
+    // Short enough for the executor's own temporary directory (executor_temp's limit).
+    let dir = crate::executor_temp::short_tempdir();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let work = root.join("work");
     std::fs::create_dir_all(work.join("materials")).unwrap();
@@ -180,14 +184,22 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     let outside: Vec<u32> = holders.iter().copied().filter(|p| !descends_from(&tree, *p, pid)).collect();
     assert!(outside.is_empty(), "only its dsh and what that started hold the key; also {outside:?}");
     eprintln!("connected after {:.1} s; the key is in {} process(es), all its dsh ({pid}) or below it", connected.as_secs_f64(), holders.len());
-    // YN-277: it started with Yuzuno's read fence, which fenced its searches, and the project's `.env` is in no process of it.
+    // YN-277: it started with Yuzuno's file fence, which fenced its searches and its file tools' writes, and the project's
+    // `.env` is in no process of it. Its own temporary directory, as an OpenCode executor's, is its dsh's TMPDIR, TMP and TEMP.
     let folder = crate::dsh::folder(&data, &agent).unwrap();
-    assert_eq!(std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap(), r#"{"ripgrep":true}"#, "the fence fenced its searches");
-    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's read fence"), "the model is told");
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
+    assert_eq!(state, json!({"ripgrep": true, "writes": true}), "the fence fenced its searches and its file tools' writes");
+    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's file fence"), "the model is told");
+    let workspace = ws.store.workspace_id().unwrap();
+    let temp = ws.store.executor_temp_dir(&workspace, &agent).unwrap().expect("its temporary directory").path;
+    assert_eq!(Path::new(&temp).parent(), Some(data.join("t").as_path()), "under the lab Core's temporary root: {temp}");
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert!(environ(pid).contains(&format!("{name}={temp}").into_bytes()), "its dsh's {name} is its own temporary directory");
+    }
     let loaded: Vec<u32> = tree.keys().copied().filter(|p| descends_from(&tree, *p, pid))
         .filter(|p| environ(*p).iter().any(|e| e.windows(env_marker.len()).any(|w| w == env_marker.as_bytes()))).collect();
     assert!(loaded.is_empty(), "the project's .env was loaded into {loaded:?}");
-    eprintln!("the read fence is in place: its searches fenced, the project's .env in none of its processes");
+    eprintln!("the file fence is in place: its searches and writes fenced, the project's .env in none of its processes; TMPDIR is its own");
 
     // 3. Its first Turn, from the assignment's mail: it ends, and its result is on the task.
     let turn = until("the executor's first turn", 120, || ws.store.detail(&agent).ok()?.turns.first().cloned()).await;
@@ -239,6 +251,42 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     // The mail names the task by its internal ID, the task by its key here: the result and its dispatch say it is the same.
     assert!(mail.iter().any(|m| m["metadata"]["kind"] == "task_result" && m["resultId"] == result["id"] && m["dispatchId"] == result["dispatchId"]),
         "the lead got the task's result");
+
+    // 4b. YN-277: a disconnect and a reconnect resume its session with the same temporary directory, and its work goes
+    // on: the lead's mail asks for one more file there, which its file tool writes.
+    let session = ws.store.detail(&agent).unwrap().agent.dsh_session_id.expect("its session");
+    ws.disconnect_agent(&agent).await.expect("the disconnect");
+    let reconnected = ws.reconnect(&agent).await.expect("the reconnect");
+    assert_eq!((reconnected.agent.connection_state.as_str(), reconnected.agent.dsh_session_id.as_deref()), ("connected", Some(session.as_str())),
+        "its session resumed");
+    let again = ws.dshs.lock().unwrap().get(&agent).and_then(|c| c.dsh.pid()).expect("its new dsh's pid");
+    assert_ne!(again, pid, "a new dsh");
+    assert!(environ(again).contains(&format!("TMPDIR={temp}").into_bytes()), "the same temporary directory");
+    assert_eq!(ws.store.executor_temp_dir(&workspace, &agent).unwrap().unwrap().path, temp);
+    let before = ws.store.detail(&agent).unwrap().turns.len();
+    let note = format!("One more step for task {task}, in the same lab: with your file write tool, write the same sum, digits only, \
+        to the file sum.txt in your own temporary folder, {temp}/sum.txt. Don't commit it, and don't submit another result. Then reply \"done\".");
+    ws.collaboration_call(Some("lead"), "peer_send", json!({"requestId": "yn277 e2e continue", "toAgentId": agent, "taskId": task, "body": note}))
+        .await.expect("the lead's mail");
+    let continued = Instant::now();
+    let next = until("the continued turn", 180, || ws.store.detail(&agent).ok()?.turns.get(before).cloned()).await;
+    let next_id = next["id"].as_str().unwrap().to_owned();
+    let ended = until("the continued turn's end", 600, || {
+        let d = ws.store.detail(&agent).ok()?;
+        let t = d.turns.iter().find(|t| t["id"] == next_id.as_str())?.clone();
+        (t["status"] != "inProgress").then_some(t)
+    }).await;
+    let items: Vec<String> = ended["items"].as_array().into_iter().flatten().filter(|i| i["type"] != "userMessage")
+        .map(|i| {
+            let what = i["tool"].as_str().or(i["name"].as_str()).or(i["command"].as_str()).unwrap_or("");
+            format!("{}:{} {}", i["type"].as_str().unwrap_or("?"), what, i["status"].as_str().unwrap_or(""))
+        }).collect();
+    eprintln!("continued turn {} after {:.1} s: items {items:#?}", ended["status"], continued.elapsed().as_secs_f64());
+    assert_eq!(ended["status"], "completed", "the continued turn completed");
+    assert!(ws.store.detail(&agent).unwrap().pending.is_empty(), "nothing waits for anyone");
+    let written = std::fs::read_to_string(Path::new(&temp).join("sum.txt")).ok();
+    eprintln!("sum.txt in its temporary directory: {written:?}");
+    assert_eq!(written.as_deref().map(str::trim), Some(sum.to_string().as_str()), "it wrote its own temporary directory");
 
     // 5. What it cost, and where the key is.
     let turns = ws.store.detail(&agent).unwrap().turns;

@@ -131,7 +131,8 @@ pub(crate) enum Level {
     /// Routing gives dsh no executor at this level (YN-277, `permission_levels::routes`).
     Ask,
     /// Auto-approve: the same sandbox; Core refuses whatever goes past it, with
-    /// no model review (Q2), and fences an executor's file tools' reads (YN-277, dsh_fence).
+    /// no model review (Q2), and fences an executor's file tools' reads, and their writes
+    /// to its project and its own temporary directory (YN-277, dsh_fence, executor_temp).
     Auto,
     /// Full access: danger-full-access, nothing asks.
     Full,
@@ -595,10 +596,11 @@ fn resource_links(files: &[crate::input_files::FileRef], paths: &[String]) -> Ve
 
 /// The folders a dsh at `workspace-write` lets its tools write, canonical
 /// where they can be resolved (YN-263): its working folder and
-/// `additionalWritableRoots`, which its bash and file tools write, and `/tmp`
-/// and Node's temporary folder in the environment it inherits from Core,
-/// which its file tools may write too (dsh-fs-sandbox README, 0.2.2-rc.5;
-/// its bash gets a /tmp of its own).
+/// `additionalWritableRoots`, which its bash and file tools write, `/tmp`,
+/// which its file tools may write (but a fenced executor's, dsh_fence) and
+/// its bash may (with Landlock, or on macOS), and Node's temporary folder:
+/// the executor's own `temp`, else Core's (dsh-fs-sandbox README,
+/// 0.2.2-rc.5).
 fn sandbox_writes(launch: &dsh::Launch) -> Vec<PathBuf> {
     let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut folders = vec![resolved(&launch.directory)];
@@ -606,7 +608,7 @@ fn sandbox_writes(launch: &dsh::Launch) -> Vec<PathBuf> {
         folders.push(resolved(path));
     }
     folders.push(resolved(Path::new("/tmp")));
-    folders.push(resolved(&node_tmpdir()));
+    folders.push(resolved(&launch.temp.clone().unwrap_or_else(node_tmpdir)));
     folders
 }
 
@@ -626,6 +628,7 @@ fn catalog_launch(program: PathBuf, folder: PathBuf, directory: PathBuf, endpoin
         key: Some(crate::routing_keys::Secret::new(CATALOG_KEY.into())),
         endpoint: Some(endpoint.unwrap_or_else(|| CATALOG_ENDPOINT.into())),
         fence: None,
+        temp: None,
     }
 }
 
@@ -876,11 +879,15 @@ impl Workspace {
         let attached = servers.as_array().is_some_and(|servers| !servers.is_empty());
         let directory = PathBuf::from(&d.agent.cwd);
         let folder = dsh::folder(&self.data_dir, id)?;
-        let writable = dsh::writable_roots(&directory).await;
-        // YN-277: the read fence for an executor at Auto-approve only, as Core answers a local
+        let mut writable = dsh::writable_roots(&directory).await;
+        // YN-277: the file fence for an executor at Auto-approve only, as Core answers a local
         // OpenCode executor's asks at that level only (opencode_auto): OpenCode asks before it
-        // reads a `.env` file or outside its folder, and dsh asks nothing before a read. Any
-        // other dsh Agent starts as before. One that can't be set up fails the start.
+        // reads a `.env` file or outside its folder, and writes outside it only in its own
+        // temporary directory; dsh asks nothing before a read, and its file tools write `/tmp`
+        // and `$TMPDIR` too. So it gets that same directory (executor_temp), as TMPDIR, TMP and
+        // TEMP and a folder its sandbox writes, and the fence keeps its file tools' writes to it
+        // and the project. Any other dsh Agent starts as before. One that can't be set up fails
+        // the start.
         let fenced = level == Level::Auto && {
             let agent = id.to_owned();
             self.stored(move |store| {
@@ -888,15 +895,17 @@ impl Workspace {
                 Ok(crate::agent_roles::kind(&db, &agent)? == crate::agent_roles::EXECUTOR)
             }).await?
         };
-        let (fence, instructions) = if fenced {
+        let (fence, temp, instructions) = if fenced {
+            let temp = crate::executor_temp::required_at_start(self, id).await?.path;
             let (root, agent) = (self.data_dir.clone(), id.to_owned());
             let files = PathBuf::from(tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??);
-            let fence = crate::dsh_fence::resolve(&self.data_dir, &folder, &directory, &writable, Some(files), &node_tmpdir()).await
-                .context("Yuzuno's read fence can't be set up")?;
+            let fence = crate::dsh_fence::resolve(&self.data_dir, &folder, &directory, &writable, Some(files), &temp).await
+                .context("Yuzuno's file fence can't be set up")?;
             let instructions = format!("{instructions}\n\n{}", crate::dsh_fence::instructions(&fence)).trim_start().to_owned();
-            (Some(fence), instructions)
+            writable.push(temp.clone());
+            (Some(fence), Some(temp), instructions)
         } else {
-            (None, instructions)
+            (None, None, instructions)
         };
         let launch = dsh::Launch {
             program,
@@ -908,6 +917,7 @@ impl Workspace {
             key: Some(key),
             endpoint,
             fence,
+            temp,
         };
         let (tx, rx) = mpsc::channel(256);
         let backlog = Arc::new(Backlog::default());

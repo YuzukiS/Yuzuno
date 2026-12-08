@@ -26,7 +26,8 @@ impl Lab {
     /// template "auto" (follows routing, at Auto-approve), a DeepSeek key, and routing on
     /// with one candidate: dsh on that key, its strong model at effort high.
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Short enough for an executor's own temporary directory (YN-277).
+        let dir = crate::executor_temp::short_tempdir();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         let folder = root.join("project");
         std::fs::create_dir_all(&folder).unwrap();
@@ -155,6 +156,13 @@ async fn a_routed_dsh_executor_starts_from_the_queue_on_its_key_and_level_and_ru
     assert_eq!(runs.len(), 1, "one dsh for it: {log:#?}");
     assert_eq!(runs[0]["env"]["DSH_PERMISSION_MODE"], "workspace-write", "Auto-approve is dsh's sandbox");
     assert_eq!(runs[0]["keySha256"], sha256(KEY), "its routing key, as DEEPSEEK_API_KEY of its own dsh");
+    // YN-277: its own temporary directory, as an OpenCode executor's, is its dsh's TMPDIR, TMP and TEMP.
+    let workspace = lab.ws.store.workspace_id().unwrap();
+    let temp = lab.ws.store.executor_temp_dir(&workspace, &id).unwrap().expect("its temporary directory").path;
+    assert_eq!(std::path::Path::new(&temp).parent(), Some(lab.root.join("data/t").as_path()), "{temp}");
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(runs[0]["env"][name].as_str(), Some(temp.as_str()), "{name}");
+    }
     let set: Vec<(String, String)> = log.iter().filter(|r| r["kind"] == "set")
         .map(|r| (r["configId"].as_str().unwrap().into(), r["value"].as_str().unwrap().into())).collect();
     assert_eq!(set, [("model".into(), "[\"deepseek-official\",\"deepseek-v4-pro\"]".into()), ("reasoning_effort".into(), "high".into())]);
@@ -206,7 +214,7 @@ async fn a_routed_dsh_executor_whose_start_fails_is_rebuilt_on_the_next_candidat
     lab.ws.close_agent(&rebuilt).await.unwrap();
 }
 
-/// YN-277: a routed dsh executor at Auto-approve starts with Yuzuno's read
+/// YN-277: a routed dsh executor at Auto-approve starts with Yuzuno's file
 /// fence. One whose dsh doesn't fence its searches (the stand-in, once) is
 /// refused at its start check, before the task's mail reaches it, and rebuilt
 /// on the next candidate, which starts fenced.
@@ -251,8 +259,8 @@ async fn a_routed_dsh_executor_whose_read_fence_misses_its_searches_is_rebuilt_o
     assert_eq!(started.agent.settings.permission_level.as_deref(), Some("auto"));
     let folder = lab.root.join("data/dsh").join(&rebuilt);
     let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
-    assert_eq!(state, json!({"ripgrep": true}), "its searches fenced");
-    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's read fence"), "the model is told");
+    assert_eq!(state, json!({"ripgrep": true, "writes": true}), "its searches and its file tools' writes fenced");
+    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's file fence"), "the model is told");
     let log = lab.log(&rebuilt);
     assert!(required(&log), "its dsh was given the fence: {log:#?}");
     let view = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": task})).unwrap();

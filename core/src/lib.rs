@@ -63,7 +63,7 @@ pub mod db;
 pub mod dsh;
 /// dsh Agents on the process layer (YN-119 S2a).
 mod dsh_agent;
-/// The read fence of a dsh executor at Auto-approve (YN-277).
+/// The file fence of a dsh executor at Auto-approve (YN-277): what its file tools read, and where they write.
 mod dsh_fence;
 pub mod events;
 pub mod gpu_sampler;

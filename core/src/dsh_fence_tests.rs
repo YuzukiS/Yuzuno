@@ -1,6 +1,7 @@
-//! YN-277: the read fence in a Node of its own, against synthetic files only:
+//! YN-277: the file fence in a Node of its own, against synthetic files only:
 //! a home, a project with a `.env`, a Core data directory and stand-ins of
-//! dsh's ripgrep packages. No real home, key or dsh is read.
+//! dsh's ripgrep and sandbox packages. No real home, key or dsh is read, and
+//! nothing in `/tmp`.
 use super::*;
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -41,13 +42,27 @@ fn tree() -> Tree {
         export async function readRipgrepLines() { return 'lines'; }\n");
     write("node_modules/@vscode/ripgrep/package.json", r#"{"name":"@vscode/ripgrep","type":"module","exports":{".":{"default":"./lib/index.js"}}}"#);
     write("node_modules/@vscode/ripgrep/lib/index.js", "export const rgPath = '/synthetic/rg';\n");
+    // Stand-ins of dsh's sandbox packages: dsh-sandbox's `writableRoots` as 0.2.2-rc.5 lists them (the
+    // workspace, its extra roots, `/tmp` and Node's temporary folder, here only named), and dsh-fs-sandbox
+    // checking its writes against that list.
+    write("node_modules/@deepseek-ai/dsh-sandbox/package.json",
+        r#"{"name":"@deepseek-ai/dsh-sandbox","type":"module","exports":{".":{"default":"./lib/index.js"}}}"#);
+    write("node_modules/@deepseek-ai/dsh-sandbox/lib/index.js", "import { tmpdir } from 'node:os';\n\
+        export function writableRoots(policy) { return [policy.workspaceRoot, ...policy.additionalWritableRoots, '/tmp', tmpdir()]; }\n\
+        export const SANDBOX = 'dsh-sandbox';\n");
+    write("node_modules/@deepseek-ai/dsh-fs-sandbox/package.json",
+        r#"{"name":"@deepseek-ai/dsh-fs-sandbox","type":"module","exports":{".":{"default":"./lib/index.js"}}}"#);
+    write("node_modules/@deepseek-ai/dsh-fs-sandbox/lib/index.js", "import { writableRoots, SANDBOX } from '@deepseek-ai/dsh-sandbox';\n\
+        export const checked = (policy) => writableRoots(policy);\nexport { SANDBOX };\n");
+    std::fs::create_dir_all(root.join("data/t/agent-1")).unwrap();
     let at = |path: &str| root.join(path).to_str().unwrap().to_owned();
     let fence = Fence {
         dirs: vec![at("home/.ssh"), at("home/.gnupg")],
         files: vec![at("home/.netrc")],
         data: vec![at("data")],
-        allowed: vec![at("data/dsh/agent-1"), at("data/input-files/agent-1")],
+        allowed: vec![at("data/dsh/agent-1"), at("data/input-files/agent-1"), at("data/t/agent-1")],
         projects: vec![at("project")],
+        writes: vec![at("project"), at("data/t/agent-1")],
     };
     Tree { _dir: dir, root, fence }
 }
@@ -110,6 +125,12 @@ await new Promise((done) => {
   new Worker(code, { eval: true }).on('message', (m) => said('a worker thread reads .env', m)).on('exit', done);
 });
 said('NODE_OPTIONS left for commands', process.env.NODE_OPTIONS ?? 'unset');
+const policy = { workspaceRoot: `${R}/project`, additionalWritableRoots: [`${R}/data/t/agent-1`, `${R}/decoy`] };
+const { checked, SANDBOX } = await import('@deepseek-ai/dsh-fs-sandbox');
+said('dsh-fs-sandbox writes', JSON.stringify(checked(policy)));
+said('dsh-fs-sandbox the rest', SANDBOX);
+const { writableRoots } = await import('@deepseek-ai/dsh-sandbox');
+said('dsh-sandbox writes for another', JSON.stringify(writableRoots(policy)));
 "#;
 
 /// The driver run in a Node that loads the fence as dsh's does
@@ -123,8 +144,9 @@ fn run(tree: &Tree) -> BTreeMap<String, String> {
     let driver = tree.root.join("driver.mjs");
     std::fs::write(&driver, DRIVER).unwrap();
     let node = std::env::var("YUZUNO_NODE").unwrap_or_else(|_| "node".into());
+    // A shared temporary folder, only named: Node's temporary folder as dsh would get Core's.
     let output = Command::new(&node).arg(&driver).arg(&tree.root).current_dir(tree.root.join("project"))
-        .env("NODE_OPTIONS", crate::dsh::node_options(None, &start, Some(&fence)))
+        .env("NODE_OPTIONS", crate::dsh::node_options(None, &start, Some(&fence))).env("TMPDIR", tree.root.join("shared-tmp"))
         .output().unwrap_or_else(|error| panic!("the fence's checks need Node 22.15 or later as `{node}` (YUZUNO_NODE): {error}"));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}\n{stdout}\n{}", output.status, String::from_utf8_lossy(&output.stderr));
@@ -189,18 +211,38 @@ fn dshs_searches_leave_env_files_out_and_are_refused_what_holds_a_protected_loca
     refused(&outcomes, "grep a word not an option", "a search whose folders Core cannot tell");
     assert_eq!(outcomes["readRipgrepLines"], "function", "the rest of the module is dsh's own");
     assert_eq!(outcomes["ripgrep imported elsewhere"], "EACCES");
-    assert_eq!(std::fs::read_to_string(tree.root.join("data/dsh/agent-1").join(STATE)).unwrap(), r#"{"ripgrep":true}"#);
+    let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tree.root.join("data/dsh/agent-1").join(STATE)).unwrap()).unwrap();
+    assert_eq!(state, serde_json::json!({"ripgrep": true, "writes": true}));
 }
 
-/// Start check 4's part: the state the fence writes once it has fenced dsh's searches.
+/// dsh-fs-sandbox, and it alone, gets dsh-sandbox's writable folders cut to
+/// the fence's writes, the project and the executor's own temporary
+/// directory: `/tmp`, a shared temporary folder (Node's, from TMPDIR) and an
+/// extra root the fence's writes leave out are dropped. The rest of the
+/// module is dsh's own, and any other importer gets the whole list.
+#[test]
+fn dshs_file_tools_write_only_the_project_and_the_executors_own_temporary_directory() {
+    let tree = tree();
+    let outcomes = run(&tree);
+    assert_eq!(outcomes["dsh-fs-sandbox writes"], r#"["<R>/project","<R>/data/t/agent-1"]"#);
+    assert_eq!(outcomes["dsh-fs-sandbox the rest"], "dsh-sandbox");
+    assert_eq!(outcomes["dsh-sandbox writes for another"], r#"["<R>/project","<R>/data/t/agent-1","<R>/decoy","/tmp","<R>/shared-tmp"]"#);
+}
+
+/// Start check 4's part: the state the fence writes once it has fenced dsh's
+/// searches and its file tools' writable folders, each.
 #[test]
 fn the_start_needs_the_state_the_fence_writes() {
     let dir = tempfile::tempdir().unwrap();
     let missing = format!("{:#}", engaged(dir.path()).unwrap_err());
     assert!(missing.contains("did not fence dsh's searches") && missing.contains(crate::dsh::VERIFIED), "{missing}");
-    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":false}"#).unwrap();
-    assert!(engaged(dir.path()).is_err());
+    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":false,"writes":true}"#).unwrap();
+    assert!(format!("{:#}", engaged(dir.path()).unwrap_err()).contains("did not fence dsh's searches"));
     std::fs::write(dir.path().join(STATE), r#"{"ripgrep":true}"#).unwrap();
+    let writes = format!("{:#}", engaged(dir.path()).unwrap_err());
+    assert!(writes.contains("did not keep dsh's file tools' writes to the project and the executor's own temporary folder")
+        && writes.contains("@deepseek-ai/dsh-sandbox") && writes.contains(crate::dsh::VERIFIED), "{writes}");
+    std::fs::write(dir.path().join(STATE), r#"{"ripgrep":true,"writes":true}"#).unwrap();
     engaged(dir.path()).unwrap();
 }
 
@@ -209,11 +251,14 @@ fn the_start_needs_the_state_the_fence_writes() {
 /// needs, and points to no other way to the same file (YN-277).
 #[test]
 fn the_instructions_name_the_data_directory_and_each_protected_location() {
-    let fence = Fence { dirs: vec!["/h/.ssh".into()], files: vec!["/h/.netrc".into()], data: vec!["/d".into()], ..Fence::default() };
+    let fence = Fence { dirs: vec!["/h/.ssh".into()], files: vec!["/h/.netrc".into()], data: vec!["/d".into()],
+        writes: vec!["/w".into(), "/d/t/a".into()], ..Fence::default() };
     let text = instructions(&fence);
     for part in ["Yuzuno Core's data directory, `/d`", "- `/h/.ssh`\n", "- `/h/.netrc`\n", "a `*.env.example` may be read", "EACCES",
         "names the operation and the path refused", "don't reach the same file through another tool or a command",
-        "tell your lead which operation and which path were refused, and that the work needs a permission for it"] {
+        "tell your lead which operation and which path were refused, and that the work needs a permission for it",
+        "write only in your project and your own temporary folder, `$TMPDIR`: `/w`, `/d/t/a`. A write anywhere else, `/tmp` included, is denied.",
+        "file access denied under workspace-write mode"] {
         assert!(text.contains(part), "{part}: {text}");
     }
     for way in ["another way", "instead", "narrower"] {
@@ -244,4 +289,7 @@ async fn a_fence_is_resolved_as_an_opencode_executors_protection() {
     assert_eq!(fence.data, [at(&data)]);
     assert_eq!(fence.allowed, [at(&data.join("dsh/agent-1")), at(&files), at(&root.join("tmp"))]);
     assert_eq!(fence.projects, [at(&project), at(&root.join("repo.git"))]);
+    assert_eq!(fence.writes, [at(&project), at(&root.join("repo.git")), at(&root.join("tmp"))]);
+    let missing = resolve(&data, &data.join("dsh/agent-1"), &project, &[], None, &root.join("no-temp")).await.unwrap_err();
+    assert!(format!("{missing:#}").contains("no-temp"), "its temporary directory must be there: {missing:#}");
 }

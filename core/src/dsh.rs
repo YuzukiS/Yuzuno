@@ -354,8 +354,12 @@ pub struct Launch {
     /// `workspaceRoot`. An existing absolute path.
     pub directory: PathBuf,
     pub access: Access,
-    /// More folders the sandbox may write (`writable_roots`).
+    /// More folders the sandbox may write (`writable_roots`, and `temp`).
     pub writable: Vec<PathBuf>,
+    /// The executor's own temporary directory (executor_temp), given to dsh
+    /// as TMPDIR, TMP and TEMP; it is in `writable` too. None leaves Core's
+    /// own.
+    pub temp: Option<PathBuf>,
     /// `$DSH_HOME/AGENTS.md`, rewritten at every start: the session notice and
     /// the Brief's rules, as Codex gets them in developerInstructions (§3.1).
     pub instructions: String,
@@ -365,7 +369,7 @@ pub struct Launch {
     /// the dsh that only lists models, an address nothing answers
     /// (`dsh_agent::catalog_launch`). None uses dsh's own address for DeepSeek.
     pub endpoint: Option<String>,
-    /// The read fence its dsh starts with (dsh_fence): for an executor at
+    /// The file fence its dsh starts with (dsh_fence): for an executor at
     /// Auto-approve. None for none.
     pub fence: Option<crate::dsh_fence::Fence>,
 }
@@ -565,7 +569,8 @@ impl Drop for Group {
 /// dsh reaches DeepSeek through them), then DSH_HOME, DSH_PERMISSION_MODE as
 /// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS loading NODE_START
 /// (and `fence`, the read fence's file, for the dsh that runs Turns only: a
-/// check runs no tool), and with `key` the Agent's key.
+/// check runs no tool), TMPDIR, TMP and TEMP its `temp`, if any, and with
+/// `key` the Agent's key.
 /// No key or token is ever in its arguments.
 fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool, fence: Option<&Path>) -> Command {
     let mut command = bare(&launch.program, &launch.directory, &prepared.home);
@@ -576,6 +581,9 @@ fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool, fen
     }
     if let Some(endpoint) = &launch.endpoint {
         command.env("DEEPSEEK_BASE_URL", endpoint);
+    }
+    if let Some(temp) = &launch.temp {
+        command.env("TMPDIR", temp).env("TMP", temp).env("TEMP", temp);
     }
     command
 }
