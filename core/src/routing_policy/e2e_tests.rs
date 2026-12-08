@@ -22,7 +22,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path, time::Duration};
 
-async fn until<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -> T {
+pub(super) async fn until<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>) -> T {
     for _ in 0..seconds * 10 {
         if let Some(value) = check() {
             return value;
@@ -33,12 +33,12 @@ async fn until<T>(what: &str, seconds: u64, mut check: impl FnMut() -> Option<T>
 }
 
 /// Process `pid`'s environment entries; empty when it cannot be read.
-fn environ(pid: u32) -> Vec<Vec<u8>> {
+pub(super) fn environ(pid: u32) -> Vec<Vec<u8>> {
     std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default().split(|b| *b == 0).map(<[u8]>::to_vec).collect()
 }
 
 /// Each live process's parent, from /proc.
-fn parents() -> BTreeMap<u32, u32> {
+pub(super) fn parents() -> BTreeMap<u32, u32> {
     let mut out = BTreeMap::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
@@ -52,7 +52,7 @@ fn parents() -> BTreeMap<u32, u32> {
     out
 }
 
-fn descends_from(parents: &BTreeMap<u32, u32>, mut pid: u32, root: u32) -> bool {
+pub(super) fn descends_from(parents: &BTreeMap<u32, u32>, mut pid: u32, root: u32) -> bool {
     for _ in 0..64 {
         if pid == root {
             return true;
@@ -66,7 +66,7 @@ fn descends_from(parents: &BTreeMap<u32, u32>, mut pid: u32, root: u32) -> bool 
 }
 
 /// Every file below `dir`, but for the routing keys' own folder.
-fn files_outside_secrets(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+pub(super) fn files_outside_secrets(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.file_name().is_some_and(|n| n == crate::routing_keys::DIR) && path.parent() == Some(dir) {
