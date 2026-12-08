@@ -712,17 +712,17 @@
   padding: 0;
   list-style: none;
 }
+/* One flow of text per PR, its mark hanging before the first line: on a phone the words wrap under the words, not the mark. */
 .request-delivery li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
+  position: relative;
   min-width: 0;
+  padding-left: 16px;
   overflow-wrap: anywhere;
 }
 .request-delivery-mark {
-  flex: none;
-  align-self: center;
+  position: absolute;
+  top: calc((1lh - 8px) / 2);
+  left: 0;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -740,11 +740,12 @@
 .request-delivery li[data-tone="fix"] .request-delivery-text {
   color: var(--error-ink, var(--ink));
 }
-.request-delivery-text {
-  min-width: 0;
-}
 .request-delivery-at {
+  margin-left: 8px;
   color: var(--home-ink-2);
+}
+.request-delivery-at time {
+  white-space: nowrap;
 }
 .request-delivery-at[data-stale] {
   color: var(--home-error-ink);
