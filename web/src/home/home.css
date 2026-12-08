@@ -1570,6 +1570,11 @@ ul.home-widget {
   display: block;
   color: var(--home-error-ink);
 }
+/* R-84 ③: an open Ask whose task has ended; said, never alarming. */
+.home-ask-task-ended {
+  display: block;
+  color: var(--home-attention-ink);
+}
 /* A folded card's own words: its summary's first paragraph in a few lines,
    then when its data is from (T-173). */
 .home-card-glance {
@@ -2228,6 +2233,36 @@ fieldset.home-ask-options {
   color: var(--ink);
   font-size: calc(10.5px + var(--font-adjust, 3px));
   font-weight: 600;
+}
+/* R-84 ②: whether the reply reached its Agent, quiet while it did; the error colour only where it may not have. */
+.home-reply-delivery {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: calc(10.5px + var(--font-adjust, 3px));
+  color: var(--home-ink-2);
+}
+.home-reply-delivery-state {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+.home-reply-delivery-state svg {
+  flex: none;
+}
+.home-reply-delivery[data-delivery="unknown"] .home-reply-delivery-state,
+.home-reply-delivery[data-delivery="failed"] .home-reply-delivery-state {
+  color: var(--home-error-ink);
+  font-weight: 600;
+}
+.home-reply-delivery .home-note {
+  margin: 0;
+}
+.home-reply-delivery-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 /* The one toggle, and Reply again at the row's end. */
 .home-answer-bar {

@@ -52,6 +52,8 @@ pub(crate) mod refresh;
 /// What writes those refreshes (YN-113 R2): brief_update's `refresh`, the user's routes.
 mod refresh_writes;
 mod refs;
+/// The user's answer to a task's Ask, kept in that task's activity (R-84 ④).
+mod reply_record;
 mod research;
 /// What a report's put keeps of its last version (YN-248 ①).
 mod revision;

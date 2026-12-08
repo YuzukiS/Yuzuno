@@ -9,6 +9,7 @@ import react from "@vitejs/plugin-react";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { noTipOf, tipOf } from "./tip-dom.mjs";
 import { unfoldBlocks } from "./request-blocks-driver.mjs";
+import { setComposerText } from "./composer-driver.mjs";
 
 // YN-86 S2b: a card bound to a task says at its foot who answers for it, in
 // the rail's words; Reply goes to them by default, Open session opens their
@@ -92,8 +93,12 @@ const agents = [
 ];
 const projects = [{ id: "p1", name: "atlas-notes", defaultDirs: {}, createdAt: "", updatedAt: "" }];
 
-/** Home's read; `answered`: the user has replied to the Ask on YN-7's card since (it then needs no one). */
-function homeData(answered = false, loose = false) {
+/** Home's read; `answered`: the user has replied to the Ask on YN-7's card since (it then needs no one); `delivery`:
+ * what the receipt of that reply says now (R-84 ②); `ended`: YN-7 is done while its Ask is still open (R-84 ③). */
+function homeData({ answered = false, loose = false, delivery = null, ended = false } = {}) {
+  const asked = ended ? { ...buildTask, status: "done" } : buildTask;
+  const replied = (replyText) => ({ state: "replied", repliedAt: ago(1), replyText,
+    ...(delivery ? { delivery: { status: delivery, agentId: "a" } } : {}) });
   return {
     generatedAt: ago(0),
     order: ["p1"],
@@ -110,8 +115,10 @@ function homeData(answered = false, loose = false) {
           section("spec", "report", "Page spec", 3, mori, { ...read(3), card: { task: buildTask, responsible: builder } }),
           section("question", "ask", "Which layout?", 1, mori, {
             ask: { question: "Left or right?", reply: { options: [{ id: "left", label: "Left" }], freeText: true },
-              ...(answered ? { state: "replied", repliedAt: ago(1), replyText: "Left" } : { state: "open" }) },
-            card: { task: buildTask, responsible: builder } }),
+              ...(answered ? { ...replied("Left"), replySnapshot: { format: 1, projectName: "atlas-notes", sectionKind: "ask",
+                title: "Which layout?", question: "Left or right?", options: [{ id: "left", label: "Left" }],
+                choice: { id: "left", label: "Left" }, text: null, form: null } } : { state: "open" }) },
+            card: { task: asked, responsible: builder } }),
           // No task: as before.
           section("plain", "report", "Plain notes", 1, mori, read(1)),
           // Its task in no request on the page: under Other, with the whole line.
@@ -120,7 +127,7 @@ function homeData(answered = false, loose = false) {
           section("steady", "status", "Standing note", 1, mori, { ...read(1), status: { asOf: ago(20), validFor: 31_536_000, stale: false } }),
           // `loose`: an Ask of no task, the Project's own; answered with the rest.
           ...(loose ? [section("loose", "ask", "Which colour?", 1, mori, { ask: { question: "Blue or green?", reply: { freeText: true },
-            ...(answered ? { state: "replied", repliedAt: ago(1), replyText: "Blue" } : { state: "open" }) } })] : []),
+            ...(answered ? replied("Blue") : { state: "open" }) } })] : []),
           // Its task is done, not read yet: in Done until it is (§3.4). Core has no responsible Agent for it now.
           section("late", "report", "Design notes", 2, mori, { card: { task: designTask, responsible: null } }),
         ],
@@ -165,13 +172,13 @@ function mount({ language, loose = false } = {}) {
   window.HTMLElement.prototype.scrollTo = function () {};
   window.addEventListener("yuzuno:open-task-review", (event) => opened.push(event.detail));
   // `requests`: the Project's requests Core reads now, instead of pageRequests().
-  const state = { answered: false, loose, requests: null };
+  const state = { answered: false, loose, delivery: null, ended: false, requests: null };
   window.fetch = async (url, init = {}) => {
     const method = init.method || "GET";
     const request = { url: String(url), method, body: init.body ? JSON.parse(init.body) : null };
     requests.push(request);
     let answer = { repositories: [], links: [] };
-    if (request.url === "/api/home") answer = homeData(state.answered, state.loose);
+    if (request.url === "/api/home") answer = homeData(state);
     else if (method === "GET" && /\/requests(\?|$)/.test(request.url)) answer = { requests: state.requests ?? pageRequests(), hasMore: false };
     else if (request.url.endsWith("/brief/reply"))
       answer = { input: { ...request.body, expectedTurnId: null, question: null }, status: "accepted", turnId: "t2", error: null };
@@ -377,24 +384,120 @@ test("a card whose task is done is in its request's block in Done: a report not 
   assert.deepEqual(p.errors, []);
 });
 
-// PR 1092 R1: a request's block keeps the group this visit first showed it in (useHeldBlocks). Its Ask answered
-// meanwhile, nothing needs the user any more, yet the block stays in Needs you, where the user's finger is, until the
-// next visit; the group's heading counts what it holds.
-test("a block whose Ask the user just answered stays in Needs you for the visit, the heading counting what it holds", async (t) => {
+// R-84 ① (replacing PR 1092 R1's hold): a request's block keeps the group this visit first showed it in
+// (useHeldBlocks), but once Core has the user's answer to its last open Ask and nothing else needs them, it counts no
+// more and leaves Needs you for In progress (useLeaveOut; at once here, with no motion to play), its answer still on
+// its answer card there.
+test("a block whose last open Ask the user just answered leaves Needs you for In progress, counted nowhere (R-84 ①)", async (t) => {
   const p = await openPage();
   t.after(p.close);
-  const needs = () => p.document.querySelector('.project-home .request-group[data-group="needs"]');
+  const group = (name) => p.document.querySelector(`.project-home .request-group[data-group="${name}"]`);
+  const where = () => p.document.querySelector('.project-home [data-request-block="1"]')?.closest(".request-group")?.dataset.group;
   const chip = () => p.document.querySelector(".project-home-head .home-chip.is-attention");
-  assert.ok(needs()?.querySelector('[data-request-block="1"]'), "R-1, its Ask open, in Needs you");
-  assert.equal(needs().querySelector(".request-group-title span").textContent, "1");
+  assert.equal(where(), "needs", "R-1, its Ask open, in Needs you");
+  assert.equal(group("needs").querySelector(".request-group-title span").textContent, "1");
   assert.ok(chip(), "something needs the user");
   p.state.answered = true;
   p.document.querySelector('.project-home [aria-label="Refresh Home"]').click();
   await until(() => !chip(), "Core's next read: nothing needs the user");
-  await tick(40);
-  assert.ok(needs()?.querySelector('[data-request-block="1"]'), "R-1 stays in Needs you, not dropped from the page");
-  assert.equal(needs().querySelector(".request-group-title span").textContent, "1", "counted once");
+  await until(() => where() === "doing", "R-1 in In progress");
+  assert.equal(group("needs"), null, "nothing left in Needs you");
+  assert.ok(p.document.querySelector('.project-home .request-group-none[data-group="needs"]'), "Needs you says nothing waits");
+  assert.equal(group("doing").querySelector(".request-group-title span").textContent, "1", "counted where it is now");
   assert.equal(p.document.querySelectorAll('.project-home [data-request-block="1"]').length, 1, "once on the page");
+  // Answered from another window, its card stays whole in this visit (YN-21), in its block: the reply on it, to read
+  // again and reply again.
+  const answer = group("doing").querySelector('[data-request-block="1"] .home-section[data-section-key="question"]');
+  assert.ok(answer?.classList.contains("is-replied"), "its card, replied, in its block");
+  assert.equal(group("doing").querySelector('[data-request-block="1"] .request-look-line[data-look="ask"][data-inline] .request-look-label')?.textContent,
+    "Answered", "its line says it is answered, not that it needs the user");
+  assert.ok(answer.querySelector(".home-ask-replied"), "its reply on it");
+  assert.ok([...answer.querySelectorAll(".home-ask-replied button")].some((b) => p.words(b) === "Reply again"), "Reply again, as before");
+  assert.equal(p.document.querySelector(".request-block-answered"), null, "said answered only while it leaves");
+  assert.deepEqual(p.errors, []);
+});
+
+// R-84 ①: one the user still writes in waits. Words not sent in a field of its block hold it in Needs you, said
+// answered and counted nowhere, until the field is empty and the focus has left it; then it leaves as above.
+test("a block whose last open Ask is answered while the user writes in it waits in Needs you until they stop (R-84 ①)", async (t) => {
+  const p = await openPage();
+  t.after(p.close);
+  const where = () => p.document.querySelector('.project-home [data-request-block="1"]')?.closest(".request-group")?.dataset.group;
+  const chip = () => p.document.querySelector(".project-home-head .home-chip.is-attention");
+  const refresh = () => p.document.querySelector('.project-home [aria-label="Refresh Home"]');
+  // A reply to the report on the same task, being written.
+  p.strip("spec").querySelector(".home-card-more-open").click();
+  await tick();
+  p.strip("spec").querySelector(".home-reply-open").click();
+  const field = await until(() => p.card("spec").querySelector(".home-card-reply [data-composer-input]"), "the card's reply");
+  field.focus();
+  setComposerText(field, "One more thing about the header");
+  await tick();
+  // The Ask answered meanwhile (here, as from another window).
+  p.state.answered = true;
+  refresh().click();
+  await until(() => !chip(), "Core's next read: nothing needs the user");
+  await tick(40);
+  assert.equal(where(), "needs", "it waits where the user writes");
+  const needs = p.document.querySelector('.project-home .request-group[data-group="needs"]');
+  assert.equal(needs.querySelector(".request-group-title span").textContent, "0", "counted nowhere");
+  assert.equal(needs.querySelector(".request-block-answered")?.textContent, "Answered", "said answered in its place");
+  assert.equal(p.card("spec").querySelector(".home-card-reply [data-composer-input]"), field, "the reply being written untouched");
+  // The focus elsewhere, its words still there: it still waits.
+  refresh().focus();
+  await tick(40);
+  assert.equal(where(), "needs", "words not sent hold it");
+  // Emptied, and the focus moves on: it leaves.
+  setComposerText(field, "");
+  field.focus();
+  p.document.querySelector(".project-home-head h1").focus();
+  await until(() => where() === "doing", "it leaves for In progress once the user has stopped writing");
+  assert.equal(p.document.querySelector(".request-block-answered"), null);
+  assert.deepEqual(p.errors, []);
+});
+
+// R-84 ②: the answer card and the block's Now line say what the reply's receipt says now; where Core could not
+// confirm it reached the Agent, its conversation is one press away and the same reply can be sent again, by the user.
+test("an answer whose delivery Core could not confirm says so, with its conversation and Send again (R-84 ②)", async (t) => {
+  const p = await openPage();
+  t.after(p.close);
+  p.state.answered = true;
+  p.state.delivery = "unknown";
+  p.document.querySelector('.project-home [aria-label="Refresh Home"]').click();
+  const line = await until(() => p.document.querySelector('[data-request-block="1"] .home-reply-delivery'), "the delivery line");
+  assert.equal(line.dataset.delivery, "unknown");
+  assert.equal(line.querySelector(".home-reply-delivery-state").textContent, "Not confirmed delivered to Mori");
+  assert.match(line.textContent, /It may have arrived\. Sending again sends the same reply as a new message\./);
+  assert.equal(p.document.querySelector('[data-request-block="1"] .request-fact-trouble')?.textContent, "not confirmed delivered", "the Now line too");
+  const [view, again] = line.querySelectorAll(".home-reply-delivery-actions button");
+  assert.equal(view.textContent, "View in conversation");
+  view.click();
+  assert.deepEqual(realm(p.window.navigated).at(-1), { kind: "agent", agentId: "a" }, "the conversation it went to");
+  assert.equal(again.textContent, "Send again");
+  const before = p.requests.length;
+  again.click();
+  const sent = await until(() => p.requests.slice(before).find((r) => r.url.endsWith("/brief/reply")), "the reply sent again");
+  assert.deepEqual({ key: sent.body.key, agentId: sent.body.agentId, choice: sent.body.choice, askVersion: sent.body.askVersion, text: sent.body.text },
+    { key: "question", agentId: "a", choice: "left", askVersion: 1, text: "" }, "the same answer, to the same Agent and version");
+  // Delivered: said quietly, with nothing to do.
+  p.state.delivery = "delivered";
+  p.document.querySelector('.project-home [aria-label="Refresh Home"]').click();
+  await until(() => p.document.querySelector('[data-request-block="1"] .home-reply-delivery')?.dataset.delivery === "delivered", "delivered");
+  const delivered = p.document.querySelector('[data-request-block="1"] .home-reply-delivery');
+  assert.equal(delivered.textContent, "Delivered to Mori", "delivered, never done");
+  assert.equal(delivered.querySelector("button"), null);
+  assert.deepEqual(p.errors, []);
+});
+
+// R-84 ③: an open Ask whose task has ended stays the user's to answer, and says its task has ended.
+test("an open Ask whose task has ended says so (R-84 ③)", async (t) => {
+  const p = await openPage();
+  t.after(p.close);
+  assert.equal(p.document.querySelector(".home-ask-task-ended"), null, "its task goes on");
+  p.state.ended = true;
+  p.document.querySelector('.project-home [aria-label="Refresh Home"]').click();
+  const note = await until(() => p.card("question")?.querySelector(".home-ask-task-ended"), "the note");
+  assert.equal(note.textContent, "Its task YN-7 is done, so this question may no longer be needed. Answer it if it still matters; otherwise its author can close it.");
   assert.deepEqual(p.errors, []);
 });
 
@@ -450,8 +553,8 @@ test("a request waiting only for acceptance, taken on again in the same visit, g
 });
 
 // PR 1093 R1 (P3), R-27 §3.5: the Project's own open Ask stands in Needs you on its own, its cards in their group;
-// answered, the Ask stays where it was until the next visit, as a request's block keeps its group.
-test("the Project's own Ask stands in Needs you on its own and, answered, stays there for the visit", async (t) => {
+// answered, it leaves Needs you for Other as a request's block leaves for its group (R-84 ①).
+test("the Project's own Ask stands in Needs you on its own and, answered, leaves for Other", async (t) => {
   const p = await openPage({ loose: true });
   t.after(p.close);
   const needs = () => p.document.querySelector('.project-home .request-group[data-group="needs"]');
@@ -466,10 +569,29 @@ test("the Project's own Ask stands in Needs you on its own and, answered, stays 
   p.state.answered = true;
   p.document.querySelector('.project-home [aria-label="Refresh Home"]').click();
   await until(() => !chip(), "Core's next read: nothing needs the user");
-  await tick(40);
-  assert.ok(shown(), "held where it was");
-  assert.equal(needs().querySelector(".request-group-title span").textContent, "2", "counted where it is shown");
+  await until(() => !needs(), "Needs you empty");
+  const other = p.document.querySelector("[data-project-block]");
+  assert.ok(other?.querySelector('[data-section-key="loose"]'), "its answer under Other");
   assert.equal(p.document.querySelectorAll('.project-home [data-section-key="loose"]').length, 1, "once on the page");
+  assert.deepEqual(p.errors, []);
+});
+
+test("an answer's delivery, and an open Ask whose task ended, in Chinese (R-84 ②③)", async (t) => {
+  const p = await openPage({ language: "zh-Hans" });
+  t.after(p.close);
+  p.state.ended = true;
+  p.document.querySelector('.project-home [aria-label="刷新 Home"]').click();
+  const note = await until(() => p.card("question")?.querySelector(".home-ask-task-ended"), "the note");
+  assert.equal(note.textContent, "所属任务 YN-7 已完成，这个问题可能已经不需要回答。仍有关系就回答；否则可以留给提问者关闭。");
+  p.state.ended = false;
+  p.state.answered = true;
+  p.state.delivery = "failed";
+  p.document.querySelector('.project-home [aria-label="刷新 Home"]').click();
+  const line = await until(() => p.document.querySelector('[data-request-block="1"] .home-reply-delivery'), "the delivery line");
+  assert.equal(line.querySelector(".home-reply-delivery-state").textContent, "没有送达 Mori");
+  assert.match(line.textContent, /这条答复没有送到。可以再发一次，或在对话里查看。/);
+  assert.deepEqual([...line.querySelectorAll("button")].map((b) => b.textContent), ["在对话中查看", "再发一次"]);
+  assert.equal(p.document.querySelector('[data-request-block="1"] .request-fact-trouble')?.textContent, "没有送达");
   assert.deepEqual(p.errors, []);
 });
 

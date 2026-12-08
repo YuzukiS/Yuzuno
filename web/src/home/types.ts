@@ -124,6 +124,11 @@ export type Section = {
      * format 1), with the question and options they answered. Absent for a reply from before Core kept it, and
      * from older Cores. */
     replySnapshot?: import("../types").HomeReplySnapshot;
+    /** A live replied ask's reply, as the receipt of its message says now (R-84 ②): queued for the Agent's running
+     * Turn, delivered (its runtime took it, which says nothing of what the Agent did), unknown (never confirmed) or
+     * failed; with the Agent it went to. Absent once resolved, for a reply from before Core kept which message it
+     * is, and from older Cores. */
+    delivery?: ReplyDelivery;
   };
   status?: { asOf: string; validFor: number; stale: boolean };
   time?: { due?: string; eta?: string; nextUpdate?: string };
@@ -381,6 +386,9 @@ export type AskNote = {
 export type AskProposal = { request: number; title: string; text: string };
 
 /** The step of its task's template an executor's ask is the approval of (T-43 S4), counted from 0. */
+/** Whether a reply reached its Agent (Section.ask.delivery, R-84 ②). */
+export type ReplyDelivery = { status: "queued" | "delivered" | "unknown" | "failed"; agentId: string };
+
 export type AskGate = { taskId: string; step: number };
 
 export type HomeData = {

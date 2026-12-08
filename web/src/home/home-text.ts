@@ -161,6 +161,10 @@ export const homeText = strings({
   changedTitle: "Changed since you last opened or marked it seen",
   updated: "Updated",
   new: "New",
+  // An open Ask whose task has ended (R-84 ③).
+  askTaskEnded: (task: string, end: string) =>
+    `Its task ${task} is ${end}, so this question may no longer be needed. Answer it if it still matters; otherwise its author can close it.`,
+  taskEnd: { done: "done", cancelled: "cancelled", archived: "archived" } as Record<"done" | "cancelled" | "archived", string>,
   notMaintained: "Not maintained",
   notMaintainedTitle: (owner: string, gone: string, kind: string) => `${owner} ${gone}: nobody updates this ${kind} any more`,
   notMaintainedNote: (owner: string, gone: string, kind: string) =>
@@ -226,6 +230,7 @@ export const homeText = strings({
   // written stays where it was.
   askChanged: "The question changed before your reply was sent, so nothing was sent. Read it again, then reply.",
   askResolved: "This ask was resolved before your reply was sent, so nothing was sent.",
+  askArchived: "This ask's task ended before your reply was sent, so nothing was sent. Its earlier answer is kept in History.",
   askRemoved: "This ask was removed before your reply was sent, so nothing was sent.",
   askReloadHome: "Nothing was sent: reload Home to reply here.",
   askSentBefore: (sent: number, now: number) =>
@@ -592,6 +597,8 @@ export const homeText = strings({
   changedTitle: "自你上次打开或标为已看后有变化",
   updated: "已更新",
   new: "新",
+  askTaskEnded: (task, end) => `所属任务 ${task} 已${end}，这个问题可能已经不需要回答。仍有关系就回答；否则可以留给提问者关闭。`,
+  taskEnd: { done: "完成", cancelled: "取消", archived: "归档" },
   notMaintained: "无人维护",
   notMaintainedTitle: (owner, gone, kind) => `${owner} ${gone}：没有人再更新这条${kind}`,
   notMaintainedNote: (owner, gone, kind) =>
@@ -648,6 +655,7 @@ export const homeText = strings({
   askDraftOnlyHere: "浏览器没有保存这份草稿：它只在这个窗口里。",
   askChanged: "你的回复发出前，这个提问已经改变，因此没有发送任何内容。请重新阅读后再回复。",
   askResolved: "你的回复发出前，这个提问已被处理完毕，因此没有发送任何内容。",
+  askArchived: "你的回复发出前，这个提问所属的任务已经结束，因此没有发送任何内容。之前的答复保留在历史中。",
   askRemoved: "你的回复发出前，这个提问已被移除，因此没有发送任何内容。",
   askReloadHome: "没有发送任何内容：请重新加载 Home 后再在这里回复。",
   askSentBefore: (sent, now) => `你对这个提问版本 ${sent} 的回复此前已送达，因此没有再次发送。Home 现在显示版本 ${now}：如需回答，请再次回复。`,

@@ -33,7 +33,7 @@ import {
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
 import type { ReportReading } from "./report/report-model";
-import { useLeaveOut } from "./confirm-leave";
+import { useLeaveOut, writingIn } from "./confirm-leave";
 import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
@@ -289,9 +289,18 @@ export function ProjectHome({
   const lastNeeds = useRef(new Map<string, RequestBlock>());
   const leaving = useRef(new Map<string, RequestBlock>());
   const [, setLeft] = useState(0);
+  // R-84 ①: a block this visit held in Needs you only because the user answered an Ask in it here, which Core no longer
+  // lists there (no other Ask of it open, nothing to accept), counts no more, says it is answered in its place and
+  // leaves for its group as a confirmed one does (useLeaveOut), unless the user still writes in it. Once it has left,
+  // it is drawn in its group (`answeredOut`).
+  const answeredOut = useRef(new Set<string>());
   // One Core lists in Needs you again meanwhile (delivered again, from another window) is no longer leaving: drawn as
-  // Core has it, its Confirm done for that delivery.
-  for (const block of blocks) if (block.group === "needs") leaving.current.delete(block.key);
+  // Core has it, its Confirm done for that delivery. So is one asked again: answered again, it leaves again.
+  for (const block of blocks) {
+    if (block.group !== "needs") continue;
+    leaving.current.delete(block.key);
+    answeredOut.current.delete(block.key);
+  }
   const leavingHere = (block: RequestBlock) => {
     if (leaving.current.has(block.key)) return true;
     const was = lastNeeds.current.get(block.key);
@@ -299,13 +308,17 @@ export function ProjectHome({
     leaving.current.set(block.key, was);
     return true;
   };
-  // A block held in Needs you by an Ask the user answered in this visit, shown in its place with the answer.
-  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null, (block) => block.asks.some((ask) => upFront(ask) && !openAsk(ask)), leavingHere);
+  // A block held in Needs you by an Ask the user answered in this visit, shown in its place with the answer, until it
+  // has left.
+  const answeredHere = (block: RequestBlock) => !answeredOut.current.has(block.key) && block.asks.some((ask) => upFront(ask) && !openAsk(ask));
+  const groups = useHeldBlocks(id, blocks, panel !== null && talkRequests !== null, answeredHere, leavingHere);
   const needsBlocks = groups.needs.map((block) => leaving.current.get(block.key) ?? block);
+  // Held only by its answer: Core has it in progress, and it is not leaving as one confirmed done.
+  const answeredHeld = (block: RequestBlock) => block.group === "doing" && !leaving.current.has(block.key);
   useLayoutEffect(() => {
     lastNeeds.current = new Map(needsBlocks.map((block) => [block.key, block]));
   });
-  useLeaveOut(needsBlocks.filter((block) => leaving.current.has(block.key)).map((block) => block.key), {
+  useLeaveOut(needsBlocks.filter((block) => leaving.current.has(block.key) || answeredHeld(block)).map((block) => block.key), {
     find: (key) => root.current?.querySelector<HTMLElement>(`.request-group[data-group="needs"] [data-block-key="${key}"]`) ?? null,
     // A block by its title, which shows the focus; an approval or an executor's matter as it is.
     pick: (near) =>
@@ -318,15 +331,37 @@ export function ProjectHome({
     left: (keys) => {
       // Nor taken back from what Needs you drew last, which still holds it until the next draw.
       for (const key of keys) {
+        if (!leaving.current.has(key)) answeredOut.current.add(key);
         leaving.current.delete(key);
         lastNeeds.current.delete(key);
       }
       setLeft((n) => n + 1);
     },
+    // An answered one waits while the user still writes in it (another answer, a note).
+    hold: (element) => !leaving.current.has(element.dataset.blockKey ?? "") && writingIn(element),
   });
   // Requests only (R-27 §3.7): the Project's own Asks are counted on their own, its cards not at all.
   const counts = blockCounts(blocks);
   const projectAsks = projectBlock?.asks ?? [];
+  // The Project's own Asks the user answered in this visit leave Needs you for Other the same way (R-84 ①), unless
+  // the user still writes in them; asked again, one is up front again.
+  const askedOut = useRef(new Set<string>());
+  const [, setAskLeft] = useState(0);
+  for (const ask of projectAsks) if (openAsk(ask)) askedOut.current.delete(ask.key);
+  const projectUpFront = (section: Section) => upFront(section) && !askedOut.current.has(section.key);
+  useLeaveOut(projectAsks.filter((ask) => projectUpFront(ask) && !openAsk(ask)).map((ask) => ask.key), {
+    find: (key) => [...(root.current?.querySelectorAll<HTMLElement>("[data-project-ask]") ?? [])].find((card) => card.dataset.projectAsk === key) ?? null,
+    pick: (near) =>
+      near.matches(".request-block")
+        ? near.querySelector<HTMLElement>(".request-block-title")
+        : near.querySelector<HTMLElement>("button:not(:disabled), a[href]"),
+    fallback: () => root.current?.querySelector<HTMLElement>(".project-home-head h1") ?? null,
+    left: (keys) => {
+      for (const key of keys) askedOut.current.add(key);
+      setAskLeft((n) => n + 1);
+    },
+    hold: writingIn,
+  });
   // With no request on the page, the Project's cards are all of it: Other starts open, as its cards were. A block the
   // user opened or closed, or a jump opened, stays as it was left.
   const alone = talkRequests !== null && blocks.length === 0;
@@ -357,17 +392,19 @@ export function ProjectHome({
   const editorIds = panel?.contentEditors?.editorAgentIds ?? null;
   // "Other" (YN-237 ①, R-70): the Project's cards of no request, its lead's own among them, with its Asks answered
   // before this visit. The lead's card across requests leads nothing.
-  const others = [...(projectBlock?.sections ?? []), ...projectAsks.filter((ask) => !upFront(ask))];
+  const others = [...(projectBlock?.sections ?? []), ...projectAsks.filter((ask) => !projectUpFront(ask))];
   const executors = needsYou.filter((item) => item.kind === "executor");
   const pending = panel?.pending ?? [];
   // What needs the user (§3.4): the blocks in Needs you, the approvals, the executors' matters and the Project's
   // own open Asks (R-27 §3.7).
   const needsCount = counts.needs + pending.length + executors.length + projectAsks.filter(openAsk).length;
-  // What the Needs you group holds on the page: its blocks as this visit holds them (useHeldBlocks), so a block
-  // whose Ask the user just answered stays where it was, the approvals, the executors' matters and the Project's
-  // own Asks shown up front, one answered in this visit among them. The chip above counts what needs the user now
-  // (needsCount).
-  const needsShown = groups.needs.length + pending.length + executors.length + projectAsks.filter(upFront).length;
+  // What the Needs you group holds on the page: its blocks as this visit holds them (useHeldBlocks), the approvals,
+  // the executors' matters and the Project's own Asks shown up front. A block or an Ask the user just answered stays
+  // there only to leave, said answered (R-84 ①): it is drawn, but counted neither here nor in the chip above, which
+  // counts what needs the user now (needsCount).
+  const needsShown = groups.needs.filter((block) => !answeredHeld(block)).length + pending.length + executors.length +
+    projectAsks.filter((ask) => projectUpFront(ask) && openAsk(ask)).length;
+  const needsDrawn = needsShown > 0 || groups.needs.length > 0 || projectAsks.some(projectUpFront);
   const unseen = panel ? projectUnseen(panel) : 0;
   const changed = sections.filter(changedSinceSeen).length;
   const asks = waitingAsks(needsYou);
@@ -690,10 +727,12 @@ export function ProjectHome({
     });
   // Core accepted its confirmation, which the page's next read shows: Confirm done says so, and asks nothing again.
   const accepted = (block: RequestBlock) => block.action === "confirm" && !busy?.confirming.has(block.request.n) && confirmedHere(block);
-  const blockView = (block: RequestBlock) => (
+  // `answered`: drawn in Needs you only to leave it, the Ask the user answered there said answered (R-84 ①).
+  const blockView = (block: RequestBlock, answered = false) => (
     <RequestBlockView
       key={block.key}
       block={block}
+      justAnswered={answered}
       open={isOpen(block.key)}
       view={views.get(block.key)}
       onToggle={() => toggleBlock(block.key)}
@@ -735,13 +774,13 @@ export function ProjectHome({
           <small>{relative(item.since, language)}</small>
         </button>
       ))}
-      {needsBlocks.map(blockView)}
-      {projectBlock && <ProjectAsks block={projectBlock} common={common} />}
+      {needsBlocks.map((block) => blockView(block, answeredHeld(block)))}
+      {projectBlock && <ProjectAsks block={projectBlock} common={{ ...common, upFront: projectUpFront }} />}
     </>
   );
   // The requests' read failed: neither "none" nor "nothing here" can be said.
   const unread = talkRequests !== null && !requestsKnown;
-  const empty = !needsShown && !groups.doing.length && !groups.done.length && !projectBlock && !historyCount;
+  const empty = !needsDrawn && !groups.doing.length && !groups.done.length && !projectBlock && !historyCount;
   return (
     <ProjectTalkLink.Provider value={talkLink}>
     <div className="project-home" data-project-home={id} data-view={view} ref={root}>
@@ -845,7 +884,7 @@ export function ProjectHome({
           {empty && !unread && <p className="home-note home-brief-empty">{t.noContent}</p>}
           <div className="request-blocks">
             {bound.failed && <p role="alert">{t.historyPageFailed} <button type="button" className="quiet-button" onClick={bound.retry}>{t.historyBody.retry}</button></p>}
-            {needsShown > 0 ? (
+            {needsDrawn ? (
               <section className="request-group" data-group="needs" aria-label={tb.groups.needs}>
                 <h2 className="request-group-title">
                   {tb.groups.needs} <span>{needsShown}</span>
@@ -864,7 +903,7 @@ export function ProjectHome({
                 <h2 className="request-group-title">
                   {tb.groups.doing} <span>{groups.doing.length}</span>
                 </h2>
-                {groups.doing.map(blockView)}
+                {groups.doing.map((block) => blockView(block))}
               </section>
             ) : null}
             <ProjectOthers others={others} open={isOpen("project")} onOpen={(open) => choose("project", open)} common={common} />
@@ -873,7 +912,7 @@ export function ProjectHome({
                 <summary className="request-group-title">
                   {tb.groups.done} <span>{groups.done.length}</span>
                 </summary>
-                {groups.done.map(blockView)}
+                {groups.done.map((block) => blockView(block))}
                 <History30 sections={restOfHistory} projectId={id} total={historyCount} onToggle={(open) => { setHistoryOpen(open); if (open) setHistoryRequested(true); }} pages={compact ? pages : undefined} reply={readOnly ? undefined : { workspaceId, agents, referable }} />
               </details>
             )}

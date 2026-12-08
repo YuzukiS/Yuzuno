@@ -863,6 +863,7 @@ pub(super) fn mark_replied_form(store: &Store, project: &str, key: &str, version
         params![project, key, version], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     ).optional()?;
     let Some((seq, state, agent, client)) = row else { return Ok(false) };
+    let asked = read(&tx, "seq=?1", [seq])?.pop().context("the ask just read is gone")?;
     let shown = agent.zip(client);
     let takes = state == "open" || match &marked.sent {
         Some(sent) => newest(&tx, project, key, version, sent, shown.as_ref())?,
@@ -877,6 +878,8 @@ pub(super) fn mark_replied_form(store: &Store, project: &str, key: &str, version
          reply_snapshot=?7,reply_agent=?8,reply_client=?9 WHERE seq=?1",
         params![seq, now(), text, form, images, files, snapshot, agent, client],
     )?;
+    // Its task ended meanwhile (R-84 ③): the answered ask leaves with it.
+    super::cards::answered_after_end(&tx, &asked)?;
     tx.commit()?;
     Ok(true)
 }
@@ -887,13 +890,9 @@ pub(super) fn mark_replied_form(store: &Store, project: &str, key: &str, version
 /// place nothing (the shown reply's went with its Agent, or none is found), only a reply this send made marks it:
 /// accepted just now, it is the newest, while a retry can't be placed and the answer shown is kept.
 fn newest(db: &Connection, project: &str, key: &str, version: i64, sent: &Sent, shown: Option<&(String, String)>) -> Result<bool> {
-    let order = |agent: &str, client: &str| -> Result<Option<i64>> {
-        Ok(db.prepare_cached("SELECT rowid FROM agent_receipts WHERE agent_id=?1 AND client_id=?2")?
-            .query_row(params![agent, client], |r| r.get(0)).optional()?)
-    };
-    let Some(mine) = order(sent.agent, sent.client)? else { return Ok(false) };
+    let Some(mine) = accepted(db, sent.agent, sent.client)? else { return Ok(false) };
     let before = match shown {
-        Some((agent, client)) => order(agent, client)?,
+        Some((agent, client)) => accepted(db, agent, client)?,
         None => db.prepare_cached(
             "SELECT MAX(rowid) FROM agent_receipts WHERE agent_id=?1 AND client_id!=?2
              AND json_extract(data,'$.origin.kind')='home' AND json_extract(data,'$.origin.projectId')=?3
@@ -904,12 +903,24 @@ fn newest(db: &Connection, project: &str, key: &str, version: i64, sent: &Sent, 
     Ok(before.map_or(sent.fresh, |before| mine >= before))
 }
 
+/// Where the message (Agent, clientMessageId) stands among those Core accepted: its receipt's row, each written under
+/// its Agent's send lock as it was accepted, so a later one is greater. None once Core has no receipt of it. The
+/// order a replied ask shows the user's newest reply by (`newest`), and its task's history keeps (reply_record).
+pub(super) fn accepted(db: &Connection, agent: &str, client: &str) -> Result<Option<i64>> {
+    Ok(db.prepare_cached("SELECT rowid FROM agent_receipts WHERE agent_id=?1 AND client_id=?2")?
+        .query_row(params![agent, client], |r| r.get(0)).optional()?)
+}
+
 /// What Core kept of an answered ask's reply, by its row (YN-223): the reply as the user gave it (`snapshot`), and
 /// the form answers by id (`form`, YN-74) that a reply from before snapshots may still be read by. An ask replied
 /// or resolved, live or in History. A value Core cannot read shows none.
 pub(super) struct KeptReply {
     pub snapshot: Option<Value>,
     pub form: Option<Value>,
+    /// The Agent the reply shown went to and the status of its message's receipt (R-84 ②), as Core has it now:
+    /// the row of `agent_receipts` named by the reply's Agent and clientMessageId (`mark_replied_form`). None for a
+    /// reply from before Core kept which message it is, or one whose Agent and receipts are gone.
+    pub receipt: Option<(String, String)>,
 }
 
 /// Which rows' kept replies a read takes: every answered ask's, live and in History (Home read whole); the live
@@ -921,18 +932,23 @@ pub(super) enum KeptRows<'a> {
 }
 
 pub(super) fn kept_replies(db: &Connection, project: &str, which: KeptRows) -> Result<HashMap<i64, KeptReply>> {
-    const ANSWERED: &str = "SELECT seq,reply_snapshot,reply_form FROM project_brief_sections
-         WHERE project_id=?1 AND kind='ask' AND ask_state IN ('replied','resolved') AND (reply_snapshot IS NOT NULL OR reply_form IS NOT NULL)";
-    type Kept = (i64, Option<String>, Option<String>);
-    let row = |r: &rusqlite::Row| -> rusqlite::Result<Kept> { Ok((r.get(0)?, r.get(1)?, r.get(2)?)) };
+    const ANSWERED: &str = "SELECT s.seq,s.reply_snapshot,s.reply_form,r.agent_id,json_extract(r.data,'$.status') FROM project_brief_sections s
+         LEFT JOIN agent_receipts r ON r.agent_id=s.reply_agent AND r.client_id=s.reply_client
+         WHERE s.project_id=?1 AND s.kind='ask' AND s.ask_state IN ('replied','resolved')
+         AND (s.reply_snapshot IS NOT NULL OR s.reply_form IS NOT NULL OR s.reply_agent IS NOT NULL)";
+    type Kept = (i64, Option<String>, Option<String>, Option<(String, String)>);
+    let row = |r: &rusqlite::Row| -> rusqlite::Result<Kept> {
+        let receipt = r.get::<_, Option<String>>(3)?.zip(r.get::<_, Option<String>>(4)?);
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, receipt))
+    };
     let rows: Vec<Kept> = match which {
         KeptRows::Every => db.prepare_cached(ANSWERED)?.query_map([project], row)?.collect::<rusqlite::Result<_>>()?,
-        KeptRows::Live => db.prepare_cached(&format!("{ANSWERED} AND live=1"))?.query_map([project], row)?.collect::<rusqlite::Result<_>>()?,
-        KeptRows::Rows(seqs) => db.prepare_cached(&format!("{ANSWERED} AND seq IN (SELECT value FROM json_each(?2))"))?
+        KeptRows::Live => db.prepare_cached(&format!("{ANSWERED} AND s.live=1"))?.query_map([project], row)?.collect::<rusqlite::Result<_>>()?,
+        KeptRows::Rows(seqs) => db.prepare_cached(&format!("{ANSWERED} AND s.seq IN (SELECT value FROM json_each(?2))"))?
             .query_map(params![project, serde_json::to_string(seqs)?], row)?.collect::<rusqlite::Result<_>>()?,
     };
     let read = |raw: Option<String>| raw.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).filter(Value::is_object);
-    Ok(rows.into_iter().map(|(seq, snapshot, form)| (seq, KeptReply { snapshot: read(snapshot), form: read(form) })).collect())
+    Ok(rows.into_iter().map(|(seq, snapshot, form, receipt)| (seq, KeptReply { snapshot: read(snapshot), form: read(form), receipt })).collect())
 }
 
 /// `mark_replied` of whatever version is live now: for tests that only set
