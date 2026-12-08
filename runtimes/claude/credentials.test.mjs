@@ -156,3 +156,50 @@ test('real pinned SDK sends the token through stdin only, with no MCP credential
     assert.equal(diagnostics.join('').includes('[REDACTED]'), true);
   } finally { bridge.close(); await bridge.reader; }
 });
+
+// YN-266: after a Core update kept this runtime, the new Core gives it a new
+// credential for the same endpoint; both stay masked, the turn goes on.
+test('a new credential for the same Workspace MCP replaces the server, keeps the others and masks both', async () => {
+  const other = { type: 'http', url: 'http://127.0.0.1:4000/other' };
+  const f = fixture({ options: { mcpServers: { other } } });
+  await f.bridge.handle(start);
+  const renewed = randomBytes(32).toString('hex');
+  const next = { url: collaboration.url, headers: { Authorization: `Bearer ${renewed}` } };
+  await f.bridge.handle({ id: 'renew', op: 'set_collaboration', collaborationMcp: next });
+  const reply = f.events.find(e => e.type === 'response' && e.id === 'renew');
+  assert.equal(reply.error, undefined);
+  assert.equal(reply.result.updated, true);
+  assert.deepEqual(f.calls.at(-1), { other, yuzuno: { type: 'http', ...next } });
+  for (const token of [secret, renewed]) {
+    assert.equal(f.bridge.credentialMask.text(`x ${token} y`), 'x [REDACTED] y');
+  }
+  // A credential cut across stderr chunks is held back whichever it is.
+  assert.equal(f.bridge.credentialMask.chunk(`a ${renewed.slice(0, 10)}`), 'a ');
+  assert.equal(f.bridge.credentialMask.chunk(`${renewed.slice(10)} b`), '[REDACTED] b');
+  // Another endpoint, a malformed one, or an unknown failure is refused.
+  await f.bridge.handle({ id: 'elsewhere', op: 'set_collaboration', collaborationMcp: { ...next, url: 'http://127.0.0.1:4999/mcp/other' } });
+  assert.match(f.events.find(e => e.id === 'elsewhere').error, /endpoint differs/);
+  await f.bridge.handle({ id: 'bad', op: 'set_collaboration', collaborationMcp: { url: collaboration.url, headers: { Authorization: 'Token x' } } });
+  assert.match(f.events.find(e => e.id === 'bad').error, /Invalid Workspace MCP configuration/);
+  assert.equal(f.calls.length, 2, 'refused credentials reach no server');
+  f.bridge.close();
+});
+
+test('a runtime started without Workspace MCP takes no credential', async () => {
+  const f = fixture();
+  await f.bridge.handle({ ...start, collaborationMcp: undefined });
+  await f.bridge.handle({ id: 'renew', op: 'set_collaboration', collaborationMcp: collaboration });
+  assert.match(f.events.find(e => e.id === 'renew').error, /no Workspace MCP to update/);
+  assert.equal(f.calls.length, 0);
+  f.bridge.close();
+});
+
+test('a failed renewal is an error and leaves nothing half applied in the reply', async () => {
+  let fail = false;
+  const f = fixture({ register: () => (fail ? { added: [], removed: [], errors: { yuzuno: 'refused' } } : { added: ['yuzuno'], removed: [], errors: {} }) });
+  await f.bridge.handle(start);
+  fail = true;
+  await f.bridge.handle({ id: 'renew', op: 'set_collaboration', collaborationMcp: { url: collaboration.url, headers: { Authorization: 'Bearer abc' } } });
+  assert.match(f.events.find(e => e.id === 'renew').error, /could not be established/);
+  f.bridge.close();
+});
