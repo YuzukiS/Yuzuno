@@ -13,6 +13,7 @@ import { AgentNameSetting } from "./RenameAgent";
 import { langTag, strings, useLanguage } from "./i18n";
 import { DSH_EFFORTS, DSH_LEVELS, DSH_MODEL_HINTS, dshLevelName, isDshLevel, useDsh } from "./dsh";
 import { Tip, TipText } from "./Tip";
+import { ClaudeSessionNotices } from "./ClaudeSessionNotices";
 import "./agent-settings.css";
 
 const defaults: Settings = {
@@ -56,7 +57,7 @@ const text = strings({
   approvals: "Approvals",
   askBefore: "Ask before actions",
   autoMode: "Auto mode",
-  autoNote: "Claude Code’s classifier approves or blocks each action. It still asks when it cannot decide, and for questions.",
+  autoNote: "Claude Code’s safety check decides each action. When the check can’t run, actions that need it don’t run and you aren’t asked; Yuzuno lists the actions that didn’t run. Claude still asks you its questions.",
   askNote: "Claude asks before any action its permission rules do not already allow.",
   sessionMode: (mode: string) => `This session is currently in ${mode} mode. Saving applies the mode chosen here to it now.`,
   chooseModel: "Choose a model to see its reasoning efforts.",
@@ -120,7 +121,7 @@ const text = strings({
   approvals: "审批",
   askBefore: "操作前询问",
   autoMode: "自动模式",
-  autoNote: "Claude Code 的分类器会批准或阻止每个操作。无法判断时以及遇到问题时，它仍会询问。",
+  autoNote: "每个操作由 Claude Code 的安全检查决定。检查无法运行时，需要检查的操作不会执行，也不会询问你；Yuzuno 会列出未运行的操作。Claude 的提问仍会问你。",
   askNote: "对于权限规则尚未允许的任何操作，Claude 都会先询问。",
   sessionMode: (mode) => `此会话当前处于 ${mode} 模式。保存后会立即把这里选择的模式应用到它。`,
   chooseModel: "选择一个模型以查看其推理强度。",
@@ -171,6 +172,7 @@ export function AgentSettings({
   observedPermissionMode,
   observedEffort,
   observedContextUsage,
+  sessionNotices,
   request,
   onRequestOpened,
   onRenamed,
@@ -186,6 +188,8 @@ export function AgentSettings({
   /** Effort Claude Code reported for a turn, and whether that is the latest. */
   observedEffort?: { level: string; latest: boolean } | null;
   observedContextUsage?: ContextUsage | null;
+  /** Warnings the live Claude session showed (YN-267), in Claude Code's words. */
+  sessionNotices?: readonly { tag?: string; text: string }[] | null;
   /** The composer's `/model [name]`: open, preselecting that model. */
   request?: { model: string; nonce: number; agentId?: string; section?: "model" | "context" } | null;
   /** Called once the dialog has actually opened for `request`. */
@@ -680,6 +684,9 @@ export function AgentSettings({
               <small>
                 {permissionMode === "auto" ? t.autoNote : t.askNote}
               </small>
+              {permissionMode === "auto" && !!sessionNotices?.length && (
+                <ClaudeSessionNotices notices={sessionNotices} />
+              )}
               {observedPermissionMode &&
                 observedPermissionMode !== currentMode && (
                   <small className="model-catalog-note">{t.sessionMode(observedPermissionMode)}</small>

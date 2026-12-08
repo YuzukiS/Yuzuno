@@ -6,6 +6,8 @@ export interface WorkSummary {
   turnId?: string;
   itemId?: string;
   requestId?: string;
+  /** A result's: how many calls of its Turn did not run (YN-267). */
+  unrun?: number;
 }
 /** What an Agent's running Turn is stopped on (YN-51), as Core reads it from
  * the harness's records of its calls: a shell command or a sub-agent. */
@@ -202,7 +204,28 @@ export interface NativeItem {
   summary?: string[];
   /** Fields Core sent as previews; the full values are fetched on request. */
   _yuzunoTruncated?: Record<string, TruncatedField>;
+  /** A Claude call that did not run, and why, as Claude Code or the user
+   * said (core/src/claude_permissions.rs, YN-267). */
+  permission?: CallPermission;
   [key: string]: unknown;
+}
+/** Why a call did not run. `by`: who decided, as Claude Code names it
+ * ("rule", "classifier", "mode", …), or "user" for a decline in Yuzuno;
+ * `code`: Claude Code's code for it; `unchecked`: auto mode refused it
+ * without a verdict ("no_check_in_session", "no_verdict"); `reason`: the
+ * decider's or the user's words, plain text. Each is absent when nobody
+ * said it. */
+export interface CallPermission {
+  outcome: "denied";
+  by?: string;
+  code?: string;
+  unchecked?: string;
+  reason?: string;
+}
+/** One call of a Turn that did not run: its result's own list, in order. */
+export interface UnrunCall extends Omit<CallPermission, "outcome"> {
+  toolUseId: string;
+  name?: string;
 }
 /** A field Core shortened for the snapshot (see core/src/client_view.rs). */
 export interface TruncatedField {
@@ -267,6 +290,8 @@ export interface NativeTurn {
   _yuzunoUnmatched?: boolean;
   /** Last plan from native turn/plan/updated, without inventing a conversation Item. */
   _yuzunoPlan?: { step: string; status: string }[];
+  /** A Claude Turn's calls that did not run, by its result (YN-267). */
+  unrun?: UnrunCall[];
   /** Live contextCompaction item ID; omitted when execution is unconfirmed. */
   _yuzunoCompactionId?: string | null;
   /** An OpenCode Agent's /compact (T-10, T-61 slice 4): what Core knows of it. */
@@ -513,6 +538,8 @@ export interface ClaudeRuntime {
   rateLimitsAt?: string | null;
   /** Effort Claude Code reported for a turn; the choice is settings.reasoningEffort. */
   effort?: ClaudeEffort | null;
+  /** Warnings Claude Code showed for this session, in its own words (YN-267). */
+  notices?: { tag?: string; text: string }[];
 }
 export interface ClaudeProvenance {
   cli?: {
@@ -660,6 +687,8 @@ export interface CatchupItem {
   turnId?: string;
   itemId?: string;
   seq: number;
+  /** A result's: how many calls of its Turn did not run (YN-267). */
+  unrun?: number;
 }
 export interface Catchup {
   generatedAt: string;

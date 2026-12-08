@@ -235,13 +235,17 @@ Notifications:
   Claude ran on its own, such as continuing after a background task's
   notice, or one nothing matched). Only the prompt's own result ends the
   `send` turn; never infer that every tool succeeded from a result alone.
-- `{type:"permission",turnId,nativeTurnId,requestId,toolName,input,toolUseId,suggestions?,sessionPermissions}`
+- `{type:"permission",turnId,nativeTurnId,requestId,toolName,input,toolUseId,suggestions?,sessionPermissions,decisionReason?,blockedPath?,title?,displayName?,description?}`
   exposes a pending `canUseTool` callback, sent with the turn of the tool call
   it names, after that call's frame (it waits for the frame if the callback
   comes first). `requestId` is a bridge
   UUID, scoped to this process; it is not a replayable authorization.
   `sessionPermissions` is the only list a session approval can grant (see
-  `respond`). A native turn's end cancels only its own requests.
+  `respond`). A native turn's end cancels only its own requests. The
+  optional texts are why Claude Code asks, as its `canUseTool` options give
+  them, each plain text of at most 2000 bytes with control characters
+  removed, and left out when Claude Code gives none. They are shown to the
+  user only; nothing answers a request by them.
 - `{type:"permission_cancelled",requestId}` revokes an unresolved callback.
 - `{type:"message_delivery",clientMessageId,status,turnId,previousTurnId?}`
   reports a follow-up: `accepted` once Claude Code says it took it into

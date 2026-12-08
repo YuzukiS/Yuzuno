@@ -365,6 +365,7 @@ fn read_now(store: &Store) -> Result<Read> {
         summary: a.work_summary.as_ref().map(|s| s.kind.clone()),
         turn: a.work_summary.as_ref().and_then(|s| s.turn_id.clone()),
         request: a.work_summary.as_ref().and_then(|s| s.request_id.clone()),
+        unrun: a.work_summary.as_ref().and_then(|s| s.unrun).unwrap_or(0),
     }).collect();
     // Home cards that refresh themselves (YN-113 R4): a run's end and a
     // pause Core made are notices of their own.

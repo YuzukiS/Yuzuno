@@ -1557,6 +1557,12 @@ impl Workspace {
                 command[key] = value.clone();
             }
         }
+        // The user declined the call in Yuzuno: its Item says so, with
+        // their reason (YN-267), once Claude has the answer.
+        let declined = (response["decision"] == "deny")
+            .then(|| Some((p.params["toolUseId"].as_str()?.to_owned(), p.params["turnId"].as_str()?.to_owned())))
+            .flatten()
+            .map(|(call, turn)| (call, turn, response["message"].clone()));
         let result = c.bridge.request(command).await;
         match result {
             Ok(_) => {
@@ -1567,6 +1573,14 @@ impl Workspace {
                 {
                     let (agent, request) = (id.to_owned(), request_id.to_owned());
                     self.stored_owned(owned, move |store| {
+                        if let Some((call, turn, reason)) = declined {
+                            let data = json!({"requestId":request,"toolUseId":call,"turnId":turn});
+                            store.record_event(&agent, "claude/permissionDeclined", &data, Sel::Turns(vec![turn.clone()]), |d| {
+                                if let Some(turn) = d.turns.iter_mut().find(|t| t["id"] == turn.as_str()) {
+                                    crate::claude_permissions::declined_by_user(turn, &call, &reason);
+                                }
+                            })?;
+                        }
                         let data = json!({"requestId":request});
                         let resolve = |pending: &mut Vec<PendingRequest>| pending.retain(|p| p.id != request);
                         // As a request: the metadata of a held record, else as before.
@@ -2196,8 +2210,10 @@ fn started_runtime(runtime: &mut crate::model::ClaudeRuntime, started: &Value) {
     // This start's executable may differ from the last one's (PATH changed);
     // an older bridge reports none, so none is shown.
     runtime.provenance = started.get("provenance").filter(|v| v.is_object()).cloned();
-    // A new session's mode is unknown until it reports one.
+    // A new session's mode is unknown until it reports one, and the
+    // warnings it shows are its own.
     runtime.permission_mode = None;
+    runtime.notices.clear();
 }
 
 /// Thinking blocks seen only complete sort after streamed ones (small indexes).
@@ -3038,7 +3054,8 @@ pub(crate) fn acts_on(event: &Value) -> bool {
         Some("assistant" | "user" | "result") => true,
         Some("rate_limit_event") => event["rate_limit_info"].is_object(),
         Some("system") => {
-            matches!(event["subtype"].as_str(), Some("init" | "compact_boundary"))
+            matches!(event["subtype"].as_str(), Some("init" | "compact_boundary" | "permission_denied"))
+                || (event["subtype"] == "informational" && crate::claude_permissions::notice(event).is_some())
                 || task_event(event)
                 || event["permissionMode"].as_str().is_some_and(|mode| NATIVE_PERMISSION_MODES.contains(&mode))
         }
@@ -3114,6 +3131,14 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
                     turn.remove("_claudeContextTokens");
                     turn.remove("_claudeRequestUsage");
                 }
+            }
+        }
+        // A warning Claude Code shows for the session, such as auto mode's
+        // check not reaching its server (YN-267): its own words, once.
+        (Some("system"), Some("informational")) => {
+            if let Some(notice) = crate::claude_permissions::notice(event) {
+                let runtime = d.claude_runtime.get_or_insert_with(Default::default);
+                crate::claude_permissions::add_notice(&mut runtime.notices, notice);
             }
         }
         (Some("rate_limit_event"), _) if event["rate_limit_info"].is_object() => {
@@ -3335,6 +3360,10 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
             }
         }
         Some("system") if task_event(event) => project_task(d.turn_at(tid, at), event, at),
+        // A call refused without asking, and why (YN-267).
+        Some("system") if event["subtype"] == "permission_denied" => {
+            crate::claude_permissions::denied(d.turn_at(tid, at), event)
+        }
         Some("result") => {
             let model = d.claude_runtime.as_ref().and_then(|r| r.model.clone());
             if let Some(window) = context_window(&event["modelUsage"], model.as_deref()) {
@@ -3355,6 +3384,11 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
             let interrupted = failed
                 && (event["terminal_reason"] == "aborted_tools"
                     || event["subtype"] == "interrupted");
+            // An error only because auto mode could not check some calls is
+            // Claude's reply with calls that did not run, not a failed Turn
+            // (YN-267): its `unrun` says which. Any other error still fails it.
+            let failed = failed && (interrupted || !crate::claude_permissions::only_unchecked(event));
+            let unchecked = !interrupted && crate::claude_permissions::any_unchecked(event);
             turn["status"] = if interrupted {
                 "interrupted"
             } else if failed {
@@ -3383,7 +3417,9 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
             } else {
                 Value::Null
             };
-            if !failed {
+            // With other errors as well, its final text is still Claude's
+            // reply to read, beside the error.
+            if !failed || unchecked {
                 if let Some(final_text) = event["result"].as_str() {
                     // Its completed text, kept whole where the store holds
                     // only the end of its text (`record_rows::SPILLED`).
@@ -3399,6 +3435,8 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
                     }
                 }
             }
+            // The calls that did not run, by the result's own list.
+            crate::claude_permissions::settle(turn, event);
             // Final result text repeats the assistant message; never append it
             // again as a fabricated message. Unresolved tool state stays unknown.
             settle_open_tools(turn);
@@ -4281,6 +4319,8 @@ mod tests {
             json!({"type":"stream_event","parent_tool_use_id":"agent","session_id":"s","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"sub"}}}),
             json!({"type":"auth_status","session_id":"s"}),
             json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"x","task_type":"local_agent"}],"session_id":"s"}),
+            // A notice below a warning is only shown in Claude Code's transcript mode.
+            json!({"type":"system","subtype":"informational","level":"info","content":"Tip","session_id":"s"}),
         ] {
             assert!(!acts_on(&event), "{event}");
             project_event(&mut d, Some("t"), &event);
@@ -4289,7 +4329,9 @@ mod tests {
         for event in [json!({"type":"assistant"}), json!({"type":"stream_event","event":{}}), json!({"type":"result"}),
                       json!({"type":"system","subtype":"init"}), json!({"type":"rate_limit_event","rate_limit_info":{}}),
                       json!({"type":"system","subtype":"task_started"}), json!({"type":"system","subtype":"task_progress"}),
-                      json!({"type":"system","subtype":"task_updated"}), json!({"type":"system","subtype":"task_notification"})] {
+                      json!({"type":"system","subtype":"task_updated"}), json!({"type":"system","subtype":"task_notification"}),
+                      json!({"type":"system","subtype":"permission_denied","tool_use_id":"x"}),
+                      json!({"type":"system","subtype":"informational","level":"warning","content":"Careful"})] {
             assert!(acts_on(&event), "{event}");
         }
     }
@@ -4871,6 +4913,77 @@ mod tests {
         assert_eq!(d.turns[0]["items"].as_array().unwrap().len(), 2);
         assert_eq!(d.turns[0]["items"][1]["input"]["command"], "pwd");
         assert_eq!(d.turns[0]["items"][1]["status"], "completed");
+    }
+
+    /// YN-267: calls that did not run, by the result's list and the records
+    /// of why, apart from how the turn ended. Shapes follow CLI 2.1.337.
+    #[test]
+    fn calls_that_did_not_run_are_told_apart_from_how_the_turn_ended() {
+        let call = |id: &str| json!({"type":"assistant","message":{"id":format!("m-{id}"),
+            "content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"rm -r build"}}]}});
+        let refused = |id: &str| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,
+            "content":"not run","is_error":true}]}});
+        let reply = json!({"type":"assistant","message":{"id":"m-final","content":[{"type":"text","text":"Done what I could."}]}});
+        let unchecked = |id: &str, code: &str| json!({"tool_name":"Bash","tool_use_id":id,"tool_input":{},"auto_mode_unchecked":code});
+        let marker = "Auto mode could not check some actions Claude tried, so they did not run: Bash. [auto_mode_unchecked]";
+        let events = |result: Value| vec![call("a"),
+            json!({"type":"system","subtype":"permission_denied","tool_name":"Bash","tool_use_id":"a","decision_reason_type":"classifier",
+                "decision_reason":"Deletes files outside the task (synthetic)","message":"denied"}),
+            refused("a"), call("b"), refused("b"), reply.clone(), result];
+        let ended = |events: Vec<Value>| {
+            let mut d = detail();
+            for (n, event) in events.iter().enumerate() {
+                project_event_at(&mut d, Some("t"), event, DateTime::<Utc>::from_timestamp_millis(1_000 + n as i64).unwrap());
+            }
+            d
+        };
+        let phase = |d: &AgentDetail| d.turns[0]["items"].as_array().unwrap().iter()
+            .find(|i| i["type"] == "agentMessage").map(|i| i["phase"].clone()).unwrap();
+
+        // A classifier's block, with its reason, and an unchecked call with
+        // none: each said as given, in the result's order.
+        let only = json!({"type":"result","subtype":"success","is_error":true,"result":"Done what I could.","errors":[marker],
+            "permission_denials":[{"tool_name":"Bash","tool_use_id":"a","tool_input":{}}, unchecked("b","no_verdict")]});
+        let d = ended(events(only.clone()));
+        assert_eq!((d.turns[0]["status"].clone(), d.turns[0]["error"].clone()), (json!("completed"), Value::Null));
+        assert_eq!(phase(&d), "final_answer");
+        assert_eq!(d.turns[0]["unrun"], json!([
+            {"toolUseId":"a","name":"Bash","by":"classifier","reason":"Deletes files outside the task (synthetic)"},
+            {"toolUseId":"b","name":"Bash","unchecked":"no_verdict"}]));
+        assert_eq!((d.agent.status.as_str(), d.agent.error.as_deref()), ("idle", None));
+        // Replaying the same events rebuilds the same record.
+        assert_eq!(serde_json::to_value(&ended(events(only)).turns).unwrap(), serde_json::to_value(&d.turns).unwrap());
+
+        // An error without the marker, as before: failed, nothing more said.
+        let old = json!({"type":"result","subtype":"success","is_error":true,"result":"API Error: 500","errors":["API Error: 500"]});
+        let d = ended(events(old));
+        assert_eq!(d.turns[0]["status"], "failed");
+        assert!(d.turns[0].get("unrun").is_none(), "a result listing no denials lists nothing unrun");
+        assert_eq!(phase(&d), Value::Null);
+        assert_eq!(turn_item(&d, "t", "a")["permission"]["by"], "classifier", "the record of why stays on its call");
+        // Interrupted is still interrupted, its reply not marked final.
+        let stopped = json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"aborted_tools","errors":[marker],
+            "permission_denials":[unchecked("b","no_verdict")]});
+        let d = ended(events(stopped));
+        assert_eq!((d.turns[0]["status"].as_str(), phase(&d)), (Some("interrupted"), Value::Null));
+        assert_eq!(d.turns[0]["unrun"][0]["toolUseId"], "b");
+        assert_eq!(d.agent.status, "idle");
+        // Another error beside the marker: failed, its reply still marked.
+        let mixed = json!({"type":"result","subtype":"success","is_error":true,"result":"Done what I could.",
+            "errors":["API Error: 529",marker],"permission_denials":[unchecked("b","no_check_in_session")]});
+        let d = ended(events(mixed));
+        assert_eq!((d.turns[0]["status"].as_str(), phase(&d)), (Some("failed"), json!("final_answer")));
+        assert_eq!(d.agent.error.as_deref(), Some(format!("API Error: 529\n{marker}").as_str()));
+
+        // The user's decline, before or after the result, is said as theirs.
+        let mut d = ended(events(json!({"type":"result","subtype":"success","is_error":false,"result":"Done what I could.",
+            "permission_denials":[{"tool_name":"Bash","tool_use_id":"b","tool_input":{}}]})));
+        assert_eq!(d.turns[0]["unrun"], json!([{"toolUseId":"b","name":"Bash"}]), "no reason is made up");
+        crate::claude_permissions::declined_by_user(&mut d.turns[0], "b", &json!("not now"));
+        assert_eq!(d.turns[0]["unrun"], json!([{"toolUseId":"b","name":"Bash","by":"user","reason":"not now"}]));
+        assert_eq!(turn_item(&d, "t", "b")["permission"], json!({"outcome":"denied","by":"user","reason":"not now"}));
+        crate::claude_permissions::declined_by_user(&mut d.turns[0], "unknown", &Value::Null);
+        assert!(d.turns[0]["items"].as_array().unwrap().iter().all(|i| i["id"] != "unknown"), "nothing is made for a call not held");
     }
 
     #[test]

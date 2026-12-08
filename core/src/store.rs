@@ -3673,7 +3673,12 @@ impl Store {
                 });
                 if let Some(item) = result {
                     let title = crate::rail::task(&turn).map_or_else(|| "本轮回复".into(), |s| s.text);
-                    items.push(json!({"id":format!("{}:{}",a.id,item["id"]),"agentId":a.id,"agentName":a.name,"kind":"result","title":title,"body":item["text"],"turnId":turn["id"],"itemId":item["id"],"seq":seq}));
+                    let mut result = json!({"id":format!("{}:{}",a.id,item["id"]),"agentId":a.id,"agentName":a.name,"kind":"result","title":title,"body":item["text"],"turnId":turn["id"],"itemId":item["id"],"seq":seq});
+                    // The calls of that Turn that did not run (YN-267).
+                    if let Some(unrun) = turn["unrun"].as_array().map(Vec::len).filter(|n| *n > 0) {
+                        result["unrun"] = unrun.into();
+                    }
+                    items.push(result);
                 } else {
                     items.push(json!({"id":format!("{}:{}",a.id,id),"agentId":a.id,"agentName":a.name,"kind":"progress","title":"Turn 已结束","body":"原生记录没有标注最终回复，请打开此 Turn 查看。","turnId":id,"seq":seq}));
                 }

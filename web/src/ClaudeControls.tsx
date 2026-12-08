@@ -457,6 +457,25 @@ function ProposedAction({ name, input, t }: { name: string; input: Record<string
   return <pre className="claude-permission-input">{JSON.stringify(input, null, 2)}</pre>;
 }
 
+/** Why Claude Code asks (YN-267), as its canUseTool options gave it and
+ * the bridge passed it on: its prompt, its reason and the path that made it
+ * ask, each plain text. Shown only; none of it answers the request. */
+function AskedWhy({ params, t }: { params: Record<string, unknown>; t: RequestWords }) {
+  const said = (key: string) => (typeof params[key] === "string" && (params[key] as string).trim() ? (params[key] as string).trim() : null);
+  const title = said("title");
+  const reason = said("decisionReason") ?? said("description");
+  const path = said("blockedPath");
+  if (!title && !reason && !path) return null;
+  return <div className="claude-permission-why">
+    {title && <p lang="">{title}</p>}
+    {(reason || path) && <dl>
+      {reason && <div><dt>{t.whyAsked}</dt><dd lang="">{reason}</dd></div>}
+      {path && <div><dt>{t.askedPath}</dt><dd lang=""><code>{path}</code></dd></div>}
+    </dl>}
+    <p className="field-hint">{t.askedNote}</p>
+  </div>;
+}
+
 /** `permissionMode` is the mode Claude reports for the session, not the
  *  user's choice; an ExitPlanMode card says it as reported. */
 export function ClaudePermission({ request, refresh, disabled, highlightSource, permissionMode, draftScope = null }: {
@@ -556,6 +575,7 @@ export function ClaudePermission({ request, refresh, disabled, highlightSource, 
       <p className="field-hint">{t.planHint(sessionLabel, grant.length ? grant.join(t.grantsJoin) : null)}</p>
     </> : <>
       <p>{t.reviewBefore}<strong>{request.params.toolName || t.tool}</strong>{t.reviewAfter}</p>
+      <AskedWhy params={request.params} t={t} />
       <ProposedAction name={request.params.toolName} input={input} t={t} />
       <label className="claude-deny-reason">
         <span>{t.reason}<small>{t.reasonNote}</small></span>

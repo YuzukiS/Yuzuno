@@ -135,6 +135,7 @@ import { RenameAgentDialog } from "./RenameAgent";
 import { AutoContinueSetting, QuotaResumeNotice } from "./QuotaResume";
 import { ClaudeRuntimeFacts } from "./ClaudeControls";
 import { ClaudeMcpStatus } from "./ClaudeMcpStatus";
+import { ClaudeSessionNotice } from "./ClaudeSessionNotices";
 import { CodexMcpStatus } from "./CodexMcpStatus";
 import { CodexChangesDialog } from "./CodexChanges";
 import { CodexDiffDialog } from "./CodexDiff";
@@ -4287,6 +4288,7 @@ export function App() {
                   }
                   observedEffort={observedEffort(detail)}
                   observedContextUsage={currentDetail?.contextUsage}
+                  sessionNotices={currentDetail?.claudeRuntime?.notices}
                   disabled={previewMode || closed}
                   onOpenChange={setAgentSettingsOpen}
                   request={modelRequest?.agentId && modelRequest.agentId !== agent.id ? null : modelRequest}
@@ -4913,6 +4915,9 @@ export function App() {
                   )}
                   {currentDetail?.agent.harness === "claude" && !currentDetail.agent.remote && (
                     <QuotaResumeNotice key={`quota:${selected}`} detail={currentDetail} disabled={closed || !!workspaceError} />
+                  )}
+                  {currentDetail?.agent.harness === "claude" && (
+                    <ClaudeSessionNotice key={`claude-notice:${selected}`} detail={currentDetail} />
                   )}
                   {unconfirmedMessage && (
                     <div className="message-delivery-notice" role="status" lang={langTag(language)}>

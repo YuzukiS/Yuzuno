@@ -21,6 +21,7 @@ pub mod background_shells;
 pub mod backlog;
 mod brief_turns;
 pub mod claude;
+mod claude_permissions;
 mod claude_history;
 pub mod claude_checkpoints;
 pub mod claude_commands;

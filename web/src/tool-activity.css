@@ -24,7 +24,8 @@
 .tool-overview-part[data-tone="refused"] {
   color: var(--error-ink, #a37961);
 }
-.tool-overview-part[data-tone="unconfirmed"] {
+.tool-overview-part[data-tone="unconfirmed"],
+.tool-overview-part[data-tone="notRun"] {
   color: var(--accent-ink, #786637);
 }
 

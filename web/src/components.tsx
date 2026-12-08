@@ -70,6 +70,7 @@ import { AgentReply } from "./intelligent-ui/AgentReply";
 import { TurnResults } from "./intelligent-ui/TurnResults";
 import { formAnswer, SentFormAnswer } from "./intelligent-ui/SentFormAnswer";
 import { TurnFiles } from "./portal/TurnFiles";
+import { TurnUnrun } from "./TurnUnrun";
 import { OpenChoice } from "./portal/OpenChoice";
 import { htmlFile } from "./portal/html-file";
 import { formatBytes, fullTurn, isTruncated, useFullItem, type FullItemView } from "./item-payload";
@@ -1284,6 +1285,7 @@ export function Turn({
         ) : renderBlock(row.block, row.at)}</ConversationRows>
         </ClaudeSubAgentScope>
         <TurnResults agentId={agent.id} turn={turn} onFile={onFile} onDraft={onAnswer} onInteract={onResultInteract} />
+        {!running && <TurnUnrun agent={agent} turn={turn} />}
         {!running && <TurnFiles agent={agent} turn={turn} onSource={onFile} />}
         {running && (
           // One tip for the line, the model's default-ness with it.

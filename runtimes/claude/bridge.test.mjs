@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ClaudeBridge, PromptQueue, briefReceiptKind, compatibility, locateExecutable, resolvedDirectory, runtimeProvenance, sdkFacts, sessionPermissions, supportsThinkingDisplay } from './bridge.mjs';
+import { ClaudeBridge, PromptQueue, briefReceiptKind, compatibility, locateExecutable, permissionFact, resolvedDirectory, runtimeProvenance, sdkFacts, sessionPermissions, supportsThinkingDisplay } from './bridge.mjs';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
@@ -677,6 +677,44 @@ test('session approval echoes only Claude suggestions, narrowed to the session',
   assert.match(f.response('long').error, /at most 2000 bytes/);
   await f.bridge.handle({ id: 'reason', op: 'respond', requestId: bareRequest.requestId, decision: 'deny', message: '  Use git status instead  ' });
   assert.deepEqual(await bare, { behavior: 'deny', message: 'The user declined this action: Use git status instead' });
+  f.bridge.close();
+  await f.bridge.reader;
+});
+
+test('a permission request carries why Claude Code asks, as plain text, for display only', async () => {
+  const f = await fixture();
+  await f.bridge.handle({ id: 'send', op: 'send', turnId: 'turn1', text: 'do work' });
+  await feed(f, answering(f, 'tool-why'));
+  const signal = new AbortController().signal;
+  // Shaped as the SDK's CanUseTool options (sdk.d.ts); the texts are synthetic.
+  const decision = f.state.options.canUseTool('Bash', { command: 'git reset --hard' }, {
+    signal, toolUseID: 'tool-why',
+    decisionReason: 'Auto mode flagged this command:\u001b[31m it changes git history\u001b[0m\n(synthetic)',
+    blockedPath: '/work/synthetic-repo/.git',
+    title: 'Claude wants to run git reset --hard',
+    displayName: 'Run command',
+    description: 'x'.repeat(1999) + '\u00e9tail',
+    mcpServer: { name: 'not forwarded', source: 'user' },
+  });
+  const permission = f.events.find(e => e.type === 'permission');
+  assert.equal(permission.decisionReason, 'Auto mode flagged this command: it changes git history (synthetic)');
+  assert.equal(permission.blockedPath, '/work/synthetic-repo/.git');
+  assert.equal(permission.title, 'Claude wants to run git reset --hard');
+  assert.equal(permission.displayName, 'Run command');
+  // Cut to whole characters of at most 2000 bytes.
+  assert.equal(permission.description, 'x'.repeat(1999));
+  assert.equal(permission.mcpServer, undefined);
+  await f.bridge.handle({ id: 'deny', op: 'respond', requestId: permission.requestId, decision: 'deny' });
+  assert.equal((await decision).behavior, 'deny');
+
+  // What Claude Code leaves out, or gives as no text, is not sent.
+  const bare = f.state.options.canUseTool('Bash', { command: 'ls' }, { signal, decisionReason: ' \u0007 ', title: 42 });
+  const plain = f.events.filter(e => e.type === 'permission').at(-1);
+  for (const key of ['decisionReason', 'blockedPath', 'title', 'displayName', 'description']) assert.equal(key in plain, false, key);
+  await f.bridge.handle({ id: 'deny-bare', op: 'respond', requestId: plain.requestId, decision: 'deny' });
+  await bare;
+  assert.equal(permissionFact('a\u0000b'), 'a b');
+  assert.equal(permissionFact('\u4e2d'.repeat(700)).length, 666);
   f.bridge.close();
   await f.bridge.reader;
 });

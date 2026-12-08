@@ -44,6 +44,7 @@ const text = strings({
   description: (label: string, detail: string | null, machine: string, unread: number) =>
     `${label}${detail ? ` (${detail})` : ""}, on ${machine}${unread > 0 ? `, ${unread} unread updates` : ""}`,
   reported: "Reported · ",
+  replied: (count: number) => `Replied · ${count} not run · `,
   update: "Update · ",
   drop: (name: string) => `Drop to add it to ${name}’s draft`,
   needsYou: (count: number) => `${count} needs you`,
@@ -56,6 +57,7 @@ const text = strings({
   description: (label, detail, machine, unread) =>
     `${label}${detail ? `（${detail}）` : ""}，位于 ${machine}${unread > 0 ? `，${unread} 条未读更新` : ""}`,
   reported: "已报告 · ",
+  replied: (count) => `已回复 · ${count} 项操作未执行 · `,
   update: "更新 · ",
   drop: (name) => `放下即可添加到 ${name} 的草稿`,
   needsYou: (count) => `${count} 项需要你`,
@@ -284,7 +286,7 @@ export const AgentRailRow = memo(function AgentRailRow({
     <div className={`agent-work-summary kind-${summary.kind}`} data-source-kind={summary.kind}>
       {summary.source === "agent" && (
         <span className="agent-report-prefix">
-          {summary.kind === "result" ? t.reported : t.update}
+          {summary.kind === "result" ? summary.unrun ? t.replied(summary.unrun) : t.reported : t.update}
         </span>
       )}
       <RequestSummary agentId={agent.id} summary={summary} />
@@ -293,7 +295,7 @@ export const AgentRailRow = memo(function AgentRailRow({
   // Line two in full, for the card: an executor's progress; a standing
   // Agent's last words, as its row says them.
   const activity = executor ? progress
-    : summary ? `${summary.source === "agent" ? (summary.kind === "result" ? t.reported : t.update) : ""}${summary.text}`
+    : summary ? `${summary.source === "agent" ? (summary.kind === "result" ? summary.unrun ? t.replied(summary.unrun) : t.reported : t.update) : ""}${summary.text}`
       : lineText(island.line, language);
   const body = (
     <article

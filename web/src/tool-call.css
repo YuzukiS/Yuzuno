@@ -71,6 +71,19 @@
   .tool-call:is([data-tone="unconfirmed"], [data-tone="queued"]) > .tool-result {
   color: var(--accent-ink, #e2ce8e);
 }
+/* A call that did not run (YN-267): it never started, so it is neither a
+   failure nor unsettled. A dashed outline says it was left out. */
+.tool-call[data-tone="notRun"] {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--accent-ink, #786637) 46%, transparent);
+}
+.tool-call[data-tone="notRun"] > .tool-result {
+  color: var(--accent-ink, #786637);
+}
+:root:is([data-theme="dark"], [data-palette]:not([data-palette="garden"]))
+  .tool-call[data-tone="notRun"] > .tool-result {
+  color: var(--accent-ink, #e2ce8e);
+}
 .tool-call[data-to-expand] .tool-call-note {
   font-style: italic;
 }

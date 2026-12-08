@@ -20,7 +20,7 @@ fn summary(text: &str, kind: &str, source: &str, turn: Option<&Value>, item: Opt
         text, kind: kind.into(), source: source.into(),
         turn_id: turn.and_then(|v| v["id"].as_str()).map(str::to_owned),
         item_id: item.and_then(|v| v["id"].as_str()).map(str::to_owned),
-        request_id: None, request_parts: None,
+        request_id: None, request_parts: None, unrun: None,
     })
 }
 
@@ -54,7 +54,7 @@ fn pending(p: &PendingRequest) -> WorkSummary {
     WorkSummary { text: compact(&text), kind: "pending".into(), source: "runtime".into(),
         turn_id: params["turnId"].as_str().map(str::to_owned),
         item_id: params["itemId"].as_str().or_else(|| params["toolUseId"].as_str()).map(str::to_owned),
-        request_id: Some(p.id.clone()), request_parts: None,
+        request_id: Some(p.id.clone()), request_parts: None, unrun: None,
     }
 }
 
@@ -89,7 +89,10 @@ pub fn project(d: &AgentDetail) -> Option<WorkSummary> {
         if let Some(item) = items.and_then(|items| items.iter().rev().find(|i|
             i["type"] == "agentMessage" && i["text"].as_str().is_some_and(|t| !t.trim().is_empty()))) {
             let kind = if item["phase"] == "commentary" { "progress" } else { "result" };
-            return summary(item["text"].as_str().unwrap(), kind, "agent", Some(turn), Some(item));
+            let mut result = summary(item["text"].as_str().unwrap(), kind, "agent", Some(turn), Some(item))?;
+            // A reply whose Turn left calls unrun says how many (YN-267).
+            result.unrun = turn["unrun"].as_array().map(|unrun| unrun.len() as u64).filter(|n| *n > 0);
+            return Some(result);
         }
         return task(turn);
     }
@@ -278,6 +281,10 @@ mod tests {
         let mut d = detail(); d.agent.reviewed_seq=100; d.agent.unread_count=0;
         d.turns.push(json!({"id":"done","status":"completed","items":[{"id":"answer","type":"agentMessage","text":"所有测试通过"}]}));
         let s=project(&d).unwrap(); assert_eq!(s.kind,"result"); assert_eq!(s.source,"agent"); assert_eq!(s.item_id.as_deref(),Some("answer"));
+        assert_eq!(s.unrun, None);
+        // YN-267: the reply's Turn left calls unrun; the reply stays the result.
+        d.turns.last_mut().unwrap()["unrun"] = json!([{"toolUseId":"x","name":"Bash"},{"toolUseId":"y","name":"Write"}]);
+        let s=project(&d).unwrap(); assert_eq!((s.kind.as_str(), s.unrun), ("result", Some(2)));
     }
     #[test]
     fn completed_turn_does_not_relabel_explicit_commentary_as_delivery() {

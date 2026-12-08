@@ -193,6 +193,11 @@ pub struct ClaudeRuntime {
     /// that takes no effort reports none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Value>,
+    /// Warnings Claude Code showed for this session (`system/informational`
+    /// of level warning, YN-267), `{tag?, text}`, one of each tag and the
+    /// newest few (`claude_permissions::add_notice`). Cleared on every start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -322,6 +327,10 @@ pub struct WorkSummary {
     pub item_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// How many calls of a result's Turn did not run (its `unrun`, YN-267):
+    /// the reply is the result, and these calls are not part of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrun: Option<u64>,
 }
 
 /// What an Agent's running Turn is stopped on (YN-51), for the rail's ring:
