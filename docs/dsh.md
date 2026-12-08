@@ -159,11 +159,17 @@ justification and the folder. **Allow once** sends dsh's allow-once option,
 goes once, only to the dsh that asked. An interrupt or a close answers an
 open card `cancelled`. A card's Turn ending takes the card with it.
 
-### Auto-approve: Yuzuno's read fence (YN-277)
+### Yuzuno's read fence (YN-277)
 
 At Auto-approve, dsh's own file tools are refused what Core refuses an
 OpenCode executor's at that level
-([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)):
+([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)).
+So are an executor's at Ask you first. There, OpenCode asks you before it
+reads a `.env` file or outside its folder, but dsh asks nothing before a
+read, so the fence refuses where OpenCode would ask. A dsh Agent at Ask you
+first that isn't an executor reads as dsh does.
+
+What the fence refuses:
 
 - reading a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read),
   anywhere, the project's included;
@@ -180,7 +186,7 @@ followed. A refusal fails only that tool call, with `EACCES` and the reason.
 The executor's `AGENTS.md` lists the rules and the protected locations.
 
 **How.** dsh's sandbox limits writes only, so the fence is in dsh's own Node.
-Each start at Auto-approve writes `node-fence.cjs` in the executor's dsh
+Each fenced start writes `node-fence.cjs` in the Agent's dsh
 folder, and NODE_OPTIONS requires it before dsh runs. Node runs it in each of
 dsh's worker threads too.
 
@@ -192,7 +198,7 @@ dsh's worker threads too.
   gives dsh a fenced copy of it. Any other import of ripgrep's package is
   refused.
 - dsh loads the project's `.env` and its home's into its environment as it
-  starts. At Auto-approve those reads are refused too, so neither reaches dsh
+  starts. With the fence those reads are refused too, so neither reaches dsh
   or the commands it runs. dsh says so on its stderr.
 
 **Checked before any Turn.** Once the fence has fenced dsh's searches, it
@@ -214,10 +220,14 @@ the fence.
   anywhere too.
 - A hard link to a protected file under another name is not recognized,
   as on OpenCode.
-- Nothing is fenced at Ask you first or Full access.
+- Nothing is fenced at Full access, nor for a dsh Agent at Ask you first
+  that isn't an executor.
 
 Tests: `dsh_fence::tests` runs the fence in Node against synthetic files, in
-CI. Two lab tests use a real dsh:
+CI. With the stand-in dsh, `routing_policy::dsh_start_tests` routes an
+executor at Ask you first: its dsh starts fenced, and one whose fence missed
+dsh's searches is refused at its start and rebuilt on the next candidate.
+Two lab tests use a real dsh:
 - `dsh_tests::real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused`
   has the stand-in model call each tool.
 - `routing_policy::dsh_e2e_tests` runs a real Flash Turn with the fence in
