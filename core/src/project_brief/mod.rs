@@ -39,7 +39,7 @@ mod compact;
 mod json_response;
 pub(crate) use compact::HomeSnapshots;
 /// The Needs you item of an executor the user dispatched (T-36 S3), for web push too (T-43 S4a).
-pub(crate) use home::executor_need;
+pub(crate) use home::{accepted_there, executor_need};
 /// What a message to a Project shares with a reply from Home (YN-86 S3a,
 /// project_requests): its limit and the Turn it joins.
 pub(crate) use home::{follow_up_turn, MAX_REPLY};

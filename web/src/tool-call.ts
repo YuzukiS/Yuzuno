@@ -3,6 +3,7 @@ import { strings, type Language } from "./i18n";
 import { callState, type CallState } from "./tool-capsules";
 import type { NativeItem } from "./types";
 import { deniedPermission, unrunSource, unrunWords } from "./unrun-calls";
+import { mailLine, requestLines } from "./request-receipt";
 
 /**
  * What one tool call's capsule says on its single line (T-9): a short result
@@ -279,6 +280,12 @@ function refusal(answer: Answer, t: Words): { note: string; details: CallDetail[
 
 type Read = Pick<CallFacts, "note" | "noteGiven" | "details" | "caution"> & { tone?: CallTone; state?: string };
 
+/** A task write's lines for the requests routed to its card, then whom it mailed (R-86 ②), in the page's language. */
+function receiptDetails(answer: Answer, language: Language): CallDetail[] {
+  const mail = mailLine(answer, language);
+  return [...requestLines(answer, language), ...(mail ? [mail] : [])];
+}
+
 function taskLine(answer: Answer, t: Words): { id: string; details: CallDetail[] } | null {
   const task = record(answer.task) ? answer.task : null;
   const id = task && text(task.id);
@@ -307,7 +314,7 @@ const readers: Record<YuzunoTool, (answer: Answer, t: Words, language: Language)
     return {
       note: t.taskUpdated(task.id, words[status] ?? status), noteGiven: false, caution: t.taskCaution,
       details: [...task.details, { label: t.statusThen, value: words[status] ?? status, given: !words[status] },
-        ...(version ? [{ label: t.version, value: version, given: true }] : [])],
+        ...(version ? [{ label: t.version, value: version, given: true }] : []), ...receiptDetails(answer, language)],
     };
   },
   brief_get(answer, t) {
@@ -418,7 +425,9 @@ const readers: Record<YuzunoTool, (answer: Answer, t: Words, language: Language)
       note: t.resultSubmitted(task.id, words[status] ?? status), noteGiven: false, caution: t.resultCaution,
       details: [...task.details, { label: t.statusThen, value: words[status] ?? status, given: !words[status] },
         ...(id ? [{ label: t.result, value: id.slice(0, 8), given: true }] : []),
-        ...(notification ? [{ label: t.notified, value: t.delivery[notification] ?? notification, given: !t.delivery[notification] }] : [])],
+        // Whom it mailed, and what it did to each request (R-86 ②); a Core before them says the mail's state alone.
+        ...(answer.notified ? [] : notification ? [{ label: t.notified, value: t.delivery[notification] ?? notification, given: !t.delivery[notification] }] : []),
+        ...receiptDetails(answer, language)],
     };
   },
   task_dispatch(answer, t) {

@@ -17,6 +17,7 @@ mod owed;
 pub(crate) mod pending;
 mod progress;
 mod reassign;
+pub(crate) mod receipt;
 pub(crate) mod routes;
 mod split;
 mod suggested;
@@ -1244,9 +1245,16 @@ fn sent<'de, D: serde::Deserializer<'de>>(field: D) -> std::result::Result<Optio
 
 /// `POST /api/projects/{id}/requests/{n}/confirm` (YN-184): the user
 /// confirms that request R-n is done. Only while it waits for them (its
-/// cards' tasks all ended, or answered with no card) and no follow-up of the
-/// user's stands after its newest delivery (R-61): Core keeps the time, and
-/// the request is done until something changes after it (progress.rs). A
+/// cards' tasks all ended or awaiting the user, or answered with no card)
+/// and no follow-up of the user's stands after its newest delivery (R-61),
+/// as Needs you lists it (acceptance.rs `hold`: no open Ask of its own, its
+/// words with its front desk), weighed in the same write before anything is
+/// written:
+/// Core keeps the time, and the request is done until something changes
+/// after it (progress.rs). Each of its cards' tasks whose result waited for
+/// the user with nobody to review it first is set done in the same write
+/// (R-86 ①; `completed`, by key), and its executors are then released as
+/// a done task's are. A
 /// page that showed another delivery than the newest confirms nothing, so a
 /// window or device left on an earlier round never confirms a later one.
 /// Again once done, nothing changes. Only the user's page sends it
@@ -1267,7 +1275,7 @@ pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: C
         let installed = Installed::current();
         let shown = view(&tx, &id, request.clone(), installed.as_ref())?;
         match shown["state"].as_str().unwrap_or_default() {
-            "done" => return Ok((shown, false)),
+            "done" => return Ok((shown, None)),
             "ended" | "answered" => {}
             "doing" => anyhow::bail!("request_not_ready: R-{n} still has a card going on. Nothing was confirmed."),
             _ => anyhow::bail!("request_not_ready: R-{n} has no card or answer yet. Nothing was confirmed."),
@@ -1280,16 +1288,48 @@ pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: C
             anyhow::bail!("request_changed: R-{n} was delivered again since this page showed it; look at what came, then confirm. \
                 Nothing was confirmed.");
         }
+        // The readiness Needs you and the receipts read (acceptance.rs `hold`), weighed in this same write before
+        // anything is written: a page left open while an Ask of its own opened, or before its words reached its
+        // front desk, completes no task and confirms nothing (R-86, the Lead on YN-272).
+        let standing = progress::standing(&tx, &request.id, request.confirmed_at.as_deref())?;
+        match acceptance::hold(&tx, &id, &request, &standing, &mut None)?.0 {
+            None => {}
+            Some(acceptance::Hold::Asked) => anyhow::bail!("request_not_ready: R-{n} has an open Ask for you to answer first; answer \
+                it, then confirm. Nothing was confirmed."),
+            Some(acceptance::Hold::Unsent) => anyhow::bail!("request_not_ready: R-{n}'s words have not reached its front desk; send \
+                them again from the request. Nothing was confirmed."),
+            Some(acceptance::Hold::FollowedUp(m)) => anyhow::bail!("request_followed_up: you followed R-{n} up (#{m}) after its last \
+                delivery; it waits for what comes of that. Nothing was confirmed."),
+            Some(acceptance::Hold::Unsettled) => anyhow::bail!("request_not_ready: R-{n} still has a card going on. Nothing was confirmed."),
+        }
+        // Its cards' tasks whose results wait for the user with nobody to review them first are the user's to accept
+        // here (R-86 ①): set done in this same write, as accepting what they delivered, so nothing is delivered anew.
+        let mut completed = vec![];
+        for task in progress::routed_tasks(&tx, &request.id)? {
+            if let Some(key) = crate::collaboration_store::accept_for_request(&tx, &task, n)? {
+                completed.push(key);
+            }
+        }
         let at = crate::model::now();
         tx.execute("UPDATE project_requests SET confirmed_at=?2 WHERE id=?1", params![request.id, at])?;
         let shown = view(&tx, &id, Request { confirmed_at: Some(at), ..request }, installed.as_ref())?;
         tx.commit()?;
-        Ok((shown, true))
+        Ok((shown, Some(completed)))
     }).await?;
-    if kept {
+    if kept.is_some() {
         announce(ws, project);
     }
-    Ok(json!({"request":shown}))
+    let completed = kept.unwrap_or_default();
+    if !completed.is_empty() {
+        let _ = ws.changes.send(json!({"collaboration":true,"tasks":true}));
+        ws.collaboration_wakeup.notify_one();
+        // Set done by the user: their executors are released as a done task's are (T-36).
+        for task in &completed {
+            let (ws, task) = (ws.clone(), task.clone());
+            tokio::spawn(async move { ws.release_on_done(None, task).await });
+        }
+    }
+    Ok(json!({"request":shown,"completed":completed}))
 }
 
 /// `GET /api/projects/{id}/requests?before=&limit=`: the Project's requests,
