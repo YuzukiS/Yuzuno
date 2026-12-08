@@ -18,6 +18,8 @@ fn lab() -> Lab {
     let created = store.collaboration_call(None, "task_create", json!({"requestId":"create","title":"请求卡交付行"})).unwrap();
     let public = created["task"]["id"].as_str().unwrap().to_owned();
     let task = crate::collaboration_store::task_key(&store.db.read().unwrap(), &public).unwrap().0;
+    store.db.write().unwrap().execute("INSERT INTO github_repositories(id,data) VALUES(123,?1)", [json!({"fullName":"lab/app"}).to_string()])
+        .unwrap();
     Lab { _dir: dir, store, task }
 }
 
@@ -26,7 +28,8 @@ impl Lab {
     fn pull(&self, snapshot: Value, synced_minutes_ago: i64, error: Option<&str>) {
         let synced = (chrono::Utc::now() - chrono::Duration::minutes(synced_minutes_ago)).to_rfc3339();
         let db = self.store.db.write().unwrap();
-        db.execute("INSERT OR REPLACE INTO github_objects(id,repo_id,kind,number,data) VALUES('123:pull:7',123,'pull',7,?1)",
+        db.execute("INSERT INTO github_objects(id,repo_id,kind,number,data) VALUES('123:pull:7',123,'pull',7,?1)
+            ON CONFLICT(id) DO UPDATE SET data=excluded.data",
             [json!({"snapshot":snapshot,"syncedAt":synced,"error":error,"lastAttemptAt":error.map(|_| "2026-12-08T05:30:00Z")}).to_string()])
             .unwrap();
         db.execute("INSERT OR IGNORE INTO github_task_links(task_id,object_id) VALUES(?1,'123:pull:7')", [&self.task]).unwrap();
