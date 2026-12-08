@@ -3,6 +3,7 @@
 pub(crate) mod activity;
 pub(crate) mod client;
 pub(crate) mod installed;
+pub(crate) mod pull_stage;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
