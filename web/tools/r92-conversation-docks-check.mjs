@@ -24,7 +24,11 @@
 //    there and closes the panel, Back to latest heads the list while away;
 //    Escape and a tap beside the panel close it, focus goes back to the
 //    button, the draft is kept; and a conversation with no work shows no
-//    Work button while Turns stays.
+//    Work button while Turns stays;
+//  - every kind of the work dock set to 0 in Appearance, with work still
+//    there (desktop, 951x669 touch, 390x844): the dock keeps each kind's
+//    heading, its stop opens the whole list, a phone keeps its Work button,
+//    and a heading opens its kind's list.
 //
 // An emulated phone is not a real one: no on-screen keyboard, no iOS Safari.
 //   YUZUNO_UI_DIST=<isolated build> node tools/r92-conversation-docks-check.mjs [--baseline]
@@ -92,18 +96,18 @@ function inputsPage(agentId, query) {
 const quiet = (url) => url.searchParams.get("agentId") === "b" || url.searchParams.get("involving") === "b";
 
 const browser = await launchBrowser();
-async function open(shape) {
+async function open(shape, dock) {
   const context = await browser.newContext({
     viewport: { width: shape.width, height: shape.height },
     hasTouch: shape.touch, isMobile: shape.touch, reducedMotion: "reduce",
   });
   const page = await context.newPage();
-  await page.addInitScript((lang) => {
+  await page.addInitScript(({ lang, dock }) => {
     window.EventSource = class { close() {} };
-    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "light", fontSize: 16, palette: "garden" }));
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "light", fontSize: 16, palette: "garden", ...(dock ? { dock } : {}) }));
     localStorage.setItem("yuzuno.language", JSON.stringify({ language: lang }));
     localStorage.setItem("yuzuno.selected", JSON.stringify("a"));
-  }, language);
+  }, { lang: language, dock: dock ?? null });
   page.on("pageerror", (error) => report.errors.push(`${shape.name}: ${error.message}`));
   await page.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method();
@@ -353,7 +357,7 @@ async function phone(shape) {
     const workButton = page.locator(".phone-dock-work");
     const turnsButton = page.locator(".phone-dock-turns");
     if (baseline) {
-      if (await workButton.isVisible().catch(() => false)) { await press(page, workButton, true); await settle(page); await shot(page, shape, "work-panel"); await press(page, page.locator(".phone-dock-scrim"), true); await settle(page); }
+      if (await workButton.isVisible().catch(() => false)) { await press(page, workButton, true); await settle(page); await shot(page, shape, "work-panel"); await tapBeside(page); await settle(page); }
       if (await turnsButton.isVisible().catch(() => false)) { await press(page, turnsButton, true); await settle(page); await shot(page, shape, "turns-panel"); }
       return;
     }
@@ -527,12 +531,62 @@ async function phone(shape) {
   }
 }
 
+/** Every kind of the work dock set to 0 in Appearance while there is still
+ * work: the dock keeps each kind's heading, so its way into the whole list
+ * and a phone's Work button stay (#1203 review, P2). */
+const NO_KINDS = { jobs: 0, actions: 0, reviews: 0, subAgents: 0 };
+async function kindsAtZero(shape) {
+  const { context, page } = await open(shape, NO_KINDS);
+  try {
+    await openAgent(page, "Mori", shape.phone);
+    const stop = page.locator(".conversation-body > .work-dock > .work-dock-open");
+    const headings = page.locator(".conversation-body > .work-dock .work-dock-rest .work-dock-heading");
+    if (baseline) {
+      await shot(page, shape, "conversation");
+      return;
+    }
+    if (shape.phone) {
+      const workButton = page.locator(".phone-dock-work");
+      check(await workButton.isVisible(), `${shape.name}: the Work button stays`);
+      await press(page, workButton, true);
+      await settle(page);
+    } else {
+      check(await stop.isVisible(), `${shape.name}: the dock keeps its way into the whole list`);
+    }
+    const names = await headings.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
+    const items = await page.locator(".conversation-body > .work-dock .work-dock-item").count();
+    check(names.length >= 4 && names[0].startsWith(words.jobs) && items === 0 && await headings.first().isVisible(),
+      `${shape.name}: the dock shows each kind's heading and none of its work`, { names, items });
+    await shot(page, shape, shape.phone ? "work-panel" : "conversation");
+    if (!shape.phone) {
+      await press(page, stop, shape.touch);
+      await page.locator(".rail .work-activity-column").waitFor({ timeout: 4000 }).catch(() => {});
+      const groups = await page.locator(".rail .work-activity-column-list section h3").allTextContents();
+      check([words.jobs, words.ci, words.subAgents, words.reviews].every((g) => groups.includes(g)),
+        `${shape.name}: its stop opens the whole work list`, groups);
+    }
+    // A kind's heading opens its own list; by touch, wider than a phone, the
+    // dock takes no presses but its stop (T-15 V8).
+    if (!shape.touch || shape.phone) {
+      await press(page, headings.first(), shape.touch);
+      await page.waitForTimeout(800);
+      check(await page.locator("[role=dialog]").first().isVisible().catch(() => false), `${shape.name}: the Jobs heading opens the Jobs list`);
+      await shot(page, shape, "jobs-list");
+    }
+  } finally {
+    await context.close();
+  }
+}
+
 const shapes = [
   { name: "desktop-1440", width: 1440, height: 900, touch: false, run: wide },
   { name: "touch-951", width: 951, height: 669, touch: true, run: wide },
   { name: "phone-390", width: 390, height: 844, touch: true, run: phone },
   { name: "phone-320", width: 320, height: 568, touch: true, run: phone },
   { name: "sideways-844", width: 844, height: 390, touch: true, run: phone },
+  { name: "desktop-1440-kinds-0", width: 1440, height: 900, touch: false, run: kindsAtZero },
+  { name: "touch-951-kinds-0", width: 951, height: 669, touch: true, run: kindsAtZero },
+  { name: "phone-390-kinds-0", width: 390, height: 844, touch: true, phone: true, run: kindsAtZero },
 ];
 const only = process.env.R92_SHAPES?.split(",");
 for (const shape of shapes.filter((s) => !only || only.includes(s.name))) {

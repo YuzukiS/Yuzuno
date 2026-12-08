@@ -10,14 +10,18 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  Bot,
   BriefcaseBusiness,
   Check,
   CircleHelp,
   CircleMinus,
   Clock3,
+  GitPullRequest,
+  Github,
   List,
   LoaderCircle,
   Pause,
+  Terminal,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -373,6 +377,48 @@ export function WorkActivityColumn({ onBack }: { onBack: () => void }) {
   );
 }
 
+// Each kind's mark, as its own group on the dock draws it (Jobs.tsx,
+// CiJobs.tsx, SubAgentPanels.tsx, ClaudeBackgroundTasks.tsx, ReviewJobs.tsx).
+const kindMarks: Record<WorkKind, LucideIcon> = {
+  job: BriefcaseBusiness,
+  run: Github,
+  subAgent: Bot,
+  backgroundTask: Terminal,
+  review: GitPullRequest,
+};
+
+/**
+ * The dock when its kinds draw nothing there, Appearance having set them to
+ * 0, while they still have work: each such kind's heading, which opens its
+ * list. Drawn only then (WorkDock), it keeps the dock's box from being
+ * empty, so the dock, its way into the whole list and a phone's Work button
+ * stay: the head's pill, which opened the list whatever the dock drew, is
+ * gone (R-92; #1203 review, P2).
+ */
+function WorkDockRest() {
+  const t = useStrings(column);
+  const entries = useContext(Entries);
+  const lists = useContext(Lists);
+  const held = useContext(Held);
+  const labels: Record<WorkKind, string> = {
+    job: t.jobs, run: t.runs, subAgent: t.subAgents, backgroundTask: t.backgroundTasks, review: t.reviews,
+  };
+  const kinds = workKinds.filter((kind) => lists[kind] && (held.includes(kind) || entries.some((e) => e.kind === kind)));
+  if (!kinds.length) return null;
+  return (
+    <div className="work-dock-rest">
+      {kinds.map((kind) => {
+        const Mark = kindMarks[kind];
+        return (
+          <WorkDockGroup key={kind} label={labels[kind]} icon={<Mark size={14} />} onOpen={(from) => lists[kind]?.(from)}>
+            {null}
+          </WorkDockGroup>
+        );
+      })}
+    </div>
+  );
+}
+
 export function WorkDock({
   label,
   list,
@@ -389,13 +435,26 @@ export function WorkDock({
   children: ReactNode;
 }) {
   const t = useStrings(entry);
+  // Whether the kinds draw anything in the box below, for WorkDockRest: each
+  // draws its own group, and mounts or drops it on its own renders.
+  const box = useRef<HTMLDivElement>(null);
+  const [bare, setBare] = useState(false);
+  useLayoutEffect(() => {
+    const scroll = box.current;
+    if (!scroll) return;
+    const look = () => setBare(![...scroll.children].some((child) => !child.classList.contains("work-dock-rest")));
+    look();
+    const watch = new MutationObserver(look);
+    watch.observe(scroll, { childList: true });
+    return () => watch.disconnect();
+  }, []);
   // The scrolling is an inner box, so the dock itself clips nothing: its
   // hover strip (`.work-dock::before`, inset -20px) and each item's tip live
   // outside the dock's 40px, and a scroll container on the dock clipped both
   // — a non-visible overflow on one axis makes the other non-visible too, so
   // `overflow-y: auto` cost the tip its place (#459 new pair, P2).
-  // The list's way in stands before that box, so a dock with nothing in it
-  // is still `:has(> .work-dock-scroll:empty)` and not drawn at all.
+  // The list's way in stands before that box, so a dock with no work at all
+  // is still `:has(> .work-dock-scroll:empty)` and not drawn.
   return (
     <nav className="work-dock" aria-label={label} lang={langTag(useLanguage())}>
       {list && (
@@ -418,7 +477,10 @@ export function WorkDock({
           </button>
         </Tip>
       )}
-      <div className="work-dock-scroll">{children}</div>
+      <div className="work-dock-scroll" ref={box}>
+        {children}
+        {bare && <WorkDockRest />}
+      </div>
     </nav>
   );
 }

@@ -38,11 +38,12 @@ const reviews = [
   {id: 'r1', kind: 'review', state: reviewWork('completed', true, 'no_findings'), name: 'PR #42 · round 1', says: 'No actionable findings', onOpen: open},
   {id: 'r2', kind: 'review', state: reviewWork('completed', false, 'changes_requested'), name: 'PR #42 · round 2', says: 'Changes requested', onOpen: open},
 ];
-function Kind({kind, items}) { useWorkActivity(kind, items, open, true); return null; }
+function Kind({kind, items}) { useWorkActivity(kind, items, () => { (window.listed ||= []).push(kind); }, true); return null; }
 const root = createRoot(document.getElementById('root'));
 window.render = () => flushSync(() => root.render(<WorkActivityProvider>
   <Kind kind="job" items={jobs}/><Kind kind="run" items={runs}/><Kind kind="review" items={reviews}/>
   <WorkDock label="Jobs and CI" list={{open: false, onOpen: () => { window.opened = (window.opened || 0) + 1; }}}/>
+  <WorkDock label="Drawn"><div className="work-dock-group" role="group" aria-label="Local jobs"/></WorkDock>
   <WorkActivityColumn onBack={open}/>
 </WorkActivityProvider>));`);
   const result = await build({
@@ -84,10 +85,12 @@ async function mount(language) {
 }
 
 for (const [language, words] of [
-  ["en", { jobs: "Jobs", runs: "CI", reviews: "Reviews", list: "Work activity", gone: /need a look|Needs a look/i }],
-  ["zh-Hans", { jobs: "Jobs", runs: "CI", reviews: "审查", list: "工作活动", gone: /待查看|需要注意/ }],
+  ["en", { jobs: "Jobs", runs: "CI", reviews: "Reviews", list: "Work activity", gone: /need a look|Needs a look/i,
+    headings: ["Jobs: open the list", "CI: open the list", "Reviews: open the list"] }],
+  ["zh-Hans", { jobs: "Jobs", runs: "CI", reviews: "审查", list: "工作活动", gone: /待查看|需要注意/,
+    headings: ["Jobs：打开列表", "CI：打开列表", "审查：打开列表"] }],
 ]) {
-  test(`${language}: a failed Job, a red CI run and a changes-requested review stay in their own groups; no "Needs a look" group; the dock's first stop opens the list`, async (t) => {
+  test(`${language}: a failed Job, a red CI run and a changes-requested review stay in their own groups; no "Needs a look" group; the dock's first stop opens the list; kinds drawing nothing keep their headings`, async (t) => {
     const page = await mount(language);
     t.after(page.close);
     const groups = page.groups();
@@ -109,13 +112,23 @@ for (const [language, words] of [
     // The way into it is the work dock's first stop, named and counting
     // nothing; the old pill of counts in the head is gone (R-92).
     assert.equal(page.document.querySelector(".work-activity-entry"), null);
-    const stop = page.document.querySelector(".work-dock > .work-dock-open");
+    const stop = page.document.querySelector('.work-dock[aria-label="Jobs and CI"] > .work-dock-open');
     assert.ok(!!stop, "the dock has a way into the list");
     assert.equal(stop.getAttribute("aria-label"), words.list);
     assert.equal(stop.getAttribute("aria-expanded"), "false");
     assert.ok(!/\d/.test(page.text(stop)), `the stop counts nothing: ${page.text(stop)}`);
     stop.click();
     assert.equal(page.window.opened, 1);
+    // A dock its kinds draw nothing on (here, none: Appearance at 0) still
+    // has their work: each kind's heading stays, opening its own list
+    // (#1203 review, P2), so the dock and its stop are drawn.
+    const headings = [...page.document.querySelectorAll('.work-dock[aria-label="Jobs and CI"] > .work-dock-scroll > .work-dock-rest .work-dock-heading')];
+    assert.deepEqual(headings.map((h) => h.getAttribute("aria-label")), words.headings);
+    headings[1].click();
+    // Copied out of the page's realm, whose arrays are not this one's.
+    assert.deepEqual([...(page.window.listed ?? [])], ["run"]);
+    // Beside a group the kinds draw, there are no such headings at all.
+    assert.equal(page.document.querySelector('.work-dock[aria-label="Drawn"] .work-dock-rest'), null);
     assert.deepEqual(page.errors, []);
   });
 }

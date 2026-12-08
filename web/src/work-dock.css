@@ -67,6 +67,11 @@
 .work-dock:has(> .work-dock-scroll:empty) {
   display: none;
 }
+/* The kinds' headings, for a dock they draw nothing on (WorkDockRest): in its
+   column as their own groups would stand. */
+.work-dock-rest {
+  display: contents;
+}
 /* A little room above and below counts as coming near the dock. */
 .work-dock::before {
   content: "";
