@@ -64,6 +64,8 @@ export const blockText = strings(
     followOn: "Follow up",
     /** Confirm done once Core accepted it, until its next read moves the block (R-81). */
     confirmed: "Confirmed",
+    /** Its Ask answered here, while it leaves Needs you for its group (R-84 ①). */
+    answered: "Answered",
     actionLabel: (action: string, n: number) => `${action}: R-${n}`,
     /** The foot's way to the block's details (R-55): how many things it lists. */
     detailsCount: (n: number) => (n ? `Details ${n}` : "Details"),
@@ -88,6 +90,10 @@ export const blockText = strings(
       replied: (reply: string) => `You replied “${reply}”`,
       repliedNext: (who: string) => `${who} acts on it next`,
       taken: (who: string) => `${who} has taken your reply`,
+      /** Its receipt says it is not with the Agent yet, or may never have been (R-84 ②); the answer card names whom. */
+      repliedQueued: "queued, not delivered yet",
+      repliedUnknown: "not confirmed delivered",
+      repliedFailed: "not delivered",
       working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
       by: (name: string) => `by ${name}`,
@@ -150,6 +156,7 @@ export const blockText = strings(
     actions: { answer: "回答", resend: "再发一次", confirm: "确认完成", follow: "追问" },
     followOn: "继续跟进",
     confirmed: "已确认",
+    answered: "已回答",
     actionLabel: (action, n) => `${action}：R-${n}`,
     detailsCount: (n) => (n ? `详情 ${n}` : "详情"),
     proposal: "选「新建」时，Core 会新建这个请求：",
@@ -173,6 +180,9 @@ export const blockText = strings(
       replied: (reply) => `你已答复「${reply}」`,
       repliedNext: (who) => `等 ${who} 接着做`,
       taken: (who) => `${who} 已接手你的答复`,
+      repliedQueued: "已排队，尚未送达",
+      repliedUnknown: "未确认送达",
+      repliedFailed: "没有送达",
       working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
       by: (name) => `${name} 写`,
@@ -338,7 +348,21 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
       break;
     case "replied":
       text = t.fact.replied(fact.reply);
-      meta = <>{fact.taken ? t.fact.taken(name(fact.who, fact.task)) : t.fact.repliedNext(name(fact.who, fact.task))} · <When at={fact.at} /></>;
+      {
+        const who = name(fact.who, fact.task);
+        // What comes next, once the reply is with its Agent; until then, where it is (R-84 ②).
+        const next = fact.taken
+          ? t.fact.taken(who)
+          : fact.delivery === "queued"
+            ? t.fact.repliedQueued
+            : fact.delivery === "unknown"
+              ? t.fact.repliedUnknown
+              : fact.delivery === "failed"
+                ? t.fact.repliedFailed
+                : t.fact.repliedNext(who);
+        const trouble = fact.delivery === "unknown" || fact.delivery === "failed";
+        meta = <>{trouble ? <span className="request-fact-trouble">{next}</span> : next} · <When at={fact.at} /></>;
+      }
       break;
     case "card":
       // Who wrote it says which task (an executor is named for its task); a lead's card names its task too.
@@ -522,6 +546,7 @@ export function RequestBlockView({
   onDecide,
   busy = false,
   confirmed = false,
+  justAnswered = false,
   error,
   common,
 }: {
@@ -550,6 +575,8 @@ export function RequestBlockView({
   busy?: boolean;
   /** Core accepted its confirmation, which the page's next read shows (R-81): Confirm done says so, with `busy`. */
   confirmed?: boolean;
+  /** In Needs you only to leave it, the Ask the user answered there (R-84 ①): it says so in its head. */
+  justAnswered?: boolean;
   /** Why its action failed last, in Core's words, until the next try. */
   error?: string;
   common: BlockCommon;
@@ -697,6 +724,7 @@ export function RequestBlockView({
       ) : (
         <AskCard section={inline} common={common} inRequest />
       ))}
+      askAnswered={!!inline && inline.ask?.state !== "open"}
       askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
       onDecide={decide}
       onElsewhere={(home, key) => onAction("answer", home, key)}
@@ -730,7 +758,14 @@ export function RequestBlockView({
           {title}
         </button>
         {block.unread && <span className="request-updated">{p.updated}</span>}
-        {SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />}
+        {justAnswered ? (
+          <span className="request-block-answered" role="status">
+            <Check size={12} aria-hidden="true" />
+            {t.answered}
+          </span>
+        ) : (
+          SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />
+        )}
         <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
       </header>
       {passive ? (
