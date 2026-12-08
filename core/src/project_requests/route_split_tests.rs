@@ -177,6 +177,6 @@ fn the_tool_and_the_follow_up_head_say_how_to_open_a_follow_up_as_its_own_reques
     let field = &tool["inputSchema"]["properties"]["splitFollowUp"];
     assert_eq!((field["type"].clone(), field["minimum"].clone()), (json!("integer"), json!(1)));
     assert!(field["description"].as_str().unwrap().starts_with("Only when the user asks, in follow-up #m of this request, for it to be a request of its own"));
-    let head = follow_up_head("Code", 3, 2, Some(&[]));
+    let head = follow_up_head("Code", 3, 2, Some(&[]), None);
     assert!(head.contains("splitFollowUp 2 only if they ask for a request of its own"), "{head}");
 }

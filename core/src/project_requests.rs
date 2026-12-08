@@ -118,6 +118,15 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     if !has {
         db.execute_batch("ALTER TABLE project_request_replies ADD COLUMN settled INTEGER")?;
     }
+    // about: the report the user was reading when they wrote the follow-up
+    // (YN-269, R-82), as that version was then: a JSON `About`; NULL for a
+    // follow-up written without one, and for every one kept before. Written
+    // once, as the follow-up is kept. Older Cores ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_replies') WHERE name='about')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_replies ADD COLUMN about TEXT")?;
+    }
     // from_*: the proposal a request was opened from (YN-237 ④), on the
     // user's "new": the request it was proposed under, the Ask by its
     // identity on Home, the version the user answered and its key. NULL for
@@ -173,6 +182,62 @@ pub(crate) struct Words {
     /// message goes to is given its own copy (`send`).
     #[serde(default)]
     pub files: Vec<crate::input_files::FileRef>,
+    /// The report the user was reading as they wrote a follow-up (YN-269,
+    /// R-82): its identity on Home and the version on their screen. Only a
+    /// follow-up takes it; a page that does not know it leaves it out.
+    #[serde(default)]
+    pub about: Option<ReportRef>,
+}
+
+/// A report's version as Home names it: its identity (`sectionId`) and version.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReportRef {
+    pub section_id: i64,
+    pub version: i64,
+}
+
+/// The report a follow-up was written beside (YN-269), as that version was
+/// when it was kept: its identity on Home, key, version and title. Kept on
+/// the follow-up (`project_request_replies.about`), shown under it, and named
+/// in the front desk's head.
+#[derive(Clone, Debug, serde::Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct About {
+    pub section_id: i64,
+    pub key: String,
+    pub version: i64,
+    pub title: String,
+}
+
+impl About {
+    fn names(&self) -> ReportRef {
+        ReportRef { section_id: self.section_id, version: self.version }
+    }
+}
+
+/// The report version `wanted` names, read in the caller's transaction: a
+/// report or status of `project` (what Home opens as a report), live or in
+/// its history (a past version, a past issue, one seen or removed) while it
+/// is kept. None of those, refused: nothing is kept or sent.
+fn report_about(db: &Connection, project: &str, wanted: ReportRef) -> Result<About> {
+    db.query_row(
+        "SELECT key,json_extract(data,'$.title') FROM project_brief_sections
+         WHERE project_id=?1 AND COALESCE(lineage,seq)=?2 AND version=?3 AND kind IN ('report','status') ORDER BY live DESC LIMIT 1",
+        params![project, wanted.section_id, wanted.version],
+        |r| Ok(About { section_id: wanted.section_id, key: r.get(0)?, version: wanted.version,
+            title: r.get::<_, Option<String>>(1)?.unwrap_or_default() }),
+    )
+    .optional()?
+    .ok_or_else(|| not_submitted(format!(
+        "report_not_found: this Project has no report version {} with identity {} (it may have left its history). \
+         Nothing was sent, and your message is kept.",
+        wanted.version, wanted.section_id
+    )))
+}
+
+fn stored_about(raw: Option<String>) -> Option<About> {
+    raw.and_then(|raw| serde_json::from_str(&raw).ok())
 }
 
 /// Refused before anything was kept or sent: the page keeps the words, and
@@ -249,26 +314,34 @@ pub(crate) fn split_head(project: &str, n: i64, from: i64, m: i64) -> String {
 /// description, not repeated here (YN-260).
 /// `desk` is None for an Agent that is not the front desk now (a follow-up
 /// sent again under its client ID to whom it first went, before R-45): only
-/// its number.
-pub(crate) fn follow_up_head(project: &str, n: i64, m: i64, desk: Option<&[(String, String)]>) -> String {
+/// its number. `about`: the report the user was reading as they wrote it
+/// (YN-269), its title at most a line, said to the front desk last.
+pub(crate) fn follow_up_head(project: &str, n: i64, m: i64, desk: Option<&[(String, String)]>, about: Option<&About>) -> String {
     let Some(tasks) = desk else {
         return format!("Follow-up #{m} to R-{n} from the user (project {project}). The user's words, verbatim:");
     };
     let tasks = if tasks.is_empty() {
         String::new()
     } else {
-        let line = |name: &str| match name.char_indices().nth(routes::MAX_LINE) {
-            Some((at, _)) => format!("{}…", &name[..at]),
-            None if name.is_empty() => "no one now".to_owned(),
-            None => name.to_owned(),
-        };
-        let each = tasks.iter().map(|(task, who)| format!("{task} ({})", line(who))).collect::<Vec<_>>().join(", ");
+        let who = |name: &str| if name.is_empty() { "no one now".to_owned() } else { line(name) };
+        let each = tasks.iter().map(|(task, name)| format!("{task} ({})", who(name))).collect::<Vec<_>>().join(", ");
         format!(" R-{n}'s tasks now: {each}; ask them yourself, never send the user to them.")
     };
+    let about = about.map_or(String::new(), |about| {
+        format!(" Written while reading report “{}” (`{}` version {}).", line(&about.title), about.key, about.version)
+    });
     format!(
         "Follow-up #{m} to R-{n} from the user (project {project}). Reply with project_route request R-{n}, your note, replyTo [{m}]; \
-         splitFollowUp {m} only if they ask for a request of its own.{tasks} The user's words, verbatim:"
+         splitFollowUp {m} only if they ask for a request of its own.{tasks}{about} The user's words, verbatim:"
     )
+}
+
+/// A name or title in a head: at most a line (MAX_LINE characters).
+fn line(text: &str) -> String {
+    match text.char_indices().nth(routes::MAX_LINE) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_owned(),
+    }
 }
 
 /// Checks the images a message to a Project names (YN-134), before its lock
@@ -615,6 +688,12 @@ fn announce(ws: &Workspace, project: &str) {
 /// refused. Refused before it was sent (no front desk, the Agent closed),
 /// nothing is kept.
 pub(crate) async fn submit(ws: &Arc<Workspace>, project: &str, words: Words) -> Result<Value> {
+    if words.about.is_some() {
+        return Err(not_submitted(
+            "about_not_for_requests: a report version goes only with a follow-up to a request. Nothing was sent, and your message is kept."
+                .into(),
+        ));
+    }
     check(&words)?;
     check_images(ws, project, &words.images).await?;
     check_files(ws, project, &words.files).await?;
@@ -759,7 +838,7 @@ fn proposal_message(identity: i64, version: i64) -> String {
 fn proposal_words(proposal: &Proposal) -> Words {
     Words {
         workspace_id: String::new(), text: proposal.text.clone(), text_blocks: None,
-        client_message_id: proposal_message(proposal.identity, proposal.version), images: vec![], files: vec![],
+        client_message_id: proposal_message(proposal.identity, proposal.version), images: vec![], files: vec![], about: None,
     }
 }
 
@@ -919,8 +998,9 @@ fn request_tasks(db: &Connection, request: &str) -> Result<Vec<(String, String)>
 /// `POST /api/projects/{id}/requests/{n}/replies` (YN-86 §4.4): the user's
 /// follow-up to request R-n, kept as they wrote it and sent to the front
 /// desk (`follow_up_to`), under its client ID. The same clientMessageId again is the same follow-up, sent to the same
-/// Agents; with other words it is refused. Refused before it was sent to
-/// anyone, nothing is kept.
+/// Agents; with other words, or another report version (`about`, YN-269), it is refused. Refused before it was sent to
+/// anyone, nothing is kept. `about` names a version of a report of this Project that Core still keeps, read as the
+/// follow-up is kept (`report_about`); kept with it, it is named in the front desk's head and shown under it.
 pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words: Words) -> Result<Value> {
     check(&words)?;
     check_images(ws, project, &words.images).await?;
@@ -941,12 +1021,15 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
                 params![request.id, said.client_message_id], reply_row)
             .optional()?;
         if let Some(found) = found {
+            // The same follow-up names the same report version, or none as it did (YN-269).
             ensure!(found.text == said.text && found.text_blocks == said.text_blocks && found.images == said.images
-                && found.files == said.files, "This clientMessageId was already used for another message");
+                && found.files == said.files && found.about.as_ref().map(About::names) == said.about,
+                "This clientMessageId was already used for another message");
             let (tasks, desk) = (request_tasks(&tx, &request.id)?, front_desk::in_project(&tx, &id)?.effective_agent_id);
             return Ok((place, request, found, tasks, desk));
         }
         refuse_archived(&place)?;
+        let about = said.about.map(|wanted| report_about(&tx, &id, wanted)).transpose()?;
         let to = follow_up_to(&tx, &id)?;
         // Every Agent it goes to takes its images and files, or none is sent any of it.
         refuse_images(&tx, &to, &said.images)?;
@@ -955,12 +1038,13 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
         // Written while the request was settled, it takes back what was delivered before it (R-61); while its work went on, nothing.
         let settled = progress::settled(&tx, &request.id, request.confirmed_at.as_deref())?;
         let reply = Reply { n: m, text: said.text, text_blocks: said.text_blocks, at: crate::model::now(), message_id: said.client_message_id,
-            delivered_to: to, images: said.images, files: said.files };
+            delivered_to: to, images: said.images, files: said.files, about };
         tx.execute(
-            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files,settled)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            "INSERT INTO project_request_replies(request_id,n,text,text_blocks,at,message_id,delivered_to,images,files,settled,about)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
             params![request.id, reply.n, reply.text, kept_blocks(&reply.text_blocks)?, reply.at, reply.message_id,
-                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?, settled],
+                serde_json::to_string(&reply.delivered_to)?, kept_images(&reply.images)?, kept_files(&reply.files)?, settled,
+                reply.about.as_ref().map(serde_json::to_string).transpose()?],
         )?;
         let (tasks, desk) = (request_tasks(&tx, &request.id)?, front_desk::in_project(&tx, &id)?.effective_agent_id);
         tx.commit()?;
@@ -970,7 +1054,7 @@ pub(crate) async fn follow_up(ws: &Arc<Workspace>, project: &str, n: i64, words:
     let mut receipts = Vec::new();
     for agent in &reply.delivered_to {
         let reads = (desk.as_deref() == Some(agent.as_str())).then_some(tasks.as_slice());
-        let head = follow_up_head(&place.name, request.n, reply.n, reads);
+        let head = follow_up_head(&place.name, request.n, reply.n, reads, reply.about.as_ref());
         let sent = send(ws, project, agent, &reply.message_id, &reply.files, false, origin.clone(), |turn| {
             message(&reply.message_id, &head, &reply.text, reply.text_blocks.as_deref(), &reply.images, turn)
         }).await;
@@ -1014,9 +1098,11 @@ struct Reply {
     images: Vec<String>,
     /// The files the user attached (YN-145).
     files: Vec<crate::input_files::FileRef>,
+    /// The report the user was reading as they wrote it (YN-269).
+    about: Option<About>,
 }
 
-const REPLY: &str = "n,text,text_blocks,at,message_id,delivered_to,images,files";
+const REPLY: &str = "n,text,text_blocks,at,message_id,delivered_to,images,files,about";
 
 fn reply_row(r: &rusqlite::Row) -> rusqlite::Result<Reply> {
     Ok(Reply {
@@ -1028,6 +1114,7 @@ fn reply_row(r: &rusqlite::Row) -> rusqlite::Result<Reply> {
         delivered_to: serde_json::from_str(&r.get::<_, String>(5)?).unwrap_or_default(),
         images: stored_images(r.get(6)?),
         files: stored_files(r.get(7)?),
+        about: stored_about(r.get(8)?),
     })
 }
 
@@ -1060,8 +1147,9 @@ fn reply_view(db: &Connection, request: &str, reply: Reply) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     // YN-248 ③: the request it was opened as, when the user asked for it as one of its own.
     let split_to = split::to_of(db, request, reply.n)?.map_or(Value::Null, |to| to.json());
+    // YN-269: the report version the user was reading as they wrote it; null without one.
     Ok(json!({"n":reply.n,"text":reply.text,"textBlocks":reply.text_blocks,"images":reply.images,"files":reply.files,"at":reply.at,
-        "messageId":reply.message_id,"deliveredTo":delivered_to,"splitTo":split_to}))
+        "messageId":reply.message_id,"deliveredTo":delivered_to,"splitTo":split_to,"about":reply.about}))
 }
 
 /// A request as the Project's page reads it: the user's words and blocks as
@@ -1258,7 +1346,10 @@ pub(crate) fn page_for(db: &Connection, project: &str, before: Option<i64>, limi
         Some(installed) => crate::github::installed::merged_after(db, project, installed)?,
         None => None,
     };
-    Ok(json!({"requests":requests,"hasMore":more,"kept":kept,"installedRelease":installed.map(Installed::json),"mergedAfterInstalled":after}))
+    // followUpAbout (YN-269): this Core takes a follow-up's `about`; a page reads it before sending one, so an older Core,
+    // which refuses the field, is known before anything is sent.
+    Ok(json!({"requests":requests,"hasMore":more,"kept":kept,"installedRelease":installed.map(Installed::json),"mergedAfterInstalled":after,
+        "followUpAbout":true}))
 }
 
 /// The requests numbered below `below` that the first page keeps beside its
