@@ -354,6 +354,8 @@ const time = (iso: string | null | undefined) => {
 const reached = (delivery: Delivery) => delivery === "accepted" || delivery === "queued";
 
 const ended = (status: string) => status === "done" || status === "cancelled";
+/** A card that delivered: its task ended, or its result waits for the user's acceptance with nobody to review it first (R-86 ①). */
+const handedOver = (task: { status: string; awaitsAcceptance?: boolean }) => ended(task.status) || task.awaitsAcceptance === true;
 
 /** A follow-up's Agents as Core names them; an older Core names only their IDs. */
 const toOf = (reply: RequestReply): FollowUpTo[] =>
@@ -562,7 +564,7 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
   // What came after the user's first follow-up is said by the follow-ups (R-45 §3.3), not again here.
   const note = noteBefore(request) ?? request.notes.at(-1);
   if (request.state === "answered") return { fact: { kind: "answered", text: note?.note ?? "", at: note?.at ?? request.createdAt }, action: "confirm" };
-  const going = rows.filter((row) => !ended(row.task.status) && !row.task.archived);
+  const going = rows.filter((row) => !handedOver(row.task) && !row.task.archived);
   const finished = request.state === "ended" || request.state === "done";
   if (delivered.length) {
     const newest = delivered[0];
@@ -575,7 +577,7 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
           kind: "result",
           count: delivered.reduce((n, d) => n + d.items.length, 0),
           task: newest.task,
-          ended: !!routed && ended(routed.task.status),
+          ended: !!routed && handedOver(routed.task),
           at,
           going: going.length,
         },
@@ -688,7 +690,7 @@ function stepState(marked: PlanStep["state"], facts: readonly PullFact[]): Segme
 }
 
 const TEAM_STATES = new Set(["queued", "starting", "running", "delivering"]);
-const going = (row: TaskRow) => !ended(row.task.status) && !row.task.archived;
+const going = (row: TaskRow) => !handedOver(row.task) && !row.task.archived;
 const shortOf = (row: TaskRow) => row.card?.card?.task.shortName || row.task.id;
 
 /** The bar of `rows`' outcomes (R-38 §3), their steps in order, named by task when several tasks have one. */
