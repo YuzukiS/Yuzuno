@@ -236,7 +236,10 @@ async fn a_routed_dsh_executor_at_ask_you_first_is_fenced_and_one_its_fence_miss
     assert!(!once.exists(), "its start took the stand-in's one miss");
     let closed = lab.ws.store.agent(&first).unwrap();
     assert!(closed.closed_at.is_some(), "the first is closed, and kept");
-    assert!(closed.error.as_deref().is_some_and(|e| e.contains("did not fence dsh's searches")), "with why: {:?}", closed.error);
+    assert!(closed.error.as_deref().is_some_and(|e| e.contains("dsh start check 4 of 5")), "with its step: {:?}", closed.error);
+    let why: String = lab.ws.store.db.read().unwrap().query_row(
+        "SELECT reason FROM executor_slots WHERE agent_id=?1 AND state='released'", [&first], |r| r.get(0)).unwrap();
+    assert!(why.contains("did not fence dsh's searches"), "its slot says why: {why}");
     let log = lab.log(&first);
     let methods: Vec<&str> = log.iter().filter_map(|r| r["method"].as_str()).collect();
     assert!(methods.contains(&"initialize") && !methods.iter().any(|m| m.starts_with("session/")), "no session, so no mail: {methods:?}");
