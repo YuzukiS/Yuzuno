@@ -82,12 +82,6 @@ impl Lab {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    /// Every message so far reached its Agent, as a running one's receipt
-    /// says: the lab's Agents run nothing, so their messages stay sending.
-    fn words_reached(&self) {
-        self.ws.store.db.write().unwrap().execute("UPDATE agent_receipts SET data=json_set(data,'$.status','accepted')", []).unwrap();
-    }
-
     /// The task archived, its status left as it is.
     fn archive(&self, key: &str) {
         let version = self.task(key)["version"].clone();

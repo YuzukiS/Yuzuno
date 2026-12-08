@@ -52,6 +52,7 @@ fn notes(lab: &Lab, n: i64) -> Vec<(String, Value)> {
 async fn a_follow_up_asked_for_as_its_own_request_opens_one_in_its_words_linked_both_ways() {
     let lab = lab();
     let n = lab.say("导出要 CSV", "m1").await;
+    lab.words_reached();
     let made = lab.route("desk", n, "导出", "好。", vec![to_agent("导出代码", "lead", "开发协调")]).await.unwrap();
     lab.end(made["routes"][0]["task"].as_str().unwrap(), "done");
     assert_eq!(confirm(&lab, n).await["state"], "done");

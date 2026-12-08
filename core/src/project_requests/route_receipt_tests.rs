@@ -359,6 +359,44 @@ async fn a_holder_setting_done_after_a_follow_up_delivers_anew_but_another_reque
     assert_eq!(lab.accepting().await, Vec::<i64>::new());
 }
 
+// The Lead on YN-272: R-1 waits for the user and a page shows it; then an
+// Ask of its own card opens, its delivery unchanged. That page's Confirm
+// done is refused before anything is written, by the same readiness Needs
+// you and the receipt read: the task stays in review, nothing is completed
+// (so no executor is released) and nothing is confirmed. Once the Ask is
+// resolved, the same page confirms and completes the task.
+#[tokio::test]
+async fn an_ask_opened_after_the_page_showed_the_request_stops_its_confirm_before_any_write() {
+    let lab = lab();
+    let n = lab.say("清理日志", "m1").await;
+    lab.words_reached();
+    let key = lab.route("desk", n, "日志清理", "我来。", vec![to_agent("日志清理", "desk", "自接")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    lab.turn_in("desk", &key, "r1", "review");
+    let shown = lab.request(n)["deliveredAt"].clone();
+    assert_eq!(lab.accepting().await, vec![n]);
+    let ask = format!("{}/keep", key.to_lowercase());
+    lab.brief("desk", json!({"op":"put","key":ask,"kind":"ask","title":"保留几天？","body":ask_body("保留期"),
+        "ask":{"question":"日志保留几天？","reply":{"options":[{"id":"7","label":"7 天"},{"id":"30","label":"30 天"}]}},"task":key})).await;
+    assert_eq!(lab.request(n)["deliveredAt"], shown, "the delivery is as the page showed it");
+    let before = lab.task(&key);
+    let (status, refused) = lab.confirm_with(n, json!({"workspaceId":lab.workspace,"deliveredAt":shown})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["error"].as_str().unwrap().starts_with("request_not_ready: R-1 has an open Ask"), "{refused}");
+    let after = lab.task(&key);
+    assert_eq!((after["status"].clone(), after["version"].clone()), (json!("review"), before["version"].clone()), "nothing written");
+    assert_eq!(lab.count("SELECT COUNT(*) FROM collaboration_task_activity WHERE json_extract(data,'$.source.via')='requestConfirm'"), 0);
+    assert_eq!(lab.request(n)["confirmedAt"], Value::Null);
+    let said = crate::project_requests::receipt::of_number(&lab.ws.store.db.read().unwrap(), &lab.project, n).unwrap().unwrap();
+    assert_eq!((said["acceptable"].clone(), said["waitingOn"][0]["kind"].clone()), (json!(false), json!("ask")), "the receipt says the same: {said}");
+    assert_eq!(lab.accepting().await, Vec::<i64>::new());
+
+    lab.brief("desk", json!({"op":"resolve","key":ask})).await;
+    let (status, confirmed) = lab.confirm_with(n, json!({"workspaceId":lab.workspace,"deliveredAt":shown})).await;
+    assert_eq!((status, confirmed["completed"].clone()), (StatusCode::OK, json!([key])), "{confirmed}");
+    assert_eq!(lab.task(&key)["status"], json!("done"));
+}
+
 // An executor the user dispatched delivers on its request's confirmation:
 // Needs you lists it there once, not as an executor item of its own.
 #[test]

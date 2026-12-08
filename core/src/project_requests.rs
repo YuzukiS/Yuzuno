@@ -1158,7 +1158,10 @@ fn sent<'de, D: serde::Deserializer<'de>>(field: D) -> std::result::Result<Optio
 /// `POST /api/projects/{id}/requests/{n}/confirm` (YN-184): the user
 /// confirms that request R-n is done. Only while it waits for them (its
 /// cards' tasks all ended or awaiting the user, or answered with no card)
-/// and no follow-up of the user's stands after its newest delivery (R-61):
+/// and no follow-up of the user's stands after its newest delivery (R-61),
+/// as Needs you lists it (acceptance.rs `hold`: no open Ask of its own, its
+/// words with its front desk), weighed in the same write before anything is
+/// written:
 /// Core keeps the time, and the request is done until something changes
 /// after it (progress.rs). Each of its cards' tasks whose result waited for
 /// the user with nobody to review it first is set done in the same write
@@ -1196,6 +1199,20 @@ pub(crate) async fn confirm(ws: &Arc<Workspace>, project: &str, n: i64, input: C
         if input.delivered_at.as_ref().is_some_and(|seen| *seen != shown["deliveredAt"]) {
             anyhow::bail!("request_changed: R-{n} was delivered again since this page showed it; look at what came, then confirm. \
                 Nothing was confirmed.");
+        }
+        // The readiness Needs you and the receipts read (acceptance.rs `hold`), weighed in this same write before
+        // anything is written: a page left open while an Ask of its own opened, or before its words reached its
+        // front desk, completes no task and confirms nothing (R-86, the Lead on YN-272).
+        let standing = progress::standing(&tx, &request.id, request.confirmed_at.as_deref())?;
+        match acceptance::hold(&tx, &id, &request, &standing, &mut None)?.0 {
+            None => {}
+            Some(acceptance::Hold::Asked) => anyhow::bail!("request_not_ready: R-{n} has an open Ask for you to answer first; answer \
+                it, then confirm. Nothing was confirmed."),
+            Some(acceptance::Hold::Unsent) => anyhow::bail!("request_not_ready: R-{n}'s words have not reached its front desk; send \
+                them again from the request. Nothing was confirmed."),
+            Some(acceptance::Hold::FollowedUp(m)) => anyhow::bail!("request_followed_up: you followed R-{n} up (#{m}) after its last \
+                delivery; it waits for what comes of that. Nothing was confirmed."),
+            Some(acceptance::Hold::Unsettled) => anyhow::bail!("request_not_ready: R-{n} still has a card going on. Nothing was confirmed."),
         }
         // Its cards' tasks whose results wait for the user with nobody to review them first are the user's to accept
         // here (R-86 ①): set done in this same write, as accepting what they delivered, so nothing is delivered anew.
