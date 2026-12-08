@@ -1,10 +1,10 @@
 /* Phones (T-170, PhoneDocks.tsx): the work dock (jobs, CI, sub-agents) and
    the turn dock take no width of their own. They are hidden until one of the
-   buttons at the foot of the conversation opens it as a panel over the
-   conversation, above that button; the text column meanwhile keeps only a
-   small margin on each side. Wider windows are unchanged. The selectors are
-   a little heavier than those of work-dock.css and turn-dock.css, which they
-   override whatever order the styles load in. */
+   buttons at the foot of the conversation, Work or Turns (R-92), opens it as
+   a panel over the conversation, above that button; the text column
+   meanwhile keeps only a small margin on each side. Wider windows are
+   unchanged. The selectors are a little heavier than those of work-dock.css
+   and turn-dock.css, which they override whatever order the styles load in. */
 .phone-dock-button,
 .phone-dock-scrim {
   display: none;
@@ -47,18 +47,21 @@
   bottom: 10px;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 5px;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 10px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface-raised);
-  box-shadow: 0 4px 14px var(--palette-shadow, #00000018);
+  /* Close and soft: it lies on the strip of its own, never over the
+     composer or the last reply. */
+  box-shadow: 0 2px 6px var(--palette-shadow, #00000014);
   color: var(--text-secondary);
   font: inherit;
-  font-size: calc(9px + var(--font-adjust, 3px));
-  font-variant-numeric: tabular-nums;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color var(--motion-micro) var(--ease-standard),
@@ -161,15 +164,24 @@
   }
 }
 
-/* The open dock: a panel above its button that scrolls on its own. */
+/* The open dock: a panel above its button that scrolls on its own. A short
+   conversation (a phone held sideways, a notice over the composer) leaves
+   it too little room there for its head and three rows (about 235px), down
+   to 12px in the R-92 check: it then rises over the conversation's header
+   as well, as far as that goes (--phone-dock-reach, PhoneDocks.tsx), and
+   covers it while it is open (styles.css, .conversation-header). */
 .app.phone .conversation-body[data-phone-dock="work"] > .work-dock,
 .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
+  --phone-dock-room: calc(100% - 72px);
   display: flex;
   z-index: 6;
   top: auto;
   bottom: 62px;
   translate: none;
-  max-height: calc(100% - 72px);
+  max-height: max(
+    var(--phone-dock-room),
+    min(240px, calc(var(--phone-dock-room) + var(--phone-dock-reach, 0px)))
+  );
   padding: 8px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -195,7 +207,9 @@
   --node-x: 14px;
   --node-y: 22px;
   left: 8px;
-  width: min(320px, calc(100% - 16px));
+  /* A name, its state and its time on one row each, without running the
+     whole width of a phone held sideways. */
+  width: min(360px, calc(100% - 16px));
   align-items: stretch;
 }
 /* As in a wide conversation, each run reads its name, status and time
@@ -241,28 +255,19 @@
   font-size: 0;
 }
 
+/* The Turn dock's panel is a list to read (TurnNavigator.tsx, R-92): wide
+   enough for two lines of what was asked, from the right edge, and no wider
+   than reads comfortably on a phone held sideways. */
 .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
   right: calc(var(--conversation-scrollbar) + 6px);
-  width: 92px;
+  left: auto;
+  width: min(420px, calc(100% - 14px - var(--conversation-scrollbar)));
+  align-items: stretch;
+  padding: 0 10px 10px;
 }
 /* A short phone's panel scrolls rather than squeezing its parts. */
 .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock > * {
   flex-shrink: 0;
-}
-/* Turn numbers of four digits keep their width. */
-.app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock .turn-dock-chip {
-  min-width: 44px;
-}
-/* Back to latest needs no pointer to show: it is always in the open panel,
-   at a finger's size. */
-.app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock .turn-dock-latest {
-  width: 44px;
-  height: 44px;
-  opacity: 1;
-  pointer-events: auto;
-}
-.app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock .turn-dock-preview {
-  display: none;
 }
 
 /* A panel left open waits for the keyboard to go too. */
@@ -274,10 +279,10 @@
    below its last reply and the conversation keeps its little height for
    reading. */
 @media (max-height: 500px) and (min-width: 521px) {
-  /* Wide enough for the Turns button with a five-digit number. */
+  /* Wide enough for the Work and Turns buttons with their words. */
   .app.phone .conversation-body[class] {
-    --gutter-left: 84px;
-    --gutter-right: 84px;
+    --gutter-left: 104px;
+    --gutter-right: 104px;
   }
   :root:not([data-keyboard]) .app.phone
     .conversation-body:is(:has(> .work-dock > .work-dock-scroll:not(:empty)), :has(> .turn-dock))
@@ -292,5 +297,21 @@
   }
   .app.phone .phone-dock-button {
     bottom: 6px;
+  }
+  /* The open panel sits beside its button, in from the margin, rather than
+     above it: the strip the buttons would leave below it is height this
+     shape cannot spare. */
+  .app.phone .conversation-body[data-phone-dock="work"] > .work-dock,
+  .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
+    --phone-dock-room: calc(100% - 12px);
+    bottom: 6px;
+  }
+  .app.phone .conversation-body[data-phone-dock="work"] > .work-dock {
+    left: var(--gutter-left);
+    width: min(360px, calc(100% - 2 * var(--gutter-left)));
+  }
+  .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
+    right: calc(var(--conversation-scrollbar) + var(--gutter-right));
+    width: min(420px, calc(100% - 2 * var(--gutter-right) - var(--conversation-scrollbar)));
   }
 }

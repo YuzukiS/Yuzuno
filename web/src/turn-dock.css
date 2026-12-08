@@ -214,6 +214,39 @@
 .turn-dock-position > span {
   color: var(--text-quiet);
 }
+/* Where the reader is, pressed: the whole Turn index in the rail (R-92),
+   which the head of the conversation used to open from a pill beside the
+   name. Above the dock's own hit area, as its stops are. */
+button.turn-dock-position {
+  position: relative;
+  align-items: baseline;
+  margin-top: 4px;
+  padding: 3px 5px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+  transition:
+    color var(--motion-micro) var(--ease-standard),
+    background-color var(--motion-micro) var(--ease-standard),
+    border-color var(--motion-micro) var(--ease-standard);
+}
+button.turn-dock-position:hover {
+  border-color: var(--line);
+  background: var(--surface-raised);
+  color: var(--ink);
+}
+button.turn-dock-position:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+/* While the index is in the rail. */
+button.turn-dock-position[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--focus) 50%, transparent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
 /* Being near the dock counts: a little room around it opens what it holds
    only for pointer and focus. */
 .turn-dock::before {
@@ -371,8 +404,8 @@
      beside the text. Choosing one is the reading index in the rail, which a
      finger can actually hit, so nothing here takes a touch and the numbers
      that were its targets would only be in the way (T-15, V8).
-     Not on a phone: there this dock IS the drawer the Turns button opens,
-     and it has to stay something a finger can press. */
+     Not on a phone: there this dock is the list the Turns button opens
+     (phone-docks.css), and it has to stay something a finger can press. */
   .app:not(.phone) .conversation-body {
     --turn-dock-width: 14px;
     --gutter-right: 34px;
@@ -392,13 +425,25 @@
      the scale keeps, so a finger's worth of them fits. */
   .app:not(.phone) .turn-dock .turn-dock-by,
   .app:not(.phone) .turn-dock .turn-dock-by button,
-  .app:not(.phone) .turn-dock .turn-dock-earlier {
+  .app:not(.phone) .turn-dock .turn-dock-earlier,
+  .app:not(.phone) .turn-dock .turn-dock-position {
     pointer-events: auto;
   }
+  /* And the position, the way into the whole index there (R-92): the
+     scale's own numbers are gone by touch, so the dock's foot is where a
+     finger finds where it is and how to choose another Turn. It stands out
+     of the scale's 14px into the margin beside the text, as the switch does. */
   .app:not(.phone) .turn-dock .turn-dock-by button,
-  .app:not(.phone) .turn-dock .turn-dock-earlier {
+  .app:not(.phone) .turn-dock .turn-dock-earlier,
+  .app:not(.phone) .turn-dock .turn-dock-position {
     min-width: 40px;
     min-height: 40px;
+  }
+  .app:not(.phone) .turn-dock button.turn-dock-position {
+    align-items: center;
+    justify-content: center;
+    border-color: var(--line);
+    background: var(--surface-raised);
   }
   .app:not(.phone) .turn-dock-chip,
   .app:not(.phone) .turn-dock-preview {

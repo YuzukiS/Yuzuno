@@ -9,11 +9,12 @@ import react from "@vitejs/plugin-react";
 import { JSDOM, VirtualConsole } from "jsdom";
 
 // Work activity without a "Needs a look" group (YN-17 S2, the user's
-// decision): what went wrong lists in its own kind's group, with its state,
-// and the entry counts what is running. The real column and entry in JSDOM,
-// fed through the hook the Jobs, CI and review docks register with, each
-// item classified by the same functions those docks use; no Core, browser
-// or web/dist writes.
+// decision): what went wrong lists in its own kind's group, with its state.
+// The real column in JSDOM, fed through the hook the Jobs, CI and review
+// docks register with, each item classified by the same functions those
+// docks use; no Core, browser or web/dist writes. The column is opened from
+// the work dock's first stop (R-92), which no longer counts anything in the
+// conversation's head.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const cache = path.join(root, "node_modules/.cache");
 await mkdir(cache, { recursive: true });
@@ -24,7 +25,7 @@ try {
   await writeFile(entry, `import React from 'react';
 import {flushSync} from 'react-dom';
 import {createRoot} from 'react-dom/client';
-import {WorkActivityProvider, WorkActivityColumn, WorkActivityEntry, useWorkActivity} from ${JSON.stringify(path.join(root, "src/WorkDock.tsx"))};
+import {WorkActivityProvider, WorkActivityColumn, WorkDock, useWorkActivity} from ${JSON.stringify(path.join(root, "src/WorkDock.tsx"))};
 import {jobWork, reviewWork, runWork} from ${JSON.stringify(path.join(root, "src/work-activity.ts"))};
 const open = () => {};
 const jobs = [
@@ -41,7 +42,7 @@ function Kind({kind, items}) { useWorkActivity(kind, items, open, true); return 
 const root = createRoot(document.getElementById('root'));
 window.render = () => flushSync(() => root.render(<WorkActivityProvider>
   <Kind kind="job" items={jobs}/><Kind kind="run" items={runs}/><Kind kind="review" items={reviews}/>
-  <WorkActivityEntry onOpen={open}/>
+  <WorkDock label="Jobs and CI" list={{open: false, onOpen: () => { window.opened = (window.opened || 0) + 1; }}}/>
   <WorkActivityColumn onBack={open}/>
 </WorkActivityProvider>));`);
   const result = await build({
@@ -79,14 +80,14 @@ async function mount(language) {
       state: row.getAttribute("data-state"),
     })),
   }));
-  return { document, errors, groups, entry: () => document.querySelector(".work-activity-entry"), text, close: () => window.close() };
+  return { window, document, errors, groups, text, close: () => window.close() };
 }
 
 for (const [language, words] of [
-  ["en", { jobs: "Jobs", runs: "CI", reviews: "Reviews", running: "1 running", gone: /need a look|Needs a look/i }],
-  ["zh-Hans", { jobs: "Jobs", runs: "CI", reviews: "审查", running: "1 个在进行", gone: /待查看|需要注意/ }],
+  ["en", { jobs: "Jobs", runs: "CI", reviews: "Reviews", list: "Work activity", gone: /need a look|Needs a look/i }],
+  ["zh-Hans", { jobs: "Jobs", runs: "CI", reviews: "审查", list: "工作活动", gone: /待查看|需要注意/ }],
 ]) {
-  test(`${language}: a failed Job, a red CI run and a changes-requested review stay in their own groups; no "Needs a look" group or count`, async (t) => {
+  test(`${language}: a failed Job, a red CI run and a changes-requested review stay in their own groups; no "Needs a look" group; the dock's first stop opens the list`, async (t) => {
     const page = await mount(language);
     t.after(page.close);
     const groups = page.groups();
@@ -105,12 +106,16 @@ for (const [language, words] of [
       { name: "PR #42 · round 2", says: "Changes requested", state: "exception" },
       { name: "PR #42 · round 1", says: "No actionable findings", state: "done" },
     ]);
-    // The entry counts what is running, and nothing as needing a look.
-    const entry = page.entry();
-    assert.ok(!!entry, "the entry is there");
-    assert.equal(page.text(entry.querySelector(".work-activity-counts")), words.running);
-    assert.ok(!words.gone.test(page.text(entry)), `the entry says no "need a look": ${page.text(entry)}`);
-    assert.equal(entry.hasAttribute("data-needs-look"), false);
+    // The way into it is the work dock's first stop, named and counting
+    // nothing; the old pill of counts in the head is gone (R-92).
+    assert.equal(page.document.querySelector(".work-activity-entry"), null);
+    const stop = page.document.querySelector(".work-dock > .work-dock-open");
+    assert.ok(!!stop, "the dock has a way into the list");
+    assert.equal(stop.getAttribute("aria-label"), words.list);
+    assert.equal(stop.getAttribute("aria-expanded"), "false");
+    assert.ok(!/\d/.test(page.text(stop)), `the stop counts nothing: ${page.text(stop)}`);
+    stop.click();
+    assert.equal(page.window.opened, 1);
     assert.deepEqual(page.errors, []);
   });
 }

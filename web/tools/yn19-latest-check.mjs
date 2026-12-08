@@ -260,14 +260,17 @@ const frames = (page, id, ms, loadingText) => pane(page).evaluate((el, [id, ms, 
 /** Into history from the turn dock: Turn 1, which the latest window does
  * not hold, so an older window replaces it. */
 async function jumpToFirstTurn(page, viewport, fixture) {
+  const reads = fixture.reads.length;
   if (viewport.phone) {
+    // A phone's dock is a list of rows, newest first (R-92): Turn 1 is last.
     await page.locator(".phone-dock-turns").click();
     await page.waitForTimeout(300);
+    await page.locator(".turn-dock.touch-list .touch-list-row").last().click();
+  } else {
+    await page.locator(".turn-dock .turn-dock-stop").first().focus();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Enter");
   }
-  const reads = fixture.reads.length;
-  await page.locator(".turn-dock .turn-dock-stop").first().focus();
-  await page.keyboard.press("Home");
-  await page.keyboard.press("Enter");
   await page.locator('.main-panel [data-item-id="t1-u"]').waitFor({ state: "attached", timeout: 10_000 });
   await page.waitForTimeout(900);
   return fixture.reads.slice(reads).map((r) => r.direction);

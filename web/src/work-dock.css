@@ -385,95 +385,102 @@
   }
 }
 
-/* One line for everything the conversation has running, beside its name:
-   how many are running. The dock's own column keeps the detail, so this
-   says the counts and opens the list (T-15). */
-.work-activity-entry {
+/* The dock's first stop: the way into this Agent's whole work list in the
+   rail (R-92), where the head of the conversation used to carry a pill of
+   counts. A small framed button rather than a node, since it is no step of
+   any group; where the dock is wide it names itself as the headings do. */
+.work-dock-open {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
-  gap: 6px;
-  min-height: 24px;
-  margin: 0;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-  border-radius: 11px;
-  background: none;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  margin-bottom: 12px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-raised);
   color: var(--text-secondary);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  line-height: 1.4;
   cursor: pointer;
-  white-space: nowrap;
+  transition:
+    color var(--motion-micro) var(--ease-standard),
+    background-color var(--motion-micro) var(--ease-standard),
+    border-color var(--motion-micro) var(--ease-standard);
 }
-.work-activity-entry:hover,
-.work-activity-entry:focus-visible {
-  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
+.work-dock-open .work-dock-node {
+  width: 18px;
+  height: 18px;
+  background: transparent;
+  box-shadow: none;
+}
+.work-dock-open:hover {
   color: var(--ink);
 }
-.work-activity-entry:focus-visible {
-  outline: 2px solid var(--focus, #9caa76);
+.work-dock-open:focus-visible {
+  outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.work-activity-name {
-  font-weight: 600;
+/* While the list is in the rail. */
+.work-dock-open[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--focus) 50%, transparent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
 }
-/* A finger needs more than a line of text is tall. */
-@media (hover: none) and (pointer: coarse) {
-  .work-activity-entry {
-    min-height: 40px;
-    padding-inline: 11px;
+@container conversation (min-width: 760px) {
+  .work-dock .work-dock-open {
+    display: grid;
+    grid-template-columns: 20px minmax(0, 1fr);
+    column-gap: 7px;
+    align-items: center;
+    width: 100%;
+    height: 28px;
+    padding: 0 6px 0 3px;
+    text-align: left;
   }
-  /* Each of these is 28x24 — eighteen of them on a full dock, which no
-     finger can tell apart and which 40px rows could not fit in a 594px
-     panel either. By touch the dock is the glance and the entry above is the
-     way in, the same division the turn dock on the other side already makes
-     (turn-dock.css, V8). They keep their place in the page for a keyboard
-     and a mouse, and what they say is still read aloud. */
+  .work-dock-open .work-dock-node {
+    justify-self: center;
+  }
+  .work-dock-open .work-dock-label {
+    display: grid;
+    opacity: 0;
+    transition: opacity var(--motion-micro) var(--ease-standard);
+  }
+  .work-dock-open .work-dock-label strong {
+    color: inherit;
+    font-size: calc(8.5px + var(--font-adjust, 3px));
+    font-weight: 600;
+  }
+  .work-dock:is(:hover, :focus-within) .work-dock-open .work-dock-label,
+  .work-dock-open[aria-expanded="true"] .work-dock-label {
+    opacity: 1;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  /* Each of the dock's own stops is 28x24 — eighteen of them on a full
+     dock, which no finger can tell apart and which 40px rows could not fit
+     in a 594px panel either. By touch wider than a phone the dock is the
+     glance and the list in the rail is the way in, the same division the
+     turn dock on the other side makes (turn-dock.css, V8). They keep their
+     place in the page for a keyboard and a mouse, and what they say is
+     still read aloud. */
   /* The whole dock, not only its entries: its group boxes reach 2px into the
      "+" beside the input area, and measured by hit test that "+" came back
      38px wide instead of its own 40 — the dock was taking presses meant for
-     it. Nothing in the dock needs a press by touch, so none of it takes one. */
+     it. Nothing in the dock needs a press by touch but its first stop, the
+     way into the list, at a finger's size and well above the input area. */
   .app:not(.phone) .work-dock {
     pointer-events: none;
   }
-}
-
-/* The way into where the reader is, beside what the conversation is doing:
-   the rail takes the index where there is a rail, a phone opens its drawer.
-   Same size as the entry beside it, so the two read as one row (T-15). */
-.conversation-index-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  margin: 0;
-  padding: 2px 8px;
-  border: 1px solid color-mix(in srgb, var(--ink) 12%, transparent);
-  border-radius: 11px;
-  background: none;
-  color: var(--text-secondary);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  font-variant-numeric: tabular-nums;
-  line-height: 1.4;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.conversation-index-entry:hover,
-.conversation-index-entry:focus-visible {
-  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
-  color: var(--ink);
-}
-.conversation-index-entry:focus-visible {
-  outline: 2px solid var(--focus, #9caa76);
-  outline-offset: 1px;
-}
-.conversation-index-entry[aria-expanded="true"] {
-  border-color: color-mix(in srgb, var(--accent-ink, var(--ink)) 45%, transparent);
-  color: var(--accent-ink, var(--ink));
-}
-@media (hover: none) and (pointer: coarse) {
-  .conversation-index-entry {
+  .app:not(.phone) .work-dock .work-dock-open {
+    min-width: 40px;
     min-height: 40px;
-    padding-inline: 11px;
+    pointer-events: auto;
+  }
+  /* No pointer comes near to unfold its name, so it is always there. */
+  .app:not(.phone) .work-dock .work-dock-open .work-dock-label {
+    opacity: 1;
   }
 }
 

@@ -499,11 +499,14 @@ export function ConversationJobs({
   agentId,
   revision,
   disabled,
+  list,
   children,
 }: {
   agentId: string;
   revision: string;
   disabled: boolean;
+  /** The dock's way into the whole work list in the rail (WorkDock.tsx, R-92). */
+  list?: { open: boolean; onOpen: () => void };
   /** More groups for the dock, after jobs and runs (the sub-agents). */
   children?: ReactNode;
 }) {
@@ -607,7 +610,7 @@ export function ConversationJobs({
   // Jobs, then CI, as marks on the conversation's left edge (WorkDock.tsx).
   // A kind set to 0 has no group here at all.
   return (
-    <WorkDock label={t.dock}>
+    <WorkDock label={t.dock} list={list}>
       {jobs.length > 0 && dock.jobs > 0 && (
         <WorkDockGroup
           label={t.local}

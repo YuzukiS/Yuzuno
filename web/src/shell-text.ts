@@ -76,7 +76,6 @@ export const shellText = strings({
   backHome: "Back to Home",
   backLatest: "Back to latest",
   leftOff: "Where you left off",
-  readingIndex: "Where you are reading",
   // Newer saved messages load as the reader nears the end (YN-19).
   newerLoading: "Loading newer messages…",
   newerFailed: "Couldn’t load newer messages. Your place is kept.",
@@ -265,7 +264,6 @@ export const shellText = strings({
   backHome: "返回 Home",
   backLatest: "返回最新",
   leftOff: "上次读到的位置",
-  readingIndex: "阅读位置",
   newerLoading: "正在载入更新的消息…",
   newerFailed: "无法载入更新的消息。你的位置已保留。",
   tryAgain: "重试",
