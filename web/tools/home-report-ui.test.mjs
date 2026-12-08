@@ -865,3 +865,54 @@ test("a Home read Core never answers ends at the snapshot deadline, and the read
     page.close();
   }
 });
+
+// R-82: reading a report of the page's project while writing to it. The page's one composer stays in the dock below
+// the report, the same draft; another project's report covers the dock, out of reach.
+const deskAnswer = (extra = () => undefined) => (url) => {
+  const path = new URL(url, "https://report.test/").pathname;
+  if (path === "/api/projects/p1/front-desk") return { version: 1, agentId: null, effectiveAgentId: "lead-a" };
+  if (path === "/api/projects/p1/requests") return { requests: [], hasMore: false };
+  return extra(url);
+};
+const stage = (page) => page.document.querySelector(".home-stage");
+const dock = (page) => page.document.querySelector(".home-dock");
+
+test("R-82 S1: a report of the page's project leaves the dock live below it, after it in the DOM, the same composer", async (t) => {
+  const page = await openHome(() => homeData([section("eval", 7, 3)]), null, deskAnswer());
+  t.after(page.close);
+  const form = await until(() => dock(page)?.querySelector(".project-dock-form"), "the page's composer in the dock");
+  page.card("eval").querySelector(".home-report-open").click();
+  const report = await until(page.report, "the report");
+  assert.ok(stage(page).hasAttribute("data-report") && stage(page).hasAttribute("data-dock-live"));
+  assert.ok(!dock(page).hasAttribute("inert"), "the dock is in reach");
+  assert.equal(dock(page).querySelector(".project-dock-form"), form, "the same composer, never mounted again");
+  const children = [...stage(page).children];
+  assert.deepEqual(children.map((el) => el.className.split(" ")[0]), ["home-view", "home-report", "home-dock"], "the report, then the dock");
+  assert.ok(children.indexOf(report) < children.indexOf(dock(page)));
+  assert.ok(page.document.querySelector(".home-view").hasAttribute("inert"), "the page itself is still out of reach");
+  // Escape in the field is the field's: the report stays open.
+  form.querySelector("[data-composer-input]").dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await tick();
+  assert.ok(page.report(), "Escape in the dock's field leaves the report open");
+  // Closed, the dock is the page's as before.
+  report.querySelector(".report-back").click();
+  await until(() => !page.report(), "the report closed");
+  assert.ok(!stage(page).hasAttribute("data-report") && !stage(page).hasAttribute("data-dock-live"));
+  assert.ok(!dock(page).hasAttribute("inert"));
+  assert.equal(dock(page).querySelector(".project-dock-form"), form);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-82 S1: another project's report covers the page's dock: inert, and no live dock is marked", async (t) => {
+  const data = homeData([section("eval", 7, 3)]);
+  data.order.push("p2");
+  data.projects.push({ ...data.projects[0], project: { id: "p2", name: "beta-notes" }, brief: { version: 1, sections: [section("other", 70, 2)], history: [] } });
+  const page = await openHome(() => data, null, deskAnswer());
+  t.after(page.close);
+  await until(() => dock(page)?.querySelector(".project-dock-form"), "the page's composer in the dock");
+  page.window.renderHome({ link: { workspaceId: "ws-1", projectId: "p2", key: "other", version: 2, sectionId: 70 }, back: null, fromAddress: false, n: 1 });
+  await until(() => page.report()?.querySelector(".report-head h1"), "p2's report");
+  assert.ok(stage(page).hasAttribute("data-report") && !stage(page).hasAttribute("data-dock-live"));
+  assert.ok(dock(page).hasAttribute("inert"), "p1's dock is out of reach under p2's report");
+  assert.deepEqual(page.errors, []);
+});

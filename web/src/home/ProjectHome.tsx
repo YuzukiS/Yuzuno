@@ -134,6 +134,7 @@ export function ProjectHome({
   needsYou,
   readOnly,
   covered = false,
+  onUncover,
   historyEpoch = "",
   refreshing,
   onRefresh,
@@ -156,7 +157,10 @@ export function ProjectHome({
   /** Core's Needs you, for this project only. */
   needsYou: NeedsYouItem[];
   readOnly: boolean;
+  /** Under a report (Home.tsx): the page is out of sight, its composer in the dock below the report (R-82). */
   covered?: boolean;
+  /** Closes the report over the page, then `then` once it has gone: what the composer shows is on the page. */
+  onUncover?: (then: () => void) => void;
   historyEpoch?: string;
   refreshing: boolean;
   onRefresh: () => void;
@@ -498,9 +502,14 @@ export function ProjectHome({
     if (action === "answer") return showBlock(n);
     setCommand((was) => ({ kind: action, n, ...(action === "follow" && words ? { words } : {}), seq: (was?.seq ?? 0) + 1 }));
   }
-  /** The composer took focus following up request `n` (§4.4): its block stays in view above the dock and keyboard. */
+  /** The composer took focus following up request `n` (§4.4): its block stays in view above the dock and keyboard.
+   * Not under a report (R-82 §2.9): the page is out of sight, and the report is what is read. */
+  const coveredNow = useRef(covered);
+  coveredNow.current = covered;
   const keepTarget = useCallback((n: number) => {
+    if (coveredNow.current) return;
     window.setTimeout(() => {
+      if (coveredNow.current) return;
       const element = document.querySelector<HTMLElement>(`[data-request-block="${n}"]`);
       if (element) scrollWithinHome(element, "nearest", !reducedMotion());
     }, 320);
@@ -795,7 +804,7 @@ export function ProjectHome({
         dock={dock}
         mode={view === "chat" ? "chat" : "requests"}
         command={command}
-        onShowRequest={showBlock}
+        onShowRequest={covered && onUncover ? (n) => onUncover(() => requestAnimationFrame(() => showBlock(n))) : showBlock}
         onShowChat={() => setView("chat")}
         onFocusTarget={keepTarget}
         onArrival={setJustSent}

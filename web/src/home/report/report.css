@@ -14,9 +14,21 @@
 .home-stage > .home-dock {
   grid-area: 2 / 1;
 }
-/* Over Home and its dock alike. */
+/* Over Home and its dock alike; a layer of its own (R-82), so nothing positioned of Home's or its dock's is ever
+   drawn over it, before, during or after its opening motion. */
 .home-stage > .home-report {
+  position: relative;
+  z-index: 1;
   grid-area: 1 / 1 / -1 / -1;
+}
+/* A report of the page's own project leaves the second row to its dock (R-82 S1): all the height but the dock's,
+   which grows and shrinks with the draft, so the report's last line is always above the field. */
+.home-stage[data-dock-live] > .home-report {
+  grid-area: 1 / 1;
+}
+/* Another project's report covers the dock: out of reach (inert) and not drawn, its notices included. */
+.home-stage[data-report]:not([data-dock-live]) > .home-dock {
+  visibility: hidden;
 }
 /* Kept laid out, so its scroll place is kept too, but neither seen nor reached. */
 .home-view.is-under-report {
@@ -289,7 +301,8 @@
     position: sticky;
     top: 76px;
     align-self: start;
-    max-height: calc(100vh - 120px);
+    /* The report's own height (ReportPage writes --report-height), not the window's: a dock below takes the rest. */
+    max-height: calc(var(--report-height, 100vh) - 120px);
     overflow: auto;
   }
   .report-wide {
@@ -511,4 +524,10 @@
   [data-report-return] {
     animation: home-highlight 1.2s ease-out;
   }
+}
+
+/* A phone's keyboard up (keyboard-viewport.ts): the bar scrolls away with the page, a line more of it to read
+   above the dock; it is sticky again once the keyboard goes (R-82 §2.11). */
+:root[data-keyboard] .home-report .report-bar {
+  position: static;
 }

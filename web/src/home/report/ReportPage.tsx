@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, AlarmClock, ChevronRight, Eye, Info, LoaderCircle, MessageSquareReply } from "lucide-react";
 import { errorText } from "../../api";
 import { CopyButton } from "../../components";
@@ -230,6 +230,17 @@ export function ReportPage({
   // The page takes focus as it opens, and gives it to its title once there
   // is one, unless the user has moved it meanwhile.
   useEffect(() => root.current?.focus({ preventScroll: true }), []);
+  // The page's own height, for its rail's (report.css): a dock below it takes the rest of the window (R-82 S1).
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const read = () => element.style.setProperty("--report-height", `${element.clientHeight}px`);
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const titled = !!page;
   useEffect(() => {
     if (titled && document.activeElement === root.current) heading.current?.focus({ preventScroll: true });

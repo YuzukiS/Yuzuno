@@ -519,6 +519,8 @@ export function Home({
   // it is neither drawn nor acted on, and nothing of it reaches the other
   // Workspace's Home (T-18 R2).
   const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
+  // The page's own dock stays usable under a report of its project (R-82 S1): the report takes the first row only.
+  const dockLive = !!project && !!report && report.link.projectId === project;
   const arrivalRows = useHistoryPages(workspaceId, origin?.projectId ?? "", historyRevision(replyPanel, visibleHistoryEpoch),
     lookupArrival ? new URLSearchParams({ key: origin.key!, limit: "1", ...(origin.sectionId != null
       ? { sectionId: String(origin.sectionId) } : { version: String(origin.version) }) }).toString() : null, false, !report && (arrived.current !== arrival?.n || project === origin?.projectId));
@@ -962,7 +964,7 @@ export function Home({
     <HomeReadContext.Provider value={readOnly ? null : homeRead}>
     <RefreshChangedContext.Provider value={readOnly ? null : changed}>
     <ReportOpen.Provider value={cardReport}>
-    <div className="home-stage">
+    <div className="home-stage" data-report={report ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
     <div
       ref={view}
       className={`home-view${report ? " is-under-report" : ""}`}
@@ -1028,6 +1030,7 @@ export function Home({
           projectId={project}
           panel={projectPanel ?? null}
           covered={!!report}
+          onUncover={(then) => closeReport(then)}
           historyEpoch={visibleHistoryEpoch}
           workspaceId={workspaceId}
           agents={projectAgents(project)}
@@ -1096,9 +1099,6 @@ export function Home({
         </div>
       )}
     </div>
-    {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it; a report
-        covers both rows. */}
-    {project && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={report ? true : undefined} />}
     {report && (
       <ReportPage
         key={report.entry}
@@ -1129,6 +1129,12 @@ export function Home({
         onRetry={explicitRefresh}
       />
     )}
+    {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it. A report
+        of this page's project leaves it to the dock (R-82): the one place to write while reading, the report's own
+        layer above everything of Home's. Another project's report covers both rows and the dock, out of reach and
+        not drawn. After the report in the DOM, as on screen, so Tab goes from the report to the field; each slot
+        keeps its place, so the dock is never mounted again. */}
+    {project && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={report && !dockLive ? true : undefined} />}
     </div>
     </ReportOpen.Provider>
     </RefreshChangedContext.Provider>
