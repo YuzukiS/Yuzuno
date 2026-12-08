@@ -533,6 +533,10 @@ fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> 
     let destination = parent.join("bundle");
     fs::create_dir(&destination)?;
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(File::open(archive)?));
+    // Let the filesystem group writes to small files in the same journal
+    // transaction. Every file still completes sync_all before publication.
+    const SYNC_BATCH: usize = 32;
+    let mut pending = Vec::with_capacity(SYNC_BATCH);
     for entry in archive.entries()? {
         job.check()?;
         let mut entry = entry?;
@@ -578,15 +582,27 @@ fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> 
             use std::os::unix::fs::PermissionsExt;
             file.set_permissions(fs::Permissions::from_mode(if executable { 0o555 } else { 0o444 }))?;
         }
-        file.sync_all()?;
-        job.verified_files.fetch_add(1, Ordering::Relaxed);
+        pending.push(file);
+        if pending.len() == SYNC_BATCH {
+            sync_unpacked(&mut pending, job)?;
+        }
     }
+    sync_unpacked(&mut pending, job)?;
     let bundle = Bundle::verify(&destination, &descriptor.manifest_sha256)?;
     ensure!(
         serde_json::to_value(&bundle.manifest)? == serde_json::to_value(&descriptor.manifest)?,
         "Archive manifest differs from signed release metadata"
     );
     Ok(bundle)
+}
+
+fn sync_unpacked(files: &mut Vec<File>, job: &Job) -> Result<()> {
+    for file in files.drain(..) {
+        job.check()?;
+        file.sync_all()?;
+        job.verified_files.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]

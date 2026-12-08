@@ -16,6 +16,11 @@ enum Registration {
     SignedDownload,
 }
 
+fn check_reviewed_source(source: &str) -> Result<()> {
+    ensure!(!source.trim().is_empty() && source.len() <= 512, "Provide the reviewed source/review receipt");
+    Ok(())
+}
+
 pub fn register(
     root: &Path,
     source: &Path,
@@ -23,6 +28,7 @@ pub fn register(
     reviewed_source: &str,
     initialize: bool,
 ) -> Result<()> {
+    check_reviewed_source(reviewed_source)?;
     let bundle = Bundle::verify(source, expected_hash)?;
     if !root.exists() {
         fs::create_dir_all(root)?;
@@ -40,14 +46,11 @@ pub fn register(
 /// A signed download already verified while unpacking into Core's private
 /// scratch tree. CLI registration always keeps its caller's source intact.
 pub(super) fn register_download(layout: &Layout, bundle: Bundle, reviewed_source: &str) -> Result<()> {
+    check_reviewed_source(reviewed_source)?;
     register_bundle(layout, bundle, reviewed_source, Registration::SignedDownload)
 }
 
 fn register_bundle(layout: &Layout, bundle: Bundle, reviewed_source: &str, mode: Registration) -> Result<()> {
-    ensure!(
-        !reviewed_source.trim().is_empty() && reviewed_source.len() <= 512,
-        "Provide the reviewed source/review receipt"
-    );
     let root = &layout.root;
     let initialize = matches!(mode, Registration::Initialize);
     let helper = state::private_file(&layout.updates().join("helper.lock"))?;

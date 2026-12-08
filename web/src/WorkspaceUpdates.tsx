@@ -554,7 +554,12 @@ export function WorkspaceUpdates({
   // A transfer in progress shows its progress and can be cancelled wherever
   // the offered release appears: its own card or the "also published" row.
   const cancellable = source?.phase === "downloading" || source?.phase === "verifying";
-  const downloadProgress = source?.phase === "downloading" && (
+  const transferProgress = source?.phase === "verifying" && source.verifiedFiles != null && !!source.totalFiles ? (
+    <div className="updates-download-progress">
+      <progress aria-label={t.sources.verifying} max={source.totalFiles} value={source.verifiedFiles} />
+      <small>{t.verifiedFiles(source.verifiedFiles, source.totalFiles)}</small>
+    </div>
+  ) : source?.phase === "downloading" && (
     <div className="updates-download-progress">
       <progress
         aria-label={t.download}
@@ -708,13 +713,7 @@ export function WorkspaceUpdates({
                       ? t.restoring(operation.recoveredSessions || 0, operation.totalSessions)
                       : t.installing(operation ? updateLabel(operation.phase, language) : null)}
           </p>
-          {(step === "download" || step === "verify") && downloadProgress}
-          {step === "verify" && source?.phase === "verifying" && source.verifiedFiles != null && !!source.totalFiles && (
-            <div className="updates-download-progress">
-              <progress aria-label={t.sources.verifying} max={source.totalFiles} value={source.verifiedFiles} />
-              <small>{t.verifiedFiles(source.verifiedFiles, source.totalFiles)}</small>
-            </div>
-          )}
+          {(step === "download" || step === "verify") && transferProgress}
           {operation?.deadline && waiting && (
             <p className="update-card-meta updates-deadline">
               <Clock3 size={12} />
@@ -800,7 +799,7 @@ export function WorkspaceUpdates({
             {t.signature}{offered?.platform}
           </p>
           <p className="update-card-line">{oneClick("published")}</p>
-          {downloadProgress}
+          {transferProgress}
           {notes(offered?.notes)}
         </>
       ),
@@ -986,7 +985,7 @@ export function WorkspaceUpdates({
                       {cancellable && cancelDownload}
                       {updateButton(offered, true)}
                     </span>
-                    {downloadProgress}
+                    {transferProgress}
                   </div>
                 )}
                 {(stage === "local" || stage === "prepared" || stage === "published") && (
