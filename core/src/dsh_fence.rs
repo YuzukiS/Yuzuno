@@ -1,10 +1,13 @@
-//! The read fence of a dsh executor at Auto-approve (YN-277).
+//! The read fence of a dsh Agent at Auto-approve, and of a dsh executor at
+//! Ask you first (YN-277).
 //!
-//! dsh's sandbox limits writes only. An OpenCode executor at Auto-approve is
-//! refused, by Core's answers to its native tools (opencode_permissions), a
-//! read of a protected location, of Core's data directory (but its own
-//! folders) and of a `.env` file, and a search that reaches one of them. A
-//! dsh executor at that level gets the same refusals for its native file
+//! dsh's sandbox limits writes only, and dsh asks nothing before a read. An
+//! OpenCode executor at Auto-approve is refused, by Core's answers to its
+//! native tools (opencode_permissions), a read of a protected location, of
+//! Core's data directory (but its own folders) and of a `.env` file, and a
+//! search that reaches one of them; at Ask you first, OpenCode asks before it
+//! reads a `.env` file or outside its folder. A dsh Agent at Auto-approve, and
+//! a dsh executor at Ask you first, get those refusals for their native file
 //! tools, inside dsh's own Node, from a file Core writes at each start and
 //! Node loads before dsh (`--require` in NODE_OPTIONS, which also runs in
 //! each of its worker threads; FILE):
@@ -38,9 +41,10 @@
 //! attached files and its temporary directory, and not inside the project
 //! (the Agent's folder and the Git folders it writes).
 //!
-//! **What it is not.** It is no sandbox, as OpenCode's answers are none: the
-//! commands dsh's `bash` runs, and what they start, are not fenced (they don't
-//! load FILE), and can read whatever the user can. OpenCode 2.2.5 asks for
+//! **What it is not.** It is no sandbox, as OpenCode's answers are none: what
+//! dsh runs outside its Node (its `bash` commands and background jobs, its
+//! `workflow` programs) and what they start are not fenced (they don't load
+//! FILE), and can read whatever the user can. OpenCode 2.2.5 asks for
 //! a command's directory changes only, and lets a command in the project read
 //! anywhere. A hard link to a protected file under another name, and a
 //! search's file names (not contents) through `fs.glob`, are not recognized.
@@ -123,7 +127,7 @@ fn text(path: &Path) -> Result<String> {
     Ok(text.to_owned())
 }
 
-/// Start check 4's part at Auto-approve: the fence wrote STATE in `folder`,
+/// Start check 4's part with a fence: the fence wrote STATE in `folder`,
 /// so dsh's searches run through it.
 pub(crate) fn engaged(folder: &Path) -> Result<()> {
     let path = folder.join(STATE);
@@ -139,13 +143,13 @@ pub(crate) fn engaged(folder: &Path) -> Result<()> {
     Ok(())
 }
 
-/// What the model is told at Auto-approve, after the session notice
+/// What the model is told, after the session notice
 /// (`$DSH_HOME/AGENTS.md`): dsh's tools report a refusal as their own
 /// failure, with the fence's EACCES text at most as its cause.
 pub(crate) fn instructions(fence: &Fence) -> String {
     let data = fence.data.first().map(String::as_str).unwrap_or_default();
     let mut text = format!("# Yuzuno's read fence\n\n\
-        Your permission level is Auto-approve: nobody approves your actions one by one, and Yuzuno Core fences what your file tools read. \
+        Yuzuno Core fences what your file tools read, and asks nobody. \
         A refusal fails only that tool call (EACCES, \"Yuzuno Core refuses this Agent ...\", or the tool's own failure to search), \
         so do it another way instead of trying it again, and tell your lead if the work needs what was refused.\n\n\
         - Your file tools (read, read_image, edit, grep, glob and skills) are refused a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read), \
@@ -166,7 +170,7 @@ pub(crate) fn instructions(fence: &Fence) -> String {
 pub(crate) fn text_of(fence: &Fence, state: &Path) -> Result<String> {
     let fence = serde_json::to_string(fence).expect("a fence serializes");
     let state = serde_json::to_string(&text(state)?).expect("a string serializes");
-    Ok(format!("// Yuzuno Core's read fence for this Agent's dsh at Auto-approve (YN-277), rewritten at each start.\n\
+    Ok(format!("// Yuzuno Core's read fence for this Agent's dsh (YN-277), rewritten at each start.\n\
         'use strict';\nconst FENCE = {fence};\nconst STATE = {state};\n{CODE}"))
 }
 
@@ -228,7 +232,7 @@ function reaches(dir) {
 
 function refusal(target, why, syscall) {
   const verb = syscall === 'search' ? 'searching' : 'reading';
-  const error = new Error(`EACCES: Yuzuno Core refuses this Agent ${verb} ${why} at Auto-approve, '${target}'`);
+  const error = new Error(`EACCES: Yuzuno Core refuses this Agent ${verb} ${why}, '${target}'`);
   return Object.assign(error, { code: 'EACCES', errno: -13, syscall, path: String(target) });
 }
 

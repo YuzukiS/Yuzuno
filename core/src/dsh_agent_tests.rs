@@ -440,6 +440,8 @@ async fn a_start_names_the_workspace_mcp_and_writes_the_session_notice() {
     let home = lab.root.join("data/dsh").join(ID);
     let notice = std::fs::read_to_string(home.join("home/AGENTS.md")).unwrap();
     assert_eq!(notice, crate::guide::session_notice());
+    // YN-277: an Agent at Ask you first that isn't an executor starts without the read fence.
+    assert!(!home.join(crate::dsh_fence::FILE).exists(), "no read fence");
     let run = &lab.acp_runs(ID)[0];
     for (place, text) in [("argv and environment", run.to_string()), ("overlay", std::fs::read_to_string(home.join("overlay.yml")).unwrap()),
         ("AGENTS.md", notice)] {

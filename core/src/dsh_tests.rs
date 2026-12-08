@@ -148,7 +148,7 @@ fn dshs_node_options_keep_cores_own_and_end_with_the_start_file() {
         OsString::from("--import=file:///home/a%20b/%22it%27s%22/node-start.mjs"));
 }
 
-/// YN-277: at Auto-approve the read fence's file is required before the start
+/// YN-277: a read fence's file is required before the start
 /// file is imported, quoted as NODE_OPTIONS reads a value (a space, `"` and
 /// `\` kept), after Core's own options.
 #[test]

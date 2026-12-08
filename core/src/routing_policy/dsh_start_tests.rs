@@ -23,8 +23,9 @@ struct Lab {
 
 impl Lab {
     /// A Project ("Lab", its folder on this host) with a lead that is never started, the
-    /// template "auto" (follows routing, at Auto-approve), a DeepSeek key, and routing on
-    /// with one candidate: dsh on that key, its strong model at effort high.
+    /// templates "auto" and "ask" (follow routing, at Auto-approve and Ask you first), a
+    /// DeepSeek key, and routing on with one candidate: dsh on that key, its strong model at
+    /// effort high.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -46,7 +47,8 @@ impl Lab {
         ws.store.set_agent_project("lead", Some(&project)).unwrap();
         crate::agent_roles::save(&ws.store, &project, 0, vec!["lead".into()]).unwrap();
         ws.store.db.write().unwrap().execute("INSERT INTO workspace_meta(key,value) VALUES('executors.templates',?1)",
-            [json!({"version": 1, "templates": [{"id": "auto", "label": "Auto", "permissionLevel": "auto"}]}).to_string()]).unwrap();
+            [json!({"version": 1, "templates": [{"id": "auto", "label": "Auto", "permissionLevel": "auto"},
+                {"id": "ask", "label": "Ask", "permissionLevel": "ask"}]}).to_string()]).unwrap();
         ws.store.save_routing_policy(0, json!({"enabled": true, "whenNone": "wait", "candidates": [
             {"id": "c-dsh", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "reasoningEffort": "high", "tiers": ["strong"],
              "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []}]})).unwrap().unwrap();
@@ -92,6 +94,28 @@ impl Lab {
         }).await.unwrap_or_else(|_| {
             panic!("timed out waiting for {what}: {:#}", serde_json::to_value(self.ws.store.detail(id).unwrap()).unwrap())
         })
+    }
+
+    /// The executor that rebuilt executor `from` once it is done, within `WAIT`.
+    async fn rebuilt(&self, from: &str) -> String {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let found: Option<String> = self.ws.store.db.read().unwrap().query_row(
+                    "SELECT to_agent FROM executor_rebuilds WHERE from_agent=?1 AND state='done'", [from], |r| r.get(0))
+                    .optional().unwrap().flatten();
+                if let Some(found) = found {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }).await.unwrap_or_else(|_| panic!("its failed start was not rebuilt: {:#}", serde_json::to_value(self.ws.store.detail(from).unwrap()).unwrap()))
+    }
+
+    /// The candidates of executor `id`'s route, each with its state.
+    fn states(&self, id: &str) -> Vec<(String, String)> {
+        let route = self.ws.store.routing_route(id).unwrap().unwrap();
+        route["candidates"].as_array().unwrap().iter()
+            .map(|c| (c["id"].as_str().unwrap().to_owned(), c["state"].as_str().unwrap().to_owned())).collect()
     }
 }
 
@@ -169,30 +193,70 @@ async fn a_routed_dsh_executor_whose_start_fails_is_rebuilt_on_the_next_candidat
     assert_eq!(lab.ws.store.routing_route(&first).unwrap().unwrap()["chosen"], "c-dsh-retired");
 
     // Its start fails at dsh's start check; Core closes it and rebuilds it once.
-    let rebuilt = tokio::time::timeout(WAIT, async {
-        loop {
-            let found: Option<String> = lab.ws.store.db.read().unwrap().query_row(
-                "SELECT to_agent FROM executor_rebuilds WHERE from_agent=?1 AND state='done'", [&first], |r| r.get(0))
-                .optional().unwrap().flatten();
-            if let Some(found) = found {
-                return found;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }).await.unwrap_or_else(|_| panic!("its failed start was not rebuilt: {:#}", serde_json::to_value(lab.ws.store.detail(&first).unwrap()).unwrap()));
+    let rebuilt = lab.rebuilt(&first).await;
     let closed = lab.ws.store.agent(&first).unwrap();
     assert!(closed.closed_at.is_some(), "the first is closed, and kept");
     assert!(closed.error.as_deref().is_some_and(|e| e.contains("deepseek-retired")), "with why: {:?}", closed.error);
 
     // The rebuild passed over the candidate that failed, and starts on the next one.
-    let route = lab.ws.store.routing_route(&rebuilt).unwrap().unwrap();
-    let states: Vec<(String, String)> = route["candidates"].as_array().unwrap().iter()
-        .map(|c| (c["id"].as_str().unwrap().to_owned(), c["state"].as_str().unwrap().to_owned())).collect();
-    assert_eq!(states, [("c-dsh-retired".into(), "failed".into()), ("c-dsh".into(), "chosen".into())], "{route:#}");
+    assert_eq!(lab.states(&rebuilt), [("c-dsh-retired".into(), "failed".into()), ("c-dsh".into(), "chosen".into())]);
     let started = lab.until(&rebuilt, "the rebuilt executor starts", |d| d.agent.connection_state == "connected").await;
     assert_eq!((started.agent.harness.as_str(), started.agent.model.as_str()), ("dsh", "deepseek-v4-pro"));
     let view = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": task})).unwrap();
     assert_ne!(view["task"]["status"], "blocked", "the task goes on with the rebuilt executor");
+    assert_eq!(view["task"]["dispatch"]["executor"]["id"], json!(rebuilt));
+    lab.ws.close_agent(&rebuilt).await.unwrap();
+}
+
+/// YN-277: a routed dsh executor at Ask you first starts with Yuzuno's read
+/// fence, as one at Auto-approve does: OpenCode's asks before it reads a
+/// `.env` file, and dsh asks nothing before a read. One whose dsh doesn't
+/// fence its searches (the stand-in, once) is refused at its start check,
+/// before the task's mail reaches it, and rebuilt on the next candidate,
+/// which starts fenced.
+#[tokio::test]
+async fn a_routed_dsh_executor_at_ask_you_first_is_fenced_and_one_its_fence_misses_is_rebuilt_on_the_next_candidate() {
+    let lab = Lab::new();
+    lab.ws.store.save_routing_policy(1, json!({"enabled": true, "whenNone": "wait", "candidates": [
+        {"id": "c-dsh-first", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "tiers": ["strong"],
+         "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []},
+        {"id": "c-dsh", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "tiers": ["strong"],
+         "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []}]})).unwrap().unwrap();
+    let once = lab.root.join("fence-unloaded-once");
+    std::fs::write(&once, "").unwrap();
+    let project = lab.ws.store.projects().unwrap()[0].id.clone();
+    let task = lab.ws.collaboration_call(None, "task_create", json!({"requestId": "create", "title": "Write the parser", "projectId": project}))
+        .await.unwrap()["task"]["id"].as_str().unwrap().to_owned();
+    let first = lab.ws.collaboration_call(Some("lead"), "task_dispatch", json!({"requestId": "dispatch", "taskId": task, "expectedVersion": 1,
+        "executor": {"templateId": "ask", "tier": "strong"}})).await.unwrap()["agentId"].as_str().unwrap().to_owned();
+    assert_eq!(lab.ws.store.permission_level(&first).unwrap().as_deref(), Some("ask"));
+
+    // Its dsh was given the fence, which didn't fence its searches: refused after initialize, no session.
+    let rebuilt = lab.rebuilt(&first).await;
+    assert!(!once.exists(), "its start took the stand-in's one miss");
+    let closed = lab.ws.store.agent(&first).unwrap();
+    assert!(closed.closed_at.is_some(), "the first is closed, and kept");
+    assert!(closed.error.as_deref().is_some_and(|e| e.contains("did not fence dsh's searches")), "with why: {:?}", closed.error);
+    let log = lab.log(&first);
+    let methods: Vec<&str> = log.iter().filter_map(|r| r["method"].as_str()).collect();
+    assert!(methods.contains(&"initialize") && !methods.iter().any(|m| m.starts_with("session/")), "no session, so no mail: {methods:?}");
+    let required = |log: &[Value]| {
+        let runs: Vec<&Value> = log.iter().filter(|r| r["kind"] == "start" && r["argv"].as_array().is_some_and(|a| a.len() == 4)).collect();
+        !runs.is_empty() && runs.iter().all(|r| r["env"]["NODE_OPTIONS"].as_str().is_some_and(|o| o.contains("--require") && o.contains(crate::dsh_fence::FILE)))
+    };
+    assert!(required(&log), "its dsh was given the fence: {log:#?}");
+
+    // Rebuilt on the next candidate, at Ask you first, fenced.
+    assert_eq!(lab.states(&rebuilt), [("c-dsh-first".into(), "failed".into()), ("c-dsh".into(), "chosen".into())]);
+    let started = lab.until(&rebuilt, "the rebuilt executor starts", |d| d.agent.connection_state == "connected").await;
+    assert_eq!(started.agent.settings.permission_level.as_deref(), Some("ask"));
+    let folder = lab.root.join("data/dsh").join(&rebuilt);
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
+    assert_eq!(state, json!({"ripgrep": true}), "its searches fenced");
+    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's read fence"), "the model is told");
+    let log = lab.log(&rebuilt);
+    assert!(required(&log), "its dsh was given the fence: {log:#?}");
+    let view = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": task})).unwrap();
     assert_eq!(view["task"]["dispatch"]["executor"]["id"], json!(rebuilt));
     lab.ws.close_agent(&rebuilt).await.unwrap();
 }

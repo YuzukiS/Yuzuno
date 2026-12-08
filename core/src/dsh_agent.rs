@@ -127,10 +127,11 @@ const CATALOG_ENDPOINT: &str = "http://127.0.0.1:0/v1";
 /// The permission levels dsh keeps (§3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
-    /// Ask you first: dsh's workspace-write sandbox, asking before going past it.
+    /// Ask you first: dsh's workspace-write sandbox, asking before going past it;
+    /// an executor's file tools fenced as at Auto-approve (YN-277, dsh_fence).
     Ask,
     /// Auto-approve: the same sandbox; Core refuses whatever goes past it, with
-    /// no model review (Q2).
+    /// no model review (Q2), and fences its file tools' reads (YN-277, dsh_fence).
     Auto,
     /// Full access: danger-full-access, nothing asks.
     Full,
@@ -876,17 +877,29 @@ impl Workspace {
         let directory = PathBuf::from(&d.agent.cwd);
         let folder = dsh::folder(&self.data_dir, id)?;
         let writable = dsh::writable_roots(&directory).await;
-        // YN-277: at Auto-approve, the read fence; one that can't be set up fails the start.
-        let (fence, instructions) = match level {
-            Level::Auto => {
-                let (root, agent) = (self.data_dir.clone(), id.to_owned());
-                let files = PathBuf::from(tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??);
-                let fence = crate::dsh_fence::resolve(&self.data_dir, &folder, &directory, &writable, Some(files), &node_tmpdir()).await
-                    .context("Yuzuno's read fence for Auto-approve can't be set up")?;
-                let instructions = format!("{instructions}\n\n{}", crate::dsh_fence::instructions(&fence)).trim_start().to_owned();
-                (Some(fence), instructions)
+        // YN-277: the read fence at Auto-approve, and for an executor at Ask you first, where
+        // OpenCode's asks before it reads a `.env` file or outside its folder and dsh asks
+        // nothing before a read. One that can't be set up fails the start.
+        let fenced = match level {
+            Level::Auto => true,
+            Level::Ask => {
+                let agent = id.to_owned();
+                self.stored(move |store| {
+                    let db = store.db.read()?;
+                    Ok(crate::agent_roles::kind(&db, &agent)? == crate::agent_roles::EXECUTOR)
+                }).await?
             }
-            Level::Ask | Level::Full => (None, instructions),
+            Level::Full => false,
+        };
+        let (fence, instructions) = if fenced {
+            let (root, agent) = (self.data_dir.clone(), id.to_owned());
+            let files = PathBuf::from(tokio::task::spawn_blocking(move || crate::input_files::readable_agent_dir(&root, &agent)).await??);
+            let fence = crate::dsh_fence::resolve(&self.data_dir, &folder, &directory, &writable, Some(files), &node_tmpdir()).await
+                .context("Yuzuno's read fence can't be set up")?;
+            let instructions = format!("{instructions}\n\n{}", crate::dsh_fence::instructions(&fence)).trim_start().to_owned();
+            (Some(fence), instructions)
+        } else {
+            (None, instructions)
         };
         let launch = dsh::Launch {
             program,

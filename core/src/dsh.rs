@@ -15,8 +15,8 @@
 //!    (`check_dump`);
 //! 3. the keys and values Core writes, against dsh's own schema
 //!    (`check_schema`);
-//! 4. the answer to `initialize` (`check_initialize`), and at Auto-approve
-//!    Yuzuno's read fence in place (`dsh_fence::engaged`).
+//! 4. the answer to `initialize` (`check_initialize`), and with a read
+//!    fence, that fence in place (`dsh_fence::engaged`).
 //!
 //! The fifth, the answer to `session/new` or `session/resume`, is the
 //! caller's (`check_session`).
@@ -365,7 +365,8 @@ pub struct Launch {
     /// the dsh that only lists models, an address nothing answers
     /// (`dsh_agent::catalog_launch`). None uses dsh's own address for DeepSeek.
     pub endpoint: Option<String>,
-    /// At Auto-approve, the read fence its dsh starts with (dsh_fence); None for none.
+    /// The read fence its dsh starts with (dsh_fence): at Auto-approve, and
+    /// for an executor at Ask you first. None for none.
     pub fence: Option<crate::dsh_fence::Fence>,
 }
 

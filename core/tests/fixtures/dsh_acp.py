@@ -68,7 +68,10 @@ YN-277: where NODE_OPTIONS requires Yuzuno's read fence (`--require "PATH"`,
 PATH a `node-fence.cjs`), the ACP run writes the fence's state beside it,
 `fence-state.json` = {"ripgrep": true}, as the fence does once real dsh
 imports its search module, before it answers initialize; `fenceUnloaded`
-leaves it out, as a dsh whose searches the fence can't find.
+leaves it out, as a dsh whose searches the fence can't find. So does a file
+`fence-unloaded-once` beside the program as run (the stand-in's link), for
+the first such run only: that run removes it (a routed executor's folder
+isn't known before its start).
 """
 import hashlib
 import json
@@ -99,11 +102,22 @@ def log(record):
         f.write(json.dumps(record) + "\n")
 
 
+def unloaded_once():
+    """Whether this run takes `fence-unloaded-once`, beside the program as run (not its target)."""
+    try:
+        os.remove(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "fence-unloaded-once"))
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def fenced():
     """The read fence's state, as real dsh's Node writes it once the fence it requires has fenced its searches."""
     words = shlex.split(os.environ.get("NODE_OPTIONS") or "")
     for at, word in enumerate(words[:-1]):
-        if word == "--require" and os.path.basename(words[at + 1]) == "node-fence.cjs" and not CONTROL.get("fenceUnloaded"):
+        if word == "--require" and os.path.basename(words[at + 1]) == "node-fence.cjs":
+            if CONTROL.get("fenceUnloaded") or unloaded_once():
+                return
             with open(os.path.join(os.path.dirname(words[at + 1]), "fence-state.json"), "w", encoding="utf-8") as f:
                 f.write(json.dumps({"ripgrep": True}))
 
