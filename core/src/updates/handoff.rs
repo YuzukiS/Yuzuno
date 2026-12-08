@@ -56,6 +56,13 @@ pub const SUPPORTED: bool = cfg!(target_os = "linux");
 /// The most a bridge's unread output may be; a pipe holds 64 KiB, and a
 /// line being read can be long.
 const RESIDUAL_LIMIT: u64 = 64 * 1024 * 1024;
+/// What the Agent of a kept session says once its bridge ended as this Core
+/// parked it: the update stopped there, before handing anything over.
+const LOST_WHILE_PARKING: &str =
+    "Core 更新暂停这个 Claude 会话时连接中断，更新没有继续；上次执行是否完成尚未确认，不会自动重发。发送新消息时将恢复原会话。";
+/// ... once the new Core, after the handover, did not take it over.
+const NOT_TAKEN_OVER: &str =
+    "Core 更新时没能接回这个 Claude 会话；上次执行是否完成尚未确认，不会自动重发。发送新消息时将恢复原会话。";
 
 /// The user's choice, off until they turn it on.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -230,6 +237,9 @@ struct Inner {
     /// The update this Core took sessions over in, until it has ended here:
     /// those sessions are kept, not waited for, while it finishes.
     adopted_in: Option<String>,
+    /// Agents whose next park fails as their pipes are converted.
+    #[cfg(test)]
+    fail_conversion: HashSet<String>,
 }
 
 pub(crate) struct State {
@@ -329,6 +339,13 @@ impl Workspace {
     #[cfg(test)]
     pub(crate) fn handoff_handed(&self, id: &str) {
         self.handoff.inner.lock().unwrap().handed.insert(id.to_owned());
+    }
+
+    /// This Agent's next park fails as its pipes are converted, as
+    /// `into_blocking_fd` can, the pipes closed with it.
+    #[cfg(test)]
+    pub(crate) fn handoff_fail_conversion(&self, id: &str) {
+        self.handoff.inner.lock().unwrap().fail_conversion.insert(id.to_owned());
     }
 
     /// As `adopt_handoff` leaves an Agent it took over in `operation`.
@@ -485,13 +502,21 @@ impl Workspace {
             self.stored(move |store| store.pending(&agent_id)).await
         };
         let crate::claude_io::Parked { io, owner, next, diagnostics, events: sender } = parked;
-        let (fds, residual) = match io.into_fds() {
+        let converted = io.into_fds();
+        #[cfg(test)]
+        let converted = converted.and_then(|fds| {
+            ensure!(!self.handoff.inner.lock().unwrap().fail_conversion.remove(id), "a test's pipe conversion failed");
+            Ok(fds)
+        });
+        let (fds, residual) = match converted {
             Ok(fds) => fds,
             Err(error) => {
                 // Its pipes are gone with the conversion: the bridge ends
-                // with its input, as when a Core stops.
-                let agent_id = id.to_owned();
-                let _ = self.stored(move |store| store.mark_restarted(&agent_id)).await;
+                // with its input, as when a Core stops. Parked, it reports no
+                // exit, so its connection leaves the map here, and the next
+                // send starts another bridge that resumes the session.
+                self.forget_connection(id, connection.generation, || {}).await;
+                self.handoff_lost(id, &format!("{error:#}"), LOST_WHILE_PARKING).await;
                 return Err(error);
             }
         };
@@ -518,13 +543,21 @@ impl Workspace {
                 diagnostics,
             },
         };
+        self.forget_connection(id, connection.generation, || self.handoff.inner.lock().unwrap().parked.push(kept))
+            .await;
+        Ok(())
+    }
+
+    /// Takes this Agent's connection of `generation` out of the map, as a
+    /// close does (claude.rs); one made since, under another generation,
+    /// stays. `then` runs before the map is let go of.
+    async fn forget_connection(&self, id: &str, generation: u64, then: impl FnOnce()) {
         let _owned = self.owner(id).await;
         let mut connections = self.claudes.lock().unwrap();
-        if connections.get(id).is_some_and(|c| c.generation == connection.generation) {
+        if connections.get(id).is_some_and(|c| c.generation == generation) {
             connections.remove(id);
         }
-        self.handoff.inner.lock().unwrap().parked.push(kept);
-        Ok(())
+        then();
     }
 
     /// The parked sessions run on in this Core, each under its connection
@@ -649,7 +682,7 @@ impl Workspace {
                     Err(error) => {
                         let message = format!("{error:#}");
                         eprintln!("Update {}: Agent {} was not taken over: {message}", manifest.operation_id, session.agent_id);
-                        ws.handoff_lost(&session.agent_id, &message).await;
+                        ws.handoff_lost(&session.agent_id, &message, NOT_TAKEN_OVER).await;
                         json!({"agentId":session.agent_id,"adopted":false,"error":message})
                     }
                 };
@@ -775,9 +808,10 @@ impl Workspace {
         Ok(())
     }
 
-    /// A handed-over session not taken over: marked as any Core start marks
-    /// a session it did not keep (`Store::mark_restarted`).
-    async fn handoff_lost(&self, id: &str, error: &str) {
+    /// A kept session that ended, before it was handed over or as it was
+    /// taken over: marked as any Core start marks a session it did not keep
+    /// (`Store::mark_restarted`), with `notice` saying which.
+    async fn handoff_lost(&self, id: &str, error: &str, notice: &'static str) {
         let (agent, message) = (id.to_owned(), error.to_owned());
         let marked = self
             .stored(move |store| {
@@ -785,10 +819,7 @@ impl Workspace {
                 store.update_meta(&agent, "claude/handoffFailed", &json!({"error":message}), |m| {
                     // A Turn was running: not taken over, nor sent again.
                     if m.agent.error.is_some() {
-                        m.agent.error = Some(
-                            "Core 更新时没能接回这个 Claude 会话；上次执行是否完成尚未确认，不会自动重发。发送新消息时将恢复原会话。"
-                                .into(),
-                        );
+                        m.agent.error = Some(notice.into());
                     }
                 })
             })
@@ -984,5 +1015,122 @@ mod tests {
         assert!(!settings(&layout).enabled);
         assert_eq!(status(&layout, None, None, None)["enabled"], false);
         assert_eq!(capabilities()["harnesses"], json!(["claude"]));
+    }
+
+    /// Lines in `prompts` in an Agent's folder, one a prompt its bridge
+    /// gave the scripted SDK, once no more come.
+    async fn prompts(folder: &Path, expected: usize) -> usize {
+        let count = || fs::read_to_string(folder.join("prompts")).map_or(0, |text| text.lines().count());
+        for _ in 0..400 {
+            if count() >= expected {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        count()
+    }
+
+    /// A kept session whose pipes cannot be converted as it is parked ends
+    /// there, and its connection leaves the map with it: the next send
+    /// starts another bridge, which resumes the session, and the Turn that
+    /// was running stays unconfirmed, never sent again. The session parked
+    /// before it runs on, as the update stops there, and the next update
+    /// keeps and hands over both (YN-266).
+    #[tokio::test]
+    async fn a_session_lost_while_parked_leaves_no_dead_connection() {
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.0 {
+                    Some(value) => std::env::set_var("YUZUNO_CLAUDE_BRIDGE", value),
+                    None => std::env::remove_var("YUZUNO_CLAUDE_BRIDGE"),
+                }
+            }
+        }
+        if !SUPPORTED || std::process::Command::new("node").arg("--version").output().is_err() {
+            eprintln!("sessions are not kept on this platform, or node is not installed; skipped");
+            return;
+        }
+        const SESSIONS: [&str; 2] = ["e0e0e0e0-0000-4000-8000-000000000266", "e0e0e0e0-0000-4000-8000-000000000267"];
+        let _env = crate::claude::BRIDGE_ENV.lock().await;
+        let _restore = Restore(std::env::var_os("YUZUNO_CLAUDE_BRIDGE"));
+        // The real bridge over a scripted SDK: each start adds the session it
+        // resumes to `starts.jsonl`, each prompt a line to `prompts`.
+        std::env::set_var("YUZUNO_CLAUDE_BRIDGE", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/session_notice_bridge.mjs"));
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().join("data"), root.path().to_string_lossy().into(), "unused".into()).unwrap();
+        let mut agents = vec![];
+        for (name, session) in ["kept", "lost"].into_iter().zip(SESSIONS) {
+            let folder = root.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let id = ws
+                .claude_create(name.into(), String::new(), folder.to_string_lossy().into(), "fixture".into(), None)
+                .await
+                .unwrap()
+                .id;
+            for _ in 0..400 {
+                if ws.store.agent(&id).unwrap().connection_state == "connected" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            drop(ws.gate(&id).await.lock().await);
+            // Its first Turn named the session, as Claude does; a bridge
+            // started again resumes it.
+            ws.store.update(&id, "test/session", &json!({}), |d| d.agent.claude_session_id = Some(session.into())).unwrap();
+            ws.disconnect_agent(&id).await.unwrap();
+            ws.reconnect(&id).await.unwrap();
+            ws.claude_send(&id, format!("{name}'s task")).await.unwrap();
+            assert_eq!(prompts(&folder, 1).await, 1);
+            agents.push((id, folder));
+        }
+        let [(kept, kept_folder), (lost, lost_folder)] = <[_; 2]>::try_from(agents).ok().unwrap();
+        let generation = |id: &str| ws.claudes.lock().unwrap().get(id).map(|c| c.generation);
+        let (kept_generation, lost_generation) = (generation(&kept).unwrap(), generation(&lost).unwrap());
+        ws.handoff_plan(Some("op"));
+
+        ws.park_one(&kept).await.unwrap();
+        ws.handoff_fail_conversion(&lost);
+        ws.park_one(&lost).await.unwrap_err();
+        assert_eq!(generation(&lost), None, "no dead connection is left in the map");
+        assert!(!ws.handoff_holds(&lost), "nothing holds it: the next send may start a bridge");
+        let agent = ws.store.agent(&lost).unwrap();
+        assert_eq!(agent.connection_state, "disconnected");
+        assert_eq!(agent.error.as_deref(), Some(LOST_WHILE_PARKING), "unconfirmed, before any handover");
+
+        // The update stops there: the session parked before runs on under
+        // its own connection, in the Turn it was in.
+        assert_eq!(ws.unpark_for_update().await, 1);
+        assert_eq!(generation(&kept), Some(kept_generation));
+        let bridge = ws.claudes.lock().unwrap().get(&kept).unwrap().bridge.clone();
+        let status = bridge.request(json!({"op":"status"})).await.unwrap();
+        assert_eq!(status["sessionId"], SESSIONS[0], "{status}");
+        assert!(status["turnId"].is_string(), "still in its Turn: {status}");
+
+        // The next send starts another bridge, which resumes the session; the
+        // Turn that was running is not sent again.
+        ws.claude_send(&lost, "lost's next task".into()).await.unwrap();
+        assert!(generation(&lost).is_some_and(|generation| generation > lost_generation));
+        let starts = fs::read_to_string(lost_folder.join("starts.jsonl")).unwrap();
+        let last: Value = serde_json::from_str(starts.lines().last().unwrap()).unwrap();
+        assert_eq!(last["resume"], SESSIONS[1], "{starts}");
+        assert_eq!(prompts(&lost_folder, 2).await, 2, "its next task only");
+        assert_eq!(prompts(&kept_folder, 1).await, 1);
+
+        // The next update keeps both and hands them over.
+        ws.park_one(&kept).await.unwrap();
+        ws.park_one(&lost).await.unwrap();
+        let fds = ws.handoff_take();
+        assert_eq!(fds.len(), 6, "three pipes a session");
+        for id in [&kept, &lost] {
+            assert_eq!(generation(id), None);
+            assert!(ws.handoff_parked(id));
+            assert!(ws.claude_ensure(id).await.is_err(), "no second bridge for a session handed over");
+        }
+        // The bridges end with their input.
+        drop(fds);
+        assert_eq!(prompts(&kept_folder, 1).await, 1, "nothing sent again");
+        assert_eq!(prompts(&lost_folder, 2).await, 2, "nothing sent again");
     }
 }
