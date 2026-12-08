@@ -4113,21 +4113,24 @@ test("a dock jump that is done leaves nothing behind: in another Workspace, the 
   } finally { page.close(); }
 });
 
-test("a Turn reads in parts by your inputs; mail and tools fold, a failure stays in view (T-6)", async () => {
+test("a Turn reads in parts by your inputs; mail keeps its own author, the Agent's label and tools stay outside it (T-6, YN-271)", async () => {
   const user = (id, text, by, extra = {}) => ({ id, type: "userMessage", content: [{ type: "text", text }], _yuzunoInput: by, ...extra });
   const reply = (id, text) => ({ id, type: "agentMessage", phase: "final_answer", text });
+  const mailbox = (seq, name, priority) => ({ version: 1, recipientId: "a", afterSeq: seq - 1, throughSeq: seq, memberSeqs: [seq],
+    messageCount: 1, priority, groups: [{ kind: "peer", name, count: 1, status: "" }] });
   const extraTurns = [
     { id: "t-old", status: "completed", items: [user("u0", "Tidy the release list", "unconfirmed"), reply("r0", "Tidied.")] },
-    { id: "t-work", status: "completed", items: [
+    { id: "t-work", status: "inProgress", items: [
       user("u1", "Make history easier to read", "you"), reply("r1", "Merged the two blocks."),
-      user("p1", "Mail from Dev 9: rerun CI on the new main", "peer", { _yuzunoSource: "peer" }),
+      user("p1", "Mail from Dev 9: rerun CI on the new main", "peer", { _yuzunoSource: "peer", _yuzunoMailbox: mailbox(7, "YN-266 · Codex", "urgent") }),
+      user("p2", "Mail from Dev 4: the review passed", "peer", { _yuzunoSource: "peer", _yuzunoMailbox: mailbox(8, "YN-250 · Claude", "normal") }),
       { id: "c1", type: "commandExecution", command: "npm run typecheck", status: "failed", exitCode: 2, aggregatedOutput: "error" },
       reply("r2", "Typecheck failed; looking."),
       user("u2", "Keep Back to latest as it is", "you"), reply("r3", "Kept."),
     ] },
   ];
   const input = (turnId, itemId, by, preview) => ({ turnId, itemId, position: [0, 0], by, preview });
-  const page = await mount({ extraTurns, inputs: () => ({ inputs: [input("t-old", "u0", "unconfirmed", "Tidy"),
+  const page = await mount({ status: "working", turnStatus: "completed", extraTurns, inputs: () => ({ inputs: [input("t-old", "u0", "unconfirmed", "Tidy"),
     input("t-work", "u1", "you", "Make"), input("t-work", "u2", "you", "Keep")], hasBefore: false, total: 3 }) });
   try {
     await pause(); await pause();
@@ -4135,20 +4138,32 @@ test("a Turn reads in parts by your inputs; mail and tools fold, a failure stays
     const dividers = [...work.querySelectorAll(".turn-divider > span")].map((span) => span.textContent.replace(/\s+/g, " ").trim());
     assert.match(dividers[0], /^YOUR INPUT 2 · TURN \d+$/);
     assert.match(dividers[1], /^YOUR INPUT 3 · TURN \d+ MID-TURN$/);
-    // The mail and the tools around it: one row, closed, counted.
-    const fold = work.querySelector(".collaboration-fold");
-    assert.ok(fold && !fold.open);
-    assert.match(fold.querySelector("summary").textContent, /Collaboration and execution\s*1 message from Agents · 1 tool step/);
-    assert.ok(!work.querySelector(".mailbox-notice"), "the mail is folded");
-    // The failure stays in view, and opens the fold.
-    const failure = work.querySelector(".collaboration-failure");
-    assert.match(failure.textContent, /Failed · npm run typecheck · 2/);
-    [...failure.querySelectorAll("button")].find((b) => b.textContent === "View").click();
-    await pause();
-    assert.ok(work.querySelector(".collaboration-fold").open);
-    assert.ok(work.querySelector(".collaboration-fold .mailbox-notice"), "the mail, inside the fold");
-    // Replies and your inputs are never folded.
-    assert.ok(work.querySelector('[data-item-id="r2"]') && work.querySelector('[data-item-id="u2"]'));
+    // Each mail is its own row in the conversation, saying who sent it; none
+    // is folded, nor counted with the tools after it.
+    assert.equal(work.querySelector(".collaboration-fold"), null, "no row mixes mail and tools");
+    const mails = ["p1", "p2"].map((id) => work.querySelector(`[data-item-id="${id}"] .mailbox-notice`));
+    assert.ok(mails.every((mail) => mail && !mail.parentElement.closest("details")), "each mail in view, outside any fold");
+    assert.match(mails[0].querySelector("summary").textContent, /YN-266 · Codex · Peer message\s*Urgent/);
+    assert.match(mails[1].querySelector("summary").textContent, /YN-250 · Claude · Peer message/);
+    assert.ok(!mails[1].querySelector(".mailbox-priority"), "normal mail says nothing of its priority");
+    // Mail next to mail is marked so the two sit close together.
+    const rows = ["p1", "p2"].map((id) => work.querySelector(`[data-item-id="${id}"]`));
+    assert.deepEqual(rows.map((row) => [row.classList.contains("mail-row"), row.dataset.followsMail, row.dataset.followedByMail]),
+      [[true, undefined, "true"], [true, "true", undefined]]);
+    // Then the Agent, under its own label, outside the mail: its tools, once
+    // counted, with the failure among them, and its reply.
+    const label = [...work.querySelectorAll(".agent-message .message-label")].find((node) =>
+      mails[1].compareDocumentPosition(node) & page.window.Node.DOCUMENT_POSITION_FOLLOWING);
+    assert.match(label.textContent, /Mori.*Working/);
+    assert.ok(!label.closest("details, .user-message"), "the Agent's label is not inside the mail");
+    const tools = work.querySelector(".tool-activity");
+    assert.ok(!tools.parentElement.closest("details"), "the tools are not inside another fold");
+    const order = [mails[0], mails[1], label, tools, work.querySelector('[data-item-id="r2"]')];
+    order.slice(1).forEach((node, i) => assert.ok(order[i].compareDocumentPosition(node) & page.window.Node.DOCUMENT_POSITION_FOLLOWING, `row ${i + 1} follows row ${i}`));
+    assert.deepEqual([...tools.querySelectorAll(":scope > summary .tool-overview-part")].map((part) => part.textContent), ["1 tool step", "1 failed"]);
+    assert.equal(work.textContent.match(/1 tool step/g).length, 1, "the steps are counted once");
+    // Your inputs are never folded.
+    assert.ok(work.querySelector('[data-item-id="u2"]'));
     // No record of who wrote it: not yours.
     const old = page.document.getElementById("turn-t-old");
     assert.match(old.querySelector(".turn-divider > span").textContent, /^EARLIER INPUT · SOURCE NOT RECORDED · TURN/);
@@ -4190,7 +4205,7 @@ test("Yuzuno's own continues carry their own labels, not “You” (YN-131)", as
   } finally { chinese.close(); }
 });
 
-test("a link to folded mail opens its fold, which stays open once the link has led there (T-6)", async () => {
+test("a link to mail mid-Turn leads to it in its own row (T-6, YN-271)", async () => {
   const user = (id, text, by, extra = {}) => ({ id, type: "userMessage", content: [{ type: "text", text }], _yuzunoInput: by, ...extra });
   const reply = (id, text) => ({ id, type: "agentMessage", phase: "final_answer", text });
   const extraTurns = [{ id: "t-work", status: "completed", items: [
@@ -4202,20 +4217,16 @@ test("a link to folded mail opens its fold, which stays open once the link has l
   const page = await mount({ workspaceIdentity: "ws-1", agentFields: { threadId: "thread-1" }, extraTurns });
   try {
     await pause(); await pause();
-    const fold = () => page.document.querySelector("#turn-t-work .collaboration-fold");
-    assert.ok(!fold().open, "closed to begin with");
     page.window.location.hash = "#/message?w=ws-1&a=a&t=t-work&i=p1&s=thread-1";
     await until(() => page.document.activeElement?.dataset.itemId === "p1", "the linked mail has the focus");
-    // App has cleared its one-shot target by now: the fold is the user's.
+    // App has cleared its one-shot target by now: the mail stays where it is.
     await pause(); await pause();
-    assert.ok(fold().open, "the fold stays open");
-    assert.ok(fold().querySelector('[data-item-id="p1"] .mailbox-notice'), "with the mail in it");
-    assert.equal(page.document.activeElement?.dataset.itemId, "p1", "which keeps the focus");
-    // Still the user's to close.
-    fold().querySelector("summary").click();
-    await pause(); await pause();
-    assert.ok(!fold().open, "closed again by hand");
-    assert.ok(!page.document.querySelector('[data-item-id="p1"]'), "with its mail");
+    const mail = page.document.querySelector('#turn-t-work [data-item-id="p1"]');
+    assert.ok(mail.querySelector(".mailbox-notice") && !mail.parentElement.closest("details"), "in view, outside any fold");
+    assert.equal(page.document.activeElement, mail, "and keeps the focus");
+    // The tools after it keep their own closed row.
+    const tools = page.document.querySelector("#turn-t-work .tool-activity");
+    assert.ok(tools && !tools.open && !tools.parentElement.closest("details"));
     assert.deepEqual(page.errors, []);
   } finally { page.close(); }
 });

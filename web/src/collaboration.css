@@ -978,6 +978,17 @@
   flex-wrap: wrap;
   gap: 8px;
 }
+/* Mail between the Agent's messages and tools (YN-271, components.tsx Turn):
+   a compact row of its own, with mail next to mail close together. */
+.agent-message .user-message.mail-row {
+  margin: 10px 0 18px;
+}
+.agent-message .user-message.mail-row[data-follows-mail] {
+  margin-top: 0;
+}
+.agent-message .user-message.mail-row[data-followed-by-mail] {
+  margin-bottom: 0;
+}
 .mailbox-notice {
   max-width: 100%;
   min-width: 0;

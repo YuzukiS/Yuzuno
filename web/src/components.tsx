@@ -80,7 +80,6 @@ import { RequestMessage, requestMarkOf } from "./home-reply/RequestMessage";
 import { useStreamReveal } from "./stream-reveal";
 import { useToolMotion } from "./tool-motion";
 import { callFacts, callWords, toolOverview } from "./tool-call";
-import { reportedError } from "./tool-capsules";
 import { CallDetails, CallName, ToolCallSummary, callIcon } from "./ToolCall";
 import { langTag, useLanguage, useStrings } from "./i18n";
 import { turnWords, type TurnWords } from "./turn-text";
@@ -685,65 +684,6 @@ function CodexPlanItem({ item, notice, opened, onOpenChange }: {
 
 /** A run of tool calls between messages. `live`: it arrived while the turn
  * was on screen; see tool-motion.ts for how it moves. */
-/** A failed call, said outside the fold that holds it: also one whose own
- * result says it is an error (tool-capsules.ts). */
-function failedCall(item: NativeItem) {
-  return item.status === "failed" || reportedError(item) || (typeof item.exitCode === "number" && item.exitCode !== 0);
-}
-
-/**
- * Mail, reminders, automatic continues and Claude's own inputs, with the
- * tools and sub-agents around them, as one row (T-6): what they are, counted,
- * and closed unless something here is being read, waits for an approval or
- * is the latest work. A failed call is said beside it, folded or not.
- */
-function CollaborationFold({ id, members, open, revealing, children }: {
-  id: string;
-  members: ConversationBlock[];
-  open: boolean;
-  /** A link or a search leads into it: it stays open once there. */
-  revealing: boolean;
-  children: React.ReactNode;
-}) {
-  const t = turnWords(useLanguage());
-  const [opened, setOpened] = useConversationDisclosure(id, false);
-  useLayoutEffect(() => {
-    // Commit the disclosure choice before App clears the navigation hint,
-    // as ToolActivity does: the message led to would close again with it.
-    if (revealing) setOpened(true);
-  }, [revealing]);
-  const shown = opened || open || revealing;
-  const inputs = members.flatMap((block) => (block.kind === "user" ? [block.item] : []));
-  const mails = inputs.filter((item) => item._yuzunoInput === "peer").length;
-  const automatic = inputs.length - mails;
-  const tools = members.flatMap((block) => (block.kind === "tools" ? block.items : []));
-  const failed = tools.filter(failedCall);
-  const counts = [mails && t.mails(mails), automatic && t.automatic(automatic), tools.length && t.toolSteps(tools.length)]
-    .filter(Boolean).join(" · ");
-  return (
-    <>
-      <details className="execution collaboration-fold" open={shown}
-        onToggle={(event) => {
-          if (event.target === event.currentTarget && event.currentTarget.open !== shown) setOpened(event.currentTarget.open);
-        }}>
-        <summary>
-          <ChevronRight size={13} />
-          <span>{t.collaboration}</span>
-          {counts && <span className="execution-count">{counts}</span>}
-        </summary>
-        {shown && <div className="execution-items collaboration-items">{children}</div>}
-      </details>
-      {!shown && failed.map((item) => (
-        <p key={item.id} className="collaboration-failure" role="note">
-          <span aria-hidden="true">✕</span> {t.failedStep} · {String(item.command ?? item.name ?? item.type)}
-          {typeof item.exitCode === "number" && ` · ${item.exitCode}`}
-          <button type="button" className="inline-link" onClick={() => setOpened(true)}>{t.view}</button>
-        </p>
-      ))}
-    </>
-  );
-}
-
 function ToolActivity({
   items,
   calls,
@@ -926,7 +866,7 @@ export function Turn({
   const notice = turnNotice(turn, t);
   // Reading by your inputs (T-6): each input of yours, or one no record
   // attributes, opens a part of the Turn; mail, reminders, automatic
-  // continues and Claude's own inputs fold with the tools around them.
+  // continues and Claude's own inputs do not.
   const yours = (item: NativeItem) => ["you", "home", "form", "answer"].includes(item._yuzunoInput ?? "");
   const unconfirmed = (item: NativeItem) => item._yuzunoInput === "unconfirmed";
   const opener = firstUser && (yours(firstUser) || unconfirmed(firstUser)) ? firstUser : undefined;
@@ -995,9 +935,13 @@ export function Turn({
       );
     return plain();
   };
-  const userMessage = (item: NativeItem) => (
+  // Mail between the Agent's messages and tools (YN-271) is a compact row of
+  // its own; `follows` and `followed` say whether mail is next to it.
+  const userMessage = (item: NativeItem, mail?: { follows: boolean; followed: boolean }) => (
     <div
-      className={`user-message${sourceItemId === item.id ? " source-highlight" : ""}`}
+      className={`user-message${mail ? " mail-row" : ""}${sourceItemId === item.id ? " source-highlight" : ""}`}
+      data-follows-mail={mail?.follows || undefined}
+      data-followed-by-mail={mail?.followed || undefined}
       key={item.id}
       data-item-id={item.id}
       tabIndex={-1}
@@ -1073,7 +1017,11 @@ export function Turn({
     </div>
   );
   const renderBlock = (block: ConversationBlock, blockIndex: number) => {
-          if (block.kind === "user") return <Fragment key={block.item.id}>{inputDivider(block.item)}{userMessage(block.item)}</Fragment>;
+          if (block.kind === "user") {
+            const mail = (other?: ConversationBlock) => other?.kind === "user" && isPeerInput(turn, other.item, firstUser);
+            return <Fragment key={block.item.id}>{inputDivider(block.item)}{userMessage(block.item, mail(block)
+              ? { follows: mail(blocks[blockIndex - 1]), followed: mail(blocks[blockIndex + 1]) } : undefined)}</Fragment>;
+          }
           if (block.kind === "preview") return <HistoryPreview item={block.item} agentId={agent.id} turnId={turn.id} />;
           // Sub-agents show in the left dock and leave only anchors here, so
           // the Agent's label goes with the first block people can see.
@@ -1147,28 +1095,16 @@ export function Turn({
             </Fragment>
           );
   };
-  // Runs of folded blocks become one row; a run of tools and sub-agents
-  // alone keeps its own rows, as before.
-  const folds = (block: ConversationBlock) => block.kind === "tools" || block.kind === "subagents"
-    || (block.kind === "user" && !!block.item._yuzunoInput && !yours(block.item) && !unconfirmed(block.item));
-  type Row = { block: ConversationBlock; at: number } | { fold: { block: ConversationBlock; at: number }[] };
-  const runs: Row[] = [];
-  blocks.forEach((block, at) => {
-    const last = runs.at(-1);
-    if (folds(block) && last && "fold" in last) last.fold.push({ block, at });
-    else runs.push(folds(block) ? { fold: [{ block, at }] } : { block, at });
-  });
-  const rows = runs.flatMap((row): Row[] => "fold" in row && !row.fold.some(member => member.block.kind === "user")
-    ? row.fold.map(member => ({ block: member.block, at: member.at })) : [row]);
+  // Each block is its own row (YN-271): mail and automatic messages say who
+  // sent them, and the Agent's label, tools and replies stay beside them in
+  // the conversation, never folded in with them.
   const blockKey = (block: ConversationBlock) => "item" in block ? block.item.id : block.items[0].id;
-  const rowKey = (row: Row) => "fold" in row ? `fold:${blockKey(row.fold[0].block)}` : blockKey(row.block);
-  const targetRow = targetBlock ? rows.find(row => "fold" in row ? row.fold.some(member => member.block === targetBlock) : row.block === targetBlock) : undefined;
   // The input this Turn is read at (T-6): the last of yours at or before the
   // row at the reading line, by the rows' own positions, in the messages the
   // Turn opens with (userPrefix) and then in its blocks; before any, none.
   const inputOf = (block: ConversationBlock) => block.kind === "user" && (yours(block.item) || unconfirmed(block.item)) ? block.item.id : null;
   const prefixInputs = userPrefix.map(inputOf);
-  const inputRows = rows.map(row => "fold" in row ? null : inputOf(row.block));
+  const inputRows = blocks.map(inputOf);
   const lastInput = (inputs: (string | null)[], at: number, before: string | null) => {
     let input = before;
     for (let index = 0; index <= at; index++) input = inputs[index] ?? input;
@@ -1186,8 +1122,8 @@ export function Turn({
     readingPlaces.current.prefix = [userPrefix.indexOf(block), place];
     reportReading();
   };
-  const readAt = (row: Row, place: -1 | 0 | 1) => {
-    readingPlaces.current.blocks = [rows.indexOf(row), place];
+  const readAt = (block: ConversationBlock, place: -1 | 0 | 1) => {
+    readingPlaces.current.blocks = [blocks.indexOf(block), place];
     reportReading();
   };
   return (
@@ -1269,20 +1205,12 @@ export function Turn({
           </details>
         )}
         <ClaudeSubAgentScope agentId={agent.id} turn={turn} live={agent.connectionState === "connected"}>
-        <ConversationRows id={`blocks:${turn.id}`} items={rows}
-          itemKey={rowKey}
-          estimate={row => "fold" in row ? 44 : row.block.kind === "tools" ? 70 : row.block.kind === "subagents" ? 0 : 220}
-          targetKey={targetRow ? rowKey(targetRow) : undefined}
+        <ConversationRows id={`blocks:${turn.id}`} items={blocks}
+          itemKey={blockKey}
+          estimate={block => block.kind === "tools" ? 70 : block.kind === "subagents" ? 0 : 220}
+          targetKey={targetBlock ? blockKey(targetBlock) : undefined}
           onReading={reportInput ? readAt : undefined}>
-        {row => "fold" in row ? (
-          <CollaborationFold key={rowKey(row)} id={`collab:${turn.id}:${rowKey(row)}`} members={row.fold.map(member => member.block)}
-            open={row.fold.some(member => !!shownItemId(member.block, windowed ? target?.itemId : sourceItemId)
-              || blockItems(member.block).some(item => pendingToolIds?.has(item.id))
-              || (isLatestAgentTurn && member.at > lastMessage))}
-            revealing={row.fold.some(member => !!(reveal?.itemId && shownItemId(member.block, reveal.itemId)))}>
-            {row.fold.map(member => renderBlock(member.block, member.at))}
-          </CollaborationFold>
-        ) : renderBlock(row.block, row.at)}</ConversationRows>
+        {renderBlock}</ConversationRows>
         </ClaudeSubAgentScope>
         <TurnResults agentId={agent.id} turn={turn} onFile={onFile} onDraft={onAnswer} onInteract={onResultInteract} />
         {!running && <TurnUnrun agent={agent} turn={turn} />}
