@@ -213,3 +213,71 @@ async fn an_answer_to_a_tasks_ask_is_kept_in_its_activity_once_per_message() {
     assert_eq!((after["task"]["status"].clone(), after["task"]["version"].clone()), (before["task"]["status"].clone(), before["task"]["version"].clone()),
         "an answer changes nothing of the task but its history");
 }
+
+/// The client IDs of the answers the task's activity keeps, oldest first.
+fn answered_by(ws: &Workspace, task: &str) -> Vec<String> {
+    answers(ws, task).iter().map(|a| a["source"]["askReply"]["clientMessageId"].as_str().unwrap().to_owned()).collect()
+}
+
+/// ④ The history follows the order Core accepted the user's messages in, as the ask's reply does: Home's late retry
+/// of an earlier message that was not recorded (the same answer sent again) records nothing after the newer answer,
+/// while the user changing back to it in a new message is recorded.
+#[tokio::test]
+async fn a_late_retry_of_an_earlier_answer_is_not_recorded_after_a_newer_one() {
+    let (_dir, ws, project) = lab();
+    set_leads(&ws, &project, &["a"]);
+    let (task, _) = task_in(&ws, &project, "Install both builds");
+    accept(&ws, "a", input("a1", 0, vec![bound("page", "status", &task), put("page/install", "ask")])).await;
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m1", "Both builds"), "accepted").await.unwrap();
+    // The same answer as a new message (its first could not be confirmed delivered): nothing more.
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m1b", "Both builds"), "accepted").await.unwrap();
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m2", "New build only"), "accepted").await.unwrap();
+    assert_eq!(answered_by(&ws, &task), ["m1", "m2"]);
+
+    // Home's late retry of m1b, accepted before m2: not the user's newest decision, in the ask or its task's history.
+    home::reply(&ws, project.clone(), answer(&ws, "page/install", 1, "m1b", "Both builds")).await.unwrap();
+    assert_eq!(answered_by(&ws, &task), ["m1", "m2"], "a late retry of an earlier answer is not recorded after the newer one");
+    assert_eq!(on_home(&ws, "page/install")["ask"]["replySnapshot"]["text"], "New build only");
+
+    // The user changing back in a new message is their newest decision: recorded.
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m3", "Both builds"), "accepted").await.unwrap();
+    assert_eq!(answered_by(&ws, &task), ["m1", "m2", "m3"]);
+}
+
+/// ④ Two answers are told apart by all the user said, never by the entry's text, which is cut at MAX_WORDS: two long
+/// answers alike until past the cut are both recorded.
+#[tokio::test]
+async fn two_long_answers_alike_until_past_the_cut_are_both_recorded() {
+    let (_dir, ws, project) = lab();
+    set_leads(&ws, &project, &["a"]);
+    let (task, _) = task_in(&ws, &project, "Install both builds");
+    accept(&ws, "a", input("a1", 0, vec![bound("page", "status", &task), put("page/install", "ask")])).await;
+    let long = "允".repeat(12_100);
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m1", &format!("{long}，两版都装")), "accepted").await.unwrap();
+    answered(&ws, &project, answer(&ws, "page/install", 1, "m2", &format!("{long}，只装新版")), "accepted").await.unwrap();
+    let kept = answers(&ws, &task);
+    assert_eq!(answered_by(&ws, &task), ["m1", "m2"], "two answers alike until past the cut");
+    assert_eq!(kept[0]["body"], kept[1]["body"], "their entries are alike, cut at the same place");
+}
+
+/// ④ The same words with other attachments are another answer, recorded, its entry naming them; the same words and
+/// attachments sent again right after themselves add nothing.
+#[tokio::test]
+async fn the_same_words_with_other_attachments_are_another_answer() {
+    let (_dir, ws, project) = lab();
+    set_leads(&ws, &project, &["a"]);
+    let (task, _) = task_in(&ws, &project, "Install both builds");
+    accept(&ws, "a", input("a1", 0, vec![bound("page", "status", &task), put("page/install", "ask")])).await;
+    let with = |client: &str, images: &[&str]| {
+        let mut input = answer(&ws, "page/install", 1, client, "Both builds");
+        input.images = images.iter().map(|image| image.to_string()).collect();
+        input
+    };
+    answered(&ws, &project, with("m1", &[]), "accepted").await.unwrap();
+    answered(&ws, &project, with("m2", &["img-1"]), "accepted").await.unwrap();
+    answered(&ws, &project, with("m3", &["img-1"]), "accepted").await.unwrap();
+    assert_eq!(answered_by(&ws, &task), ["m1", "m2"], "other attachments are another answer; the same again is not");
+    let kept = answers(&ws, &task);
+    assert!(!kept[0]["body"].as_str().unwrap().contains("Attached"), "{}", kept[0]["body"]);
+    assert!(kept[1]["body"].as_str().unwrap().ends_with("Attached: 1 image"), "{}", kept[1]["body"]);
+}
