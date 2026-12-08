@@ -41,6 +41,9 @@ struct FakeRuntime {
     unparked: AtomicUsize,
     /// Other work shows up once the kept session is parked.
     busy_after_park: AtomicBool,
+    /// By the time it is parked, the kept session has to be waited for
+    /// (an approval held, say), so it is not parked.
+    waits_once_parking: AtomicBool,
 }
 impl Runtime for FakeRuntime {
     fn update_ended(&self) {
@@ -78,6 +81,9 @@ impl Runtime for FakeRuntime {
                 !self.park_failed.load(Ordering::SeqCst),
                 "its Claude bridge is changing its session"
             );
+            if self.waits_once_parking.load(Ordering::SeqCst) {
+                self.keep.store(false, Ordering::SeqCst);
+            }
             let kept = usize::from(self.busy.load(Ordering::SeqCst) && self.keep.load(Ordering::SeqCst));
             self.parked.store(kept, Ordering::SeqCst);
             Ok(kept)
@@ -1258,6 +1264,31 @@ async fn other_work_after_parking_resumes_the_kept_session() {
     assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
     assert!(!f.controller.admission.snapshot().sealed);
     assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+}
+
+/// A kept session that has to be waited for by the time it is parked is not
+/// parked, and still holds the seal: no session parked does not mean none
+/// busy. The update waits, its admission draining again, before anything
+/// is detached.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_must_wait_by_parking_time_holds_the_seal() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    f.runtime.waits_once_parking.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap(), json!({"sealed":false}));
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0);
+    assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 0, "nothing was parked");
+    let admission = f.controller.admission.snapshot();
+    assert!(!admission.sealed);
+    assert_eq!(admission.operation_id.as_deref(), Some(op.id.as_str()));
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+    // Once its Turn is over, the next round seals as before.
+    f.runtime.busy.store(false, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap()["sealed"], true);
 }
 
 /// An update that fails before its seal recorded Flushing resumes what the

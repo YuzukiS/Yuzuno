@@ -223,9 +223,14 @@ async fn seal(this: &Controller, layout: &Layout, op: Operation) -> Result<Outco
             return Ok(Outcome::Answer(json!({"sealed":false,"reason":format!("{error:#}")})));
         }
     };
-    // Requests still finishing are `settle`'s, below.
-    if kept > 0 && !this.runtime_read(|runtime| runtime.blockers()).await?.is_empty() {
-        this.runtime.unpark().await;
+    // Checked whether or not any was parked: a kept session's Turn ran on
+    // through the checks above, and one that has to be waited for by now
+    // (an approval held, say) was not parked and is still busy. Requests
+    // still finishing are `settle`'s, below.
+    if !this.runtime_read(|runtime| runtime.blockers()).await?.is_empty() {
+        if kept > 0 {
+            this.runtime.unpark().await;
+        }
         this.admission.unseal(&op.id)?;
         return Ok(Outcome::Answer(json!({"sealed":false})));
     }
