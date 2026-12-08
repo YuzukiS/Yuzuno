@@ -594,6 +594,33 @@ mod tests {
         );
     }
 
+    /// A session handed over at Stop is not waited for or reconnected by the
+    /// Core it left, in the moments before that Core exits, and no other
+    /// bridge starts for it there (YN-266).
+    #[test]
+    fn a_session_handed_over_at_stop_is_not_waited_for_by_the_core_it_left() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = Workspace::new(root.path().into(), "/fixture".into(), "must-not-run".into()).unwrap();
+        let mut detail = super::super::storage::tests::record();
+        detail.agent.id = "c".into();
+        detail.agent.harness = "claude".into();
+        detail.agent.status = "working".into();
+        detail.agent.connection_state = "connected".into();
+        detail.agent.claude_session_id = Some("session".into());
+        ws.store.insert(&detail).unwrap();
+        let runtime = WorkspaceRuntime(ws.clone());
+        ws.handoff_plan(Some("op"));
+        // Its connection is no longer live here: without the handoff it
+        // would be waited for.
+        let rows = || runtime.blockers().unwrap().into_iter().map(|b| (b.handoff, b.waits)).collect::<Vec<_>>();
+        assert_eq!(rows(), vec![(false, Some("notReady".into()))]);
+        assert_eq!(runtime.sessions().unwrap().len(), 1);
+        ws.handoff_handed("c");
+        assert!(rows().is_empty(), "handed over, not waited for");
+        assert!(runtime.sessions().unwrap().is_empty(), "not reconnected here");
+        assert!(ws.handoff_holds("c"), "no other bridge starts for it here");
+    }
+
     /// A session the new Core took over is kept, not waited for, while the
     /// update that handed it over finishes there; once that update has
     /// ended, the next one waits for it (YN-266).

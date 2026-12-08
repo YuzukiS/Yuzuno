@@ -220,6 +220,9 @@ struct Inner {
     /// The update whose busy Claude sessions may be kept, when Apply allowed it.
     plan: Option<String>,
     parked: Vec<Kept>,
+    /// Handed to the helper at Stop: in the moments before this Core exits,
+    /// not its own to wait for, reconnect or start another bridge for.
+    handed: HashSet<String>,
     /// Taken over from the Core this one replaced: not handed over again.
     adopted: HashSet<String>,
     /// Being taken over now: no other bridge may start for them.
@@ -322,6 +325,12 @@ impl Workspace {
         inner.adopted_in = None;
     }
 
+    /// As `handoff_take` leaves an Agent it handed over.
+    #[cfg(test)]
+    pub(crate) fn handoff_handed(&self, id: &str) {
+        self.handoff.inner.lock().unwrap().handed.insert(id.to_owned());
+    }
+
     /// As `adopt_handoff` leaves an Agent it took over in `operation`.
     #[cfg(test)]
     pub(crate) fn handoff_taken_over(&self, operation: &str, id: &str) {
@@ -334,15 +343,19 @@ impl Workspace {
         self.handoff.inner.lock().unwrap().plan.clone()
     }
 
-    /// Whether this Agent's bridge is parked or being taken over: no other
-    /// bridge may start for it meanwhile.
+    /// Whether this Agent's bridge is parked, handed over or being taken
+    /// over: no other bridge may start for it meanwhile.
     pub(crate) fn handoff_holds(&self, id: &str) -> bool {
         let inner = self.handoff.inner.lock().unwrap();
-        inner.adopting.contains(id) || inner.parked.iter().any(|kept| kept.agent_id == id)
+        inner.adopting.contains(id) || inner.handed.contains(id) || inner.parked.iter().any(|kept| kept.agent_id == id)
     }
 
+    /// Whether this Agent's session is parked for the update or was handed
+    /// over at Stop: its bridge runs on, and this Core neither waits for it
+    /// nor reconnects it.
     pub(crate) fn handoff_parked(&self, id: &str) -> bool {
-        self.handoff.inner.lock().unwrap().parked.iter().any(|kept| kept.agent_id == id)
+        let inner = self.handoff.inner.lock().unwrap();
+        inner.handed.contains(id) || inner.parked.iter().any(|kept| kept.agent_id == id)
     }
 
     /// Whether a busy Agent's session is kept through the update planned now
@@ -587,7 +600,12 @@ impl Workspace {
     /// order, for the helper. From here this Core never touches them or their
     /// processes; it does not kill those it started when it ends.
     pub(crate) fn handoff_take(&self) -> Vec<OwnedFd> {
-        let kept = std::mem::take(&mut self.handoff.inner.lock().unwrap().parked);
+        let kept = {
+            let mut inner = self.handoff.inner.lock().unwrap();
+            let kept = std::mem::take(&mut inner.parked);
+            inner.handed.extend(kept.iter().map(|kept| kept.agent_id.clone()));
+            kept
+        };
         let mut fds = Vec::with_capacity(kept.len() * 3);
         for kept in kept {
             if let Owner::Child(child) = kept.owner {
