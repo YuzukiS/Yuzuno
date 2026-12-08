@@ -447,19 +447,16 @@
   .work-dock-open .work-dock-node {
     justify-self: center;
   }
+  /* Its name always in view, unlike the entries' names: a frame with only
+     its mark in it read as an empty field, and what it opens is what the
+     reader asked about (R-92). */
   .work-dock-open .work-dock-label {
     display: grid;
-    opacity: 0;
-    transition: opacity var(--motion-micro) var(--ease-standard);
   }
   .work-dock-open .work-dock-label strong {
     color: inherit;
     font-size: calc(8.5px + var(--font-adjust, 3px));
     font-weight: 600;
-  }
-  .work-dock:is(:hover, :focus-within) .work-dock-open .work-dock-label,
-  .work-dock-open[aria-expanded="true"] .work-dock-label {
-    opacity: 1;
   }
 }
 @media (hover: none) and (pointer: coarse) {
