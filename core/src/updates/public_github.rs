@@ -15,6 +15,7 @@ use axum::{
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper_util::client::proxy::matcher::Matcher;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     path::Path,
     sync::atomic::{AtomicU64, Ordering},
@@ -72,8 +73,20 @@ impl<'a> Route<'a> {
         Box::pin(self.public.get_json(endpoint)).await
     }
     pub async fn download(&mut self, endpoint: &str, path: &Path, limit: u64, timeout: Duration, progress: &AtomicU64) -> Result<()> {
+        self.transfer(endpoint, path, limit, timeout, progress, None).await
+    }
+
+    pub async fn download_archive(&mut self, endpoint: &str, path: &Path, bytes: u64, timeout: Duration, progress: &AtomicU64, expected: &str) -> Result<()> {
+        let mut hash = Sha256::new();
+        self.transfer(endpoint, path, bytes, timeout, progress, Some(&mut hash)).await?;
+        ensure!(progress.load(Ordering::Relaxed) == bytes && format!("{:x}", hash.finalize()) == expected,
+            "Downloaded archive does not match its signed checksum");
+        Ok(())
+    }
+
+    async fn transfer(&mut self, endpoint: &str, path: &Path, limit: u64, timeout: Duration, progress: &AtomicU64, mut digest: Option<&mut Sha256>) -> Result<()> {
         if self.via == Via::Gh {
-            match Box::pin(self.gh.download(endpoint, path, limit, timeout, progress)).await {
+            match Box::pin(self.gh.download(endpoint, path, limit, timeout, progress, digest.as_deref_mut())).await {
                 Err(error) if gh_unusable(&error) => {
                     // gh ran and was refused: the file is the one its download
                     // just created (create_new), empty or partial. A gh that
@@ -85,12 +98,15 @@ impl<'a> Route<'a> {
                         }
                     }
                     progress.store(0, Ordering::Relaxed);
+                    if let Some(hash) = digest.as_deref_mut() {
+                        *hash = Sha256::new();
+                    }
                     self.via = Via::Public;
                 }
                 answer => return answer,
             }
         }
-        Box::pin(self.public.download(endpoint, path, limit, timeout, progress)).await
+        Box::pin(self.public.download(endpoint, path, limit, timeout, progress, digest)).await
     }
 }
 
@@ -287,7 +303,7 @@ impl PublicGithub {
 
     /// One release asset into a new file at `path`, as gh's download does:
     /// at most `limit` bytes, within `timeout`, counting into `progress`.
-    pub async fn download(&self, endpoint: &str, path: &Path, limit: u64, timeout: Duration, progress: &AtomicU64) -> Result<()> {
+    pub async fn download(&self, endpoint: &str, path: &Path, limit: u64, timeout: Duration, progress: &AtomicU64, mut digest: Option<&mut Sha256>) -> Result<()> {
         check_shape(endpoint, Shape::Asset)?;
         let transfer = async {
             let response = self.open(endpoint, "application/octet-stream").await?;
@@ -305,6 +321,9 @@ impl PublicGithub {
                 total = total.checked_add(data.len() as u64).context("Release size overflow")?;
                 ensure!(total <= limit, "Release download exceeded its size limit");
                 file.write_all(&data).await?;
+                if let Some(hash) = digest.as_deref_mut() {
+                    hash.update(&data);
+                }
                 progress.store(total, Ordering::Relaxed);
             }
             file.sync_all().await?;

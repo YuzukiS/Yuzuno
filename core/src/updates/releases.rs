@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     fs::{self, File, OpenOptions},
-    io,
     path::{Component, Path},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -110,6 +109,7 @@ impl Candidate {
 }
 struct Job {
     cancelled: AtomicBool,
+    verified_files: AtomicU64,
     wake: Notify,
 }
 impl Job {
@@ -157,6 +157,8 @@ impl Releases {
         json!({"configured":self.config.is_some(),"repository":self.config.as_ref().map(|c| &c.repository),"reason":self.reason,
             "phase":s.phase,"candidate":s.candidate.as_ref().map(Candidate::public),"error":s.error,"checkedAt":s.checked_at,
             "receivedBytes":self.received.load(Ordering::Relaxed),"totalBytes":s.candidate.as_ref().map(|c| c.descriptor.archive_bytes),
+            "verifiedFiles":s.job.as_ref().map(|j| j.verified_files.load(Ordering::Relaxed)),
+            "totalFiles":s.candidate.as_ref().map(|c| c.descriptor.manifest.files.len() + 1),
             "via":s.via.map(Via::name)})
     }
     fn begin(&self, phase: &'static str) -> Option<Arc<Job>> {
@@ -166,6 +168,7 @@ impl Releases {
         }
         let job = Arc::new(Job {
             cancelled: AtomicBool::new(false),
+            verified_files: AtomicU64::new(0),
             wake: Notify::new(),
         });
         s.phase = phase;
@@ -380,7 +383,9 @@ impl Releases {
                 sum.checked_add(f.bytes).context("Release size overflow")
             })?;
         let work = layout.updates();
-        let reserve = candidate.descriptor.archive_bytes + 2 * expanded + 64 * 1024 * 1024;
+        // One private archive and one unpacked tree. A cross-device copy, if
+        // needed, checks space separately on its destination.
+        let reserve = candidate.descriptor.archive_bytes + expanded + MAX_DESCRIPTOR + 64 * 1024 * 1024;
         let temporary = tokio::task::spawn_blocking(move || -> Result<_> {
             // Only this source's abandoned private scratch directories are ours.
             for entry in fs::read_dir(&work)? {
@@ -406,12 +411,13 @@ impl Releases {
             config.repository, candidate.asset_id
         );
         let mut route = Route::new(&self.client, &self.public);
-        let transfer = route.download(
+        let transfer = route.download_archive(
             &endpoint,
             &archive,
             candidate.descriptor.archive_bytes,
             Duration::from_secs(300),
             &self.received,
+            &candidate.descriptor.archive_sha256,
         );
         let result = tokio::select! {
             result = transfer => result,
@@ -433,15 +439,13 @@ impl Releases {
                 job.check()?;
                 s.phase = "registering"; // cancellation can no longer report success
             }
-            catalog::register(
-                &layout.root,
-                &bundle.path,
-                &candidate.descriptor.manifest_sha256,
+            catalog::register_download(
+                &layout,
+                bundle,
                 &format!(
                     "Signed GitHub release {}/{}",
                     config.repository, candidate.descriptor.tag
                 ),
-                false,
             )?;
             temporary.close()?;
             Ok(())
@@ -523,9 +527,8 @@ fn verify_descriptor(
 fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> Result<Bundle> {
     job.check()?;
     ensure!(
-        fs::metadata(archive)?.len() == descriptor.archive_bytes
-            && package::sha256(archive)? == descriptor.archive_sha256,
-        "Downloaded archive does not match its signed checksum"
+        fs::metadata(archive)?.len() == descriptor.archive_bytes,
+        "Downloaded archive differs from its signed size"
     );
     let destination = parent.join("bundle");
     fs::create_dir(&destination)?;
@@ -547,8 +550,8 @@ fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> 
                     .all(|c| matches!(c, Component::Normal(_))),
             "Unsafe archive path"
         );
-        let (limit, executable) = if name == "manifest.json" {
-            (MAX_DESCRIPTOR, false)
+        let (limit, executable, expected_hash) = if name == "manifest.json" {
+            (MAX_DESCRIPTOR, false, &descriptor.manifest_sha256)
         } else {
             let file = descriptor
                 .manifest
@@ -559,7 +562,7 @@ fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> 
                 entry.size() == file.bytes,
                 "Archive file size differs from signed manifest"
             );
-            (file.bytes, file.executable)
+            (file.bytes, file.executable, &file.sha256)
         };
         ensure!(entry.size() <= limit, "Archive file exceeds signed size");
         let path = destination.join(name);
@@ -568,15 +571,15 @@ fn unpack(archive: &Path, parent: &Path, descriptor: &Descriptor, job: &Job) -> 
             .write(true)
             .create_new(true)
             .open(&path)?;
-        io::copy(&mut entry, &mut file)?;
+        ensure!(package::copy_sha256(&mut entry, &mut file)? == *expected_hash,
+            "Archive file differs from its signed checksum: {name}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                path,
-                fs::Permissions::from_mode(if executable { 0o555 } else { 0o444 }),
-            )?;
+            file.set_permissions(fs::Permissions::from_mode(if executable { 0o555 } else { 0o444 }))?;
         }
+        file.sync_all()?;
+        job.verified_files.fetch_add(1, Ordering::Relaxed);
     }
     let bundle = Bundle::verify(&destination, &descriptor.manifest_sha256)?;
     ensure!(

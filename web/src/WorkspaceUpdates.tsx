@@ -709,6 +709,12 @@ export function WorkspaceUpdates({
                       : t.installing(operation ? updateLabel(operation.phase, language) : null)}
           </p>
           {(step === "download" || step === "verify") && downloadProgress}
+          {step === "verify" && source?.phase === "verifying" && source.verifiedFiles != null && !!source.totalFiles && (
+            <div className="updates-download-progress">
+              <progress aria-label={t.sources.verifying} max={source.totalFiles} value={source.verifiedFiles} />
+              <small>{t.verifiedFiles(source.verifiedFiles, source.totalFiles)}</small>
+            </div>
+          )}
           {operation?.deadline && waiting && (
             <p className="update-card-meta updates-deadline">
               <Clock3 size={12} />

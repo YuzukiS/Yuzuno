@@ -10,6 +10,12 @@ use std::{
     path::Path,
 };
 
+enum Registration {
+    Initialize,
+    LocalCandidate,
+    SignedDownload,
+}
+
 pub fn register(
     root: &Path,
     source: &Path,
@@ -17,10 +23,6 @@ pub fn register(
     reviewed_source: &str,
     initialize: bool,
 ) -> Result<()> {
-    ensure!(
-        !reviewed_source.trim().is_empty() && reviewed_source.len() <= 512,
-        "Provide the reviewed source/review receipt"
-    );
     let bundle = Bundle::verify(source, expected_hash)?;
     if !root.exists() {
         fs::create_dir_all(root)?;
@@ -31,6 +33,23 @@ pub fn register(
         }
     }
     let layout = Layout::open(root)?;
+    let mode = if initialize { Registration::Initialize } else { Registration::LocalCandidate };
+    register_bundle(&layout, bundle, reviewed_source, mode)
+}
+
+/// A signed download already verified while unpacking into Core's private
+/// scratch tree. CLI registration always keeps its caller's source intact.
+pub(super) fn register_download(layout: &Layout, bundle: Bundle, reviewed_source: &str) -> Result<()> {
+    register_bundle(layout, bundle, reviewed_source, Registration::SignedDownload)
+}
+
+fn register_bundle(layout: &Layout, bundle: Bundle, reviewed_source: &str, mode: Registration) -> Result<()> {
+    ensure!(
+        !reviewed_source.trim().is_empty() && reviewed_source.len() <= 512,
+        "Provide the reviewed source/review receipt"
+    );
+    let root = &layout.root;
+    let initialize = matches!(mode, Registration::Initialize);
     let helper = state::private_file(&layout.updates().join("helper.lock"))?;
     helper.try_lock()?;
     let registration = state::private_file(&layout.updates().join("catalog.lock"))?;
@@ -68,22 +87,25 @@ pub fn register(
         .find(|r| r.release_id == bundle.manifest.release_id)
     {
         ensure!(
-            existing.manifest_sha256 == expected_hash,
+            existing.manifest_sha256 == bundle.manifest_sha256,
             "Release IDs are immutable; choose a new release ID for changed content"
         );
     }
-    let staged = bundle.stage(
-        &root.join(if initialize { "releases" } else { "incoming" }),
-        64 * 1024 * 1024,
-    )?;
+    let destination = root.join(if initialize { "releases" } else { "incoming" });
+    let reserve = 64 * 1024 * 1024;
+    let staged = if matches!(mode, Registration::SignedDownload) {
+        bundle.promote_owned(&destination, reserve)?
+    } else {
+        bundle.stage(&destination, reserve)?
+    };
     catalog
         .releases
-        .retain(|r| r.release_id != bundle.manifest.release_id);
+        .retain(|r| r.release_id != staged.manifest.release_id);
     catalog.releases.insert(
         0,
         CatalogEntry {
-            release_id: bundle.manifest.release_id,
-            manifest_sha256: expected_hash.into(),
+            release_id: staged.manifest.release_id.clone(),
+            manifest_sha256: staged.manifest_sha256.clone(),
             reviewed_at: state::now(),
             source: reviewed_source.into(),
         },

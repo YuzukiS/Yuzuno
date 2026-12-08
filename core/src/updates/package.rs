@@ -98,14 +98,21 @@ fn relative(path: &str) -> Result<&Path> {
 }
 
 pub fn sha256(path: &Path) -> Result<String> {
-    let mut file = File::open(path)?;
+    copy_sha256(&mut File::open(path)?, &mut std::io::sink())
+}
+
+pub(super) fn copy_sha256(reader: &mut impl Read, writer: &mut impl Write) -> Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer)?;
+        let n = match reader.read(&mut buffer) {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other?,
+        };
         if n == 0 {
             break;
         }
+        writer.write_all(&buffer[..n])?;
         hash.update(&buffer[..n]);
     }
     Ok(format!("{:x}", hash.finalize()))
@@ -312,6 +319,49 @@ impl Bundle {
         result?;
         Self::verify(&destination, &self.manifest_sha256)
     }
+
+    /// Publish an installer-owned, verified tree. The caller owns the catalog
+    /// lock and each file is already durable. Never move a caller's local build.
+    pub(super) fn promote_owned(mut self, releases: &Path, reserve: u64) -> Result<Self> {
+        let destination = releases.join(&self.manifest.release_id);
+        ensure_space(releases, reserve)?;
+        let parent = self.path.parent().context("Missing candidate directory")?;
+        if !destination.try_exists()? {
+            sync_directories(&self.path)?;
+            match fs::rename(&self.path, &destination) {
+                Ok(()) => {
+                    File::open(releases)?.sync_all()?;
+                    File::open(parent)?.sync_all()?;
+                    self.path = destination;
+                    return Ok(self);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let staged = if destination.try_exists()? {
+            Self::verify(&destination, &self.manifest_sha256)?
+        } else {
+            self.stage(releases, reserve)?
+        };
+        if self.path != staged.path {
+            fs::remove_dir_all(&self.path)?;
+            File::open(parent)?.sync_all()?;
+        }
+        Ok(staged)
+    }
+}
+
+/// Persist the names below the candidate before publishing its directory.
+fn sync_directories(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            sync_directories(&entry.path())?;
+        }
+    }
+    File::open(root)?.sync_all()?;
+    Ok(())
 }
 
 pub fn ensure_space(path: &Path, required: u64) -> Result<()> {

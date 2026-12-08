@@ -28,6 +28,7 @@ fn descriptor() -> Descriptor {
 fn job() -> Job {
     Job {
         cancelled: AtomicBool::new(false),
+        verified_files: AtomicU64::new(0),
         wake: Notify::new(),
     }
 }
@@ -45,14 +46,16 @@ fn authentic_signature_binds_source_manifest_and_archive() {
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("archive");
     fs::write(&archive, ARCHIVE).unwrap();
-    let bundle = unpack(&archive, dir.path(), &d, &job()).unwrap();
+    let work = job();
+    let bundle = unpack(&archive, dir.path(), &d, &work).unwrap();
+    assert_eq!(work.verified_files.load(Ordering::Relaxed) as usize, d.manifest.files.len() + 1);
     assert_eq!(bundle.manifest.release_id, "signed-test");
     fs::write(&archive, b"corrupt").unwrap();
     assert!(unpack(&archive, dir.path(), &d, &job())
         .err()
         .unwrap()
         .to_string()
-        .contains("signed checksum"));
+        .contains("signed size"));
 }
 
 #[test]
@@ -188,6 +191,10 @@ async fn signed_download_registers_only_then_requires_manual_prepare() {
         .unwrap()
         .operation
         .is_none());
+    use std::os::unix::fs::MetadataExt;
+    let managed = &c.layout.as_ref().unwrap().root;
+    let incoming = managed.join("incoming/signed-test");
+    let inode = fs::metadata(incoming.join("bin/yuzuno-workspace")).unwrap().ino();
     c.prepare("signed-test").await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while c.status().await.unwrap()["operation"]["phase"] != "prepared" {
@@ -197,12 +204,39 @@ async fn signed_download_registers_only_then_requires_manual_prepare() {
     .await
     .unwrap();
     assert_eq!(c.status().await.unwrap()["current"]["releaseId"], "initial");
+    assert!(!incoming.exists());
+    assert_eq!(fs::metadata(managed.join("releases/signed-test/bin/yuzuno-workspace")).unwrap().ino(), inode);
     fs::write(dir.path().join("offline"), "offline").unwrap();
     Releases::check(&c).unwrap();
     wait(&c, "failed").await;
     let s = c.releases.status();
     assert_eq!(s["candidate"]["releaseId"], "signed-test");
     assert!(!s.to_string().contains("secret diagnostic"));
+}
+
+#[tokio::test]
+async fn a_changed_archive_of_the_signed_size_never_enters_the_catalog() {
+    let (dir, c) = fixture();
+    Releases::check(&c).unwrap();
+    wait(&c, "available").await;
+    let mut changed = ARCHIVE.to_vec();
+    changed[0] ^= 1;
+    fs::write(dir.path().join("asset-3"), changed).unwrap();
+    Releases::download(&c, "signed-test").unwrap();
+    wait(&c, "failed").await;
+    assert!(c.releases.status()["error"].as_str().unwrap().contains("signed checksum"));
+    assert!(!c.layout.as_ref().unwrap().root.join("incoming/signed-test").exists());
+}
+
+#[test]
+fn extraction_rejects_a_file_that_differs_from_the_signed_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("archive");
+    fs::write(&archive, ARCHIVE).unwrap();
+    let mut d = descriptor();
+    d.manifest.files.get_mut("web/index.html").unwrap().sha256 = "0".repeat(64);
+    let error = unpack(&archive, dir.path(), &d, &job()).err().unwrap();
+    assert!(error.to_string().contains("Archive file differs from its signed checksum: web/index.html"));
 }
 
 #[tokio::test]
@@ -331,6 +365,7 @@ async fn private_draft_uses_real_gh_download_and_signature_verification() {
                 size,
                 Duration::from_secs(300),
                 &progress,
+                None,
             )
             .await
             .unwrap();
@@ -347,6 +382,7 @@ async fn private_draft_uses_real_gh_download_and_signature_verification() {
     .unwrap();
     assert_eq!(descriptor.tag, value("tag"));
     assert_eq!(descriptor.archive_bytes, archive_size);
+    assert_eq!(descriptor.archive_sha256, package::sha256(&temporary.path().join("tar.gz")).unwrap());
     let bundle = unpack(
         &temporary.path().join("tar.gz"),
         temporary.path(),
