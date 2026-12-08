@@ -51,7 +51,7 @@ fn close(ws: &Workspace, id: &str) {
 }
 
 fn words(ws: &Workspace, text: &str, id: &str) -> Words {
-    Words { workspace_id: ws.store.workspace_id().unwrap(), text: text.into(), text_blocks: None, client_message_id: id.into(), images: vec![], files: vec![] }
+    Words { workspace_id: ws.store.workspace_id().unwrap(), text: text.into(), text_blocks: None, client_message_id: id.into(), images: vec![], files: vec![], about: None }
 }
 
 fn receipt(ws: &Workspace, agent: &str, id: &str) -> Option<MessageReceipt> {
@@ -212,8 +212,11 @@ fn the_longest_head_fits_beside_the_longest_words() {
     let words = longest();
     // R-45: the front desk's follow-up head names the request's tasks, at most one per route (six), each name a line at most.
     let tasks: Vec<(String, String)> = (0..6).map(|i| (format!("{}-{i}", "K".repeat(48)), "😀".repeat(300))).collect();
-    for head in [request_head(&name, i64::MAX), follow_up_head(&name, i64::MAX, i64::MAX, Some(&tasks)),
-        follow_up_head(&name, i64::MAX, i64::MAX, None), split_head(&name, i64::MAX, i64::MAX, i64::MAX),
+    // YN-269: the report it was written beside, its key the longest a key is and its title a line at most.
+    let about = About { section_id: i64::MAX, key: format!("{0}/{0}", "k".repeat(48)), version: i64::MAX, title: "😀".repeat(300) };
+    for head in [request_head(&name, i64::MAX), follow_up_head(&name, i64::MAX, i64::MAX, Some(&tasks), None),
+        follow_up_head(&name, i64::MAX, i64::MAX, Some(&tasks), Some(&about)),
+        follow_up_head(&name, i64::MAX, i64::MAX, None, None), split_head(&name, i64::MAX, i64::MAX, i64::MAX),
         proposal_head(&name, i64::MAX, i64::MAX, &format!("{0}/{0}", "k".repeat(48)))] {
         let sent = message("m", &head, &words, None, &[], None);
         assert!(sent.text.len() - words.len() <= MAX_MESSAGE_TEXT - MAX_REPLY, "a head of {} bytes", sent.text.len() - words.len());
@@ -268,7 +271,7 @@ async fn a_follow_up_goes_to_the_front_desk_while_its_request_is_not_routed() {
     assert_eq!(answer["reply"]["deliveredTo"][0]["agentId"], "b");
     let sent = receipt(&ws, "b", "f1").unwrap();
     // b is the front desk: its head says how to reply to the follow-up, by its number (R-45); no task yet.
-    let head = follow_up_head("Code", 1, 1, Some(&[]));
+    let head = follow_up_head("Code", 1, 1, Some(&[]), None);
     assert!(head.starts_with("Follow-up #1 to R-1 from the user (project Code)."), "{head}");
     assert!(head.contains("project_route request R-1, your note, replyTo [1]"), "{head}");
     assert_eq!(sent.input.text, format!("{head}\n\n{text}"));

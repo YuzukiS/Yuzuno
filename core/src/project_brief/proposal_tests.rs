@@ -53,7 +53,7 @@ async fn a_leads_proposal_opens_a_request_only_on_new_once_linked_both_ways() {
     set_leads(&ws, &project, &["a"]);
     let workspace = ws.store.workspace_id().unwrap();
     submit(&ws, &project, Words { workspace_id: workspace.clone(), text: "选下一批运行改进".into(), text_blocks: None, client_message_id: "m1".into(),
-        images: vec![], files: vec![] }).await.unwrap();
+        images: vec![], files: vec![], about: None }).await.unwrap();
 
     // Only a lead proposes, and only under a request this Project has.
     let not_lead = reject(&ws, "b", input("p0", version(&ws, &project), vec![proposal("yn-1/split", 1, "阶段 Job 只读一遍")])).await;
@@ -123,7 +123,7 @@ async fn a_new_core_cannot_open_sends_nothing() {
     set_leads(&ws, &project, &["a"]);
     let workspace = ws.store.workspace_id().unwrap();
     submit(&ws, &project, Words { workspace_id: workspace, text: "选下一批运行改进".into(), text_blocks: None, client_message_id: "m1".into(),
-        images: vec![], files: vec![] }).await.unwrap();
+        images: vec![], files: vec![], about: None }).await.unwrap();
     accept(&ws, "a", input("p1", version(&ws, &project), vec![proposal("yn-1/split", 1, "阶段 Job 只读一遍")])).await;
     // Two leads and none chosen: no front desk.
     set_leads(&ws, &project, &["a", "c"]);
@@ -143,7 +143,7 @@ async fn a_new_not_delivered_opens_nothing_and_the_user_may_choose_again() {
     set_leads(&ws, &project, &["a"]);
     let workspace = ws.store.workspace_id().unwrap();
     submit(&ws, &project, Words { workspace_id: workspace, text: "选下一批运行改进".into(), text_blocks: None, client_message_id: "m1".into(),
-        images: vec![], files: vec![] }).await.unwrap();
+        images: vec![], files: vec![], about: None }).await.unwrap();
     accept(&ws, "a", input("p1", version(&ws, &project), vec![proposal("yn-1/split", 1, "阶段 Job 只读一遍")])).await;
     // A reply under a client ID already used for another message fails.
     let error = home::reply(&ws, project.clone(), answer(&ws, "yn-1/split", "new", "m1")).await.unwrap_err();
@@ -189,7 +189,7 @@ async fn a_new_delivered_but_not_kept_stays_open_and_opens_once_when_sent_again(
     set_leads(&ws, &project, &["a"]);
     let workspace = ws.store.workspace_id().unwrap();
     submit(&ws, &project, Words { workspace_id: workspace, text: "选下一批运行改进".into(), text_blocks: None, client_message_id: "m1".into(),
-        images: vec![], files: vec![] }).await.unwrap();
+        images: vec![], files: vec![], about: None }).await.unwrap();
     accept(&ws, "a", input("p1", version(&ws, &project), vec![proposal("yn-1/split", 1, "阶段 Job 只读一遍")])).await;
     let receipt = home::reply(&ws, project.clone(), answer(&ws, "yn-1/split", "new", "r1")).await.unwrap();
     assert_eq!(receipt.status, "rejected", "{receipt:?}");
@@ -234,7 +234,7 @@ async fn a_new_sent_again_opens_its_request_even_after_the_ask_was_resolved() {
     set_leads(&ws, &project, &["a"]);
     let workspace = ws.store.workspace_id().unwrap();
     submit(&ws, &project, Words { workspace_id: workspace, text: "选下一批运行改进".into(), text_blocks: None, client_message_id: "m1".into(),
-        images: vec![], files: vec![] }).await.unwrap();
+        images: vec![], files: vec![], about: None }).await.unwrap();
     accept(&ws, "a", input("p1", version(&ws, &project), vec![proposal("yn-1/split", 1, "阶段 Job 只读一遍")])).await;
     home::reply(&ws, project.clone(), answer(&ws, "yn-1/split", "new", "r1")).await.unwrap();
     accepted(&ws, "a", "r1");

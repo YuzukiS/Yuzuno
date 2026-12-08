@@ -17,6 +17,7 @@ import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
 import { ProjectHome } from "./ProjectHome";
+import { ProjectTalk, type TalkArrival, type TalkCommand } from "./ProjectTalk";
 import { RefreshHome } from "./home-tools";
 import { HomeNavigation, type HomeTarget } from "./home-navigation";
 import { HomeReadContext, type HomeRead } from "./home-read";
@@ -39,7 +40,7 @@ import "./project-dock.css";
 import { CardFoldWorkspace, unfoldAround } from "./card-fold";
 import { homeText } from "./home-text";
 import { ReportPage } from "./report/ReportPage";
-import { linkTo } from "./report/report-model";
+import { linkTo, type ReportReading } from "./report/report-model";
 import { ReportOpen, type ReportOpener } from "./report/report-open";
 import { RefreshChangedContext } from "./refresh-changed";
 import { settleWhenLanded } from "../settle";
@@ -143,7 +144,7 @@ export function Home({
   onNeedsYou?: (items: NeedsYouItem[]) => void;
   /** An Ask "next needs you" goes to, or an Agent whose ring in the Agent
    * list asked for its place here (T-43 v10.2); another jump is another `n`. */
-  jumpTo?: { projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; words?: string; n: number } | null;
+  jumpTo?: { projectId: string | null; sectionKey?: string; agentId?: string; request?: number; follow?: boolean; words?: string; reply?: number; n: number } | null;
   /** "Open on Home" on a reply from Home (T-9): the section and version it
    * answered, and the message to go back to; another opening is another `n`. */
   arrival?: { origin: HomeReplyOrigin; back: MessageLink; n: number } | null;
@@ -159,8 +160,9 @@ export function Home({
   project?: string | null;
   /** Opens a Project's page, at one of its cards when named (YN-86). */
   onOpenProject?: (projectId: string, sectionKey?: string) => void;
-  /** Opens a request's block on its Project's page (YN-241); `follow`: with the composer following it up. */
-  onOpenRequest?: (projectId: string, n: number, follow?: boolean, words?: string) => void;
+  /** Opens a request's block on its Project's page (YN-241); `follow`: with the composer following it up; `reply`: its
+   * conversation at that follow-up (R-82). */
+  onOpenRequest?: (projectId: string, n: number, follow?: boolean, words?: string, reply?: number) => void;
   /** Back to the whole of Home from a Project's page. */
   onCloseProject?: () => void;
 }) {
@@ -425,7 +427,7 @@ export function Home({
   const projectPanel = project ? data?.projects.find((panel) => panel.project.id === project) : undefined;
   /** A Project's page takes the jump that opened or named it (YN-86). */
   const projectFocus = project && jumpTo?.projectId === project && !jumpTo.agentId
-    ? { key: jumpTo.sectionKey, n: jumpTo.n, request: jumpTo.request, follow: jumpTo.follow, words: jumpTo.words }
+    ? { key: jumpTo.sectionKey, n: jumpTo.n, request: jumpTo.request, follow: jumpTo.follow, words: jumpTo.words, reply: jumpTo.reply }
     : null;
   useEffect(() => {
     // A saved order shows as soon as Core reports it.
@@ -519,6 +521,32 @@ export function Home({
   // it is neither drawn nor acted on, and nothing of it reaches the other
   // Workspace's Home (T-18 R2).
   const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
+  // The page's own dock stays usable under a report of its project (R-82 S1): the report takes the first row only.
+  const ownDock = !!project && !!report && report.link.projectId === project;
+  // A report opened where its project's page is not (the whole of Home, another project's page) has its project's
+  // composer in the dock instead (R-82 S3): the same draft as that page's, never the page's own. Not in the preview.
+  const reportTalk = !!report && !readOnly && !ownDock;
+  const dockLive = ownDock || reportTalk;
+  // What the report shows and what the composer below follows up (R-82 S2): the report's Follow up is the block's,
+  // run in the composer; its version and requests are what the composer offers.
+  const [reportReading, setReportReading] = useState<ReportReading | null>(null);
+  // What the report's own composer just sent (S3), said above it while that report is open: no page here shows where
+  // it went.
+  const [talkNotice, setTalkNotice] = useState<TalkArrival | null>(null);
+  useEffect(() => setTalkNotice(null), [report?.entry]);
+  // Each project's draft's target, as its composer says (a page's and a report's composer may both be mounted).
+  const [draftTargets, setDraftTargets] = useState<ReadonlyMap<string, number | null>>(new Map());
+  const draftTargetOf = useMemo(() => {
+    const tellers = new Map<string, (n: number | null) => void>();
+    return (projectId: string) => {
+      let tell = tellers.get(projectId);
+      if (!tell) tellers.set(projectId, (tell = (n) => setDraftTargets((was) => (was.get(projectId) === n ? was : new Map(was).set(projectId, n)))));
+      return tell;
+    };
+  }, []);
+  const dismissTalkNotice = useCallback(() => setTalkNotice(null), []);
+  const [reportFollow, setReportFollow] = useState<{ n: number; seq: number; entry: number } | null>(null);
+  const shownReading = report && dockLive && reportReading?.projectId === report.link.projectId ? reportReading : null;
   const arrivalRows = useHistoryPages(workspaceId, origin?.projectId ?? "", historyRevision(replyPanel, visibleHistoryEpoch),
     lookupArrival ? new URLSearchParams({ key: origin.key!, limit: "1", ...(origin.sectionId != null
       ? { sectionId: String(origin.sectionId) } : { version: String(origin.version) }) }).toString() : null, false, !report && (arrived.current !== arrival?.n || project === origin?.projectId));
@@ -936,6 +964,12 @@ export function Home({
   };
   const toWidgets = () => jumpToEl(() => document.getElementById(widgetsDomId), "start", true);
   const projectAgents = (id: string) => byProject.get(id) || noAgents;
+  // The report's project, for its composer when its page is not the one shown (R-82 S3).
+  const reportPanel = report ? data?.projects.find((panel) => panel.project.id === report.link.projectId) : undefined;
+  const reportCommand = useMemo<TalkCommand | null>(
+    () => (reportFollow && report && reportFollow.entry === report.entry ? { kind: "follow", n: reportFollow.n, seq: reportFollow.seq } : null),
+    [reportFollow, report],
+  );
   // A Project's page takes its jump once no report is open over it, so the card it names is shown and focused, never
   // under the report; Core's next read or the browser's Back clearing the jump leaves the one already taken.
   const pageFocus = useRef<{ project: string; focus: { key?: string; n: number } } | null>(null);
@@ -962,7 +996,7 @@ export function Home({
     <HomeReadContext.Provider value={readOnly ? null : homeRead}>
     <RefreshChangedContext.Provider value={readOnly ? null : changed}>
     <ReportOpen.Provider value={cardReport}>
-    <div className="home-stage">
+    <div className="home-stage" data-report={report ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
     <div
       ref={view}
       className={`home-view${report ? " is-under-report" : ""}`}
@@ -1024,10 +1058,14 @@ export function Home({
       ) : project ? (
         <ProjectHome
           key={project}
-          dock={dock}
+          dock={reportTalk ? null : dock}
           projectId={project}
           panel={projectPanel ?? null}
           covered={!!report}
+          onUncover={(then) => closeReport(then)}
+          reading={ownDock ? shownReading : null}
+          followUp={ownDock && report && reportFollow?.entry === report.entry ? reportFollow : null}
+          onDraftTarget={draftTargetOf(project)}
           historyEpoch={visibleHistoryEpoch}
           workspaceId={workspaceId}
           agents={projectAgents(project)}
@@ -1096,9 +1134,6 @@ export function Home({
         </div>
       )}
     </div>
-    {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it; a report
-        covers both rows. */}
-    {project && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={report ? true : undefined} />}
     {report && (
       <ReportPage
         key={report.entry}
@@ -1127,6 +1162,54 @@ export function Home({
         onRefreshChanged={changed}
         readError={error?.kind === "read" || error?.kind === "unavailable" ? error : null}
         onRetry={explicitRefresh}
+        draftTarget={dockLive ? draftTargets.get(report.link.projectId) ?? null : null}
+        onReading={setReportReading}
+        onFollowUp={(n) => {
+          // The composer below takes it; with none for this project (yet), its page, following it up (YN-241).
+          if (dockLive) setReportFollow((was) => ({ n, seq: (was?.seq ?? 0) + 1, entry: report.entry }));
+          else {
+            const projectId = report.link.projectId;
+            closeReport(() => onOpenRequest?.(projectId, n, true));
+          }
+        }}
+        onShowRequest={(n) => {
+          const projectId = report.link.projectId;
+          closeReport(() => onOpenRequest?.(projectId, n));
+        }}
+      />
+    )}
+    {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it. A report
+        of this page's project leaves it to the dock (R-82): the one place to write while reading, the report's own
+        layer above everything of Home's. Another project's report covers both rows and the dock, out of reach and
+        not drawn. After the report in the DOM, as on screen, so Tab goes from the report to the field; each slot
+        keeps its place, so the dock is never mounted again. */}
+    {(project || reportTalk) && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={report && !dockLive ? true : undefined} />}
+    {report && reportTalk && dock && (
+      <ProjectTalk
+        key={report.link.projectId}
+        projectId={report.link.projectId}
+        projectName={reportPanel?.project.name ?? ""}
+        workspaceId={workspaceId}
+        readOnly={false}
+        revision={revision}
+        leadCount={reportPanel?.contentEditors?.editorAgentIds?.length ?? 0}
+        onNavigate={onNavigate}
+        dock={dock}
+        mode="none"
+        command={reportCommand}
+        reading={shownReading}
+        onDraftTarget={draftTargetOf(report.link.projectId)}
+        onArrival={setTalkNotice}
+        notice={talkNotice}
+        onDismissNotice={dismissTalkNotice}
+        onShowRequest={(n) => {
+          const projectId = report.link.projectId;
+          closeReport(() => onOpenRequest?.(projectId, n));
+        }}
+        onShowFollowUp={(n, reply) => {
+          const projectId = report.link.projectId;
+          closeReport(() => onOpenRequest?.(projectId, n, false, undefined, reply));
+        }}
       />
     )}
     </div>

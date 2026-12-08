@@ -61,6 +61,14 @@ export const reportText = strings({
   showProject: "Show the project on Home",
   otherWorkspace: "This report link is to another Workspace's Home. Open the Yuzuno that holds that Workspace.",
   actions: "Report actions",
+  // Where the report's card came from, and following it up from here (R-82 §2.2).
+  sourceLabel: "Requests this report came from",
+  fromRequest: "From request",
+  requestName: (n: number, title: string | null) => (title ? `R-${n} “${title}”` : `R-${n}`),
+  showRequestLabel: (n: number) => `Show request R-${n}`,
+  followUp: (n: number) => `Follow up R-${n}`,
+  followingUp: (n: number) => `Following up R-${n} · back to the field`,
+  endedNote: "The task has ended and you can still follow up: a follow-up goes to the project's front desk, whether or not this report is still kept up.",
 }, {
   report: "报告",
   page: (title: string) => `报告：${title}`,
@@ -112,4 +120,11 @@ export const reportText = strings({
   showProject: "在 Home 上显示该项目",
   otherWorkspace: "此报告链接属于另一个工作区的 Home。请打开包含该工作区的 Yuzuno。",
   actions: "报告操作",
+  sourceLabel: "这份报告来自的请求",
+  fromRequest: "来自请求",
+  requestName: (n: number, title: string | null) => (title ? `R-${n}「${title}」` : `R-${n}`),
+  showRequestLabel: (n: number) => `显示请求 R-${n}`,
+  followUp: (n: number) => `补充 R-${n}`,
+  followingUp: (n: number) => `正在补充 R-${n} · 回到输入`,
+  endedNote: "任务已结束也能补充：补充交给项目前台，和这份报告是否继续维护无关。",
 });

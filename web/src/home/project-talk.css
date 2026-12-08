@@ -246,6 +246,21 @@ p.request-deliverable:hover {
   padding: 8px 12px 10px;
   border-top: 1px solid var(--line);
 }
+/* A report's requests to follow up, where the tag would be (R-82 §2.4): amber, as the tag. */
+.project-talk-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  min-width: 0;
+  margin: 0;
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-talk-suggest .talk-link {
+  color: var(--home-attention-ink);
+}
+.app.phone .project-talk-suggest .talk-link {
+  min-height: 44px;
+}
 .project-talk-quoting {
   display: flex;
   align-items: center;
@@ -438,4 +453,15 @@ p.request-deliverable:hover {
 }
 .request-mention-note.is-failed {
   color: var(--error-ink);
+}
+
+/* YN-269 (R-82 §2.6): under a follow-up, the report version it was written beside; it opens that version. */
+.project-talk-about {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: inherit;
+}
+.app.phone .project-talk-about {
+  min-height: 44px;
 }

@@ -40,7 +40,9 @@ import {
   type InstalledRelease,
 } from "./project-talk-api";
 import { NoteText } from "./NoteText";
+import { ReplyAbout } from "./ReplyAbout";
 import { talkText, type DraftHeld } from "./talk-text";
+import type { ReportReading } from "./report/report-model";
 import "./project-talk.css";
 import "./accept-suggestions.css";
 
@@ -168,7 +170,7 @@ export type TalkFetch = (n: number) => Promise<boolean>;
  * requests has it: a new request R-n, or a follow-up to R-n. `fresh`: no block of R-n was on the page before this
  * send; `delivered`: Core says it reached its Agents.
  */
-export type TalkArrival = { kind: "request" | "follow"; n: number; seq: number; fresh: boolean; delivered: boolean };
+export type TalkArrival = { kind: "request" | "follow"; n: number; seq: number; fresh: boolean; delivered: boolean; reply?: number };
 
 /** The send under way: its words' client ID, what it is, the requests shown before it, and whether it was told. */
 type Going = { id: string; kind: TalkArrival["kind"]; n?: number; before: ReadonlySet<number>; told: boolean };
@@ -204,6 +206,9 @@ export function ProjectTalk({
   onArrival,
   notice = null,
   onDismissNotice,
+  reading = null,
+  onDraftTarget,
+  onShowFollowUp,
 }: {
   projectId: string;
   projectName: string;
@@ -231,8 +236,9 @@ export function ProjectTalk({
   /** Home's dock under its scroller (YN-212 §4.1): the composer stays there on screen, whichever view shows. null
    * while it is not laid out yet (nothing is drawn); without one the composer stays under the conversation. */
   dock?: HTMLElement | null;
-  /** What the page shows (YN-212 §3.1): its requests' blocks, or this conversation. */
-  mode?: "requests" | "chat";
+  /** What the page shows (YN-212 §3.1): its requests' blocks, or this conversation; `none`, the composer alone, for a
+   * report of this project opened where its page is not (R-82 S3): its requests are still read, for what is sent. */
+  mode?: "requests" | "chat" | "none";
   /** A block's action, run here. */
   command?: TalkCommand | null;
   /** A request's link in the conversation: its block. */
@@ -247,6 +253,13 @@ export function ProjectTalk({
   notice?: TalkArrival | null;
   /** The notice goes: closed, its request shown, or another send under way. */
   onDismissNotice?: () => void;
+  /** A report of this project read above the composer (R-82): its requests are offered to follow up while the draft
+   * follows nothing up. */
+  reading?: ReportReading | null;
+  /** The request the draft follows up, each time it changes (null: none), for the report's Follow up. */
+  onDraftTarget?: (n: number | null) => void;
+  /** A follow-up just added, shown where it is: request `n`'s conversation at follow-up `reply` (R-82 §2.7). */
+  onShowFollowUp?: (n: number, reply: number) => void;
 }) {
   const language = useLanguage();
   const t = talkText(language);
@@ -430,14 +443,27 @@ export function ProjectTalk({
       drafts.save(draftSlot, worthKeeping(value) ? value : null);
       return value;
     });
+  useEffect(() => onDraftTarget?.(draft.quote ?? null), [draft.quote, onDraftTarget]);
+  // Leaving, the composer follows nothing up as far as the report is told.
+  useEffect(() => () => onDraftTarget?.(null), [onDraftTarget]);
   const sendSlot = talkSlot(workspaceId, projectId, quote?.n);
   const images = draft.images ?? [];
   const files = draft.files ?? [];
+  // The report version on the screen (R-82 §2.6), for a follow-up to one of the requests it came from: none otherwise.
+  const aboutTarget = quote && reading?.projectId === projectId && reading.sectionId !== null && reading.requests.some((r) => r.n === quote.n)
+    ? { sectionId: reading.sectionId, version: reading.version } : null;
+  // Whether this Core takes it, as its newest page of requests says (`followUpAbout`): null before one is read, when
+  // it goes, and only Core's explicit refusal of the field takes it out again (sendWords). Once refused, never again.
+  const [aboutRefused, setAboutRefused] = useState(false);
+  const takesAbout = aboutRefused ? false : page ? page.followUpAbout === true : null;
   const outgoing = {
     ...trimmed(words),
     ...(images.length ? { images: images.map((image) => image.id) } : {}),
     ...(files.length ? { files } : {}),
+    ...(aboutTarget && takesAbout !== false ? { about: aboutTarget } : {}),
   };
+  // A follow-up an older Core took without its version: said once under the field, until the next send.
+  const [aboutDropped, setAboutDropped] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const kept = pendingWords(sendSlot);
   // Kept from a send Core did not answer; not the send under way, which is kept in the slot as it goes.
@@ -455,7 +481,9 @@ export function ProjectTalk({
   const [sendError, setSendError] = useState("");
   const deskId = desk?.effectiveAgentId ?? null;
   const deskName = deskId ? agents.get(deskId)?.name || t.someone : "";
-  const blocked = !quote && !deskId;
+  // No front desk takes what is said, a follow-up included: Core gives follow-ups to the front desk (R-45, R-82 §2.5).
+  // A follow-up waits for the desk's read to say there is none; a new request needs one known.
+  const blocked = quote ? !!desk && !deskId : !deskId;
   // Who takes a new request is known here; a follow-up's Agents only Core knows, and it refuses for them (YN-134 D14, YN-145).
   const deskAgent = deskId ? agents.get(deskId) : undefined;
   const refusal = !quote && deskAgent && !takesImages(deskAgent.harness) ? t.deskNoImages(deskName) : null;
@@ -473,14 +501,14 @@ export function ProjectTalk({
   const [landed, setLanded] = useState<{ selector: string; seq: number } | null>(null);
   const modeNow = useRef(mode);
   modeNow.current = mode;
-  function tell(n: number, delivered: boolean, selector: string) {
+  function tell(n: number, delivered: boolean, selector: string, reply?: number) {
     const now = going.current;
     if (!now || now.told) return;
     now.told = true;
     told.current += 1;
     // In the conversation the words themselves arrive; the page says where their request is.
     if (modeNow.current === "chat") setLanded({ selector, seq: told.current });
-    onArrival?.({ kind: now.kind, n, seq: told.current, fresh: !now.before.has(n), delivered });
+    onArrival?.({ kind: now.kind, n, seq: told.current, fresh: !now.before.has(n), delivered, ...(reply !== undefined ? { reply } : {}) });
   }
   useEffect(() => {
     const now = going.current;
@@ -492,7 +520,7 @@ export function ProjectTalk({
     }
     const request = requests.find((r) => r.n === now.n);
     const reply = request?.replies.find((r) => r.messageId === now.id);
-    if (request && reply) tell(request.n, replyDelivered(reply), `[data-reply="${request.n}:${reply.n}"]`);
+    if (request && reply) tell(request.n, replyDelivered(reply), `[data-reply="${request.n}:${reply.n}"]`, reply.n);
     // tell reads what is under way when called.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requests]);
@@ -515,6 +543,7 @@ export function ProjectTalk({
     setOffer(null);
     setBusy(true);
     setSendError("");
+    setAboutDropped(null);
     onDismissNotice?.();
     const sending = sendWords(sendSlot, projectId, workspaceId, outgoing, quote?.n);
     // The words' client ID, kept in their slot before anything goes.
@@ -524,6 +553,10 @@ export function ProjectTalk({
       : null;
     try {
       const answer = await sending;
+      if (answer.aboutDropped && quote) {
+        setAboutRefused(true);
+        setAboutDropped(quote.n);
+      }
       const focused = !!formRef.current?.contains(document.activeElement);
       setDraft((was) => {
         const next = afterSent(was, sent);
@@ -539,7 +572,7 @@ export function ProjectTalk({
         setPage((was) => (was ? withConfirmed(was, confirmed.current.requests) : was));
         tell(request.n, delivered(request.delivery), `[data-words="${request.n}"]`);
       } else if (quote && answer.reply !== null) {
-        tell(quote.n, answer.receipts.length > 0 && answer.receipts.every((r) => delivered(r.status)), `[data-reply="${quote.n}:${answer.reply}"]`);
+        tell(quote.n, answer.receipts.length > 0 && answer.receipts.every((r) => delivered(r.status)), `[data-reply="${quote.n}:${answer.reply}"]`, answer.reply);
       }
       toBottom.current = true;
       setReads((n) => n + 1);
@@ -779,6 +812,8 @@ export function ProjectTalk({
               {replyDelivered(reply)
                 ? <span className="project-talk-receipt">{t.passedTo(reply.deliveredTo.map((to) => nameOf(to.agentId)).join(language === "zh-Hans" ? "、" : ", "))}</span>
                 : unconfirmed(`f:${n}:${reply.n}`, request, reply)}
+              {/* YN-269: the report version it was written beside, which opens as it was. */}
+              {reply.about && <ReplyAbout about={reply.about} workspaceId={workspaceId} projectId={projectId} className="talk-link project-talk-about" />}
             </span>
           </li>
         );
@@ -818,6 +853,7 @@ export function ProjectTalk({
       </Tip>
     );
   }
+  const suggested = !quote && !readOnly && !offer && reading?.projectId === projectId ? reading.requests : [];
   // The composer (YN-212 §4): in Home's dock when there is one, under the conversation otherwise.
   const form = (
     <form
@@ -844,10 +880,12 @@ export function ProjectTalk({
             <button
               type="button"
               className="talk-link"
-              aria-label={t.showArrivedLabel(notice.n)}
+              aria-label={notice.kind === "follow" && notice.reply !== undefined && onShowFollowUp ? t.showFollowUpLabel(notice.n) : t.showArrivedLabel(notice.n)}
               onClick={() => {
                 onDismissNotice?.();
-                onShowRequest?.(notice.n);
+                // A follow-up: that very follow-up in its request's conversation (R-82 §2.7); else the request's block.
+                if (notice.kind === "follow" && notice.reply !== undefined && onShowFollowUp) onShowFollowUp(notice.n, notice.reply);
+                else onShowRequest?.(notice.n);
               }}
             >
               {t.showArrived}
@@ -892,6 +930,27 @@ export function ProjectTalk({
           </span>
         </div>
       )}
+      {/* A report of this project above (R-82 §2.4): while the draft follows nothing up, each request it came from,
+          by number, to follow up at once; the draft is in sight, so nothing is asked. Never chosen for the user. */}
+      {suggested.length > 0 && (
+        <p className="project-talk-suggest">
+          {suggested.map((request) => (
+            <button
+              key={request.n}
+              type="button"
+              className="talk-link"
+              data-suggest={request.n}
+              aria-label={t.suggestLabel(request.n, request.title)}
+              onClick={() => {
+                write({ quote: request.n });
+                requestAnimationFrame(() => composer.current?.focusEnd());
+              }}
+            >
+              {t.suggest(request.n)}
+            </button>
+          ))}
+        </p>
+      )}
       {quote && (
         <p className="project-talk-quoting">
           <span>{t.followUpTo(quote.n, quote.title)}</span>
@@ -918,7 +977,7 @@ export function ProjectTalk({
         <button
           type="submit"
           className="primary-button project-talk-send"
-          aria-label={t.send}
+          aria-label={quote ? t.sendFollowUp(quote.n) : t.send}
           aria-busy={busy || undefined}
           disabled={!canSend}
           // A press of Send leaves the focus where it was (YN-226): the user writes on, and a phone's keyboard stays up.
@@ -929,6 +988,7 @@ export function ProjectTalk({
       </div>
       <ReplyLength text={words.text} />
       {unanswered && <p className="home-note" role="status">{t.kept}</p>}
+      {aboutDropped !== null && <p className="home-note" role="status" data-about-dropped="">{t.aboutDropped(aboutDropped)}</p>}
       {(sendError || loadError) && (
         <p className="inline-error" role="alert">
           {sendError || loadError}
@@ -936,6 +996,12 @@ export function ProjectTalk({
       )}
       {deskId && !quote ? (
         <p className="project-talk-hint">{t.hint(deskName)}</p>
+      ) : deskId && quote ? (
+        <p className="project-talk-hint">
+          {t.followHint(deskName, quote.n)}
+          {/* R-82 §2.6: whether the version read goes with it. */}
+          {aboutTarget && <span data-about-hint={takesAbout === false ? "older" : ""}> {takesAbout === false ? t.aboutOlderCore : t.aboutNote(aboutTarget.version)}</span>}
+        </p>
       ) : desk && !deskId ? (
         // Why the field takes nothing, where it is.
         <p className="project-talk-hint" data-missing="">
@@ -949,6 +1015,7 @@ export function ProjectTalk({
       ) : null}
     </form>
   );
+  if (mode === "none") return <>{dock && createPortal(form, dock)}</>;
   return (
     <>
       <section

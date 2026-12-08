@@ -256,7 +256,7 @@ async function check(run) {
 
     // A follow-up from a request: its tag above the field; what is written and the tag stay after a reload.
     await page.evaluate(() => (document.querySelector(".home-view").scrollTop = 0));
-    await page.locator('[data-request-block="5"] .request-block-action[data-action="follow"]').click();
+    await page.locator('[data-request-block="5"] [data-action="follow"]').click();
     const quoting = page.locator(".home-dock .project-talk-quoting");
     await quoting.waitFor({ timeout: 5000 });
     assert.match(await quoting.innerText(), new RegExp(R5));

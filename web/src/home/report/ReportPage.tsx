@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ArrowLeft, AlarmClock, ChevronRight, Eye, Info, LoaderCircle, MessageSquareReply } from "lucide-react";
 import { errorText } from "../../api";
 import { CopyButton } from "../../components";
@@ -23,7 +23,7 @@ import { BriefStateScope } from "../brief/brief-state";
 import { DataAsOf } from "../DataAsOf";
 import { SectionTime } from "../SectionCard";
 import type { HomeData, Section, SectionAttachment } from "../types";
-import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, type FigureEntry, type OutlineEntry, type ReportPlace } from "./report-model";
+import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, reportRequests, type FigureEntry, type OutlineEntry, type ReportPlace, type ReportReading, type ReportRequest } from "./report-model";
 import { reportText } from "./report-text";
 import { useOpenedReceipt } from "./report-opened";
 import { RefreshPanel } from "../RefreshPanel";
@@ -65,6 +65,10 @@ export function ReportPage({
   onRefreshChanged,
   readError = null,
   onRetry,
+  draftTarget = null,
+  onFollowUp,
+  onShowRequest,
+  onReading,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -88,6 +92,14 @@ export function ReportPage({
   readError?: { reason: string } | null;
   /** Reads Home again, as Home's own Refresh does. */
   onRetry?: () => void;
+  /** The request the project's draft follows up now, if any (R-82): its Follow up here only goes back to the field. */
+  draftTarget?: number | null;
+  /** Follow up request `n` in the project's composer (R-72's Follow up: the draft is never taken over unasked). */
+  onFollowUp?: (n: number) => void;
+  /** Shows request `n`'s block, the report closed. */
+  onShowRequest?: (n: number) => void;
+  /** The version on screen and the requests its card came from, each time they change; null once the page goes. */
+  onReading?: (reading: ReportReading | null) => void;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -230,6 +242,17 @@ export function ReportPage({
   // The page takes focus as it opens, and gives it to its title once there
   // is one, unless the user has moved it meanwhile.
   useEffect(() => root.current?.focus({ preventScroll: true }), []);
+  // The page's own height, for its rail's (report.css): a dock below it takes the rest of the window (R-82 S1).
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const read = () => element.style.setProperty("--report-height", `${element.clientHeight}px`);
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   const titled = !!page;
   useEffect(() => {
     if (titled && document.activeElement === root.current) heading.current?.focus({ preventScroll: true });
@@ -292,6 +315,22 @@ export function ReportPage({
     </button>
   );
   const summary = parts?.summary ?? null;
+  // The requests this card came from (R-82 §2.2): the card's own, from the version shown, or from the live version of
+  // the same card when the one shown was read without it; a past refresh issue is the same card's.
+  const cardSection = shown?.card ? shown : liveNow?.card && shown && liveNow.id === shown.id ? liveNow : shown;
+  const requests = useMemo(() => reportRequests(cardSection), [cardSection]);
+  const reading: ReportReading | null = page
+    ? { projectId: link.projectId, key: page.key, sectionId: typeof page.id === "number" ? page.id : null, version: page.version, title: page.title, requests }
+    : null;
+  const readingKey = reading ? JSON.stringify(reading) : "";
+  const tellReading = useRef(onReading);
+  tellReading.current = onReading;
+  useEffect(() => {
+    tellReading.current?.(readingKey ? (JSON.parse(readingKey) as ReportReading) : null);
+  }, [readingKey]);
+  useEffect(() => () => tellReading.current?.(null), []);
+  const ended = !!page && (unmaintained(page) || page.historyReason === "archived" || !!cardSection?.card?.task.archived ||
+    ["done", "cancelled"].includes(cardSection?.card?.task.status ?? ""));
   return (
     <section
       ref={root}
@@ -471,6 +510,15 @@ export function ReportPage({
                       <SectionTime label={home.nextUpdate} iso={page.time?.nextUpdate} />
                       {changes && changes.size > 0 && <span className="report-changes">{t.blocksUpdated(changes.size)}</span>}
                     </p>
+                    {requests.length > 0 && (
+                      <ReportSource
+                        requests={requests}
+                        target={draftTarget}
+                        ended={ended}
+                        onFollowUp={readOnly ? undefined : onFollowUp}
+                        onShowRequest={onShowRequest}
+                      />
+                    )}
                     {/* Not recorded as read (YN-86): said, never retried here; it stays marked as changed. */}
                     {receipt !== null && (
                       <p className="home-note report-opened-note" role="status">
@@ -597,6 +645,50 @@ function RepairedNote({ section }: { section: Section }) {
         ))}
       </ul>
       {repairs.length > listed.length && <p>{home.moreRepairs(repairs.length - listed.length)}</p>}
+    </div>
+  );
+}
+
+/**
+ * Where the report's card came from, and following each request up from here (R-82 §2.2): one line a request, its
+ * number always said. Follow up is R-72's: a draft that is another request's, or a new one, is asked about first.
+ * Following up one the draft already follows up only goes back to the field. Read only: the requests alone.
+ */
+function ReportSource({ requests, target, ended, onFollowUp, onShowRequest }: {
+  requests: ReportRequest[];
+  target: number | null;
+  ended: boolean;
+  onFollowUp?: (n: number) => void;
+  onShowRequest?: (n: number) => void;
+}) {
+  const t = useStrings(reportText);
+  return (
+    <div className="report-source" role="group" aria-label={t.sourceLabel}>
+      <ul>
+        {requests.map((request) => (
+          <li key={request.n} data-request={request.n}>
+            <span className="report-source-from">{t.fromRequest}</span>{" "}
+            {onShowRequest ? (
+              <button type="button" className="report-source-name" aria-label={t.showRequestLabel(request.n)} onClick={() => onShowRequest(request.n)}>
+                {t.requestName(request.n, request.title)}
+              </button>
+            ) : (
+              <span className="report-source-name">{t.requestName(request.n, request.title)}</span>
+            )}
+            {onFollowUp && (
+              <button
+                type="button"
+                className="report-source-follow"
+                data-following={target === request.n ? "" : undefined}
+                onClick={() => onFollowUp(request.n)}
+              >
+                {target === request.n ? t.followingUp(request.n) : t.followUp(request.n)}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      {onFollowUp && ended && <p className="report-source-note">{t.endedNote}</p>}
     </div>
   );
 }

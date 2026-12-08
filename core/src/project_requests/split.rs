@@ -102,7 +102,7 @@ pub(super) async fn open(ws: &Arc<Workspace>, actor: &str, n: i64, m: i64) -> Re
                 ))?;
             let words = Words {
                 workspace_id: place.workspace, text: reply.text, text_blocks: reply.text_blocks,
-                client_message_id: message_id(&request.id, m), images: reply.images, files: reply.files,
+                client_message_id: message_id(&request.id, m), images: reply.images, files: reply.files, about: None,
             };
             Ok((project, words))
         })
