@@ -156,6 +156,42 @@ pub(super) fn validate(
     Ok(None)
 }
 
+/// Whether a task in `status` with `result` (its current one) waits for the
+/// user's acceptance with nobody to review it first (R-86 ①): the task and
+/// its result are in review, and the result was mailed to no Agent, because
+/// the task had no dispatch (its holder's own result, `unbound_result`) or
+/// the user dispatched it (`user_dispatch`), as `notification` kept it. A
+/// lead's executor's review result went to that lead, who reviews it first.
+pub(crate) fn unreviewed(status: &str, result: &Value) -> bool {
+    status == "review"
+        && result["status"] == "review"
+        && result["notification"]["state"] == "not_requested"
+        && matches!(result["notification"]["reason"].as_str(), Some("unbound_result" | "user_dispatch"))
+}
+
+/// Whom a result's `notification` mailed, in a line of its own (R-86 ②):
+/// apart from what the result did to its requests, which mail never says.
+pub(super) fn notified(notification: &Value) -> Value {
+    let state = notification["state"].as_str().unwrap_or("unknown");
+    let reason = notification["reason"].as_str();
+    let recipient = notification["recipient"]["name"].as_str().unwrap_or("its dispatcher");
+    let text = match (state, reason) {
+        ("not_requested", Some("unbound_result")) => "Mailed no one: this task has no dispatch, so no Agent was told of this result.".to_owned(),
+        ("not_requested", Some("user_dispatch")) => "Mailed no one: the user dispatched this task, so no Agent was told of this result.".to_owned(),
+        ("pending", _) => format!("Mailed {recipient}, who dispatched this task, with this result."),
+        ("error", reason) => format!("Not mailed: {recipient} cannot take mail ({}).", reason.unwrap_or("unknown")),
+        (state, _) => format!("Mail: {state}."),
+    };
+    let mut out = json!({"state":state,"text":text});
+    if let Some(reason) = reason {
+        out["reason"] = json!(reason);
+    }
+    if notification["recipient"].is_object() {
+        out["recipient"] = json!({"kind":notification["recipient"]["kind"],"id":notification["recipient"]["id"],"name":recipient});
+    }
+    out
+}
+
 pub(super) fn notification(
     store: &Store,
     db: &Connection,

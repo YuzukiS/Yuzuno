@@ -396,8 +396,9 @@ fn pick(from: &Value, keys: &[&str]) -> Value {
 /// or renamed, so a caller reading `task.id`, `task.version` or
 /// `task.result.id` reads the same value. Kept: the task's identity, status
 /// and version (what a next write needs), the activity it recorded, and for a
-/// result, a dispatch or a mail the identities made. The whole task is one
-/// task_get away.
+/// result, a dispatch or a mail the identities made; what it did to each
+/// request routed to its card (`requests`) and whom it mailed (`notified`),
+/// R-86 ②. The whole task is one task_get away.
 fn receipt(value: &Value) -> Value {
     let task = &value["task"];
     let mut short = pick(task, &["id", "title", "status", "version", "updatedAt"]);
@@ -433,6 +434,12 @@ fn receipt(value: &Value) -> Value {
     for key in ["projectNotice", "claimNotice"] {
         if let Some(notice) = value.get(key) {
             out[key] = notice.clone();
+        }
+    }
+    // What it did to each request routed to its card, and whom it mailed, said apart (R-86 ②).
+    for key in ["requests", "notified"] {
+        if let Some(said) = value.get(key) {
+            out[key] = said.clone();
         }
     }
     // A content editor's advice where an outcome goes on Home (T-154), and

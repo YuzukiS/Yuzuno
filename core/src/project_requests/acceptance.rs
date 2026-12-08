@@ -1,7 +1,8 @@
 //! The requests that wait for the user to accept them (YN-241, R-56 follow-up
 //! #1): Home's Needs you lists each once, across Projects, by the same rule as
 //! its Project's page (web/src/home/request-blocks.ts `stateOf`, "accept"):
-//! settled (every card's task ended, or answered with no card) and not
+//! settled (every card's task ended or waits for the user with nobody to
+//! review it first, R-86 ①, or answered with no card) and not
 //! confirmed since its newest change (progress.rs), its words delivered to the
 //! front desk, no open Ask of its own tasks or proposal asked under it (that
 //! Ask stands in Needs you itself), and no follow-up of the user's after its
@@ -37,6 +38,10 @@ pub(crate) struct Awaiting {
     /// What its newest delivery suggests the user may follow up, as its page
     /// reads it (suggested.rs, R-72), or null.
     pub suggested: Value,
+    /// Its cards' tasks, by their keys as shown: confirming it completes
+    /// those that wait for the user (R-86 ①), so an executor the user
+    /// dispatched to one is accepted here, not as an item of its own.
+    pub tasks: Vec<String>,
 }
 
 /// The hint's length in characters, as the page's (web/src/home/project-talk.ts `untitledHint`).
@@ -67,7 +72,9 @@ pub(crate) fn awaiting(db: &Connection, project: &str) -> Result<Vec<Awaiting>> 
         };
         let delivered_at = standing.round.delivered.clone();
         let suggested = standing.round.suggested.clone();
+        let tasks = standing.tasks.iter().map(|task| progress::task_key(db, task)).collect();
         found.push(Awaiting {
+            tasks,
             n: request.n,
             title: request.title.clone().filter(|title| !title.trim().is_empty()),
             hint: clip(&request.text, HINT_CHARS),
@@ -97,40 +104,66 @@ fn waiting(db: &Connection, project: &str) -> Result<Vec<(Request, progress::Sta
     let mut ties: Option<Vec<(Option<String>, Option<i64>)>> = None;
     for request in candidates(db, project)? {
         let standing = progress::standing(db, &request.id, request.confirmed_at.as_deref())?;
-        if !matches!(standing.state, "ended" | "answered") {
-            continue;
+        if let (None, own) = hold(db, project, &request, &standing, &mut ties)? {
+            found.push((request, standing, own));
         }
-        if !reached(delivery(db, &request.id, &request.front_agent_id, &request.message_id, None)?.as_deref()) {
-            continue;
-        }
-        // The user followed it up after its newest delivery: theirs again only once something new is delivered.
-        if standing.round.reopened_by.is_some() {
-            continue;
-        }
-        let mut own = vec![];
-        for task in &standing.tasks {
-            if progress::shown_under(db, task, request.n)? {
-                own.push(task.clone());
-            }
-        }
-        let ties = match &mut ties {
-            Some(ties) => ties,
-            None => ties.insert(crate::project_brief::open_ask_ties(db, project)?),
-        };
-        if asked(db, ties, &own, request.n)? {
-            continue;
-        }
-        found.push((request, standing, own));
     }
     Ok(found)
+}
+
+/// Why a request that has not been confirmed since its newest change is not
+/// the user's to accept now (R-86 ②: a task write's receipt says it with
+/// these same words).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Hold {
+    /// A card's task still goes on, or no card or answer yet (its state).
+    Unsettled,
+    /// Its words have not reached its front desk.
+    Unsent,
+    /// The user's follow-up #m after its newest delivery waits for what comes of it.
+    FollowedUp(i64),
+    /// An open Ask of its own tasks, or a proposal asked under it, is the user's to answer first.
+    Asked,
+}
+
+/// Whether `request`, standing as `standing` says, waits for the user to
+/// accept it, as Needs you lists it: None when it does, else why not
+/// (`Hold`); with its own tasks, those its block shows. `ties` is the
+/// Project's open Asks, read once when first needed.
+pub(super) fn hold(db: &Connection, project: &str, request: &Request, standing: &progress::Standing,
+    ties: &mut Option<Vec<(Option<String>, Option<i64>)>>) -> Result<(Option<Hold>, Vec<String>)> {
+    if !matches!(standing.state, "ended" | "answered") {
+        return Ok((Some(Hold::Unsettled), vec![]));
+    }
+    if !reached(delivery(db, &request.id, &request.front_agent_id, &request.message_id, None)?.as_deref()) {
+        return Ok((Some(Hold::Unsent), vec![]));
+    }
+    // The user followed it up after its newest delivery: theirs again only once something new is delivered.
+    if let Some(m) = standing.round.reopened_by {
+        return Ok((Some(Hold::FollowedUp(m)), vec![]));
+    }
+    let mut own = vec![];
+    for task in &standing.tasks {
+        if progress::shown_under(db, task, request.n)? {
+            own.push(task.clone());
+        }
+    }
+    let ties = match ties {
+        Some(ties) => ties,
+        None => ties.insert(crate::project_brief::open_ask_ties(db, project)?),
+    };
+    if asked(db, ties, &own, request.n)? {
+        return Ok((Some(Hold::Asked), own));
+    }
+    Ok((None, own))
 }
 
 /// The project's requests routed somewhere, but those surely confirmed since
 /// their newest change: a confirmation (or, for one settled before Core asked
 /// for confirmations, `CONFIRM_FROM`) no earlier than every note, follow-up,
-/// route, and end of a routed task (its newest write that set it done or
-/// cancelled, or its archiving) holds whatever else is true, as
-/// progress.rs reads it; the rest are weighed one by one.
+/// route, and end or delivery of a routed task (its newest write that set it
+/// done, cancelled or in review, R-86 ①, or its archiving) holds whatever
+/// else is true, as progress.rs reads it; the rest are weighed one by one.
 fn candidates(db: &Connection, project: &str) -> Result<Vec<Request>> {
     let from: Option<String> =
         db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [progress::CONFIRM_FROM], |r| r.get(0)).optional()?;
@@ -145,7 +178,7 @@ fn candidates(db: &Connection, project: &str) -> Result<Vec<Request>> {
                WHERE r.request_id=q.id AND r.state='{done}' AND r.kind IN ('{card}','{existing}')),''),
              COALESCE((SELECT MAX(json_extract(a.data,'$.at')) FROM project_routes r JOIN collaboration_task_activity a ON a.task_id=r.task_id
                WHERE r.request_id=q.id AND r.state='{done}' AND r.kind IN ('{card}','{existing}')
-               AND json_extract(a.data,'$.changes.status') IN ('done','cancelled')),'')))
+               AND json_extract(a.data,'$.changes.status') IN ('done','cancelled','review')),'')))
          ORDER BY q.n",
         done = super::routes::DONE,
         card = super::routes::CARD,

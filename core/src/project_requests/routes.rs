@@ -108,6 +108,15 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if !has {
         db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN suggested TEXT")?;
     }
+    // answer_only (R-86 ③): 1 for a note the front desk declared answers its
+    // follow-ups (reply_to) as questions alone, so they take back nothing
+    // the request delivered (progress.rs `round`); NULL for any other, as
+    // every note before it. Older Cores ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_notes') WHERE name='answer_only')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN answer_only INTEGER")?;
+    }
     Ok(())
 }
 
@@ -126,9 +135,14 @@ pub(crate) fn tool_definition() -> Value {
                     this request's, or nothing is done. The user's page shows your note as their answer. With replyTo, title and routes may be \
                     left out: the call then only adds your answer, and no route is done, sent again or retried. Leave replyTo out for a note \
                     that answers none; a card, result or report is no answer. A follow-up after the request's work ended takes back what it delivered: \
-                    only something new delivered (a task of it set done or cancelled, or an answer route) makes it the user's to \
-                    accept again, never your reply or a route joining a task that ended before; with no card, a reply naming the newest \
-                    follow-up is its answer."},
+                    only something new delivered (a task of it set done or cancelled, or a result nobody reviews first, or an answer \
+                    route) makes it the user's to accept again, never your reply or a route joining a task that ended before, unless \
+                    answerOnly; with no card, a reply naming the newest follow-up is its answer."},
+            "answerOnly":{"type":"boolean","description":"With replyTo alone: true when your note fully answers those follow-ups as \
+                questions (why, how, where) that ask for no change. They then take back nothing: the delivery before them is the \
+                user's to accept again as it was, same result and time, unless another follow-up still waits for work. Never for a \
+                follow-up asking for a change or redo, or for \"I'll fix it\": leave it out, and the work's next delivery brings the \
+                request back. The user's page shows your note was declared an answer only."},
             "splitFollowUp":{"type":"integer","minimum":1,"description":"Only when the user asks, in follow-up #m of this request, for it \
                 to be a request of its own: its number m. Core opens the Project's next request with that follow-up's words, images and \
                 files as the user wrote them, links the two both ways (on the user's page too), sends it to you as a request to route or \
@@ -310,6 +324,10 @@ struct Call {
     /// kept; None for none. Only with an answer route, or as the answer to
     /// the newest follow-up of a request answered with no card (`record`).
     suggested: Option<Vec<String>>,
+    /// The note answers its follow-ups (`reply_to`) as questions alone
+    /// (R-86 ③): they take back nothing the request delivered. Only with
+    /// replyTo alone.
+    answer_only: bool,
 }
 
 /// A short line: not only blank, at most MAX_LINE characters once its
@@ -339,7 +357,7 @@ fn request_number(value: Option<&Value>) -> Result<i64> {
 fn parse(input: &Value) -> Result<Call> {
     let object = input.as_object().context("invalid_input: expected an object")?;
     if let Some(key) = object.keys().find(|key| {
-        !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp" | "suggestedFollowUps")
+        !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp" | "suggestedFollowUps" | "answerOnly")
     }) {
         bail!("invalid_input: unknown argument {key}");
     }
@@ -354,6 +372,19 @@ fn parse(input: &Value) -> Result<Call> {
             (!items.is_empty()).then_some(items)
         }
     };
+    let answer_only = match input.get("answerOnly") {
+        None => false,
+        Some(given) => given.as_bool().with_context(|| format!("invalid_input: answerOnly is {given}; it is true or false"))?,
+    };
+    // A note answering follow-ups as questions alone (R-86 ③): with replyTo alone, never with routes or a split.
+    if answer_only {
+        ensure!(input.get("replyTo").is_some(),
+            "invalid_input: answerOnly says which follow-ups your note answered as questions alone: name them in replyTo. Nothing was routed");
+        if let Some(key) = ["title", "routes", "splitFollowUp", "suggestedFollowUps"].into_iter().find(|key| input.get(*key).is_some()) {
+            bail!("invalid_input: answerOnly goes with request, note and replyTo alone, not {key}: a follow-up that asks for work is no \
+                question alone, so route that work without answerOnly. Nothing was routed");
+        }
+    }
     // A follow-up opened as a request of its own (YN-248 ③): request, note
     // and splitFollowUp alone. The note answers that follow-up.
     if let Some(given) = input.get("splitFollowUp") {
@@ -364,7 +395,7 @@ fn parse(input: &Value) -> Result<Call> {
                 it is open. Nothing was opened");
         }
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m), suggested: None });
+        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m), suggested: None, answer_only });
     }
     let reply_to = reply_to(input.get("replyTo"))?;
     // An answer to follow-ups alone (R-45): request, note and replyTo, no
@@ -373,7 +404,7 @@ fn parse(input: &Value) -> Result<Call> {
         ensure!(input.get("title").is_none(),
             "invalid_input: an answer alone (replyTo without routes) keeps the request's title; leave title out, or send it with the routes");
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None, suggested });
+        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None, suggested, answer_only });
     }
     let title = line(input, "title", "")?;
     let note = line(input, "note", "")?;
@@ -386,7 +417,7 @@ fn parse(input: &Value) -> Result<Call> {
             delivers with its result, which takes them (task_submit_result suggestedFollowUps). Here they go only with an answer \
             route, or with replyTo naming the newest follow-up of a request answered with no card. Nothing was routed");
     }
-    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None, suggested })
+    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None, suggested, answer_only })
 }
 
 /// replyTo (R-45): absent, or one or more follow-up numbers, each a whole
@@ -643,8 +674,8 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
             let matching_note: Option<(i64, Option<String>)> = tx
                 .query_row(
                     "SELECT n,suggested FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
-                     ORDER BY n DESC LIMIT 1",
-                    params![request.id, actor, call.note, reply_to],
+                     AND COALESCE(answer_only,0)=?5 ORDER BY n DESC LIMIT 1",
+                    params![request.id, actor, call.note, reply_to, call.answer_only],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
@@ -665,8 +696,10 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
     };
     if !said {
         tx.execute(
-            "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to,suggested) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![request.id, last.map_or(1, |(n, ..)| n + 1), call.note, actor, at, reply_to, suggested],
+            "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to,suggested,answer_only)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![request.id, last.map_or(1, |(n, ..)| n + 1), call.note, actor, at, reply_to, suggested,
+                call.answer_only.then_some(1)],
         )?;
     }
     let todo = of_request(&tx, &request.id)?
@@ -817,7 +850,7 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
     }
     super::announce(&ws, &ctx.project);
     crate::project_brief::announce(&ws, Some(&ctx.project));
-    let (id, given) = (ctx.request.id.clone(), ctx.given);
+    let (id, given, answer_only) = (ctx.request.id.clone(), ctx.given, call.answer_only);
     ws.stored(move |store| {
         let db = store.db.read()?;
         let routes = of_request(&db, &id)?
@@ -826,7 +859,12 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
             .map(|row| json(&db, row))
             .collect::<Result<Vec<_>>>()?;
         let title: Option<String> = db.query_row("SELECT title FROM project_requests WHERE id=?1", [&id], |r| r.get(0))?;
-        Ok(json!({"request":format!("R-{}", n),"title":title,"routes":routes}))
+        let mut answer = json!({"request":format!("R-{}", n),"title":title,"routes":routes});
+        // An answer only (R-86 ③): whether that restored the delivery, as a task write's receipt says it.
+        if answer_only {
+            answer["acceptance"] = super::receipt::entry(&db, &id, None)?.unwrap_or(Value::Null);
+        }
+        Ok(answer)
     })
     .await
 }

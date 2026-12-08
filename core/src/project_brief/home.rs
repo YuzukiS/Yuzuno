@@ -170,6 +170,13 @@ pub(crate) fn executor_need(agent: &Agent) -> Option<Value> {
         "since":since}))
 }
 
+/// Whether an executor's Needs you item (`executor_need`) is a result the
+/// user accepts on a request that waits for them (R-86 ①): it delivers
+/// (`delivering`) on a task of such a request (`accepted`, by key).
+pub(crate) fn accepted_there(item: &Value, accepted: &std::collections::HashSet<&str>) -> bool {
+    item["state"] == "delivering" && item["taskId"].as_str().is_some_and(|task| accepted.contains(task))
+}
+
 /// How Home's history comes (YN-221 S1): whole, as always, or as an index a
 /// newer page asks for (`GET /api/home?history=index`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,11 +256,26 @@ impl<'a> Waiting<'a> {
                     "since":since.map(|at| at.to_rfc3339())})));
             }
         }
+        // Each Project's requests that wait for the user to accept them, read
+        // first: a result of an executor the user dispatched to one of their
+        // tasks is accepted there (R-86 ①), never listed again on its own. A
+        // Project whose requests cannot be read keeps its other items.
+        let mut awaiting = HashMap::new();
+        for id in order.iter().filter(|id| projects.iter().any(|p| &p.id == *id)) {
+            match crate::project_requests::awaiting(db, id) {
+                Ok(requests) => {
+                    awaiting.insert(id.as_str(), requests);
+                }
+                Err(error) => eprintln!("Needs you skipped the requests of Project {id}: {error:#}"),
+            }
+        }
+        let accepted: std::collections::HashSet<&str> =
+            awaiting.values().flatten().flat_map(|request| request.tasks.iter().map(String::as_str)).collect();
         // An executor the user dispatched whose result waits for the user's
         // release, or whose start failed or task is blocked (T-36 S3). A lead's
         // executors are that lead's to follow, never listed here.
         for agent in self.agents {
-            if let Some(item) = executor_need(agent) {
+            if let Some(item) = executor_need(agent).filter(|item| !accepted_there(item, &accepted)) {
                 let priority = agent.project_id.as_deref().and_then(|id| rank.get(id)).copied().unwrap_or(usize::MAX);
                 let since = item["since"].as_str().and_then(time);
                 needs.push((priority, since, item));
@@ -282,18 +304,13 @@ impl<'a> Waiting<'a> {
             // many tasks, results and reports it has. A Project whose requests
             // cannot be read keeps its other items.
             let name = projects.iter().find(|p| &p.id == id).map_or("", |p| p.name.as_str());
-            match crate::project_requests::awaiting(db, id) {
-                Ok(requests) => {
-                    for request in requests {
-                        let desk = self.by_id.get(&request.front_agent_id).map_or("", |a| a.name.as_str());
-                        let item = json!({"kind":"request","projectId":id,"projectName":name,"agentId":request.front_agent_id,
-                            "agentName":desk,"n":request.n,"title":request.title.as_deref().unwrap_or(&request.hint),
-                            "untitled":request.title.is_none(),"result":request.result,"since":request.since,
-                            "deliveredAt":request.delivered_at,"suggestedFollowUps":request.suggested});
-                        needs.push((priority, time(&request.since), item));
-                    }
-                }
-                Err(error) => eprintln!("Needs you skipped the requests of Project {id}: {error:#}"),
+            for request in awaiting.remove(id.as_str()).into_iter().flatten() {
+                let desk = self.by_id.get(&request.front_agent_id).map_or("", |a| a.name.as_str());
+                let item = json!({"kind":"request","projectId":id,"projectName":name,"agentId":request.front_agent_id,
+                    "agentName":desk,"n":request.n,"title":request.title.as_deref().unwrap_or(&request.hint),
+                    "untitled":request.title.is_none(),"result":request.result,"since":request.since,
+                    "deliveredAt":request.delivered_at,"suggestedFollowUps":request.suggested});
+                needs.push((priority, time(&request.since), item));
             }
         }
         // By Project Priority, then the longest wait first.
