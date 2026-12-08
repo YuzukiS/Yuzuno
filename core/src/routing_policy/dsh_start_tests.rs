@@ -5,6 +5,7 @@
 //! no model is asked anything.
 use crate::{model::AgentDetail, routing_keys::{Provider, Secret, Store as KeyStore}, workspace::Workspace};
 use serde_json::{json, Value};
+use rusqlite::OptionalExtension;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/dsh_acp.py");
@@ -145,4 +146,53 @@ async fn a_routed_dsh_executor_starts_from_the_queue_on_its_key_and_level_and_ru
     let text = asked["items"].as_array().unwrap().iter().filter(|i| i["type"] == "agentMessage").filter_map(|i| i["text"].as_str()).collect::<String>();
     assert!(text.contains("reject"), "the stand-in quotes Core's answer, a refusal: {asked:#}");
     lab.ws.close_agent(&id).await.unwrap();
+}
+
+/// YN-277: a routed dsh executor whose start fails is a definite failure, as
+/// an OpenCode one's is: Core closes it, and its rebuild is routed again,
+/// passing over the candidate that failed (`failedBefore`) for the next one,
+/// which starts. Here the first candidate names a model the stand-in dsh
+/// doesn't offer, so its start check refuses it.
+#[tokio::test]
+async fn a_routed_dsh_executor_whose_start_fails_is_rebuilt_on_the_next_candidate() {
+    let lab = Lab::new();
+    lab.ws.store.save_routing_policy(1, json!({"enabled": true, "whenNone": "wait", "candidates": [
+        {"id": "c-dsh-retired", "enabled": true, "harness": "dsh", "model": "deepseek-retired", "tiers": ["strong"],
+         "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []},
+        {"id": "c-dsh", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "reasoningEffort": "high", "tiers": ["strong"],
+         "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []}]})).unwrap().unwrap();
+    let project = lab.ws.store.projects().unwrap()[0].id.clone();
+    let task = lab.ws.collaboration_call(None, "task_create", json!({"requestId": "create", "title": "Write the parser", "projectId": project}))
+        .await.unwrap()["task"]["id"].as_str().unwrap().to_owned();
+    let first = lab.ws.collaboration_call(Some("lead"), "task_dispatch", json!({"requestId": "dispatch", "taskId": task, "expectedVersion": 1,
+        "executor": {"templateId": "auto", "tier": "strong"}})).await.unwrap()["agentId"].as_str().unwrap().to_owned();
+    assert_eq!(lab.ws.store.routing_route(&first).unwrap().unwrap()["chosen"], "c-dsh-retired");
+
+    // Its start fails at dsh's start check; Core closes it and rebuilds it once.
+    let rebuilt = tokio::time::timeout(WAIT, async {
+        loop {
+            let found: Option<String> = lab.ws.store.db.read().unwrap().query_row(
+                "SELECT to_agent FROM executor_rebuilds WHERE from_agent=?1 AND state='done'", [&first], |r| r.get(0))
+                .optional().unwrap().flatten();
+            if let Some(found) = found {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap_or_else(|_| panic!("its failed start was not rebuilt: {:#}", serde_json::to_value(lab.ws.store.detail(&first).unwrap()).unwrap()));
+    let closed = lab.ws.store.agent(&first).unwrap();
+    assert!(closed.closed_at.is_some(), "the first is closed, and kept");
+    assert!(closed.error.as_deref().is_some_and(|e| e.contains("deepseek-retired")), "with why: {:?}", closed.error);
+
+    // The rebuild passed over the candidate that failed, and starts on the next one.
+    let route = lab.ws.store.routing_route(&rebuilt).unwrap().unwrap();
+    let states: Vec<(String, String)> = route["candidates"].as_array().unwrap().iter()
+        .map(|c| (c["id"].as_str().unwrap().to_owned(), c["state"].as_str().unwrap().to_owned())).collect();
+    assert_eq!(states, [("c-dsh-retired".into(), "failed".into()), ("c-dsh".into(), "chosen".into())], "{route:#}");
+    let started = lab.until(&rebuilt, "the rebuilt executor starts", |d| d.agent.connection_state == "connected").await;
+    assert_eq!((started.agent.harness.as_str(), started.agent.model.as_str()), ("dsh", "deepseek-v4-pro"));
+    let view = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": task})).unwrap();
+    assert_ne!(view["task"]["status"], "blocked", "the task goes on with the rebuilt executor");
+    assert_eq!(view["task"]["dispatch"]["executor"]["id"], json!(rebuilt));
+    lab.ws.close_agent(&rebuilt).await.unwrap();
 }

@@ -211,7 +211,8 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     for m in &mail {
         eprintln!("lead mail: kind {} task {} result {} dispatch {}", m["metadata"]["kind"], m["taskId"], m["resultId"], m["dispatchId"]);
     }
-    assert!(mail.iter().any(|m| m["metadata"]["kind"] == "task_result" && m["resultId"] == result["id"] && m["taskId"] == task.as_str()),
+    // The mail names the task by its internal ID, the task by its key here: the result and its dispatch say it is the same.
+    assert!(mail.iter().any(|m| m["metadata"]["kind"] == "task_result" && m["resultId"] == result["id"] && m["dispatchId"] == result["dispatchId"]),
         "the lead got the task's result");
 
     // 5. What it cost, and where the key is.
