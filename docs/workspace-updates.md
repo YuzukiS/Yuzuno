@@ -45,7 +45,8 @@ wait for agents; during preparation it only stops the steps after it.
 ### Keeping busy Claude sessions running
 
 Off by default. With "Keep busy Claude sessions running through updates" on
-(`POST /api/updates/handoff`, `{"enabled":true}`; Linux and WSL only), Apply
+(Settings → Updates, under the Workspace service; `POST /api/updates/handoff`,
+`{"enabled":true}`; Linux and WSL only, from the next update on), Apply
 no longer waits for a local Claude Agent whose Turn is running or waiting for
 an approval, when the new release says it can take such sessions over and runs
 the same Claude bridge (`core/src/updates/handoff.rs`). Such an Agent is listed
@@ -84,6 +85,15 @@ the old Core's process group. Sub-agent file previews held in memory are not
 carried over. `/api/updates` reports `handoff` (`supported`, `enabled`,
 `planned` for the current update, `reason` when it keeps none, and the new
 Core's `outcome` per session).
+
+Settings shows the switch only where this Core can keep sessions, with when it
+applies and why dsh is still waited for. While an update runs, the update card
+lists the sessions it keeps apart from those it waits for, each of these with
+its reason, and says why an update keeps none although the switch is on. Once
+the update is complete, it lists which kept sessions the new version took over
+and which it did not (their outcome unconfirmed, nothing sent again). After a
+rollback it says that sessions handed to the new version did not go on in their
+Turn; it never shows them as taken over.
 
 Closing a browser does not cancel an accepted operation. Reopening reads its
 durable progress. A timed-out POST is an uncertain response: inspect saved

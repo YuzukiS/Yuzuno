@@ -87,6 +87,23 @@ export const updatesText = strings({
       turn_not_completed: "Its Turn was stopped or failed; not continued",
     } as Record<string, string>,
   },
+  // Keeping busy local Claude sessions running through an update (YN-266,
+  // core/src/updates/handoff.rs). What Core said in a refusal's detail is
+  // shown as it came.
+  handoff: {
+    title: "Keep busy Claude sessions running through updates",
+    help: "Off by default. When it is on, a local Claude session whose Turn is running or waiting for an approval is not waited for: it goes on in the same Turn and the new version takes it over. That happens only on Linux or WSL, when the new version runs the same Claude bridge and says it can take sessions over; otherwise every busy session is waited for, as before. dsh takes its Workspace credential only when a session starts and cannot switch to the new version's, so dsh sessions are still waited for, as are other harnesses and Agents on other machines. Applies from the next update you start.",
+    kept: "Kept running through the update",
+    keptLabel: "Sessions the update keeps running",
+    adopted: "Taken over; its Turn went on",
+    notAdopted: "Not taken over: whether its last step finished is unconfirmed, and nothing is sent again",
+    handedBack: "Claude sessions handed to the new version did not go on in their Turn. Whether their last step finished is unconfirmed, and nothing is sent again; each conversation says so.",
+    refused: (code: string, detail: string) =>
+      code === "platform" ? "Keeping sessions through an update is not available on this system, so this update waits for every busy session."
+      : code === "bridge" ? "The new version runs a different Claude bridge, so this update waits for every busy session."
+      : code === "release" ? "The new version cannot take sessions over, so this update waits for every busy session."
+      : `Whether sessions can be kept was not confirmed (${detail}), so this update waits for every busy session.`,
+  },
   finished: {
     complete: "Your workspace, conversations and drafts are still here. Agents that yielded for the update continue on their own.",
     rolledBack: "The previous compatible version is running. Your Workspace data was kept. Agents that yielded for the update continue on their own.",
@@ -191,6 +208,20 @@ export const updatesText = strings({
       session_changed: "会话已更换",
       turn_not_completed: "原 Turn 被停下或出错，没有继续",
     },
+  },
+  handoff: {
+    title: "更新时让忙碌的 Claude 会话继续运行",
+    help: "默认关闭。开启后，本机 Claude 会话的 Turn 正在运行或等待审批时，更新不再等它：它在原 Turn 中继续，由新版本接回。仅在 Linux 或 WSL 上、新版本使用相同的 Claude 连接部分并表明能接回会话时才会这样；否则照常等所有忙碌的会话空闲。dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证，所以 dsh 会话仍要等它空闲；其他工具和在其他机器上的 Agent 也一样。从下次开始的更新起生效。",
+    kept: "更新期间继续运行",
+    keptLabel: "更新期间继续运行的会话",
+    adopted: "已接回，原 Turn 继续进行",
+    notAdopted: "没能接回：上一步是否完成尚未确认，不会自动重发",
+    handedBack: "已交给新版本的 Claude 会话没有在原 Turn 中继续。上一步是否完成尚未确认，不会自动重发；各会话中会注明。",
+    refused: (code, detail) =>
+      code === "platform" ? "此系统不支持在更新中保持会话，这次更新会等所有忙碌的会话空闲。"
+      : code === "bridge" ? "新版本的 Claude 连接部分与当前版本不同，这次更新会等所有忙碌的会话空闲。"
+      : code === "release" ? "新版本不能接回会话，这次更新会等所有忙碌的会话空闲。"
+      : `没能确认能否保持会话（${detail}），这次更新会等所有忙碌的会话空闲。`,
   },
   finished: {
     complete: "你的 Workspace、会话和草稿都还在。按暂停请求让出的 Agent 会自动继续。",

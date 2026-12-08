@@ -69,6 +69,7 @@ import {
   type UpdateStop,
 } from "./updates";
 import { coreSystem, updatesText } from "./updates-text";
+import { UpdateHandoffSetting } from "./UpdateHandoff";
 import "./updates.css";
 import { randomId } from "./random-id";
 import { Tip, TipText } from "./Tip";
@@ -598,6 +599,18 @@ export function WorkspaceUpdates({
     operation && !active && !step && operation.phase !== "prepared" ? operation : null;
   // Who the finished update continued, and who it did not (YN-131).
   const resumeRows = finished ? updateResumeRows(status, language) : [];
+  // Busy sessions the update waits for, and those it keeps running (YN-266).
+  const allWaitRows = updateWaitRows(status, language);
+  const waitRows = allWaitRows.filter((row) => !row.kept);
+  const keptRows = allWaitRows.filter((row) => row.kept);
+  const handoff = status?.handoff;
+  // Why this update waits for every busy session although the user lets it
+  // keep them; not said when they turned it off.
+  const handoffRefused = handoff?.enabled && handoff.reason && handoff.reason.code !== "off" ? handoff.reason : null;
+  // What came of the sessions this update handed over, once it has ended.
+  const handedOver = finished && handoff?.outcome?.operationId === finished.id && handoff.outcome.sessions.length
+    ? handoff.outcome : null;
+  const agentName = (id: string) => navigation?.agents.find((agent) => agent.id === id)?.name ?? id.slice(0, 8);
   const checkButton = (
     <button
       className="quiet-button"
@@ -883,14 +896,14 @@ export function WorkspaceUpdates({
                     <UpdateSteps current={step} from={chain.intent?.from ?? step} />
                   </div>
                 )}
-                {!!updateWaitRows(status).length && (active || prepared) && (
+                {!!waitRows.length && (active || prepared) && (
                   <div className="update-card-part">
                     <p className="update-card-label">{t.waitingFor}</p>
                     <ul
                       className="updates-blockers"
                       aria-label={t.waitingForLabel}
                     >
-                      {updateWaitRows(status, language).map((b, i) => (
+                      {waitRows.map((b, i) => (
                         <li key={`${b.agentId || b.name}-${i}`} className={b.idle ? "is-idle" : undefined}>
                           <span className="updates-blocker-dot" />
                           <strong>{b.name}</strong>
@@ -898,6 +911,25 @@ export function WorkspaceUpdates({
                         </li>
                       ))}
                     </ul>
+                  </div>
+                )}
+                {!!keptRows.length && active && (
+                  <div className="update-card-part">
+                    <p className="update-card-label">{t.handoff.kept}</p>
+                    <ul className="updates-blockers" aria-label={t.handoff.keptLabel}>
+                      {keptRows.map((b, i) => (
+                        <li key={`${b.agentId || b.name}-${i}`} className="is-kept">
+                          <span className="updates-blocker-dot" />
+                          <strong>{b.name}</strong>
+                          <span>{b.reason}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {handoffRefused && (active || finished) && (
+                  <div className="update-card-part">
+                    <p className="update-card-meta">{t.handoff.refused(handoffRefused.code, handoffRefused.detail)}</p>
                   </div>
                 )}
                 {finished && (
@@ -916,6 +948,23 @@ export function WorkspaceUpdates({
                       </span>
                     </p>
                     {finished.error && <p className="updates-error">{finished.error}</p>}
+                    {/* Handed over, but the version that took them is not the
+                        one running: they did not go on in their Turn. */}
+                    {handedOver && !completed && <p className="update-card-meta">{t.handoff.handedBack}</p>}
+                  </div>
+                )}
+                {handedOver && completed && (
+                  <div className="update-card-part">
+                    <p className="update-card-label">{t.handoff.kept}</p>
+                    <ul className="updates-blockers" aria-label={t.handoff.keptLabel}>
+                      {handedOver.sessions.map((row, i) => (
+                        <li key={`${row.agentId}-${i}`} className={row.adopted ? "is-sent" : "is-uncertain"}>
+                          <span className="updates-blocker-dot" />
+                          <strong>{agentName(row.agentId)}</strong>
+                          <span>{row.adopted ? t.handoff.adopted : t.handoff.notAdopted}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
                 {!!resumeRows.length && (
@@ -987,6 +1036,9 @@ export function WorkspaceUpdates({
                   <div className="update-card-part update-card-foot">{checkButton}</div>
                 )}
               </div>
+              {status?.managed && status.handoff?.supported && (
+                <UpdateHandoffSetting handoff={status.handoff} refresh={refresh} />
+              )}
               {status && (
                 <details className="update-details">
                   <summary>
