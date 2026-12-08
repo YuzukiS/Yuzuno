@@ -55,7 +55,7 @@ fn connect(ws: &Workspace, id: &str) -> Fake {
         shutdown,
         stopped,
         diagnostics: Default::default(),
-        stderr_closed: watch::channel(true).1, pid: None,
+        stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0,
     });
     ws.claudes.lock().unwrap().insert(id.into(), Connection { remote_instance: None, generation: 7, bridge: bridge.clone(), events: None });
     Fake { bridge, commands, _shutdown: shutdown_rx, _stopped: stopped_tx }
