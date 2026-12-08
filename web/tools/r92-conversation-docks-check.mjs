@@ -614,12 +614,23 @@ async function phone(shape) {
     check(!(await page.locator(".conversation-body[data-phone-dock]").count()), `${shape.name}: closing the panel on the way`);
     // By keyboard: Enter opens, Tab reaches a row, Escape closes and focus
     // goes back to the button.
+    // Where focus is, and the row being read: as the panel opens, and once
+    // it has settled.
+    const focusAt = () => page.evaluate(() => {
+      const say = (el) => el ? `${el.tagName.toLowerCase()}.${String(el.className).split(" ")[0]} ${el.textContent.replace(/\s+/g, " ").trim().slice(0, 40)}` : null;
+      const at = document.activeElement;
+      return { onReading: at?.matches(".touch-list-row[aria-current='location']") ?? false, active: say(at),
+        reading: say(document.querySelector(".turn-dock.touch-list .touch-list-row[aria-current='location']")),
+        scroll: Math.round(document.querySelector(".main-panel .conversation-scroll")?.scrollTop ?? -1) };
+    });
     await turnsButton.focus();
     await page.keyboard.press("Enter");
+    await page.waitForTimeout(150);
+    const opened = await focusAt();
     await settle(page);
+    const settled = await focusAt();
     check(await page.locator(".conversation-body[data-phone-dock='turns']").count() === 1, `${shape.name}: Enter on Turns opens it`);
-    check(await page.evaluate(() => document.activeElement?.matches(".touch-list-row[aria-current='location']") ?? false),
-      `${shape.name}: with focus on the row being read`);
+    check(opened.onReading && settled.onReading, `${shape.name}: with focus on the row being read`, { opened, settled });
     for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
     const focusedRow = await page.evaluate(() => !!document.activeElement?.closest(".turn-dock.touch-list"));
     check(focusedRow, `${shape.name}: Tab moves into the list`);
