@@ -13,18 +13,24 @@
 //    in the rail, a row there opens its detail and Back returns focus to the
 //    stop; the Turn dock's position opens the Turn index, a row there jumps
 //    to an earlier Turn and Back to latest returns; both by keyboard too;
-//  - a touched screen wider than a phone (951x669): the same two entries take
-//    a finger (hit-tested, 40px at least) while the rest of the docks still
-//    take no presses;
+//  - a touched screen wider than a phone (951x669, the side panel open): the
+//    same two entries take a finger (hit-tested, 40px at least) while the
+//    rest of the docks still take no presses; each lies wholly inside the
+//    window, the Turn position inside the conversation and clear of the
+//    composer, and a tap near its right edge opens the index;
 //  - phones (390x844, 320x568, and 844x390 held sideways): Work and Turns
 //    buttons named in words, clear of the composer, Send, Back to latest and
 //    the last reply; Work opens Jobs, CI, reviews and the sub-agent as rows
 //    whose press opens their detail; Turns opens a list by inputs or by
-//    Turns with each one's words, earlier inputs on demand, a press jumps
-//    there and closes the panel, Back to latest heads the list while away;
-//    Escape and a tap beside the panel close it, focus goes back to the
-//    button, the draft is kept; and a conversation with no work shows no
-//    Work button while Turns stays;
+//    Turns with each one's words, earlier inputs on demand; each panel shows
+//    two whole rows at least, above its button where there is room for that
+//    and below it (beside it, held sideways) where the conversation is short
+//    (320x568 and 844x390, with a notice and a draft); a finger swipes the
+//    Turns list, reads two whole earlier rows and taps one, which jumps
+//    there and closes the panel; Back to latest heads the list while away;
+//    Escape and a tap beside a panel close it, the conversation where it
+//    was, focus goes back to the button, the draft is kept; and a
+//    conversation with no work shows no Work button while Turns stays;
 //  - every kind of the work dock set to 0 in Appearance, with work still
 //    there (desktop, 951x669 touch, 390x844): the dock keeps each kind's
 //    heading, its stop opens the whole list, a phone keeps its Work button,
@@ -191,6 +197,47 @@ const box = (page, selector) => page.evaluate((s) => {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
 }, selector);
 const meets = (a, b) => !!a && !!b && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+/** The rows of a panel wholly in its view: below its sticky head, if it has
+ * one, and above its foot. */
+const wholeRows = (panel, selector) => panel.evaluate((nav, sel) => {
+  const view = nav.getBoundingClientRect();
+  const top = Math.max(view.top + nav.clientTop, nav.querySelector(".touch-list-head")?.getBoundingClientRect().bottom ?? -Infinity);
+  const bottom = view.top + nav.clientTop + nav.clientHeight;
+  return [...nav.querySelectorAll(sel)].map((row, index) => {
+    const r = row.getBoundingClientRect();
+    return { index, top: r.top, bottom: r.bottom, h: Math.round(r.height), current: row.getAttribute("aria-current") === "location",
+      number: Number(row.querySelector(".touch-list-number")?.textContent) || null,
+      text: (row.getAttribute("aria-label") || row.textContent).replace(/\s+/g, " ").trim().slice(0, 60) };
+  }).filter((r) => r.h > 0 && r.top >= top - 1 && r.bottom <= bottom + 1).map(({ top: _t, bottom: _b, ...r }) => r);
+}, selector);
+/** A finger's swipe up a panel by `dy` px, toward its foot: touch moves
+ * through Chromium's input pipeline, which pan it as a finger would (a
+ * synthesized touch gesture sends the page no moves; reader-row-check). It
+ * rests before it lifts, so no fling carries on. How far the panel moved. */
+async function swipe(page, panel, dy) {
+  const cdp = await page.context().newCDPSession(page);
+  const b = await panel.boundingBox();
+  const x = Math.round(b.x + b.width / 2), y = Math.round(b.y + b.height - 30);
+  const before = await panel.evaluate((el) => el.scrollTop);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  for (let i = 1; i <= 8; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - Math.round((i * dy) / 8) }] });
+    await page.waitForTimeout(16);
+  }
+  for (let i = 0; i < 3; i++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - dy }] });
+    await page.waitForTimeout(50);
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await cdp.detach();
+  await page.waitForTimeout(300);
+  return (await panel.evaluate((el) => el.scrollTop)) - before;
+}
+/** Where the conversation is: its scroll and the Turn at its top. */
+const place = async (page) => ({
+  top: await page.locator(".main-panel .conversation-scroll").evaluate((el) => Math.round(el.scrollTop)),
+  turn: await topTurn(page),
+});
 /** The head of the conversation: no work pill, no position pill. */
 const head = (page) => page.evaluate(() => {
   const header = document.querySelector(".main-panel .conversation-header");
@@ -283,8 +330,31 @@ async function wide(shape) {
     if (shape.touch) {
       const reach = await hit(position);
       check(reach.ok && reach.box[2] >= 40 && reach.box[3] >= 40, `${shape.name}: a finger reaches the position, 40px at least`, reach);
+      // Wholly inside the window, the switch above it too, and inside the
+      // conversation, clear of the composer and its Expand corner (R-92: it
+      // ran past the right edge, and below the conversation).
+      const fit = await page.evaluate(() => {
+        const r = (el) => { const b = el?.getBoundingClientRect(); return b && b.width ? { left: b.left, top: b.top, right: b.right, bottom: b.bottom } : null; };
+        const dock = document.querySelector(".conversation-body > .turn-dock");
+        return { position: r(dock?.querySelector("button.turn-dock-position")), by: r(dock?.querySelector(".turn-dock-by")), workOpen: r(document.querySelector(".conversation-body > .work-dock > .work-dock-open")),
+          body: r(dock?.parentElement), composer: r(document.querySelector(".main-panel .composer")), width: innerWidth, height: innerHeight };
+      });
+      report.measures[`${shape.name}-entries`] = fit;
+      const inside = (b) => !!b && b.left >= 0 && b.top >= 0 && b.right <= fit.width && b.bottom <= fit.height;
+      check(inside(fit.position) && inside(fit.by) && inside(fit.workOpen), `${shape.name}: the position, the switch and the work stop lie wholly inside the window`, fit);
+      check(!!fit.position && fit.position.bottom <= fit.body.bottom + 1 && !meets(fit.position, fit.composer),
+        `${shape.name}: the position ends inside the conversation, clear of the composer`, fit);
     }
-    await press(page, position, shape.touch);
+    // By touch, pressed near its right edge, not only at its middle.
+    const edge = shape.touch ? await position.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.right - 4, y = r.top + r.height / 2;
+      const at = document.elementFromPoint(x, y);
+      return { x: x - r.left, y: y - r.top, ok: !!at && (at === el || el.contains(at)) };
+    }) : null;
+    if (edge) check(edge.ok, `${shape.name}: a finger near the position's right edge lands on it`, edge);
+    if (edge) await position.tap({ position: { x: edge.x, y: edge.y } });
+    else await press(page, position, shape.touch);
     await page.locator(".rail .rail-turn-index").waitFor({ timeout: 4000 }).catch(() => {});
     check(await page.locator(".rail .rail-turn-index").isVisible() && await position.getAttribute("aria-expanded") === "true",
       `${shape.name}: it opens the Turn index in the rail and says so`);
@@ -398,6 +468,22 @@ async function phone(shape) {
     // Work: a list of rows, each a finger's height, opening its detail.
     await press(page, workButton, true);
     await settle(page);
+    // Where a panel opens: above its button where that leaves room for two
+    // rows, without covering the composer or Send; in a short conversation
+    // below it (beside it, held sideways), over them but inside the pane.
+    const short = await page.locator(".conversation-body[data-phone-dock-short]").count() > 0;
+    const pane = await box(page, ".main-panel");
+    const composerBox = await box(page, ".main-panel .composer"), sendBox = await box(page, ".main-panel .send-button");
+    const opensWell = (b) => !!b && (!short
+      ? !meets(b, composerBox) && !meets(b, sendBox)
+      : b.top >= pane.top - 1 && b.bottom <= pane.bottom + 1 && (sideways
+        ? !meets(b, geometry.work) && !meets(b, geometry.turns)
+        : b.top >= Math.max(geometry.work.bottom, geometry.turns.bottom) - 1));
+    const where = (panel) => short
+      ? (sideways ? `${shape.name}: the conversation is short, so the ${panel} panel takes the pane's height beside its button`
+        : `${shape.name}: the conversation is short, so the ${panel} panel opens below its button, inside the pane`)
+      : `${shape.name}: the ${panel} panel covers neither the composer nor Send`;
+    check(short === !!shape.short, `${shape.name}: a panel ${shape.short ? "opens below or beside" : "keeps above"} its button`, { short, pane });
     const work = await page.evaluate(() => {
       const panel = document.querySelector(".conversation-body[data-phone-dock='work'] > .work-dock");
       if (!panel) return null;
@@ -412,8 +498,10 @@ async function phone(shape) {
     check(!!work && work.rows.length >= 5 && work.rows.every((r) => r.h >= 44), `${shape.name}: Work opens rows a finger can press`, work?.rows);
     check(!!work && work.groups.length >= 4 && work.reviews >= 2 && work.subAgents >= 1 && work.runs >= 2,
       `${shape.name}: Jobs, CI, reviews and the sub-agent are there`, work && { groups: work.groups, reviews: work.reviews, subAgents: work.subAgents, runs: work.runs });
-    check(!!work && !meets(work.box, await box(page, ".main-panel .composer")) && !meets(work.box, await box(page, ".main-panel .send-button")),
-      `${shape.name}: the Work panel covers neither the composer nor Send`, work?.box);
+    check(opensWell(work?.box), where("Work"), work?.box);
+    const workWhole = await wholeRows(page.locator(".conversation-body[data-phone-dock='work'] > .work-dock"), ".work-dock-item");
+    report.measures[`${shape.name}-work-whole`] = workWhole;
+    check(workWhole.length >= 2, `${shape.name}: the Work panel shows two whole rows at least`, workWhole);
     await shot(page, shape, "work-panel");
     await press(page, page.locator(".conversation-body[data-phone-dock='work'] > .work-dock .work-dock-item").first(), true);
     await page.waitForTimeout(900);
@@ -427,6 +515,7 @@ async function phone(shape) {
     check(!(await page.locator(".conversation-body[data-phone-dock]").count()), `${shape.name}: tapping beside the panel closes it`);
 
     // Turns: by inputs first, each with its words.
+    const atLatest = await place(page);
     await press(page, turnsButton, true);
     await settle(page);
     const list = page.locator(".conversation-body[data-phone-dock='turns'] > .turn-dock.touch-list");
@@ -435,16 +524,13 @@ async function phone(shape) {
       rows: [...nav.querySelectorAll(".touch-list-row")].slice(0, 3).map((r) => r.textContent.replace(/\s+/g, " ").trim()),
       count: nav.querySelectorAll(".touch-list-row").length,
       reading: nav.querySelector(".touch-list-row[aria-current='location']")?.textContent.replace(/\s+/g, " ").trim() ?? null,
-      // In view whole; or, in a panel shorter than its head and that row (a
-      // 320x568 phone with a notice above the composer), its start just
-      // under the head.
+      // In view whole, under the head.
       readingShown: (() => {
         const row = nav.querySelector(".touch-list-row[aria-current='location']");
         const head = nav.querySelector(".touch-list-head")?.getBoundingClientRect();
         if (!row || !head) return false;
         const a = row.getBoundingClientRect(), b = nav.getBoundingClientRect();
-        if (a.top >= head.bottom - 1 && a.bottom <= b.bottom + 1) return true;
-        return b.height < head.height + a.height + 16 && a.top >= head.bottom - 1 && a.top + 20 <= b.bottom;
+        return a.top >= head.bottom - 1 && a.bottom <= b.bottom + 1;
       })(),
       height: Math.round(nav.getBoundingClientRect().height),
       box: (() => { const b = nav.getBoundingClientRect(); return { left: b.left, top: b.top, right: b.right, bottom: b.bottom, width: b.width }; })(),
@@ -454,7 +540,10 @@ async function phone(shape) {
       `${shape.name}: Turns opens a list by inputs, with the switch to Turns`, inputs?.by);
     check(!!inputs && inputs.count >= 100 && /Mori step 1408/.test(inputs.rows[0] ?? ""), `${shape.name}: each input reads its words, newest first`, inputs?.rows);
     check(!!inputs && inputs.readingShown, `${shape.name}: it opens at the input being read`, inputs?.reading);
-    check(!!inputs && !meets(inputs.box, await box(page, ".main-panel .composer")), `${shape.name}: the Turns panel covers neither the composer nor Send`, inputs?.box);
+    check(opensWell(inputs?.box), where("Turns"), inputs?.box);
+    const inputsWhole = await wholeRows(list, ".touch-list-row");
+    report.measures[`${shape.name}-inputs-whole`] = inputsWhole;
+    check(inputsWhole.length >= 2, `${shape.name}: by inputs it shows two whole rows at least`, inputsWhole);
     await shot(page, shape, "turns-panel-inputs");
     // Earlier inputs on demand.
     const earlier = list.locator(".turn-dock-earlier");
@@ -473,18 +562,47 @@ async function phone(shape) {
     })).catch(() => null);
     check(!!turns && turns.pressed === words.byTurns && turns.count === TURNS && /^1408\s*Mori step 1408/.test(turns.first ?? ""),
       `${shape.name}: by Turns it lists every Turn with its words and status`, turns);
+    const turnsWhole = await wholeRows(list, ".touch-list-row");
+    report.measures[`${shape.name}-turns-whole`] = turnsWhole;
+    check(turnsWhole.length >= 2, `${shape.name}: by Turns it shows two whole rows at least`, turnsWhole);
     await shot(page, shape, "turns-panel-turns");
-    // Jump to an earlier Turn: the panel closes there.
-    const target = list.locator(".touch-list-row").nth(30);
-    await target.scrollIntoViewIfNeeded();
-    await press(page, target, true);
+    // Closed from beside it, the conversation is where it was.
+    await tapBeside(page);
+    await settle(page);
+    const closedAt = await place(page);
+    check(!(await page.locator(".conversation-body[data-phone-dock]").count()) && Math.abs(closedAt.top - atLatest.top) <= 2 && closedAt.turn === atLatest.turn,
+      `${shape.name}: the Turns panel closed beside it leaves the conversation where it was`, { atLatest, closedAt });
+    // Opened again by a finger, at the Turn being read: a swipe up the list
+    // shows two whole earlier rows, and a tap on the earlier of them jumps
+    // there and closes the panel.
+    await press(page, turnsButton, true);
+    await settle(page);
+    const moved = await swipe(page, list, 140);
+    const earlierRows = (await wholeRows(list, ".touch-list-row")).filter((r) => !r.current && r.number);
+    report.measures[`${shape.name}-swiped`] = { moved, rows: earlierRows };
+    check(moved > 0 && earlierRows.length >= 2, `${shape.name}: a finger swipes the list and reads two whole earlier rows`, { moved, rows: earlierRows });
+    await shot(page, shape, "turns-swiped");
+    const pick = earlierRows.at(-1);
+    if (pick) await list.locator(".touch-list-row").nth(pick.index).tap();
     await page.waitForTimeout(1500);
-    const wanted = `Mori-t${TURNS - 31}`;
+    const wanted = pick ? `Mori-t${pick.number - 1}` : null;
     const reading = await topTurn(page);
     check(!(await page.locator(".conversation-body[data-phone-dock]").count()), `${shape.name}: a row closes the panel`);
-    check(reading === wanted || await page.locator(`.main-panel .turn[data-turn-id="${wanted}"]`).isVisible().catch(() => false),
+    check(!!wanted && (reading === wanted || await page.locator(`.main-panel .turn[data-turn-id="${wanted}"]`).isVisible().catch(() => false)),
       `${shape.name}: and jumps to that Turn`, { wanted, reading });
     await shot(page, shape, "turns-jumped");
+    // Away from the end, each panel opened and closed beside it leaves the
+    // conversation where it was.
+    const away = await place(page);
+    for (const [name, button] of [["Work", workButton], ["Turns", turnsButton]]) {
+      await press(page, button, true);
+      await settle(page);
+      await tapBeside(page);
+      await settle(page);
+      const after = await place(page);
+      check(!(await page.locator(".conversation-body[data-phone-dock]").count()) && Math.abs(after.top - away.top) <= 2 && after.turn === away.turn,
+        `${shape.name}: away from the end, ${name} opened and closed leaves the conversation where it was`, { away, after });
+    }
     // Back to latest heads the list while away.
     await press(page, turnsButton, true);
     await settle(page);
@@ -582,8 +700,10 @@ const shapes = [
   { name: "desktop-1440", width: 1440, height: 900, touch: false, run: wide },
   { name: "touch-951", width: 951, height: 669, touch: true, run: wide },
   { name: "phone-390", width: 390, height: 844, touch: true, run: phone },
-  { name: "phone-320", width: 320, height: 568, touch: true, run: phone },
-  { name: "sideways-844", width: 844, height: 390, touch: true, run: phone },
+  // With the notice and the draft, these leave a panel less than two rows'
+  // room above its button.
+  { name: "phone-320", width: 320, height: 568, touch: true, short: true, run: phone },
+  { name: "sideways-844", width: 844, height: 390, touch: true, short: true, run: phone },
   { name: "desktop-1440-kinds-0", width: 1440, height: 900, touch: false, run: kindsAtZero },
   { name: "touch-951-kinds-0", width: 951, height: 669, touch: true, run: kindsAtZero },
   { name: "phone-390-kinds-0", width: 390, height: 844, touch: true, phone: true, run: kindsAtZero },

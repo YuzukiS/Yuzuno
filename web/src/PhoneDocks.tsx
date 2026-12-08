@@ -41,6 +41,14 @@ export type PhoneDock = "work" | "turns" | null;
 
 /** The longer of a dock's way in (small) and out (exit-small), and a margin. */
 const DOCK_MOTION_MS = 180 + 100;
+/** What an open panel keeps below it in the conversation (phone-docks.css):
+ * its button's strip, 62px from the foot, and a margin above. */
+const PANEL_FOOT = 72;
+/** The least room a panel opens into above its button: the Turns list's head
+ * (59px) and two whole rows of two lines (about 80px each) with its padding,
+ * the 240px phone-docks.css already gives a panel that rises over the
+ * header. */
+const SHORT_ROOM = 240;
 
 /**
  * The dock shown and its way in or out (T-19): a panel the reader opens rises
@@ -148,16 +156,36 @@ export function PhoneDockButtons({
       ?? panel?.querySelector<HTMLElement>("button:not(:disabled), a[href]");
     stop?.focus({ preventScroll: true });
   }, [open]);
-  // How far above the conversation an open panel may rise: over the
-  // conversation's header, which sits above it in the same pane
-  // (phone-docks.css takes it only when the conversation is short).
+  // How far beyond the conversation an open panel may go: up over its header,
+  // which sits above it in the same pane, and down over the notices and the
+  // composer below it. phone-docks.css takes them only when the conversation
+  // is short: a panel with less than SHORT_ROOM above its button, even over
+  // the header, opens below it instead, if there is more room there
+  // (data-phone-dock-short; R-92: 101px on a 320x568 phone with a notice and
+  // a draft). Kept after it closes, so a panel on its way out stays where it
+  // was; the next one to open measures again.
   useLayoutEffect(() => {
     const body = workButton.current?.parentElement;
     if (!open || !body) return;
-    const reach = () => body.style.setProperty("--phone-dock-reach", `${body.offsetTop}px`);
-    reach();
-    window.addEventListener("resize", reach);
-    return () => window.removeEventListener("resize", reach);
+    const fit = () => {
+      const reach = body.offsetTop;
+      const pane = body.offsetParent instanceof HTMLElement ? body.offsetParent.clientHeight : 0;
+      const below = Math.max(0, pane - reach - body.offsetHeight);
+      body.style.setProperty("--phone-dock-reach", `${reach}px`);
+      body.style.setProperty("--phone-dock-below", `${below}px`);
+      const above = body.clientHeight - PANEL_FOOT + reach;
+      body.toggleAttribute("data-phone-dock-short", above < SHORT_ROOM && below > above);
+    };
+    fit();
+    // The conversation changes height under an open panel too: a notice
+    // comes or goes, the window turns.
+    const watch = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(fit);
+    watch?.observe(body);
+    window.addEventListener("resize", fit);
+    return () => {
+      watch?.disconnect();
+      window.removeEventListener("resize", fit);
+    };
   }, [open]);
   // On its way out the panel is still on screen but no longer there: no tap,
   // key or focus reaches it (its Back to latest takes taps of its own) and it

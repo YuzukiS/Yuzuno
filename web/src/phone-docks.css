@@ -141,16 +141,17 @@
   pointer-events: none;
   animation: phone-dock-fade-out var(--motion-exit-small) var(--ease-exit) both;
 }
+/* From its button: up, or down for a panel that opens below it. */
 @keyframes phone-dock-in {
   from {
     opacity: 0;
-    translate: 0 8px;
+    translate: 0 var(--phone-dock-from, 8px);
   }
 }
 @keyframes phone-dock-out {
   to {
     opacity: 0;
-    translate: 0 8px;
+    translate: 0 var(--phone-dock-from, 8px);
   }
 }
 @keyframes phone-dock-fade-in {
@@ -166,10 +167,11 @@
 
 /* The open dock: a panel above its button that scrolls on its own. A short
    conversation (a phone held sideways, a notice over the composer) leaves
-   it too little room there for its head and three rows (about 235px), down
-   to 12px in the R-92 check: it then rises over the conversation's header
-   as well, as far as that goes (--phone-dock-reach, PhoneDocks.tsx), and
-   covers it while it is open (styles.css, .conversation-header). */
+   it too little room there for its head and two rows (240px): it then rises
+   over the conversation's header as well, as far as that goes
+   (--phone-dock-reach, PhoneDocks.tsx), and covers it while it is open
+   (styles.css, .conversation-header). Still short of that, it opens below
+   its button instead (data-phone-dock-short, after this rule). */
 .app.phone .conversation-body[data-phone-dock="work"] > .work-dock,
 .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
   --phone-dock-room: calc(100% - 72px);
@@ -270,6 +272,20 @@
   flex-shrink: 0;
 }
 
+/* A conversation too short even for that (PhoneDocks.tsx, R-92: 101px on a
+   320x568 phone with a notice and a draft, the head and a part of one row)
+   opens the panel below its button, over the notices and the composer, down
+   to the foot of the pane (--phone-dock-below). Nothing under it moves or
+   changes: closed, it leaves the draft and the reading place as they were.
+   Tapping above it, its button included, closes it as before. */
+.app.phone .conversation-body[data-phone-dock-short][data-phone-dock="work"] > .work-dock,
+.app.phone .conversation-body[data-phone-dock-short][data-phone-dock="turns"] > .turn-dock {
+  --phone-dock-from: -8px;
+  top: calc(100% - 4px);
+  bottom: auto;
+  max-height: calc(var(--phone-dock-below, 0px) - 12px);
+}
+
 /* A panel left open waits for the keyboard to go too. */
 :root[data-keyboard] .app.phone .conversation-body[data-phone-dock] > :is(.work-dock, .turn-dock, .phone-dock-scrim) {
   display: none;
@@ -313,5 +329,14 @@
   .app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock {
     right: calc(var(--conversation-scrollbar) + var(--gutter-right));
     width: min(420px, calc(100% - 2 * var(--gutter-right) - var(--conversation-scrollbar)));
+  }
+  /* Beside its button, a short conversation's panel may have the pane's
+     whole height instead, from the top of the header down over the notices
+     and the composer (it had 131px at 844x390 with a notice). */
+  .app.phone .conversation-body[data-phone-dock-short][data-phone-dock="work"] > .work-dock,
+  .app.phone .conversation-body[data-phone-dock-short][data-phone-dock="turns"] > .turn-dock {
+    --phone-dock-from: 8px;
+    top: calc(6px - var(--phone-dock-reach, 0px));
+    max-height: calc(100% - 12px + var(--phone-dock-reach, 0px) + var(--phone-dock-below, 0px));
   }
 }
