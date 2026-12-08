@@ -32,6 +32,7 @@ pub(crate) use research::{decision_record as research_decision_record, line_now 
 mod compact;
 pub(crate) mod mail_delivery;
 use result_dispatch::TaskDispatch;
+pub(crate) use result_dispatch::unreviewed;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1087,6 +1088,9 @@ fn task_update(store: &Store, db: &Connection, actor: &TaskActor, source: &Value
     let mut task = load_task(db, &required_text(input, "taskId", 128)?)?;
     check_version(&task, input)?;
     let previous_assignee = task.assignee_agent_id.clone();
+    // What it waited for the user with (R-86 ①): set done from it, it accepts that result, which delivered already.
+    let awaited = task.result.clone().filter(|result| unreviewed(&task.status, result));
+    let requests = requests_before(db, &task.id);
     let patch = &input["patch"];
     allowed(
         patch,
@@ -1168,17 +1172,69 @@ fn task_update(store: &Store, db: &Connection, actor: &TaskActor, source: &Value
     }
     result_dispatch::invalidate(&mut task, previous_assignee.as_deref());
     save_task(db, &mut task, actor)?;
-    let event = activity(
-        db,
-        &task.id,
-        "updated",
-        actor,
-        source,
-        json!({"changes":changes,"taskVersion":task.version,"dispatchInvalidatedAt":task.dispatch.as_ref().and_then(|d| d.invalidated_at.as_deref())}),
-    )?;
+    let mut extra = json!({"changes":changes,"taskVersion":task.version,
+        "dispatchInvalidatedAt":task.dispatch.as_ref().and_then(|d| d.invalidated_at.as_deref())});
+    if let Some(result) = awaited.as_ref().filter(|_| task.status == "done") {
+        extra["accepts"] = accepts(result);
+    }
+    let event = activity(db, &task.id, "updated", actor, source, extra)?;
     let mut output = json!({"task":task,"activity":event});
     receipt_sha_check(&mut output, &changes["materials"]);
+    requests_after(db, &task.id, requests, &mut output);
+    output["notified"] = json!({"state":"none","text":"A task update mails no one."});
     Ok(output)
+}
+
+/// What an activity that sets a task done from `result`, a result that
+/// waited for the user with nobody to review it first, records of it
+/// (R-86 ①): which result it accepts and when that result delivered it, the
+/// time requests count as its delivery (project_requests/progress.rs).
+fn accepts(result: &Value) -> Value {
+    json!({"resultId":result["id"],"deliveredAt":result["reportedAt"]})
+}
+
+/// The requests routed to the task's card before a write (R-86 ②), for its
+/// receipt; None when none went to it, or they could not be read: a receipt
+/// is advice and never fails the write.
+fn requests_before(db: &Connection, task: &str) -> Option<crate::project_requests::receipt::Before> {
+    match crate::project_requests::receipt::before(db, task) {
+        Ok(before) => Some(before),
+        Err(error) => {
+            eprintln!("Request receipts of {task}: {error:#}");
+            None
+        }
+    }
+}
+
+/// After the write: the receipt's `requests` (project_requests/receipt.rs),
+/// one per request routed to the task's card; left out when none went to it
+/// or they could not be read.
+fn requests_after(db: &Connection, task: &str, before: Option<crate::project_requests::receipt::Before>, output: &mut Value) {
+    let Some(before) = before else { return };
+    match crate::project_requests::receipt::after(db, task, &before) {
+        Ok(requests) if !requests.is_empty() => output["requests"] = json!(requests),
+        Ok(_) => {}
+        Err(error) => eprintln!("Request receipts of {task}: {error:#}"),
+    }
+}
+
+/// Sets `task` done for the user's Confirm done of request R-`n` (R-86 ①),
+/// in the confirmation's own transaction: only while its result waits for
+/// the user with nobody to review it first (`unreviewed`) and it is not
+/// archived. Recorded as the user's write that accepts that result
+/// (`accepts`), so it delivers nothing new to any request it went to. The
+/// task's key when it was set done; None when it no longer waits.
+pub(crate) fn accept_for_request(db: &Connection, task_id: &str, n: i64) -> Result<Option<String>> {
+    let mut task = load_task(db, task_id)?;
+    let Some(result) = task.result.clone().filter(|result| unreviewed(&task.status, result) && task.archived_at.is_none()) else {
+        return Ok(None);
+    };
+    let actor = TaskActor { kind: "user".into(), id: "user".into(), name: "You".into() };
+    task.status = "done".into();
+    save_task(db, &mut task, &actor)?;
+    activity(db, &task.id, "updated", &actor, &json!({"via":"requestConfirm","request":format!("R-{n}")}),
+        json!({"changes":{"status":"done"},"taskVersion":task.version,"accepts":accepts(&result)}))?;
+    Ok(Some(task_shown(db, &task.id)))
 }
 
 fn task_claim(db: &Connection, actor: &TaskActor, source: &Value, input: &Value) -> Result<Value> {
@@ -1288,6 +1344,7 @@ fn task_submit_result(
     let mut task = load_task(db, &required_text(input, "taskId", 128)?)?;
     check_version(&task, input)?;
     let dispatch = result_dispatch::validate(db, &task, actor, input)?;
+    let requests = requests_before(db, &task.id);
     // An Agent's result on a task nobody holds, neither assigned nor actively
     // dispatched, claims it for that Agent (T-29), as task_claim would; a
     // closed one takes no such result. Dispatched or assigned tasks are as before.
@@ -1376,6 +1433,9 @@ fn task_submit_result(
     let message = result_dispatch::notify(store, db, &task, &event)?;
     let mut output = json!({"task":task,"activity":event});
     if let Some(message) = message { output["message"] = message; }
+    // What it did to the requests routed to its card, and whom it mailed, said apart (R-86 ②).
+    requests_after(db, &task.id, requests, &mut output);
+    output["notified"] = result_dispatch::notified(&task.result.as_ref().unwrap()["notification"]);
     if claims {
         output["claimNotice"] = json!({"code":"claimed","assigneeAgentId":actor.id,
             "message":format!("{} had no assignee, so this result claimed it: you are now its assignee.", task_number(db, &task.id)?)});

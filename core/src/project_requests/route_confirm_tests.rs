@@ -56,6 +56,7 @@ async fn one_card(lab: &Lab, n: i64) -> String {
 async fn a_request_whose_cards_ended_is_done_only_once_the_user_confirms_it() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let code = one_card(&lab, n).await;
     lab.end(&code, "done");
     for _ in 0..2 {
@@ -82,6 +83,7 @@ async fn a_request_whose_cards_ended_is_done_only_once_the_user_confirms_it() {
 async fn confirming_is_refused_until_the_request_waits_for_the_user() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let body = json!({"workspaceId":lab.workspace});
     let (status, answer) = confirm_on_page(&lab, n, body.clone(), false).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -102,6 +104,7 @@ async fn confirming_is_refused_until_the_request_waits_for_the_user() {
 async fn a_follow_up_or_a_new_card_after_the_confirmation_brings_the_request_back() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let first = to_agent("导出代码", "lead", "开发协调");
     let made = lab.route("desk", n, "导出", "好。", vec![first.clone()]).await.unwrap();
     let code = made["routes"][0]["task"].as_str().unwrap().to_owned();
@@ -125,6 +128,7 @@ async fn a_follow_up_or_a_new_card_after_the_confirmation_brings_the_request_bac
 async fn a_card_opened_again_brings_a_confirmed_request_back() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let code = one_card(&lab, n).await;
     lab.end(&code, "done");
     lab.confirm(n).await;
@@ -141,8 +145,10 @@ async fn a_card_opened_again_brings_a_confirmed_request_back() {
 async fn requests_joined_to_one_card_are_each_confirmed() {
     let lab = lab();
     let first = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let code = one_card(&lab, first).await;
     let second = lab.say("导出也要 JSON", "m2").await;
+    lab.words_reached();
     lab.route("desk", second, "导出 JSON", "并进去。", vec![join(&code.to_lowercase(), "同一件事")]).await.unwrap();
     lab.end(&code, "done");
     assert_eq!((lab.request(first)["state"].clone(), lab.request(second)["state"].clone()), (json!("ended"), json!("ended")));
@@ -159,6 +165,7 @@ async fn requests_joined_to_one_card_are_each_confirmed() {
 async fn an_answered_request_waits_for_the_users_confirmation_too() {
     let lab = lab();
     let n = lab.say("README 做完了吗", "m1").await;
+    lab.words_reached();
     lab.route("desk", n, "README 进度", "做完了。", vec![answer("只问进度")]).await.unwrap();
     assert_eq!(lab.request(n)["state"], "answered");
     assert_eq!(lab.confirm(n).await["state"], "done");
@@ -176,6 +183,7 @@ async fn an_answered_request_waits_for_the_users_confirmation_too() {
 async fn a_request_settled_before_confirmations_began_stays_done() {
     let lab = lab();
     let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
     let code = one_card(&lab, n).await;
     lab.end(&code, "done");
     lab.ws.store.db.write().unwrap()

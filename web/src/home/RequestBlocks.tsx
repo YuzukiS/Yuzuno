@@ -131,6 +131,7 @@ export const blockText = strings(
       failed: "Not delivered",
       answers: (ns: number[]) => `Replies to ${ns.map((n) => `#${n}`).join(", ")}`,
       unlinked: "Doesn't say which it replies to",
+      answerOnly: "Judged a question only · earlier delivery restored",
       core: "Core's record · not a reply",
       splitTo: (n: number) => `Opened as R-${n}`,
     },
@@ -244,6 +245,7 @@ export const blockText = strings(
       failed: "送达失败",
       answers: (ns) => `回复追问 ${ns.map((n) => `#${n}`).join("、")}`,
       unlinked: "未标明回复哪条",
+      answerOnly: "前台判断为答疑 · 已恢复原交付",
       core: "Core 记录 · 不是回复",
       splitTo: (n) => `已另开为 R-${n}`,
     },
@@ -1109,8 +1111,10 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
       item.state === "waiting" ? tag(t.tag.waiting, "wait") : item.state === "answered" ? tag(t.tag.answered, "ok") : null,
     ];
   };
+  // A note the front desk declared an answer only (R-86 ③) says so beside it, so the user can follow up if they disagree.
   const noteTags = (note: ProjectRequest["notes"][number]) =>
-    Array.isArray(note.replyTo) && note.replyTo.length ? [tag(t.tag.answers(note.replyTo), "ok")]
+    Array.isArray(note.replyTo) && note.replyTo.length
+      ? [tag(t.tag.answers(note.replyTo), "ok"), ...(note.answerOnly ? [tag(t.tag.answerOnly, "ok")] : [])]
       : !Array.isArray(note.replyTo) && Date.parse(note.at) > firstFollowUp ? [tag(t.tag.unlinked, "link")]
         : null;
   // The images and files the user's own message took (R-87 §3.1): only its own, in the order Core keeps them, the images

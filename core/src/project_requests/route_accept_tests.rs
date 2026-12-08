@@ -82,12 +82,6 @@ impl Lab {
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
     }
 
-    /// Every message so far reached its Agent, as a running one's receipt
-    /// says: the lab's Agents run nothing, so their messages stay sending.
-    fn words_reached(&self) {
-        self.ws.store.db.write().unwrap().execute("UPDATE agent_receipts SET data=json_set(data,'$.status','accepted')", []).unwrap();
-    }
-
     /// The task archived, its status left as it is.
     fn archive(&self, key: &str) {
         let version = self.task(key)["version"].clone();
@@ -530,3 +524,6 @@ async fn the_first_page_keeps_an_older_request_that_waits_for_acceptance() {
     lab.confirm_done(n).await;
     assert_eq!(kept(&lab), Vec::<i64>::new(), "confirmed: on its own page again");
 }
+
+#[path = "route_receipt_tests.rs"]
+mod route_receipt_tests;

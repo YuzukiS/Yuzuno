@@ -115,6 +115,12 @@ fn answer(why: &str) -> Value {
 }
 
 impl Lab {
+    /// Every message so far reached its Agent, as a running one's receipt
+    /// says: the lab's Agents run nothing, so their messages stay sending.
+    fn words_reached(&self) {
+        self.ws.store.db.write().unwrap().execute("UPDATE agent_receipts SET data=json_set(data,'$.status','accepted')", []).unwrap();
+    }
+
     fn words(&self, text: &str, id: &str) -> Words {
         Words { workspace_id: self.workspace.clone(), text: text.into(), text_blocks: None, client_message_id: id.into(), images: vec![], files: vec![], about: None }
     }

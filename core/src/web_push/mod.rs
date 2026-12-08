@@ -350,9 +350,12 @@ fn read_now(store: &Store) -> Result<Read> {
         key: ask.key,
         since: ask.since,
     }).collect();
-    // An executor the user dispatched, as Home's Needs you lists it (T-43 S4a).
+    let (requests, accepted) = requests_now(store)?;
+    let accepted: std::collections::HashSet<&str> = accepted.iter().map(String::as_str).collect();
+    // An executor the user dispatched, as Home's Needs you lists it (T-43 S4a): a result accepted on its request is
+    // that request's notice (R-86 ①).
     let executors = agents.iter().filter_map(|a| {
-        let need = crate::project_brief::executor_need(a)?;
+        let need = crate::project_brief::executor_need(a).filter(|need| !crate::project_brief::accepted_there(need, &accepted))?;
         Some(notices::ExecutorNeed { agent: a.id.clone(), name: a.name.clone(), state: need["state"].as_str()?.to_owned(),
             since: need["since"].as_str().unwrap_or_default().to_owned() })
     }).collect();
@@ -386,34 +389,39 @@ fn read_now(store: &Store) -> Result<Read> {
         owner: refresh.owner,
         turn: refresh.turn,
     }).collect();
-    let requests = requests_now(store)?;
     Ok(Read { agents, asks, executors, requests, refreshes })
 }
 
 /// Requests that wait for the user to accept them (YN-241), as Home's Needs
 /// you lists them: of active Projects only, as Home reads them (an archived
 /// one's requests wait for no one); a Project whose requests can't be read
-/// is left out of this read, as Needs you leaves it.
-fn requests_now(store: &Store) -> Result<Vec<notices::RequestState>> {
+/// is left out of this read, as Needs you leaves it. With their tasks' keys,
+/// on which an executor's result is accepted (R-86 ①).
+fn requests_now(store: &Store) -> Result<(Vec<notices::RequestState>, Vec<String>)> {
     let projects = store.projects()?;
     let db = store.db.read()?;
-    let mut requests = vec![];
+    let (mut requests, mut tasks) = (vec![], vec![]);
     for project in projects.iter().filter(|project| project.archived_at.is_none()) {
         match crate::project_requests::awaiting(&db, &project.id) {
-            Ok(found) => requests.extend(found.into_iter().map(|request| notices::RequestState {
-                project: project.id.clone(), project_name: project.name.clone(), n: request.n, since: request.since,
-            })),
+            Ok(found) => {
+                for request in found {
+                    tasks.extend(request.tasks);
+                    requests.push(notices::RequestState {
+                        project: project.id.clone(), project_name: project.name.clone(), n: request.n, since: request.since,
+                    });
+                }
+            }
             Err(error) => eprintln!("Push notifications skipped the requests of Project {}: {error:#}", project.id),
         }
     }
-    Ok(requests)
+    Ok((requests, tasks))
 }
 
 /// The requests a push read finds waiting for acceptance, by Project and
 /// number (tests compare them with Needs you).
 #[cfg(test)]
 pub(crate) fn requests_read(store: &Store) -> Vec<(String, i64)> {
-    requests_now(store).unwrap().into_iter().map(|request| (request.project, request.n)).collect()
+    requests_now(store).unwrap().0.into_iter().map(|request| (request.project, request.n)).collect()
 }
 
 /// A message after which the Agent list, Home's Asks or the requests to

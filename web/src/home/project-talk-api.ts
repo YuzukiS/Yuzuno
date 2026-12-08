@@ -97,11 +97,15 @@ export type RequestCard = {
    * `progress` and `blocker` (R-38): what its lead or executor wrote on the task, at most 280 characters each (a
    * longer one ends in "…"), null when unset; absent from an older Core. `progressAt`: when the progress was last
    * written, as the task's activity keeps it; null without one or when no record says (unknown, never guessed).
+   * `awaitsAcceptance` (R-86 ①): its result waits for the user with nobody to review it first, so the card has
+   * delivered though the task is not done; Confirm done completes it. Absent from an older Core.
    */
   task: { id: string; status: string; archived: boolean; progress?: string | null; progressAt?: string | null; blocker?: string | null;
     /** Who wrote the progress (R-87 §3.2 rule 3): the actor of the activity that wrote it; null without such a record,
      * absent from an older Core. */
-    progressBy?: RecordedActor };
+    progressBy?: RecordedActor;
+    /** R-86: its result waits for the user's acceptance. */
+    awaitsAcceptance?: boolean };
   responsible: { agentId: string; name: string; kind: "executor" | "lead" | "agent"; state: string } | null;
   /** The task's newest result (YN-208), or null without one; absent from an older Core. */
   result?: { id: string; status: string; reportedAt: string; reportedBy?: RecordedActor } | null;
@@ -152,9 +156,10 @@ export type SplitLink = { n: number; followUp: number; at: string };
 
 /**
  * One of the front desk's notes (progress.rs `notes`): its number and the user's follow-ups it answers (`replyTo`,
- * R-45), as its author named them; null, or none from an older Core, when it named none.
+ * R-45), as its author named them; null, or none from an older Core, when it named none. `answerOnly`: the front desk
+ * declared it answers them as questions alone (R-86 ③), so they took back nothing delivered; absent otherwise.
  */
-export type RequestNote = { n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null };
+export type RequestNote = { n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; answerOnly?: boolean };
 
 /** A request as the Project's page reads it (project_requests.rs `view`). */
 export type ProjectRequest = {
@@ -177,7 +182,8 @@ export type ProjectRequest = {
   routes: RouteEvent[];
   cards: RequestCard[];
   /**
-   * ended (YN-184): every card's task ended, and the user has not confirmed it since; answered (YN-136): no card, the
+   * ended (YN-184): every card's task ended or awaits the user's acceptance (R-86 ①), and the user has not confirmed it
+   * since; answered (YN-136): no card, the
    * front desk answered it in its note, nothing was said since, and not confirmed since; done: the user confirmed it,
    * and nothing changed after.
    */

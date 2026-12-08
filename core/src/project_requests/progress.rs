@@ -35,7 +35,9 @@ fn tasks(rows: &[RouteRow]) -> Vec<String> {
 /// A task as a request's card shows it: its key, status, whether it ended
 /// (done, cancelled or archived, as cards.rs ends a card), its newest
 /// result, if any (YN-208): which, its status then and when, and the
-/// progress and blocker its lead or executor wrote (R-38), "" when unset.
+/// progress and blocker its lead or executor wrote (R-38), "" when unset;
+/// and whether that result waits for the user with nobody to review it
+/// first (`awaits`, R-86 ①, collaboration_store `unreviewed`).
 struct Task {
     key: String,
     status: String,
@@ -43,6 +45,7 @@ struct Task {
     result: Option<Value>,
     progress: String,
     blocker: String,
+    awaits: bool,
 }
 
 /// At most this many characters of a task's progress or blocker on a request's card (R-38 §4): the card shows its
@@ -66,36 +69,55 @@ impl Task {
     fn ended(&self) -> bool {
         self.archived_at.is_some() || matches!(self.status.as_str(), "done" | "cancelled")
     }
+
+    /// Delivered to the user's requests: it ended, or its result waits for
+    /// the user with nobody to review it first (R-86 ①). Every card of a
+    /// request delivered is what makes the request the user's to accept.
+    fn delivered(&self) -> bool {
+        self.ended() || self.awaits
+    }
+
+    /// When the result the task waits for the user with was submitted.
+    fn awaits_since(&self) -> Option<String> {
+        self.result.as_ref().filter(|_| self.awaits && !self.ended())?["reportedAt"].as_str().map(str::to_owned)
+    }
 }
 
 fn task(db: &Connection, id: &str) -> Result<Option<Task>> {
-    type Row = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+    type Row = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
     let row: Option<Row> = db
         .query_row(
             "SELECT json_extract(data,'$.status'),json_extract(data,'$.archivedAt'),
              CASE WHEN json_type(data,'$.result')='object' THEN json_object('id',json_extract(data,'$.result.id'),
              'status',json_extract(data,'$.result.status'),'reportedAt',json_extract(data,'$.result.reportedAt'),
              'reportedBy',data->'$.result.reportedBy') END,
-             json_extract(data,'$.progress'),json_extract(data,'$.blocker')
+             json_extract(data,'$.progress'),json_extract(data,'$.blocker'),
+             json_extract(data,'$.result.notification.state'),json_extract(data,'$.result.notification.reason')
              FROM collaboration_tasks WHERE id=?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
         )
         .optional()?;
-    row.map(|(status, archived_at, result, progress, blocker)| -> Result<Task> {
+    row.map(|(status, archived_at, result, progress, blocker, state, reason)| -> Result<Task> {
+        let status = status.unwrap_or_default();
+        let result: Option<Value> = result.map(|raw| serde_json::from_str(&raw)).transpose()?;
+        let awaits = result.as_ref().is_some_and(|result| {
+            let mut weighed = result.clone();
+            weighed["notification"] = json!({"state":state,"reason":reason});
+            crate::collaboration_store::unreviewed(&status, &weighed)
+        });
         Ok(Task {
             key: crate::collaboration_store::task_shown(db, id),
-            status: status.unwrap_or_default(),
+            status,
             archived_at,
-            result: result
-                .map(|raw| serde_json::from_str::<Value>(&raw))
-                .transpose()?
-                .map(|mut result| {
-                    result["reportedBy"] = actor(&result["reportedBy"]);
-                    result
-                }),
+            // Who reported it, as its record names them (R-87), or null.
+            result: result.map(|mut result| {
+                result["reportedBy"] = actor(&result["reportedBy"]);
+                result
+            }),
             progress: progress.unwrap_or_default(),
             blocker: blocker.unwrap_or_default(),
+            awaits,
         })
     })
     .transpose()
@@ -130,27 +152,75 @@ fn progress_written(db: &Connection, id: &str, task: &Task) -> Result<(Option<St
     Ok((at, by))
 }
 
-/// When the task ended: its newest write that set it done or cancelled,
+/// When the task ended: when it was set done or cancelled (`set_ended`),
 /// else (archived while open) when it was archived.
 fn ended_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
-    Ok(set_ended(db, id, task)?.or_else(|| task.archived_at.clone()))
+    Ok(set_ended(db, id, task)?.map(|ended| ended.at).or_else(|| task.archived_at.clone()))
 }
 
-/// When a task done or cancelled now was last set so, or None (it ended by
-/// archiving alone, or its record does not say).
-fn set_ended(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
+/// What a request counts as a card's change and delivery time (R-86): for a
+/// task that ended, what it delivered by ending (`Ended::delivered`), else
+/// when it was archived; for one whose result waits for the user, when that
+/// result came; None otherwise.
+fn delivered_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
+    if task.ended() {
+        return Ok(set_ended(db, id, task)?.map(|ended| ended.delivered).or_else(|| task.archived_at.clone()));
+    }
+    Ok(task.awaits_since())
+}
+
+/// When a task done or cancelled now became so.
+struct Ended {
+    /// The write that set it so.
+    at: String,
+    /// The delivery that write stands for: its own time, or, for a write
+    /// that accepted a result waiting for the user (`accepts`, R-86 ①: the
+    /// user's Confirm done, or its holder setting it done), that result's,
+    /// which delivered it already.
+    delivered: String,
+    /// The write was a request's Confirm done (accept_for_request).
+    by_confirm: bool,
+}
+
+impl Ended {
+    /// What it delivered to a request whose newest follow-up not answered
+    /// as a question alone came at `followed`: what it accepted, unless that
+    /// follow-up came after the accepted result and before its holder set it
+    /// done: work done since the follow-up, so the write itself delivers. A
+    /// Confirm done of another request sharing the task accepts the result
+    /// alone and delivers nothing to this one.
+    fn delivered_to(&self, followed: Option<&str>) -> String {
+        match followed {
+            Some(followed) if !self.by_confirm && self.delivered.as_str() < followed && followed < self.at.as_str() => self.at.clone(),
+            _ => self.delivered.clone(),
+        }
+    }
+}
+
+/// When a task done or cancelled now became so: the first of the writes
+/// that set it to that status since the newest that set another, so that
+/// setting it to the status it already had (done again, R-86) delivers
+/// nothing new; or None (it ended by archiving alone, or its record does
+/// not say).
+fn set_ended(db: &Connection, id: &str, task: &Task) -> Result<Option<Ended>> {
     if !matches!(task.status.as_str(), "done" | "cancelled") {
         return Ok(None);
     }
-    Ok(db
+    let row: Option<(Option<String>, Option<String>, bool)> = db
         .query_row(
-            "SELECT json_extract(data,'$.at') FROM collaboration_task_activity
-             WHERE task_id=?1 AND json_extract(data,'$.changes.status') IN ('done','cancelled') ORDER BY seq DESC LIMIT 1",
-            [id],
-            |r| r.get(0),
+            "SELECT json_extract(data,'$.at'),json_extract(data,'$.accepts.deliveredAt'),
+                    COALESCE(json_extract(data,'$.source.via')='requestConfirm',0) FROM collaboration_task_activity
+             WHERE task_id=?1 AND json_extract(data,'$.changes.status')=?2 AND seq>COALESCE((SELECT MAX(seq)
+               FROM collaboration_task_activity WHERE task_id=?1 AND json_extract(data,'$.changes.status')<>?2),0)
+             ORDER BY seq LIMIT 1",
+            params![id, task.status],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
-        .optional()?
-        .flatten())
+        .optional()?;
+    Ok(row.and_then(|(at, accepted, by_confirm)| {
+        let at = at?;
+        Some(Ended { delivered: accepted.unwrap_or_else(|| at.clone()), at, by_confirm })
+    }))
 }
 
 /// The lowest request number routed to the task's card: the request whose
@@ -189,10 +259,12 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 ///   result (`result.reportedBy`), each null where the record names no one,
 ///   and the
 ///   pull requests it links (`prs`), each with whether its merge commit is in
-///   `installed` as kept (github/installed.rs); `progress`: how many of
-///   their tasks ended;
-/// - `state`: waiting (no card yet), doing, ended (every card's task ended,
-///   YN-184), answered (no card, the front desk answered it with an answer
+///   `installed` as kept (github/installed.rs); its task's
+///   `awaitsAcceptance`: its result waits for the user with nobody to
+///   review it first (R-86 ①); `progress`: how many of their tasks
+///   delivered (ended, or awaiting acceptance);
+/// - `state`: waiting (no card yet), doing, ended (every card's task ended
+///   or awaits acceptance, YN-184, R-86 ①), answered (no card, the front desk answered it with an answer
 ///   route, and no follow-up came after its newest note; YN-136), or done:
 ///   ended or answered, and confirmed (`confirmed_since`) no earlier than its
 ///   newest change: a note, a follow-up, a route, a card's task that ended;
@@ -244,9 +316,9 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
     for id in &tasks {
         let Some(task) = task(db, id)? else { continue };
         let end = if task.ended() { ended_at(db, id, &task)? } else { None };
-        if task.ended() {
+        if task.delivered() {
             ended += 1;
-            change(end.clone());
+            change(delivered_at(db, id, &task)?);
         }
         // The card: where its newest route to it put it; for a route that put
         // none (YN-212 C3), the section the task's card key holds, bound to
@@ -263,7 +335,8 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
             "sectionId":section,"key":card.as_ref().map(|c| c.key.clone()),"title":card.as_ref().map(|c| c.title.clone()),
             "live":card.as_ref().is_some_and(|c| c.live),
             "task":{"id":task.key,"status":task.status,"archived":task.archived_at.is_some(),
-                "progress":clipped(&task.progress),"progressAt":progress_at,"progressBy":progress_by,"blocker":clipped(&task.blocker)},
+                "progress":clipped(&task.progress),"progressAt":progress_at,"progressBy":progress_by,"blocker":clipped(&task.blocker),
+                "awaitsAcceptance":task.awaits && !task.ended()},
             "responsible":crate::project_brief::responsible_json(db, id)?,
             // Done, readable and confirmed are three facts (YN-208): the task's
             // status above, its result and deliverables here, the request's
@@ -350,9 +423,9 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
     for id in &tasks {
         let Some(task) = task(db, id)? else { continue };
         count += 1;
-        if task.ended() {
+        if task.delivered() {
             ended += 1;
-            change(ended_at(db, id, &task)?);
+            change(delivered_at(db, id, &task)?);
         }
     }
     let state = settle(db, request, &rows, count, ended, changed.as_deref(), confirmed)?;
@@ -375,16 +448,25 @@ pub(super) fn standing(db: &Connection, request: &str, confirmed: Option<&str>) 
 /// the answer to that round; a note naming none, or only earlier follow-ups,
 /// is no answer to it (the Lead, 13127). Work to do goes to a card, and the
 /// request is then one with cards. With cards, delivered is only what Core
-/// records as done: an answer route, and, of each card whose task ended, the
-/// newest setting of it done or cancelled and a result submitted as done. A
+/// records as done: an answer route; of each card whose task ended, when it
+/// was set done or cancelled (setting it to the status it already had
+/// delivers nothing new, and setting it done from a result waiting for the
+/// user counts as that result, R-86) and a result submitted as done; and of
+/// each card whose result waits for the user with nobody to review it
+/// first, that result (R-86 ①; set done by its holder after a follow-up
+/// that came since that result, the write itself delivers). A follow-up
+/// the front desk answered as a
+/// question alone (`answerOnly`, R-86 ③) takes back nothing: the delivery
+/// before it stands as it was, unless another follow-up takes it back. A
 /// note or a reply to a follow-up (an "I'll redo it" as much as any), a
 /// report, a result in the meantime, a route joining a task that ended
 /// before, archiving a task, a message delivered again, or the user's page
 /// read again delivers nothing (the Lead on YN-241, 13108).
 pub(super) struct Round {
     pub delivered: Option<String>,
-    /// The newest follow-up, by number, when one written while the request
-    /// was settled came after `delivered`.
+    /// The newest follow-up not answered as a question alone, by number,
+    /// when one written while the request was settled came after
+    /// `delivered` and was not answered so.
     pub reopened_by: Option<i64>,
     /// What the delivery at `delivered` suggests the user may follow up
     /// (suggested.rs, R-72), or null: none while `reopened_by` takes it back.
@@ -412,7 +494,11 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
         .query_map([request], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let latest = replies.first().map(|(m, _, _)| *m);
-    let followed = replies.first().map(|(_, at, _)| at.clone());
+    // Those the front desk said it answered as questions alone (R-86 ③) take nothing back: the newest of the rest is
+    // the round's.
+    let answered = answered_only(db, request)?;
+    let open = replies.iter().find(|(m, _, _)| !answered.contains(m));
+    let followed = open.map(|(_, at, _)| at.clone());
     let mut answers = rows.iter().filter(|row| row.state == routes::DONE && row.kind == routes::ANSWER).peekable();
     if count == 0 && answers.peek().is_some() {
         if let Some(m) = latest {
@@ -427,21 +513,27 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
     if count > 0 {
         for id in tasks(rows) {
             let Some(task) = task(db, &id)? else { continue };
-            if !task.ended() {
+            if !task.delivered() {
                 continue;
             }
             // Its result's, set done then or after: only one written after the user's newest follow-up.
             let with = super::suggested::of_task(db, request, &id, &task.key, followed.as_deref())?;
-            deliver(set_ended(db, &id, &task)?, with.clone());
+            // Waiting for the user with nobody to review it first (R-86 ①): its result delivered it.
+            if !task.ended() {
+                deliver(task.awaits_since(), with);
+                continue;
+            }
+            deliver(set_ended(db, &id, &task)?.map(|ended| ended.delivered_to(followed.as_deref())), with.clone());
             if let Some(result) = task.result.as_ref().filter(|result| result["status"] == "done") {
                 deliver(result["reportedAt"].as_str().map(str::to_owned), with);
             }
         }
     }
-    // Taken back by the newest follow-up after that delivery that came while the request was settled.
+    // Taken back by the newest follow-up after that delivery that came while the request was settled, but one the
+    // front desk answered as a question alone (R-86 ③).
     let mut reopened_by = None;
     for (m, at, settled) in &replies {
-        if delivered.as_deref() >= Some(at.as_str()) {
+        if delivered.as_deref() >= Some(at.as_str()) || answered.contains(m) {
             continue;
         }
         let took = match settled {
@@ -449,12 +541,26 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
             None => settled_then(db, request, rows, *m, at)?,
         };
         if took {
-            reopened_by = latest;
+            reopened_by = open.map(|(m, _, _)| *m);
             break;
         }
     }
     let suggested = if reopened_by.is_some() { Value::Null } else { suggested };
     Ok(Round { delivered, reopened_by, suggested })
+}
+
+/// The follow-ups the front desk answered as questions alone (project_route
+/// `answerOnly`, R-86 ③), by number: a note so declared names them in
+/// `replyTo`. Such a follow-up takes back nothing the request delivered
+/// before it; one the front desk answered otherwise, or not yet, still does.
+fn answered_only(db: &Connection, request: &str) -> Result<Vec<i64>> {
+    Ok(db
+        .prepare_cached(
+            "SELECT DISTINCT j.value FROM project_request_notes n, json_each(n.reply_to) j
+             WHERE n.request_id=?1 AND n.answer_only=1 AND n.reply_to IS NOT NULL",
+        )?
+        .query_map([request], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Whether the request is settled now, as `show` says it: ended, answered or
@@ -558,17 +664,24 @@ fn answered(db: &Connection, request: &str, rows: &[RouteRow]) -> Result<bool> {
 
 /// The front desk's notes, oldest first: each by its number, with the
 /// follow-ups it answers (`replyTo`, R-45) by theirs, or null for a note
-/// that named none (every note from before replyTo).
+/// that named none (every note from before replyTo), and `answerOnly: true`
+/// for one that answered them as questions alone (R-86 ③).
 fn notes(db: &Connection, request: &str) -> Result<Vec<Value>> {
-    type Row = (i64, String, String, String, Option<String>);
+    type Row = (i64, String, String, String, Option<String>, bool);
     let rows = db
-        .prepare_cached("SELECT n,note,by_agent_id,at,reply_to FROM project_request_notes WHERE request_id=?1 ORDER BY n")?
-        .query_map([request], |r| Ok::<Row, _>((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .prepare_cached(
+            "SELECT n,note,by_agent_id,at,reply_to,COALESCE(answer_only,0)=1 FROM project_request_notes WHERE request_id=?1 ORDER BY n",
+        )?
+        .query_map([request], |r| Ok::<Row, _>((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|(n, note, by, at, reply_to)| {
+        .map(|(n, note, by, at, reply_to, answer_only)| {
             let reply_to: Value = reply_to.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or(Value::Null);
-            Ok(json!({"n":n,"note":note,"by":routes::agent(db, &by)?,"at":at,"replyTo":reply_to}))
+            let mut shown = json!({"n":n,"note":note,"by":routes::agent(db, &by)?,"at":at,"replyTo":reply_to});
+            if answer_only {
+                shown["answerOnly"] = json!(true);
+            }
+            Ok(shown)
         })
         .collect()
 }
@@ -615,4 +728,41 @@ fn routed_requests(db: &Connection, rows: &[RouteRow]) -> Result<Vec<Value>> {
 pub(crate) fn task_requests(db: &Connection, task: &str) -> Result<Vec<Value>> {
     let requests = routed_requests(db, &routes::of_task(db, task)?)?;
     Ok(requests.into_iter().map(|r| json!({"n":r["n"],"title":r["title"]})).collect())
+}
+
+/// One card's task as a task write's receipt names what a request waits on
+/// (R-86 ②, receipt.rs): its key and status, whether it delivered (ended,
+/// or awaits the user), and, for one whose result went to an Agent to
+/// review first (a lead's executor, or a member the front desk routed it
+/// to), that Agent, as the result's notification names it.
+pub(super) struct CardState {
+    pub id: String,
+    pub key: String,
+    pub status: String,
+    pub delivered: bool,
+    pub reviewer: Option<Value>,
+}
+
+/// The cards' tasks `tasks` (internal IDs) as `CardState`s, in order.
+pub(super) fn card_states(db: &Connection, tasks: &[String]) -> Result<Vec<CardState>> {
+    let mut states = vec![];
+    for id in tasks {
+        let Some(task) = task(db, id)? else { continue };
+        let reviewer = if task.status == "review" && !task.awaits {
+            db.query_row(
+                "SELECT json_extract(data,'$.result.notification.recipient') FROM collaboration_tasks
+                 WHERE id=?1 AND json_extract(data,'$.result.status')='review'",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(|raw| serde_json::from_str::<Value>(&raw))
+            .transpose()?
+        } else {
+            None
+        };
+        states.push(CardState { id: id.clone(), delivered: task.delivered(), key: task.key, status: task.status, reviewer });
+    }
+    Ok(states)
 }
