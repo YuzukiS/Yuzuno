@@ -64,16 +64,31 @@ Core keeps `<data>/dsh/<agent>/` (mode 0700) for it:
   Your `~/.agents` instructions and skills still do, as Claude Code's and
   Codex's user-level ones do.
 - `overlay.yml` (0600) is Core's configuration patch, rewritten at each start.
+- `node-start.mjs` (0600) is a file dsh's Node loads before dsh, rewritten at
+  each start too (see below).
 - `home/AGENTS.md` (0600) is rewritten at each start too (see Workspace MCP).
 
 dsh gets Core's environment without its `DSH_*` and `DEEPSEEK_*` variables,
-plus `DSH_HOME`, `DSH_PERMISSION_MODE`, `DSH_TELEMETRY_DISABLED=1` and the
+plus `DSH_HOME`, `DSH_PERMISSION_MODE`, `DSH_TELEMETRY_DISABLED=1`, an
+`--import` of `node-start.mjs` after Core's own `NODE_OPTIONS`, and the
 Agent's key as `DEEPSEEK_API_KEY`. The key goes to that process only, and
 the commands dsh's tools run don't see it. dsh leaves credential-shaped
 variables (`*KEY*`, `*PASSWORD*`, `*SECRET*`, `*TOKEN*`) out of their
 environment, by name. That is dsh's own rule, and a lab probe saw a command
 at Full access run without `DEEPSEEK_API_KEY` on 0.2.2-rc.5, 0.2.2-rc.3 and
 0.2.2-rc.1.
+
+`node-start.mjs` keeps dsh's start from stalling. The first time dsh writes
+a session's log, it reads a Node diagnostic report to tell glibc from musl. A
+whole report looks up the host name of every address an open socket uses,
+and does that before it returns. dsh 0.2.2-rc.5 still has a connection to
+DeepSeek open from fetching DeepSeek's model listing, so in a lab
+`session/new` sat on those lookups for 6 to over 120 seconds, past Core's
+30-second limit. The file leaves the network part out of dsh's reports, then
+sets `NODE_OPTIONS` back to Core's own, or removes it. The commands dsh's
+tools run start from dsh's environment as it is then, so they get Core's
+`NODE_OPTIONS` and never load the file, whatever Node they use. A lab probe
+checks both.
 
 **What Core sets, and checks at every start.** The overlay writes each of
 these as a literal, and Core reads it back:

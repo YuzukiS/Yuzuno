@@ -400,6 +400,18 @@ async fn a_real_dsh_lists_its_models_takes_settings_and_an_image() {
     println!("probe: a dsh command's environment: {said}");
     assert!(said["text"].as_str().unwrap_or_default().contains("key-hidden"), "{said}");
     assert!(said["text"].as_str().unwrap_or_default().contains("shell=1"), "the command ran in dsh's shell: {said}");
+    // YN-263: dsh's own Node loaded Core's start file, and the command got Core's own NODE_OPTIONS back.
+    let own = std::env::var("NODE_OPTIONS").ok().filter(|options| !options.is_empty());
+    let seen = format!("node-options=[{}]", own.as_deref().unwrap_or("unset"));
+    assert!(said["text"].as_str().unwrap_or_default().contains(&seen), "{seen}: {said}");
+    let start = yuzuno_workspace::input_files::file_uri(home.with_file_name("node-start.mjs").to_str().unwrap());
+    let started: Vec<String> = holding(&home).into_iter().filter_map(|pid| {
+        let env = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+        let options = env.split(|b| *b == 0).find_map(|var| var.strip_prefix(b"NODE_OPTIONS="))?;
+        Some(String::from_utf8_lossy(options).into_owned())
+    }).collect();
+    println!("probe: dsh's NODE_OPTIONS: {started:?}");
+    assert!(started.iter().any(|options| options.ends_with(&format!("--import={start}"))), "dsh loaded {start}: {started:?}");
 
     // 5. An image, as dsh's model takes it: uploaded first, then named in the request.
     let saved = data.join("input-images").join(&id);

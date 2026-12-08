@@ -131,6 +131,39 @@ fn the_overlay_writes_each_row_as_a_literal() {
     assert_eq!((Access::Full.mode(), Access::Full.policy()), ("danger-full-access", "never"));
 }
 
+/// YN-263: dsh's Node loads the start file, after whatever NODE_OPTIONS
+/// Core itself was given, its path as a `file:` URI with nothing Node would
+/// split it at.
+#[test]
+fn dshs_node_options_keep_cores_own_and_end_with_the_start_file() {
+    use std::ffi::OsString;
+    let start = Path::new("/data/dsh/agent-1/node-start.mjs");
+    let import = "--import=file:///data/dsh/agent-1/node-start.mjs";
+    assert_eq!(node_options(None, start), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::new()), start), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start),
+        OsString::from(format!("--max-old-space-size=4096 {import}")));
+    assert_eq!(node_options(None, Path::new("/home/a b/\"it's\"/node-start.mjs")),
+        OsString::from("--import=file:///home/a%20b/%22it%27s%22/node-start.mjs"));
+}
+
+/// YN-263: the start file leaves the network part out of dsh's reports, then
+/// gives the commands dsh's tools run Core's own NODE_OPTIONS, or none.
+#[test]
+fn the_start_file_sets_the_report_then_puts_back_cores_node_options() {
+    use std::ffi::OsStr;
+    let head = "// Yuzuno Core's start file for this Agent's dsh (YN-263), rewritten at each start.\n\
+        // A Node report without its network part looks up no names of open sockets' addresses.\n\
+        process.report.excludeNetwork = true;\n\
+        // What the commands dsh's tools run inherit: Core's own NODE_OPTIONS, not this file.\n";
+    assert_eq!(node_start(None), format!("{head}delete process.env.NODE_OPTIONS;\n"));
+    assert_eq!(node_start(Some(OsStr::new(""))), format!("{head}delete process.env.NODE_OPTIONS;\n"));
+    assert_eq!(node_start(Some(OsStr::new("--max-old-space-size=4096"))),
+        format!("{head}process.env.NODE_OPTIONS = \"--max-old-space-size=4096\";\n"));
+    assert_eq!(node_start(Some(OsStr::new("--title=\"a\\b\"\n"))),
+        format!("{head}process.env.NODE_OPTIONS = \"--title=\\\"a\\\\b\\\"\\n\";\n"));
+}
+
 #[test]
 fn an_agents_dsh_folder_is_one_name_under_data() {
     assert_eq!(folder(Path::new("/data"), "agent-1").unwrap(), PathBuf::from("/data/dsh/agent-1"));
@@ -152,19 +185,24 @@ fn a_start_writes_the_folder_privately_and_replaces_its_files_whole() {
     let prepared = prepare(&launch).unwrap();
     assert_eq!(prepared.home, root.join("data/dsh/agent-1/home"));
     assert_eq!(prepared.overlay, root.join("data/dsh/agent-1/overlay.yml"));
+    assert_eq!(prepared.start, root.join("data/dsh/agent-1/node-start.mjs"));
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!([mode(&launch.folder), mode(&prepared.home)], [0o700, 0o700]);
-    assert_eq!([mode(&prepared.overlay), mode(&prepared.home.join("AGENTS.md"))], [0o600, 0o600]);
+    assert_eq!([mode(&prepared.overlay), mode(&prepared.start), mode(&prepared.home.join("AGENTS.md"))], [0o600; 3]);
     let expected = overlay_text(&launch.rows(work.to_str().unwrap()).unwrap());
     assert_eq!(std::fs::read_to_string(&prepared.overlay).unwrap(), expected);
+    let start = node_start(std::env::var_os("NODE_OPTIONS").as_deref());
+    assert_eq!(std::fs::read_to_string(&prepared.start).unwrap(), start);
     assert_eq!(std::fs::read_to_string(prepared.home.join("AGENTS.md")).unwrap(), "first notice");
 
     std::fs::write(&prepared.overlay, "stale").unwrap();
+    std::fs::write(&prepared.start, "stale").unwrap();
     launch.instructions = "second notice".into();
     launch.access = Access::Full;
     let again = prepare(&launch).unwrap();
     assert!(std::fs::read_to_string(&again.overlay).unwrap().contains("    mode: danger-full-access\n"));
     assert_eq!(std::fs::read_to_string(again.home.join("AGENTS.md")).unwrap(), "second notice");
+    assert_eq!(std::fs::read_to_string(&again.start).unwrap(), start);
 
     for directory in [PathBuf::from("relative/work"), root.join("missing")] {
         launch.directory = directory;
@@ -653,9 +691,10 @@ async fn ends(pid: u64) {
 
 /// §3.1 and §3.3: a start runs `--version`, `--dump-config` with the
 /// overlay and `--dump-config-schema`, then dsh itself; each in the Agent's
-/// folder, with DSH_HOME, the preset and no telemetry, none of Core's own
-/// DSH_*/DEEPSEEK_* variables, and the key only in DEEPSEEK_API_KEY of the
-/// two that talk to DeepSeek, never in an argument.
+/// folder, with DSH_HOME, the preset, no telemetry and Node's report without
+/// its network part (YN-263), none of Core's own DSH_*/DEEPSEEK_* variables,
+/// and the key only in DEEPSEEK_API_KEY of the two that talk to DeepSeek,
+/// never in an argument.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
@@ -671,10 +710,13 @@ async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
     assert_eq!(argv, [json!(["--version"]), json!(["--profile", "acp", "--patch", overlay, "--dump-config"]),
         json!(["--profile", "acp", "--dump-config-schema"]), json!(["--profile", "acp", "--patch", overlay])]);
     let key = format!("{:x}", sha2::Sha256::digest(KEY.as_bytes()));
+    let start = rig.launch.folder.join("node-start.mjs");
+    let node_options = node_options(std::env::var_os("NODE_OPTIONS"), &start).into_string().unwrap();
+    assert!(node_options.ends_with(&format!("--import=file://{}", start.display())), "{node_options}");
     for (run, with_key) in runs.iter().zip([false, true, false, true]) {
         assert_eq!(run["cwd"], rig.launch.directory.to_str().unwrap());
         assert_eq!(run["env"], json!({"DSH_HOME": rig.launch.folder.join("home"), "DSH_PERMISSION_MODE": "workspace-write",
-            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1"}));
+            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1", "NODE_OPTIONS": node_options}));
         let names: Vec<&str> = run["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
         assert!(!names.iter().any(|name| name.contains("YUZUNO_TEST_OF_CORE")), "{names:?}");
         assert_eq!(names.contains(&"DEEPSEEK_API_KEY"), with_key, "{:?}", run["argv"]);

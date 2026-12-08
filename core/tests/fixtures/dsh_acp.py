@@ -58,8 +58,9 @@ A test may leave $DSH_HOME/fixture.json before the start, an object of:
   commandsUpdate  sends available_commands_update as each session opens
 It appends what it saw to $DSH_HOME/fixture-log.jsonl: per run its argv,
 working directory, the DSH_*/DEEPSEEK_* variable names it was given, the
-values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED and
-DEEPSEEK_BASE_URL, and the SHA-256 of DEEPSEEK_API_KEY (never the key);
+values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED,
+DEEPSEEK_BASE_URL and NODE_OPTIONS, and the SHA-256 of DEEPSEEK_API_KEY
+(never the key);
 per ACP message its method. It runs on Python 3.9 (macOS's /usr/bin/python3).
 """
 import hashlib
@@ -100,7 +101,7 @@ def started():
         "pid": os.getpid(),
         "names": names,
         "env": {n: os.environ.get(n) for n in
-                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL")},
+                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL", "NODE_OPTIONS")},
         "keySha256": hashlib.sha256(key.encode()).hexdigest() if key is not None else None,
     })
 

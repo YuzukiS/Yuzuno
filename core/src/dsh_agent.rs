@@ -117,8 +117,11 @@ const CATALOG_KEY: &str = "sk-yuzuno-catalog-placeholder";
 /// DeepSeek's own address with its built-in catalog (llm-deepseek-api-key
 /// `config.ts`). There the placeholder key's listing is refused (HTTP 401)
 /// and dsh offers its built-in catalog, but its `session/new` then took
-/// 4.7 s to over 90 s (dsh 0.2.2-rc.5), past CATALOG_LIMIT. Here it offers
-/// the same built-in catalog at once, and connects nowhere.
+/// 4.7 s to over 90 s (dsh 0.2.2-rc.5), past CATALOG_LIMIT: its listing's
+/// connection was still open when its first write of the session's log read
+/// a Node report, which looked up that connection's addresses (dsh.rs
+/// NODE_START, now in every dsh Core starts). Here it offers the same
+/// built-in catalog at once, and connects nowhere.
 const CATALOG_ENDPOINT: &str = "http://127.0.0.1:0/v1";
 
 /// The permission levels dsh keeps (§3.6).
