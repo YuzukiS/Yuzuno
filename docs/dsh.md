@@ -149,6 +149,12 @@ dsh keeps three of the four [permission levels](executor-routing.md#permission-l
 | Full access (`full`) | `danger-full-access`, approval `never` | None: nothing is sandboxed |
 | Read only | Not kept | Routing passes over dsh for it (`levelNotKept`) |
 
+Routing gives dsh no executor at Ask you first, nor one whose template names no
+level (`askNotRouted`): OpenCode asks you there before each command, edit and
+read outside its folder, and dsh asks only past its sandbox
+([dsh as the Flash executor](executor-routing.md#dsh-as-the-flash-executor-yn-277)).
+A dsh Agent you make at Ask you first works as this section says.
+
 dsh's sandbox limits writing files only. Its network, its `web_fetch` tool
 and MCP tools are open at every level, which is why it doesn't keep Read only.
 
@@ -161,13 +167,13 @@ open card `cancelled`. A card's Turn ending takes the card with it.
 
 ### Yuzuno's read fence (YN-277)
 
-At Auto-approve, dsh's own file tools are refused what Core refuses an
-OpenCode executor's at that level
-([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)).
-So are an executor's at Ask you first. There, OpenCode asks you before it
-reads a `.env` file or outside its folder, but dsh asks nothing before a
-read, so the fence refuses where OpenCode would ask. A dsh Agent at Ask you
-first that isn't an executor reads as dsh does.
+A dsh executor at Auto-approve starts with Yuzuno's read fence. Its own file
+tools are refused what Core refuses an OpenCode executor's at that level
+([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)),
+and read any other file, outside its folder included, as OpenCode's do there.
+No other dsh Agent has the fence: one you make, at any level, and an executor
+at Ask you first or Full access, from a fixed template, read as dsh does.
+Routing gives dsh no executor at Ask you first.
 
 What the fence refuses:
 
@@ -181,9 +187,24 @@ What the fence refuses:
   a protected location or Core's data directory, or of `/`. Every other
   search leaves `.env` files out.
 
+What it allows: reading and searching any other file, a file in a folder
+outside the project included; a search there leaves its `.env` files out.
+
+The fence is for reads. Writes are dsh's sandbox's: its file tools and its
+commands write in the project, its Git folder, `/tmp` and the temporary
+directory dsh gets from Core (`$TMPDIR`). Anywhere else, its sandbox denies
+a file tool's write outright, and Core refuses a command's request to go past
+the sandbox at Auto-approve. An
+OpenCode executor at Auto-approve writes outside its folder only in a
+temporary directory of its own, so a dsh executor may write in `/tmp` and
+Core's `$TMPDIR` where an OpenCode one is refused.
+
 Each check looks at the path the tool names and at its real path, links
-followed. A refusal fails only that tool call, with `EACCES` and the reason.
-The executor's `AGENTS.md` lists the rules and the protected locations.
+followed. A refusal fails only that tool call, with `EACCES`, the operation
+refused (reading or searching) and the path. The executor's `AGENTS.md` lists
+the rules and the protected locations. It tells the model not to call a
+refused operation again or reach the same file another way, and to tell its
+lead which operation and path were refused when its work needs them.
 
 **How.** dsh's sandbox limits writes only, so the fence is in dsh's own Node.
 Each fenced start writes `node-fence.cjs` in the Agent's dsh
@@ -220,16 +241,22 @@ the fence.
   anywhere too.
 - A hard link to a protected file under another name is not recognized,
   as on OpenCode.
-- Nothing is fenced at Full access, nor for a dsh Agent at Ask you first
-  that isn't an executor.
+- Nothing is fenced for a dsh Agent other than an executor at Auto-approve.
 
 Tests: `dsh_fence::tests` runs the fence in Node against synthetic files, in
 CI. With the stand-in dsh, `routing_policy::dsh_start_tests` routes an
-executor at Ask you first: its dsh starts fenced, and one whose fence missed
+executor at Auto-approve: its dsh starts fenced, and one whose fence missed
 dsh's searches is refused at its start and rebuilt on the next candidate.
+`dsh_agent::tests` starts a dsh Agent that isn't an executor, at Ask you first
+and at Auto-approve, without the fence. `routing_policy::start_tests` routes
+executors at Ask you first, and with no level, past dsh to the next candidate.
 Two lab tests use a real dsh:
 - `dsh_tests::real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused`
-  has the stand-in model call each tool.
+  has the stand-in model call each tool, on synthetic files: the protected
+  ones are refused, and an ordinary file in a folder outside the project and
+  the temporary areas (`YUZUNO_LAB_OUTSIDE_DIR`) reads and searches, while
+  that folder's `.env` is refused and an edit there changes nothing. An edit
+  in `$TMPDIR` goes through.
 - `routing_policy::dsh_e2e_tests` runs a real Flash Turn with the fence in
   place.
 

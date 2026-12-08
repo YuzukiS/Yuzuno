@@ -1,16 +1,16 @@
-//! The read fence of a dsh Agent at Auto-approve, and of a dsh executor at
-//! Ask you first (YN-277).
+//! The read fence of a dsh executor at Auto-approve (YN-277).
 //!
 //! dsh's sandbox limits writes only, and dsh asks nothing before a read. An
 //! OpenCode executor at Auto-approve is refused, by Core's answers to its
 //! native tools (opencode_permissions), a read of a protected location, of
 //! Core's data directory (but its own folders) and of a `.env` file, and a
-//! search that reaches one of them; at Ask you first, OpenCode asks before it
-//! reads a `.env` file or outside its folder. A dsh Agent at Auto-approve, and
-//! a dsh executor at Ask you first, get those refusals for their native file
-//! tools, inside dsh's own Node, from a file Core writes at each start and
-//! Node loads before dsh (`--require` in NODE_OPTIONS, which also runs in
-//! each of its worker threads; FILE):
+//! search that reaches one of them; any other read outside its folder is
+//! allowed. A dsh executor at Auto-approve gets those refusals for its native
+//! file tools, and the same reads outside its folder, inside dsh's own Node,
+//! from a file Core writes at each start and Node loads before dsh
+//! (`--require` in NODE_OPTIONS, which also runs in each of its worker
+//! threads; FILE). Any other dsh Agent starts without it, as before:
+//! routing gives dsh no executor at Ask you first (`permission_levels::routes`).
 //! - **Reads in dsh's process.** `fs` and `fs/promises` are wrapped where a
 //!   path is read (readFile, open with read access, createReadStream,
 //!   readdir, opendir, and the source of copyFile, cp, link and rename), then
@@ -145,17 +145,20 @@ pub(crate) fn engaged(folder: &Path) -> Result<()> {
 
 /// What the model is told, after the session notice
 /// (`$DSH_HOME/AGENTS.md`): dsh's tools report a refusal as their own
-/// failure, with the fence's EACCES text at most as its cause.
+/// failure, with the fence's EACCES text at most as its cause. It names what
+/// is refused and asks the model to report a refusal its work needs lifted,
+/// and points to no other way to the same file.
 pub(crate) fn instructions(fence: &Fence) -> String {
     let data = fence.data.first().map(String::as_str).unwrap_or_default();
     let mut text = format!("# Yuzuno's read fence\n\n\
         Yuzuno Core fences what your file tools read, and asks nobody. \
-        A refusal fails only that tool call (EACCES, \"Yuzuno Core refuses this Agent ...\", or the tool's own failure to search), \
-        so do it another way instead of trying it again, and tell your lead if the work needs what was refused.\n\n\
+        A refused call fails with EACCES and names the operation and the path refused \
+        (\"Yuzuno Core refuses this Agent reading ...\" or \"... searching ...\"); a search may also fail with the tool's own error. \
+        The refusal stands for this task: don't call it again, and don't reach the same file through another tool or a command. \
+        If your work needs it, tell your lead which operation and which path were refused, and that the work needs a permission for it.\n\n\
         - Your file tools (read, read_image, edit, grep, glob and skills) are refused a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read), \
         a protected location (listed below), and Yuzuno Core's data directory, `{data}`, but your own folders in it.\n\
-        - grep and glob leave `.env` files out, and are refused a folder that holds a protected location or Core's data directory, and `/`: \
-        search a narrower folder.\n\
+        - grep and glob leave `.env` files out, and are refused a folder that holds a protected location or Core's data directory, and `/`.\n\
         - Your project's `.env` is not loaded into your environment.\n");
     if !(fence.dirs.is_empty() && fence.files.is_empty()) {
         text.push_str("\nProtected locations:\n");

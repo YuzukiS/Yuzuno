@@ -365,8 +365,8 @@ pub struct Launch {
     /// the dsh that only lists models, an address nothing answers
     /// (`dsh_agent::catalog_launch`). None uses dsh's own address for DeepSeek.
     pub endpoint: Option<String>,
-    /// The read fence its dsh starts with (dsh_fence): at Auto-approve, and
-    /// for an executor at Ask you first. None for none.
+    /// The read fence its dsh starts with (dsh_fence): for an executor at
+    /// Auto-approve. None for none.
     pub fence: Option<crate::dsh_fence::Fence>,
 }
 

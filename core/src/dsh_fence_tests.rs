@@ -204,13 +204,20 @@ fn the_start_needs_the_state_the_fence_writes() {
     engaged(dir.path()).unwrap();
 }
 
-/// What the model is told names Core's data directory and each protected location.
+/// What the model is told names Core's data directory and each protected location,
+/// says a refusal names its operation and path, asks the model to report one its work
+/// needs, and points to no other way to the same file (YN-277).
 #[test]
 fn the_instructions_name_the_data_directory_and_each_protected_location() {
     let fence = Fence { dirs: vec!["/h/.ssh".into()], files: vec!["/h/.netrc".into()], data: vec!["/d".into()], ..Fence::default() };
     let text = instructions(&fence);
-    for part in ["Yuzuno Core's data directory, `/d`", "- `/h/.ssh`\n", "- `/h/.netrc`\n", "a `*.env.example` may be read", "EACCES"] {
+    for part in ["Yuzuno Core's data directory, `/d`", "- `/h/.ssh`\n", "- `/h/.netrc`\n", "a `*.env.example` may be read", "EACCES",
+        "names the operation and the path refused", "don't reach the same file through another tool or a command",
+        "tell your lead which operation and which path were refused, and that the work needs a permission for it"] {
         assert!(text.contains(part), "{part}: {text}");
+    }
+    for way in ["another way", "instead", "narrower"] {
+        assert!(!text.contains(way), "no other way is suggested ({way}): {text}");
     }
 }
 

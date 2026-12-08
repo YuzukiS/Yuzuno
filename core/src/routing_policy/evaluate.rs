@@ -47,7 +47,8 @@ pub struct Inputs<'a> {
     /// Harnesses the executor's machine can't run (YN-66): OpenCode while this Core has it
     /// off, Codex on a contained machine.
     pub unavailable: &'a [&'a str],
-    /// The executor's permission level (permission_levels): only candidates whose harness keeps it.
+    /// The executor's permission level (permission_levels): only candidates routing gives it
+    /// (`permission_levels::routes`). None at a dispatch or a start: the template names none.
     pub level: Option<&'a str>,
     /// The executor's tier (YN-70): only candidates that serve it (`serves`). None: any.
     pub tier: Option<&'a str>,
@@ -448,7 +449,7 @@ pub fn evaluate(version: i64, policy: &Value, at: &str, inputs: &Inputs) -> Rout
         let (state, reasons, accounts, profile, account) = if chosen.is_some() {
             ("notTried", vec![], None, None, None)
         } else {
-            decide(candidate, inputs, cap)
+            decide(candidate, inputs, cap, at)
         };
         row["state"] = state.into();
         let mut reasons = reasons;
@@ -507,8 +508,9 @@ pub fn evaluate(version: i64, policy: &Value, at: &str, inputs: &Inputs) -> Rout
 
 type Decision = (&'static str, Vec<Value>, Option<Value>, Option<RuntimeProfile>, Option<Value>);
 
-/// One candidate's state, its reasons, its pool's accounts, and the profile and account it would start with.
-fn decide(candidate: &Value, inputs: &Inputs, cap: Option<f64>) -> Decision {
+/// One candidate's state, its reasons, its pool's accounts, and the profile and account it would start with,
+/// for `at` (evaluate's).
+fn decide(candidate: &Value, inputs: &Inputs, cap: Option<f64>, at: &str) -> Decision {
     let id = candidate["id"].as_str().unwrap_or_default();
     let harness = candidate["harness"].as_str().unwrap_or_default();
     let credential = &candidate["credential"];
@@ -529,6 +531,11 @@ fn decide(candidate: &Value, inputs: &Inputs, cap: Option<f64>) -> Decision {
     }
     if let Some(level) = inputs.level.filter(|level| !crate::permission_levels::keeps(Some(*level), harness)) {
         return ("skipped", vec![crate::permission_levels::not_kept(level, harness)], None, None, None);
+    }
+    // YN-277: dsh for no executor at Ask you first, named or (at a dispatch or a start)
+    // its default; a preview that names no level judges none.
+    if (inputs.level.is_some() || at != "preview") && !crate::permission_levels::routes(inputs.level, harness) {
+        return ("skipped", vec![crate::permission_levels::not_routed(harness)], None, None, None);
     }
     if let Some(tier) = inputs.tier.filter(|tier| !serves(candidate, Some(tier))) {
         let (en, zh) = tier_names(tier);

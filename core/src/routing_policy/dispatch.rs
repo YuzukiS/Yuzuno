@@ -138,8 +138,8 @@ pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, r
         say_quota_here(&mut record, &candidate, auto);
         return Ok(Some(Routed { template: apply(template, &candidate), route: record, profile: route.profile, machine }));
     }
-    // None now: the first enabled candidate that could run there, keeps the
-    // template's permission level and serves its tier, stands in for its
+    // None now: the first enabled candidate that could run there, is given the
+    // template's permission level (YN-277: `routes`) and serves its tier, stands in for its
     // harness while it waits. One that doesn't serve the tier would pin it to
     // this Core host for nothing (a host-only one's machine is fixed here). One
     // whose machine condition leaves the machine out never holds there, so it
@@ -148,7 +148,7 @@ pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, r
         .find(|c| c["enabled"] == true && !exclude.iter().any(|e| c["id"] == e.as_str())
             && (!host_only(c) || machine.is_none_or(|m| m == "local"))
             && machine_allows(c, machine)
-            && crate::permission_levels::keeps(level, c["harness"].as_str().unwrap_or_default())
+            && crate::permission_levels::routes(level, c["harness"].as_str().unwrap_or_default())
             && !unavailable.contains(&c["harness"].as_str().unwrap_or_default())
             && serves(c, tier.map(|(tier, _)| tier)));
     let Some(first) = first else {
@@ -333,7 +333,7 @@ fn mark_left(db: &mut Connection, agent: &str, left: &Left, route: &Value) -> Re
 /// readings: enabled; not `excluded` for it (a rebuild's); of a harness its machine runs
 /// (YN-66), and its own once something of it ran; not this Core host's only while it
 /// waits on another machine (#805 R2 P3); with no machine condition that leaves its
-/// machine out (YN-139); of a harness that keeps its permission level; and serving its
+/// machine out (YN-139); of a harness routing gives its permission level (YN-277: `routes`); and serving its
 /// tier (YN-70).
 pub(crate) fn release_reason(policy: &Value, waiting: &WaitingExecutor) -> Option<Value> {
     let excluded = waiting.excluded();
@@ -344,7 +344,7 @@ pub(crate) fn release_reason(policy: &Value, waiting: &WaitingExecutor) -> Optio
             && !(waiting.machine != "local" && host_only(c))
             && machine_allows(c, Some(waiting.machine.as_str()))
             && !waiting.unavailable.contains(&harness)
-            && crate::permission_levels::keeps(waiting.level(), harness)
+            && crate::permission_levels::routes(waiting.level(), harness)
             && serves(c, waiting.tier())
     };
     let (code, message, zh) = if policy["enabled"] != true {

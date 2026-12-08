@@ -366,3 +366,54 @@ fn a_dsh_candidate_takes_a_deepseek_key_and_one_of_its_own_efforts() {
         "credential": {"kind": "apiKey", "keyId": "deepseek"}});
     assert_eq!(check(&policy(vec![opencode]), &known).unwrap_err().error, "Only a Codex or dsh candidate takes a reasoning effort");
 }
+
+/// YN-277: the dsh Flash candidate as docs/executor-routing.md gives it, previewed by
+/// Core's own evaluator against the outcomes the guide names: chosen off-peak at
+/// Auto-approve; passed over at DeepSeek's peak and at Ask you first. With the
+/// Workspace's daily cap or its own `dailyApiCap`, whose spend Core doesn't count for
+/// dsh: `unknown: "skip"` passes it over for the next candidate, and `unknown: "pass"`
+/// chooses it, its cap limiting nothing. A preview saves no policy.
+#[tokio::test]
+async fn the_guides_dsh_flash_candidate_previews_as_the_guide_says_with_unknown_skip_and_pass() {
+    let lab = lab();
+    let guide = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../docs/executor-routing.md")).unwrap();
+    let start = guide.find("{ \"id\": \"c-dsh-flash\"").expect("the guide gives the candidate");
+    let flash: Value = serde_json::from_str(&guide[start..start + guide[start..].find("\n```").unwrap()]).unwrap();
+    assert_eq!(flash["unknown"], "skip", "as the guide gives it");
+    let draft = |cap: Option<f64>, own: Option<f64>, unknown: &str| {
+        let mut flash = flash.clone();
+        flash["unknown"] = json!(unknown);
+        if let Some(usd) = own {
+            flash["conditions"].as_array_mut().unwrap().push(json!({"kind": "dailyApiCap", "usd": usd}));
+        }
+        let mut policy = json!({"enabled": true, "whenNone": "wait", "candidates": [flash, {"id": "c-codex", "enabled": true,
+            "harness": "codex", "model": "gpt-test", "credential": {"kind": "login"}, "conditions": []}]});
+        if let Some(usd) = cap {
+            policy["dailyApiCapUsd"] = json!(usd);
+        }
+        policy
+    };
+    let preview = |policy: Value, at: &'static str, level: &'static str| {
+        let local = lab.local.clone();
+        async move {
+            let (status, route) = post(&local, "/api/routing/evaluate",
+                json!({"policy": policy, "at": at, "permissionLevel": level, "tier": "fast"}), vec![]).await;
+            assert_eq!(status, StatusCode::OK, "{route}");
+            let dsh = &route["candidates"][0];
+            (route["chosen"].clone(), dsh["state"].clone(),
+                dsh["reasons"].as_array().unwrap().iter().map(|r| r["code"].as_str().unwrap().to_owned()).collect::<Vec<_>>())
+        }
+    };
+    // 2026-11-09 is a Monday: 12:00 UTC is off-peak, 02:00 UTC DeepSeek's peak.
+    let (off_peak, peak) = ("2026-11-09T12:00:00Z", "2026-11-09T02:00:00Z");
+    assert_eq!(preview(draft(None, None, "skip"), off_peak, "auto").await, (json!("c-dsh-flash"), json!("chosen"), vec![]));
+    assert_eq!(preview(draft(None, None, "skip"), peak, "auto").await, (json!("c-codex"), json!("skipped"), vec!["outsideWindow".to_owned()]));
+    assert_eq!(preview(draft(None, None, "skip"), off_peak, "ask").await, (json!("c-codex"), json!("skipped"), vec!["askNotRouted".to_owned()]));
+    for (cap, own) in [(Some(5.0), None), (None, Some(2.0))] {
+        assert_eq!(preview(draft(cap, own, "skip"), off_peak, "auto").await,
+            (json!("c-codex"), json!("unknown"), vec!["spendNotCounted".to_owned()]), "skip: {cap:?} {own:?}");
+        assert_eq!(preview(draft(cap, own, "pass"), off_peak, "auto").await,
+            (json!("c-dsh-flash"), json!("chosen"), vec!["spendNotCounted".to_owned()]), "pass: {cap:?} {own:?}");
+    }
+    assert_eq!(lab.ws.store.routing_policy().unwrap().version, 0, "a preview saves nothing");
+}

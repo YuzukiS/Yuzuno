@@ -127,11 +127,11 @@ const CATALOG_ENDPOINT: &str = "http://127.0.0.1:0/v1";
 /// The permission levels dsh keeps (§3.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Level {
-    /// Ask you first: dsh's workspace-write sandbox, asking before going past it;
-    /// an executor's file tools fenced as at Auto-approve (YN-277, dsh_fence).
+    /// Ask you first: dsh's workspace-write sandbox, asking before going past it.
+    /// Routing gives dsh no executor at this level (YN-277, `permission_levels::routes`).
     Ask,
     /// Auto-approve: the same sandbox; Core refuses whatever goes past it, with
-    /// no model review (Q2), and fences its file tools' reads (YN-277, dsh_fence).
+    /// no model review (Q2), and fences an executor's file tools' reads (YN-277, dsh_fence).
     Auto,
     /// Full access: danger-full-access, nothing asks.
     Full,
@@ -439,7 +439,7 @@ fn asked(d: &AgentDetail, turn: Option<&str>, generation: u64, cwd: &str, messag
 
 /// What refuses a request (§3.6): its reject-once option, else, when dsh
 /// offers none, the request cancelled.
-fn refusal(options: &Value) -> Value {
+pub(crate) fn refusal(options: &Value) -> Value {
     match options.as_array().into_iter().flatten().find(|o| o["kind"] == "reject_once").and_then(|o| o["optionId"].as_str()) {
         Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option}}),
         None => json!({"outcome": {"outcome": "cancelled"}}),
@@ -877,19 +877,16 @@ impl Workspace {
         let directory = PathBuf::from(&d.agent.cwd);
         let folder = dsh::folder(&self.data_dir, id)?;
         let writable = dsh::writable_roots(&directory).await;
-        // YN-277: the read fence at Auto-approve, and for an executor at Ask you first, where
-        // OpenCode's asks before it reads a `.env` file or outside its folder and dsh asks
-        // nothing before a read. One that can't be set up fails the start.
-        let fenced = match level {
-            Level::Auto => true,
-            Level::Ask => {
-                let agent = id.to_owned();
-                self.stored(move |store| {
-                    let db = store.db.read()?;
-                    Ok(crate::agent_roles::kind(&db, &agent)? == crate::agent_roles::EXECUTOR)
-                }).await?
-            }
-            Level::Full => false,
+        // YN-277: the read fence for an executor at Auto-approve only, as Core answers a local
+        // OpenCode executor's asks at that level only (opencode_auto): OpenCode asks before it
+        // reads a `.env` file or outside its folder, and dsh asks nothing before a read. Any
+        // other dsh Agent starts as before. One that can't be set up fails the start.
+        let fenced = level == Level::Auto && {
+            let agent = id.to_owned();
+            self.stored(move |store| {
+                let db = store.db.read()?;
+                Ok(crate::agent_roles::kind(&db, &agent)? == crate::agent_roles::EXECUTOR)
+            }).await?
         };
         let (fence, instructions) = if fenced {
             let (root, agent) = (self.data_dir.clone(), id.to_owned());

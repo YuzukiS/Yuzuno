@@ -360,6 +360,10 @@ async fn a_request_past_the_sandbox_is_refused_by_core_at_auto_approve() {
     assert_eq!(item(&turn, "commandExecution")[0]["permission"], json!({"answer": "refused", "by": "core"}));
     let d = lab.ws.store.detail(ID).unwrap();
     assert!(d.pending.is_empty(), "nothing waits for the user");
+    // YN-277: a dsh Agent at Auto-approve that isn't an executor starts as before, without the read fence.
+    assert!(!lab.root.join("data/dsh").join(ID).join(crate::dsh_fence::FILE).exists(), "no read fence");
+    let runs = lab.acp_runs(ID);
+    assert!(!runs.is_empty() && runs.iter().all(|r| !r.to_string().contains(crate::dsh_fence::FILE)), "no dsh of it loads one: {runs:?}");
     lab.ws.close_agent(ID).await.unwrap();
 }
 
@@ -440,7 +444,7 @@ async fn a_start_names_the_workspace_mcp_and_writes_the_session_notice() {
     let home = lab.root.join("data/dsh").join(ID);
     let notice = std::fs::read_to_string(home.join("home/AGENTS.md")).unwrap();
     assert_eq!(notice, crate::guide::session_notice());
-    // YN-277: an Agent at Ask you first that isn't an executor starts without the read fence.
+    // YN-277: an Agent at Ask you first that isn't an executor starts as before, without the read fence.
     assert!(!home.join(crate::dsh_fence::FILE).exists(), "no read fence");
     let run = &lab.acp_runs(ID)[0];
     for (place, text) in [("argv and environment", run.to_string()), ("overlay", std::fs::read_to_string(home.join("overlay.yml")).unwrap()),

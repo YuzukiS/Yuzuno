@@ -222,6 +222,46 @@ async fn an_executor_given_another_harness_at_its_start_is_made_as_a_dispatch_ch
     }
 }
 
+/// YN-277: routing gives dsh no executor at Ask you first, named by its template or
+/// (a template that names no level) dsh's own default: OpenCode asks before each command
+/// and edit there, and dsh doesn't. At a dispatch the next candidate is chosen; with none,
+/// the executor waits with no dsh standing in for it, and at its start dsh is passed over
+/// again for the next candidate. At Auto-approve dsh is chosen as before.
+#[tokio::test]
+async fn routing_gives_dsh_no_executor_at_ask_you_first_but_the_next_candidate() {
+    let lab = Lab::new();
+    lab.ws.store.db.write().unwrap().execute("UPDATE workspace_meta SET value=?1 WHERE key='executors.templates'",
+        [json!({"version": 2, "templates": [{"id": "writer", "label": "Writer"}, {"id": "ask", "label": "Ask", "permissionLevel": "ask"},
+            {"id": "auto", "label": "Auto", "permissionLevel": "auto"}]}).to_string()]).unwrap();
+    let dsh_row = |route: &Value| {
+        let row = route["candidates"].as_array().unwrap().iter().find(|c| c["id"] == "c-dsh").unwrap();
+        (row["state"].clone(), row["reasons"][0]["code"].clone())
+    };
+    lab.policy(vec![dsh(), codex()]);
+    for template in ["ask", "writer"] {
+        let agent = lab.dispatch(&format!("At {template}"), template).await;
+        let route = lab.route(&agent);
+        assert_eq!((route["chosen"].clone(), dsh_row(&route)), (json!("c-codex"), (json!("skipped"), json!("askNotRouted"))), "{template}: {route}");
+        assert_eq!(lab.harness(&agent), json!("codex"));
+    }
+    let auto = lab.dispatch("At auto", "auto").await;
+    assert_eq!((lab.route(&auto)["chosen"].clone(), lab.harness(&auto)), (json!("c-dsh"), json!("dsh")));
+
+    // None holds: it waits, with OpenCode's stand-in, never dsh, standing in for it.
+    lab.policy(vec![dsh(), stand_in("opencode")]);
+    let waiting = lab.dispatch("Waiting at ask", "ask").await;
+    let route = lab.route(&waiting);
+    assert_eq!((route["chosen"].clone(), route["waiting"].clone(), dsh_row(&route), lab.harness(&waiting)),
+        (Value::Null, json!(true), (json!("skipped"), json!("askNotRouted")), json!("opencode")), "{route}");
+    lab.ws.route_waiting().await;
+    assert_eq!(lab.route(&waiting)["waiting"], json!(true), "dsh is not given it at its start either: {}", lab.route(&waiting));
+    lab.policy(vec![dsh(), stand_in("opencode"), codex()]);
+    lab.ws.route_waiting().await;
+    let route = lab.route(&waiting);
+    assert_eq!((route["chosen"].clone(), route["at"].clone(), dsh_row(&route), lab.harness(&waiting)),
+        (json!("c-codex"), json!("start"), (json!("skipped"), json!("askNotRouted")), json!("codex")), "{route}");
+}
+
 /// YN-119 S3: dsh has no login of its own here, and its DeepSeek key is a routing
 /// candidate's: a dispatch that routing gives none (a fixed dsh template, with routing
 /// off or on) is refused before any executor exists, rather than making one that never

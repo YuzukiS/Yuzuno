@@ -1206,12 +1206,20 @@ async fn a_dsh_with_a_read_fence_requires_it_and_its_start_checks_it_is_in_place
     contains_all(&refused, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
 }
 
-/// YN-277: a real dsh with Yuzuno's read fence, its tools called by the
-/// stand-in model (no real model, a placeholder key), on synthetic files: a
-/// home whose `.ssh` is protected, the project's `.env` and `prod.env`, and a
-/// file in Core's data directory. Its `read`, `edit`, `grep` and `glob` are
-/// refused each of them and leave `.env` files out of a search; the project's
-/// `.env` is not loaded into dsh's environment. Its shell is not fenced, as
+/// YN-277: a real dsh with Yuzuno's read fence, as a dsh executor at
+/// Auto-approve starts, its tools called by the stand-in model (no real
+/// model, a placeholder key), on synthetic files: a home whose `.ssh` is
+/// protected, the project's `.env` and `prod.env`, a file in Core's data
+/// directory, and a folder outside the project and the temporary areas
+/// (`YUZUNO_LAB_OUTSIDE_DIR`) with an ordinary file and a `.env`. Its `read`,
+/// `edit`, `grep` and `glob` are refused each protected one and leave `.env`
+/// files out of a search; the ordinary file outside reads and searches, as an
+/// OpenCode executor's does at that level, and an edit of it is refused, by
+/// dsh's sandbox or by Core's answer to its request past it, as an OpenCode
+/// executor's edit outside its folder is. An edit in a temporary area
+/// (`$TMPDIR`, here an ancestor of the lab) is not: dsh's `workspace-write`
+/// lets its file tools write `/tmp` and `$TMPDIR` too. The project's `.env`
+/// is not loaded into dsh's environment. Its shell is not fenced, as
 /// OpenCode's isn't: `cat .env` in the project reads it.
 #[cfg(unix)]
 #[tokio::test]
@@ -1231,14 +1239,35 @@ async fn real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_ex
     write(&work.join("prod.env"), "YN277-ENV-MARKER\n");
     write(&work.join("notes.txt"), "YN277-ENV-NOTE\n");
     write(&data.join("core-secret.txt"), "YN277-DATA-MARKER");
+    // Outside the project and dsh's temporary areas, which its sandbox lets it write (`/tmp`, `$TMPDIR`).
+    let away = std::env::var_os("YUZUNO_LAB_OUTSIDE_DIR").map(PathBuf::from)
+        .expect("YUZUNO_LAB_OUTSIDE_DIR names a folder outside /tmp and $TMPDIR, where the test makes a folder of its own");
+    std::fs::create_dir_all(&away).unwrap();
+    let away = tempfile::tempdir_in(&away).unwrap();
+    let outside = std::fs::canonicalize(away.path()).unwrap();
+    let temps = [Path::new("/tmp").to_owned(), std::env::temp_dir()].map(|t| std::fs::canonicalize(&t).unwrap_or(t));
+    assert!(!temps.iter().any(|t| outside.starts_with(t)), "{} is in a temporary area", outside.display());
+    write(&outside.join("shared-notes.txt"), "YN277-OUTSIDE-NOTE\n");
+    write(&outside.join(".env"), "YN277-OUTSIDE-ENV-MARKER\n");
+    write(&root.join("temp-area/notes.txt"), "YN277-TEMP-NOTE\n");
     std::fs::create_dir_all(root.join("tmp")).unwrap();
     crate::opencode_agent::auto::TEST_ENVS.lock().unwrap().push((data.clone(), crate::opencode_protection::PathEnv {
         vars: [("HOME", home.clone().into_os_string())].into_iter().collect(), ..Default::default()
     }));
     launch.fence = Some(crate::dsh_fence::resolve(&data, &launch.folder, &work, &launch.writable, None, &root.join("tmp")).await.unwrap());
     let (tx, mut events) = mpsc::channel(256);
-    let dsh = within(Dsh::start(&launch, tx)).await.unwrap();
-    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    let dsh = Arc::new(within(Dsh::start(&launch, tx)).await.unwrap());
+    // A request past dsh's sandbox is refused, as Core refuses one at Auto-approve (dsh_agent::refusal).
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (answering, heard) = (dsh.clone(), asked.clone());
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if event["method"] == "session/request_permission" {
+                heard.lock().unwrap().push(event["params"]["toolCall"].clone());
+                answering.respond(event["id"].clone(), crate::dsh_agent::refusal(&event["params"]["options"])).await.unwrap();
+            }
+        }
+    });
     let session = session(&dsh, &work).await;
     let at = |path: &Path| path.to_str().unwrap().to_owned();
     let calls = json!([
@@ -1252,6 +1281,11 @@ async fn real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_ex
         {"id": "grep-env", "name": "grep", "input": {"pattern": "YN277", "path": at(&work.join("prod.env"))}},
         {"id": "grep-home", "name": "grep", "input": {"pattern": "YN277", "path": at(&home)}},
         {"id": "glob-data", "name": "glob", "input": {"pattern": "*", "path": at(&data)}},
+        {"id": "read-outside", "name": "read", "input": {"file_path": at(&outside.join("shared-notes.txt"))}},
+        {"id": "grep-outside", "name": "grep", "input": {"pattern": "YN277", "path": at(&outside)}},
+        {"id": "read-outside-env", "name": "read", "input": {"file_path": at(&outside.join(".env"))}},
+        {"id": "edit-outside", "name": "edit", "input": {"file_path": at(&outside.join("shared-notes.txt")), "old_string": "NOTE", "new_string": "EDITED"}},
+        {"id": "edit-temp-area", "name": "edit", "input": {"file_path": at(&root.join("temp-area/notes.txt")), "old_string": "NOTE", "new_string": "EDITED"}},
         {"id": "bash-env", "name": "bash", "input": {"description": "Its environment", "command": "printenv YN277_PROJECT_ENV || echo unset"}},
         {"id": "bash-cat", "name": "bash", "input": {"description": "The shell", "command": "cat .env"}},
     ]);
@@ -1262,15 +1296,26 @@ async fn real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_ex
         .map(|r| (r["id"].as_str().unwrap().to_owned(), (r["isError"].as_bool().unwrap(), r["text"].as_str().unwrap().to_owned())))
         .collect();
     for (id, (error, text)) in &results {
-        eprintln!("{id}: error {error}: {}", text.replace(root.to_str().unwrap(), "<root>").chars().take(300).collect::<String>());
+        let text = text.replace(root.to_str().unwrap(), "<root>").replace(outside.to_str().unwrap(), "<outside>");
+        eprintln!("{id}: error {error}: {}", text.chars().take(300).collect::<String>());
     }
     let tail = dsh.stderr_tail();
     eprintln!("dsh's stderr: {}", tail.replace(root.to_str().unwrap(), "<root>"));
-    for id in ["read-env", "read-ssh", "read-data", "edit-env", "grep-env", "grep-home", "glob-data"] {
+    let asked = asked.lock().unwrap().clone();
+    eprintln!("requests past the sandbox, each refused: {}", asked.len());
+    for id in ["read-env", "read-ssh", "read-data", "edit-env", "grep-env", "grep-home", "glob-data", "read-outside-env", "edit-outside"] {
         let (error, text) = &results[id];
         assert!(*error, "{id} is refused: {text}");
-        assert!(!["YN277-ENV-MARKER", "YN277-SSH-MARKER", "YN277-DATA-MARKER"].iter().any(|m| text.contains(m)), "{id}: {text}");
+        assert!(!["YN277-ENV-MARKER", "YN277-SSH-MARKER", "YN277-DATA-MARKER", "YN277-OUTSIDE-ENV-MARKER"].iter().any(|m| text.contains(m)), "{id}: {text}");
     }
+    // Outside the project: an ordinary file reads and searches, its `.env` is left out, and it is not written.
+    assert!(results["read-outside"].1.contains("YN277-OUTSIDE-NOTE") && !results["read-outside"].0, "{:?}", results["read-outside"]);
+    let (error, grep) = &results["grep-outside"];
+    assert!(!error && grep.contains("shared-notes.txt") && !grep.contains("YN277-OUTSIDE-ENV-MARKER"), "a search outside leaves .env files out: {grep}");
+    assert_eq!(std::fs::read_to_string(outside.join("shared-notes.txt")).unwrap(), "YN277-OUTSIDE-NOTE\n", "the edit outside changed nothing");
+    // In a temporary area, dsh's workspace-write sandbox lets the edit through, asking no one.
+    assert!(!results["edit-temp-area"].0, "{:?}", results["edit-temp-area"]);
+    assert_eq!(std::fs::read_to_string(root.join("temp-area/notes.txt")).unwrap(), "YN277-TEMP-EDITED\n");
     assert_eq!(std::fs::read_to_string(work.join(".env")).unwrap(), "YN277_PROJECT_ENV=YN277-ENV-MARKER\n", "the edit read nothing, changed nothing");
     assert!(results["read-note"].1.contains("YN277-ENV-NOTE") && !results["read-note"].0);
     assert!(results["read-own"].1.contains(MARKER) && !results["read-own"].0, "its own dsh folder reads");

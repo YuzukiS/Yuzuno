@@ -23,9 +23,8 @@ struct Lab {
 
 impl Lab {
     /// A Project ("Lab", its folder on this host) with a lead that is never started, the
-    /// templates "auto" and "ask" (follow routing, at Auto-approve and Ask you first), a
-    /// DeepSeek key, and routing on with one candidate: dsh on that key, its strong model at
-    /// effort high.
+    /// template "auto" (follows routing, at Auto-approve), a DeepSeek key, and routing on
+    /// with one candidate: dsh on that key, its strong model at effort high.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
@@ -47,8 +46,7 @@ impl Lab {
         ws.store.set_agent_project("lead", Some(&project)).unwrap();
         crate::agent_roles::save(&ws.store, &project, 0, vec!["lead".into()]).unwrap();
         ws.store.db.write().unwrap().execute("INSERT INTO workspace_meta(key,value) VALUES('executors.templates',?1)",
-            [json!({"version": 1, "templates": [{"id": "auto", "label": "Auto", "permissionLevel": "auto"},
-                {"id": "ask", "label": "Ask", "permissionLevel": "ask"}]}).to_string()]).unwrap();
+            [json!({"version": 1, "templates": [{"id": "auto", "label": "Auto", "permissionLevel": "auto"}]}).to_string()]).unwrap();
         ws.store.save_routing_policy(0, json!({"enabled": true, "whenNone": "wait", "candidates": [
             {"id": "c-dsh", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "reasoningEffort": "high", "tiers": ["strong"],
              "credential": {"kind": "apiKey", "keyId": "deepseek"}, "conditions": []}]})).unwrap().unwrap();
@@ -208,14 +206,12 @@ async fn a_routed_dsh_executor_whose_start_fails_is_rebuilt_on_the_next_candidat
     lab.ws.close_agent(&rebuilt).await.unwrap();
 }
 
-/// YN-277: a routed dsh executor at Ask you first starts with Yuzuno's read
-/// fence, as one at Auto-approve does: OpenCode's asks before it reads a
-/// `.env` file, and dsh asks nothing before a read. One whose dsh doesn't
-/// fence its searches (the stand-in, once) is refused at its start check,
-/// before the task's mail reaches it, and rebuilt on the next candidate,
-/// which starts fenced.
+/// YN-277: a routed dsh executor at Auto-approve starts with Yuzuno's read
+/// fence. One whose dsh doesn't fence its searches (the stand-in, once) is
+/// refused at its start check, before the task's mail reaches it, and rebuilt
+/// on the next candidate, which starts fenced.
 #[tokio::test]
-async fn a_routed_dsh_executor_at_ask_you_first_is_fenced_and_one_its_fence_misses_is_rebuilt_on_the_next_candidate() {
+async fn a_routed_dsh_executor_whose_read_fence_misses_its_searches_is_rebuilt_on_the_next_candidate_fenced() {
     let lab = Lab::new();
     lab.ws.store.save_routing_policy(1, json!({"enabled": true, "whenNone": "wait", "candidates": [
         {"id": "c-dsh-first", "enabled": true, "harness": "dsh", "model": "deepseek-v4-pro", "tiers": ["strong"],
@@ -228,8 +224,8 @@ async fn a_routed_dsh_executor_at_ask_you_first_is_fenced_and_one_its_fence_miss
     let task = lab.ws.collaboration_call(None, "task_create", json!({"requestId": "create", "title": "Write the parser", "projectId": project}))
         .await.unwrap()["task"]["id"].as_str().unwrap().to_owned();
     let first = lab.ws.collaboration_call(Some("lead"), "task_dispatch", json!({"requestId": "dispatch", "taskId": task, "expectedVersion": 1,
-        "executor": {"templateId": "ask", "tier": "strong"}})).await.unwrap()["agentId"].as_str().unwrap().to_owned();
-    assert_eq!(lab.ws.store.permission_level(&first).unwrap().as_deref(), Some("ask"));
+        "executor": {"templateId": "auto", "tier": "strong"}})).await.unwrap()["agentId"].as_str().unwrap().to_owned();
+    assert_eq!(lab.ws.store.permission_level(&first).unwrap().as_deref(), Some("auto"));
 
     // Its dsh was given the fence, which didn't fence its searches: refused after initialize, no session.
     let rebuilt = lab.rebuilt(&first).await;
@@ -249,10 +245,10 @@ async fn a_routed_dsh_executor_at_ask_you_first_is_fenced_and_one_its_fence_miss
     };
     assert!(required(&log), "its dsh was given the fence: {log:#?}");
 
-    // Rebuilt on the next candidate, at Ask you first, fenced.
+    // Rebuilt on the next candidate, at Auto-approve, fenced.
     assert_eq!(lab.states(&rebuilt), [("c-dsh-first".into(), "failed".into()), ("c-dsh".into(), "chosen".into())]);
     let started = lab.until(&rebuilt, "the rebuilt executor starts", |d| d.agent.connection_state == "connected").await;
-    assert_eq!(started.agent.settings.permission_level.as_deref(), Some("ask"));
+    assert_eq!(started.agent.settings.permission_level.as_deref(), Some("auto"));
     let folder = lab.root.join("data/dsh").join(&rebuilt);
     let state: Value = serde_json::from_str(&std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap()).unwrap();
     assert_eq!(state, json!({"ripgrep": true}), "its searches fenced");
