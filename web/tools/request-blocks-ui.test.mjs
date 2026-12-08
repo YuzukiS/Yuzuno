@@ -1555,6 +1555,10 @@ test("R-87 the request's images under its words, a follow-up's under it, whole a
     assert.ok(dialog(), "the viewer opens");
     assert.match(page.text(dialog()), lang === "en" ? /Image 1/ : /图 1/);
     assert.ok([...dialog().querySelectorAll("img")].some((img) => img.getAttribute("src") === "/api/projects/p1/images/aaa1.png"), "the original");
+    // The page drawn again while it is open (the same images as new objects, as each read of the requests gives them): still image 1.
+    page.window.renderPage(r87());
+    await tick();
+    assert.equal(page.text(dialog().querySelector("h2")), t("Image 1", "图 1"), "named by the number it was opened at");
     dialog().dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     await tick(50);
     assert.equal(dialog(), null);

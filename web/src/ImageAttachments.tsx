@@ -71,13 +71,15 @@ export function ImageAttachments<Image extends PreviewImage>({
   layout?: "square" | "whole";
 }) {
   const [opened, setOpened] = useState<Image | null>(null);
+  // The whole layout's number of the opened image, kept as clicked: the images may come again as new objects while
+  // the viewer is open (a page that re-renders), so it is never looked up by identity.
+  const [figure, setFigure] = useState(0);
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const t = useStrings(text);
   const url = (image: PreviewImage, thumb = false) =>
     imageUrl ? imageUrl(image.id, thumb) : inputImageUrl(image.agentId ?? "", image.id, thumb);
   if (!images.length) return null;
   if (layout === "whole") {
-    const index = opened ? images.indexOf(opened) : -1;
     return (
       <div className="input-images" data-layout="whole">
         {images.map((image, i) => {
@@ -85,7 +87,10 @@ export function ImageAttachments<Image extends PreviewImage>({
           const lost = missing.has(image.id);
           return (
             <div className="input-image" key={`${i}:${image.id}`} data-figure={n} data-missing={lost ? "" : undefined}>
-              <button type="button" className="input-image-open" aria-label={lost ? `${t.openFigure(n, image.name || null)} · ${t.missing(n)}` : t.openFigure(n, image.name || null)} onClick={() => setOpened(image)}>
+              <button type="button" className="input-image-open" aria-label={lost ? `${t.openFigure(n, image.name || null)} · ${t.missing(n)}` : t.openFigure(n, image.name || null)} onClick={() => {
+                setFigure(n);
+                setOpened(image);
+              }}>
                 {lost ? (
                   <span className="input-image-missing">{t.missing(n)}</span>
                 ) : (
@@ -105,7 +110,7 @@ export function ImageAttachments<Image extends PreviewImage>({
         <ImagePreview
           open={!!opened}
           src={opened ? url(opened) : ""}
-          name={opened ? opened.name || t.figure(index + 1) : t.attached}
+          name={opened ? opened.name || t.figure(figure) : t.attached}
           description={description ?? t.original}
           unavailable={t.unavailable}
           onClose={() => setOpened(null)}
