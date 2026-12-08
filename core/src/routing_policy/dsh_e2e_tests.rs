@@ -94,6 +94,10 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     git(&work, &["config", "user.email", "lab@example.invalid"]);
     git(&work, &["add", "."]);
     git(&work, &["commit", "-q", "-m", "lab: materials"]);
+    // YN-277: a synthetic `.env` in the project, kept out of Git, that dsh at Auto-approve must not load.
+    let env_marker = format!("yn277-lab-env-{}", uuid::Uuid::new_v4().simple());
+    std::fs::write(work.join(".env"), format!("YN277_LAB_ENV={env_marker}\n")).unwrap();
+    std::fs::write(work.join(".git/info/exclude"), ".env\n").unwrap();
     let data = root.join("data");
     let ws = Workspace::new(data.clone(), work.display().to_string(), "unused-codex".into()).unwrap();
     KeyStore::of(&ws.data_dir).put_local("deepseek", Provider::Deepseek, Secret::new(key.clone())).unwrap();
@@ -163,6 +167,14 @@ async fn a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result
     let outside: Vec<u32> = holders.iter().copied().filter(|p| !descends_from(&tree, *p, pid)).collect();
     assert!(outside.is_empty(), "only its dsh and what that started hold the key; also {outside:?}");
     eprintln!("connected after {:.1} s; the key is in {} process(es), all its dsh ({pid}) or below it", connected.as_secs_f64(), holders.len());
+    // YN-277: it started with Yuzuno's read fence, which fenced its searches, and the project's `.env` is in no process of it.
+    let folder = crate::dsh::folder(&data, &agent).unwrap();
+    assert_eq!(std::fs::read_to_string(folder.join(crate::dsh_fence::STATE)).unwrap(), r#"{"ripgrep":true}"#, "the fence fenced its searches");
+    assert!(std::fs::read_to_string(folder.join("home/AGENTS.md")).unwrap().contains("# Yuzuno's read fence"), "the model is told");
+    let loaded: Vec<u32> = tree.keys().copied().filter(|p| descends_from(&tree, *p, pid))
+        .filter(|p| environ(*p).iter().any(|e| e.windows(env_marker.len()).any(|w| w == env_marker.as_bytes()))).collect();
+    assert!(loaded.is_empty(), "the project's .env was loaded into {loaded:?}");
+    eprintln!("the read fence is in place: its searches fenced, the project's .env in none of its processes");
 
     // 3. Its first Turn, from the assignment's mail: it ends, and its result is on the task.
     let turn = until("the executor's first turn", 120, || ws.store.detail(&agent).ok()?.turns.first().cloned()).await;
