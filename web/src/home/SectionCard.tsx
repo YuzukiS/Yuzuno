@@ -21,6 +21,7 @@ import { deferSection, type SeenMark } from "./home-api";
 import { DataAsOf } from "./DataAsOf";
 import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
+import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
 import type { Section } from "./types";
 import { pinnable, PinsContext } from "./widget-layout";
 import { useReportOpen } from "./report/report-open";
@@ -368,6 +369,9 @@ export const SectionCard = memo(function SectionCard({
   const sub = topic !== undefined;
   const orphaned = unmaintained(section);
   const gone = t.gone[section.owner.state as keyof typeof t.gone] ?? t.inactive;
+  // An open Ask whose task has ended (R-84 ③): still the user's to answer, never a to-do like any other.
+  const endedTask = section.ask?.state === "open" && !section.history && section.card ? section.card.task : null;
+  const taskEnd = endedTask?.archived ? "archived" : endedTask?.status === "done" || endedTask?.status === "cancelled" ? endedTask.status : null;
   // Answered, waiting for its owner: no longer the user's to decide, so it
   // shows in short, with the record of the answer one toggle away.
   const updatedSinceReply = replied && repliedThenUpdated(section);
@@ -631,6 +635,11 @@ export const SectionCard = memo(function SectionCard({
               )}
             </section>
           )}
+          {/* Whether the reply reached its Agent, as its receipt says now (R-84 ②). */}
+          {!resolved && (
+            <ReplyDeliveryLine section={section} projectId={projectId} workspaceId={workspaceId} agents={agents} readOnly={readOnly}
+              onChanged={onChanged} />
+          )}
           <footer className="home-answer-bar">
             {hasRecord ? (
               <button type="button" className="home-reply-action home-answer-toggle" aria-expanded={showRecord} aria-controls={recordId}
@@ -796,6 +805,9 @@ export const SectionCard = memo(function SectionCard({
           {t.notMaintainedNote(section.owner.name, gone, t.kindInSentence[section.kind])}
         </p>
       )}
+      {endedTask && taskEnd && (
+        <p className="home-note home-ask-task-ended">{t.askTaskEnded(endedTask.id, t.taskEnd[taskEnd])}</p>
+      )}
       {(section.status || section.time) && (
         <div className="home-section-time">
           {section.status && <DataAsOf at={section.status.asOf} stale={stale} />}
@@ -828,6 +840,9 @@ export const SectionCard = memo(function SectionCard({
             onReplied={repliedHere}
             onAgain={againHere}
           />
+          {/* Answered elsewhere, its card whole in this visit: whether that reply reached its Agent too (R-84 ②). */}
+          <ReplyDeliveryLine section={section} projectId={projectId} workspaceId={workspaceId} agents={agents} readOnly={readOnly}
+            onChanged={onChanged} />
           {!readOnly && !replied && (
             <div className="home-defer">
               <button
