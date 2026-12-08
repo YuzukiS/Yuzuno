@@ -235,8 +235,9 @@ export function ProjectTalk({
   /** Home's dock under its scroller (YN-212 §4.1): the composer stays there on screen, whichever view shows. null
    * while it is not laid out yet (nothing is drawn); without one the composer stays under the conversation. */
   dock?: HTMLElement | null;
-  /** What the page shows (YN-212 §3.1): its requests' blocks, or this conversation. */
-  mode?: "requests" | "chat";
+  /** What the page shows (YN-212 §3.1): its requests' blocks, or this conversation; `none`, the composer alone, for a
+   * report of this project opened where its page is not (R-82 S3): its requests are still read, for what is sent. */
+  mode?: "requests" | "chat" | "none";
   /** A block's action, run here. */
   command?: TalkCommand | null;
   /** A request's link in the conversation: its block. */
@@ -991,6 +992,7 @@ export function ProjectTalk({
       ) : null}
     </form>
   );
+  if (mode === "none") return <>{dock && createPortal(form, dock)}</>;
   return (
     <>
       <section

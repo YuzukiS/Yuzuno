@@ -174,7 +174,7 @@ export function ProjectHome({
   /** A card to show, or the top of the page: another jump is another `n`. */
   /** A jump to the page (`n`, each its own): to a card (`key`), or to request `request`'s block (YN-241), `follow`
    * with the composer following it up, `words` (a suggested follow-up, R-72) written there. */
-  focus?: { key?: string; n: number; request?: number; follow?: boolean; words?: string } | null;
+  focus?: { key?: string; n: number; request?: number; follow?: boolean; words?: string; reply?: number } | null;
   /** Where a reply's "Open on Home" landed on this page (T-9): the note in the card it answered, or above the
    * requests when that card is gone. */
   arrival?: { key: string; inCard: boolean; note: ReactNode } | null;
@@ -608,6 +608,8 @@ export function ProjectHome({
     jumped.current = focus.n;
     // A request from Home's Needs you (YN-241): its block, opened at its cards; Follow up as its own button does.
     if (focus.request !== undefined) {
+      // A follow-up just added, from a report's composer elsewhere (R-82): its conversation, at it.
+      if (focus.reply !== undefined) return showThread(focus.request, { reply: focus.reply });
       showBlock(focus.request);
       if (focus.follow) blockAction("follow", focus.request, undefined, focus.words);
       return;
