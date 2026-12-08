@@ -176,9 +176,43 @@ fn release(url: &str) -> Option<(String, String)> {
     (name(owner) && name(repo) && tag_ok).then(|| (format!("{owner}/{repo}"), tag.to_owned()))
 }
 
+/// One deliverable as the task's results name it again (R-87): a report by
+/// its identity on Home and version, a pull request or a release by its
+/// link, an answer by its words.
+fn same_as(item: &Value) -> Option<String> {
+    match item["kind"].as_str()? {
+        "report" => Some(format!("report:{}:{}", item["sectionId"].as_i64()?, item["version"].as_i64()?)),
+        "pr" | "release" => Some(format!("link:{}", item["url"].as_str()?)),
+        "answer" => Some(format!("answer:{}", item["text"].as_str()?)),
+        _ => None,
+    }
+}
+
+/// When each deliverable the task's results named was first named (R-87):
+/// by `same_as`, the reportedAt of the oldest result naming it.
+fn first_named(db: &Connection, task: &str) -> Result<std::collections::HashMap<String, String>> {
+    let mut query = db.prepare_cached(
+        "SELECT json_extract(data,'$.result.reportedAt'),json_extract(data,'$.result.deliverables') FROM collaboration_task_activity
+         WHERE task_id=?1 AND json_extract(data,'$.kind')='result' AND json_type(data,'$.result.deliverables')='array' ORDER BY seq",
+    )?;
+    let rows = query.query_map([task], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?)))?;
+    let mut first = std::collections::HashMap::new();
+    for row in rows {
+        let (Some(at), items) = row? else { continue };
+        for item in serde_json::from_str::<Value>(&items)?.as_array().into_iter().flatten() {
+            if let Some(same) = same_as(item) {
+                first.entry(same).or_insert_with(|| at.clone());
+            }
+        }
+    }
+    Ok(first)
+}
+
 /// What a request shows of the task's deliverables (progress.rs): the list
-/// the newest result that named one named, each as it stands now; None when
-/// no result named one.
+/// the newest result that named one named, each as it stands now, with when
+/// one of the task's results first named it (`since`, R-87), and who
+/// reported that result (`reportedBy`, null where its record names no one);
+/// None when no result named one.
 pub(crate) fn shown(db: &Connection, project: &str, task: &str) -> Result<Option<Value>> {
     // Read through collaboration_activity_deliverables.
     let raw: Option<String> = db
@@ -191,9 +225,11 @@ pub(crate) fn shown(db: &Connection, project: &str, task: &str) -> Result<Option
         )
         .optional()?;
     let Some(result) = raw.map(|raw| serde_json::from_str::<Value>(&raw)).transpose()? else { return Ok(None) };
+    let first = first_named(db, task)?;
     let mut items = Vec::new();
     for item in result["deliverables"].as_array().into_iter().flatten() {
         let mut item = item.clone();
+        item["since"] = json!(same_as(&item).and_then(|same| first.get(&same).cloned()).or_else(|| result["reportedAt"].as_str().map(str::to_owned)));
         match item["kind"].as_str() {
             Some("report") => {
                 let (identity, version) = (item["sectionId"].as_i64().unwrap_or_default(), item["version"].as_i64().unwrap_or_default());
@@ -215,5 +251,6 @@ pub(crate) fn shown(db: &Connection, project: &str, task: &str) -> Result<Option
         }
         items.push(item);
     }
-    Ok(Some(json!({"resultId":result["id"],"reportedAt":result["reportedAt"],"items":items})))
+    let by = crate::project_requests::recorded_actor(&result["reportedBy"]);
+    Ok(Some(json!({"resultId":result["id"],"reportedAt":result["reportedAt"],"reportedBy":by,"items":items})))
 }

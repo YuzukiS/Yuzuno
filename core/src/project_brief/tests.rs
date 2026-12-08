@@ -1418,7 +1418,7 @@ fn the_longest_quote_fits_beside_the_longest_reply() {
             updated_at: String::new(), updated_turn_id: None, history_reason: None, history_at: None, identity: 1, task_id: None,
             reply_images: vec![],
             reply_files: vec![],
-            author_id: "a".into(), author_name: "A".into(),
+            author_id: "a".into(), author_name: "A".into(), author_known: true,
         };
         let report = sections::Row { kind: "report".into(), ..row.clone() };
         for message in [

@@ -14,7 +14,7 @@ fn ask(key: &str, title: &str, question: &str, state: &str) -> sections::Row {
         data: json!({"title": title, "ask": {"question": question, "reply": {}}}),
         ask_state: Some(state.into()), ask_since: None, replied_at: None, reply_text: None, deferred_until: None,
         updated_at: String::new(), updated_turn_id: None, history_reason: None, history_at: None, identity: 1, task_id: None,
-        reply_images: vec![], reply_files: vec![], author_id: "a".into(), author_name: "A".into(),
+        reply_images: vec![], reply_files: vec![], author_id: "a".into(), author_name: "A".into(), author_known: true,
     }
 }
 

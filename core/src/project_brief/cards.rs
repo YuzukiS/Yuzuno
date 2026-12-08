@@ -494,6 +494,47 @@ pub(crate) fn live_card_tasks(db: &Connection, project: &str) -> Result<std::col
     Ok(tasks)
 }
 
+/// At most this many characters of a status's lead in a request's
+/// conversation (R-87), as of a task's progress on its card
+/// (project_requests TASK_TEXT_CHARS): the whole stays on the card.
+const LEAD_CHARS: usize = 280;
+
+/// A status's lead as written: the Markdown its summary names as its lead,
+/// else its first Markdown block; trimmed, at most LEAD_CHARS characters, a
+/// longer one ending in "…". None without one.
+fn lead_of(body: &Value) -> Option<String> {
+    let elements = &body["elements"];
+    let root = &elements[body["root"].as_str().unwrap_or_default()];
+    let named = root["props"]["summary"]["lead"].as_str().map(|id| &elements[id]);
+    let first = root["children"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .map(|id| &elements[id]).find(|block| block["type"] == "Markdown");
+    let text = named.filter(|block| block["type"] == "Markdown").or(first)?["props"]["text"].as_str()?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(if text.chars().count() <= LEAD_CHARS { text.to_owned() } else { text.chars().take(LEAD_CHARS - 1).collect::<String>() + "…" })
+}
+
+/// Each version of the status cards of `task` (internal ID) that Home keeps
+/// (R-87 §3.3, a request's conversation): the live one and those history
+/// keeps (`sections::statuses_kept`), bound to it as Home binds a
+/// card (`Cards::binding`), newest first: {sectionId, key, version, title,
+/// lead, at, asOf, by}. `by` is who wrote that version as recorded, null
+/// where Core recorded no author of its own (never its owner in their place).
+pub(crate) fn status_versions(db: &Connection, project: &str, task: &str) -> Result<Vec<Value>> {
+    let cards = Cards::new(db);
+    let mut versions = Vec::new();
+    for row in sections::statuses_kept(db, project)? {
+        if cards.binding(&row)?.as_deref() != Some(task) {
+            continue;
+        }
+        let by = if row.author_known { json!({"agentId":row.author_id,"name":row.author_name}) } else { Value::Null };
+        versions.push(json!({"sectionId":row.identity,"key":row.key,"version":row.version,"title":row.data["title"],
+            "lead":lead_of(&row.data["body"]),"at":row.updated_at,"asOf":row.data["status"]["asOf"],"by":by}));
+    }
+    Ok(versions)
+}
+
 /// Who answers for the task's card now (`responsible`), as a card shows them.
 pub(crate) fn responsible_json(db: &Connection, task: &str) -> Result<Option<Value>> {
     Ok(responsible(db, task)?.map(|who| who.json()))

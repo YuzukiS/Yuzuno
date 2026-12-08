@@ -51,7 +51,7 @@ pub(super) const TASK_TEXT_CHARS: usize = 280;
 
 /// `text` as a request's card shows it: trimmed, at most TASK_TEXT_CHARS characters, a longer one ending in "…";
 /// null when there is none.
-fn clipped(text: &str) -> Value {
+pub(super) fn clipped(text: &str) -> Value {
     let text = text.trim();
     if text.is_empty() {
         return Value::Null;
@@ -74,7 +74,8 @@ fn task(db: &Connection, id: &str) -> Result<Option<Task>> {
         .query_row(
             "SELECT json_extract(data,'$.status'),json_extract(data,'$.archivedAt'),
              CASE WHEN json_type(data,'$.result')='object' THEN json_object('id',json_extract(data,'$.result.id'),
-             'status',json_extract(data,'$.result.status'),'reportedAt',json_extract(data,'$.result.reportedAt')) END,
+             'status',json_extract(data,'$.result.status'),'reportedAt',json_extract(data,'$.result.reportedAt'),
+             'reportedBy',data->'$.result.reportedBy') END,
              json_extract(data,'$.progress'),json_extract(data,'$.blocker')
              FROM collaboration_tasks WHERE id=?1",
             [id],
@@ -86,7 +87,13 @@ fn task(db: &Connection, id: &str) -> Result<Option<Task>> {
             key: crate::collaboration_store::task_shown(db, id),
             status: status.unwrap_or_default(),
             archived_at,
-            result: result.map(|raw| serde_json::from_str(&raw)).transpose()?,
+            result: result
+                .map(|raw| serde_json::from_str::<Value>(&raw))
+                .transpose()?
+                .map(|mut result| {
+                    result["reportedBy"] = actor(&result["reportedBy"]);
+                    result
+                }),
             progress: progress.unwrap_or_default(),
             blocker: blocker.unwrap_or_default(),
         })
@@ -94,25 +101,37 @@ fn task(db: &Connection, id: &str) -> Result<Option<Task>> {
     .transpose()
 }
 
-/// When the task ended: its newest write that set it done or cancelled,
-/// else (archived while open) when it was archived.
-/// When the task's progress was last written (R-38 §2.5): the newest of its updates that set `progress`, as its
-/// activity record keeps it. None without a progress, and none when no update set it (unknown, never guessed).
-fn progress_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
-    if task.progress.trim().is_empty() {
-        return Ok(None);
+/// Who did something on a task, as its activity record keeps its actor ({kind, id, name}): {agentId, name, kind}, the
+/// name as it was then; null when the record names no one (R-87: never someone else in their place).
+pub(crate) fn actor(recorded: &Value) -> Value {
+    match (recorded["id"].as_str(), recorded["kind"].as_str()) {
+        (Some(id), Some(kind)) if !id.is_empty() => json!({"agentId":id,"name":recorded["name"].as_str().unwrap_or_default(),"kind":kind}),
+        _ => Value::Null,
     }
-    Ok(db
-        .query_row(
-            "SELECT json_extract(data,'$.at') FROM collaboration_task_activity WHERE task_id=?1
-             AND json_extract(data,'$.kind')='updated' AND json_type(data,'$.changes.progress') IS NOT NULL ORDER BY seq DESC LIMIT 1",
-            [id],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten())
 }
 
+/// When the task's progress was last written (R-38 §2.5), and by whom (R-87): the newest of its updates that set
+/// `progress`, as its activity record keeps it, with its actor (`actor`). None without a progress, and none when no
+/// update set it (unknown, never guessed).
+fn progress_written(db: &Connection, id: &str, task: &Task) -> Result<(Option<String>, Value)> {
+    if task.progress.trim().is_empty() {
+        return Ok((None, Value::Null));
+    }
+    let row: Option<(Option<String>, Option<String>)> = db
+        .query_row(
+            "SELECT json_extract(data,'$.at'),data->'$.actor' FROM collaboration_task_activity WHERE task_id=?1
+             AND json_extract(data,'$.kind')='updated' AND json_type(data,'$.changes.progress') IS NOT NULL ORDER BY seq DESC LIMIT 1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((at, by)) = row else { return Ok((None, Value::Null)) };
+    let by = by.map(|raw| serde_json::from_str::<Value>(&raw)).transpose()?.map(|by| actor(&by)).unwrap_or(Value::Null);
+    Ok((at, by))
+}
+
+/// When the task ended: its newest write that set it done or cancelled,
+/// else (archived while open) when it was archived.
 fn ended_at(db: &Connection, id: &str, task: &Task) -> Result<Option<String>> {
     Ok(set_ended(db, id, task)?.or_else(|| task.archived_at.clone()))
 }
@@ -165,7 +184,10 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 /// - `cards`: one per task it went to, as Home shows the card and who
 ///   answers for it now, with its task's newest result (`result`) and what
 ///   its results named as delivered (`deliverables`, YN-208), each as it
-///   stands now; its task's own progress and blocker, clipped (R-38), and the
+///   stands now; its task's own progress and blocker, clipped (R-38), with
+///   who last wrote the progress (`progressBy`, R-87) and who reported the
+///   result (`result.reportedBy`), each null where the record names no one,
+///   and the
 ///   pull requests it links (`prs`), each with whether its merge commit is in
 ///   `installed` as kept (github/installed.rs); `progress`: how many of
 ///   their tasks ended;
@@ -236,11 +258,12 @@ pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confir
             (None, None) => None,
         };
         let section = route.and_then(|row| row.section_id).or(card.as_ref().map(|c| c.identity));
+        let (progress_at, progress_by) = progress_written(db, id, &task)?;
         cards.push(json!({
             "sectionId":section,"key":card.as_ref().map(|c| c.key.clone()),"title":card.as_ref().map(|c| c.title.clone()),
             "live":card.as_ref().is_some_and(|c| c.live),
             "task":{"id":task.key,"status":task.status,"archived":task.archived_at.is_some(),
-                "progress":clipped(&task.progress),"progressAt":progress_at(db, id, &task)?,"blocker":clipped(&task.blocker)},
+                "progress":clipped(&task.progress),"progressAt":progress_at,"progressBy":progress_by,"blocker":clipped(&task.blocker)},
             "responsible":crate::project_brief::responsible_json(db, id)?,
             // Done, readable and confirmed are three facts (YN-208): the task's
             // status above, its result and deliverables here, the request's
