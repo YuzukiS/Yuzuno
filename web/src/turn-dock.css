@@ -445,6 +445,22 @@ button.turn-dock-position[aria-expanded="true"] {
     border-color: var(--line);
     background: var(--surface-raised);
   }
+  /* They stand out of the scale to the left only, ending at its right edge:
+     centred on its 14px, the switch and the position ran past the window by
+     half their width (R-92: 951px with the side panel open). */
+  .app:not(.phone) .turn-dock :is(.turn-dock-by, .turn-dock-earlier, .turn-dock-position) {
+    align-self: flex-end;
+  }
+  /* The scale gives up height, not the dock its place: its numbered rows,
+     empty by touch, kept a mouse's 32px each and pushed the position below
+     the conversation, over the composer's corner where Expand is (R-92). The
+     dock now ends inside the conversation and the scale is cut at its foot
+     when it must be (clipped, not scrolled: nothing here moves under a
+     finger). */
+  .app:not(.phone) .turn-dock-list {
+    min-height: 0;
+    overflow: clip;
+  }
   .app:not(.phone) .turn-dock-chip,
   .app:not(.phone) .turn-dock-preview {
     display: none;
