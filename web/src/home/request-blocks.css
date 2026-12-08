@@ -1066,6 +1066,10 @@
 .request-look-item-title {
   color: var(--ink);
 }
+/* A short answer's title, then its words: told apart without punctuation of our own. */
+.request-look-item[data-item="answer"] .request-look-item-title {
+  font-weight: 600;
+}
 .request-look-version {
   color: var(--home-ink-2);
   font-variant-numeric: tabular-nums;
