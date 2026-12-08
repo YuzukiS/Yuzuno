@@ -56,16 +56,30 @@ A test may leave $DSH_HOME/fixture.json before the start, an object of:
   ignoreTerm    ignores SIGTERM
   child         starts `sleep 300`, which stays in its process group
   commandsUpdate  sends available_commands_update as each session opens
+  fenceUnloaded leaves Yuzuno's read fence unloaded (see below)
+  fenceMarks    the fence's marks it writes (default both, see below)
 It appends what it saw to $DSH_HOME/fixture-log.jsonl: per run its argv,
 working directory, the DSH_*/DEEPSEEK_* variable names it was given, the
 values of DSH_HOME, DSH_PERMISSION_MODE, DSH_TELEMETRY_DISABLED,
-DEEPSEEK_BASE_URL and NODE_OPTIONS, and the SHA-256 of DEEPSEEK_API_KEY
+DEEPSEEK_BASE_URL, NODE_OPTIONS, TMPDIR, TMP and TEMP, and the SHA-256 of DEEPSEEK_API_KEY
 (never the key);
 per ACP message its method. It runs on Python 3.9 (macOS's /usr/bin/python3).
+
+YN-277: where NODE_OPTIONS requires Yuzuno's read fence (`--require "PATH"`,
+PATH a `node-fence.cjs`), the ACP run writes the fence's marks, a file each
+(`ripgrep`, `writes`), in the start's folder the fence file names
+(`const READY = "...";`), as the fence does once real dsh imports its search
+module and its file tools' sandbox, before it answers initialize;
+`fenceMarks` lists those it writes, and `fenceUnloaded`
+leaves them all out, as a dsh whose searches the fence can't find. So does a file
+`fence-unloaded-once` beside the program as run (the stand-in's link), for
+the first such run only: that run removes it (a routed executor's folder
+isn't known before its start).
 """
 import hashlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -91,6 +105,30 @@ def log(record):
         f.write(json.dumps(record) + "\n")
 
 
+def unloaded_once():
+    """Whether this run takes `fence-unloaded-once`, beside the program as run (not its target)."""
+    try:
+        os.remove(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "fence-unloaded-once"))
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def fenced():
+    """The read fence's marks, as real dsh's Node writes them once the fence it requires has fenced its searches and writes."""
+    words = shlex.split(os.environ.get("NODE_OPTIONS") or "")
+    for at, word in enumerate(words[:-1]):
+        if word == "--require" and os.path.basename(words[at + 1]) == "node-fence.cjs":
+            if CONTROL.get("fenceUnloaded") or unloaded_once():
+                return
+            with open(words[at + 1], encoding="utf-8") as f:
+                ready = next(json.loads(line[len("const READY = "):-1]) for line in f.read().splitlines()
+                             if line.startswith("const READY = ") and line.endswith(";"))
+            for key in CONTROL.get("fenceMarks", ["ripgrep", "writes"]):
+                with open(os.path.join(ready, key), "w", encoding="utf-8"):
+                    pass
+
+
 def started():
     names = sorted(n for n in os.environ if n.startswith("DSH_") or n.startswith("DEEPSEEK_"))
     key = os.environ.get("DEEPSEEK_API_KEY")
@@ -101,7 +139,8 @@ def started():
         "pid": os.getpid(),
         "names": names,
         "env": {n: os.environ.get(n) for n in
-                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL", "NODE_OPTIONS")},
+                ("DSH_HOME", "DSH_PERMISSION_MODE", "DSH_TELEMETRY_DISABLED", "DEEPSEEK_BASE_URL", "NODE_OPTIONS",
+                 "TMPDIR", "TMP", "TEMP")},
         "keySha256": hashlib.sha256(key.encode()).hexdigest() if key is not None else None,
     })
 
@@ -373,6 +412,7 @@ def serve():
                              "content": {"type": "text", "text": json.dumps(message.get("result"))}})
             send({"id": prompt, "result": {"stopReason": "end_turn"}})
         elif method == "initialize":
+            fenced()
             if CONTROL.get("initializeExit"):
                 sys.stderr.write("fixture: initialize failed\n")
                 sys.stderr.flush()

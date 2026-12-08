@@ -619,14 +619,15 @@ to each harness's own setting, so it holds whichever harness routing chooses.
 
 | Level | | Codex (`permissionPreset`) | Claude Code (`permissionMode`) | OpenCode (support stops at 2.2.5) | DeepSeek Harness (`dsh`) |
 | --- | --- | --- | --- | --- | --- |
-| `ask` | Ask you first | `ask`: its workspace-write sandbox; leaving it asks you | `default`: what its settings don't allow asks you | Everything asks but reading (a `.env` file asks), searching, listing, asking you and its to-do list | `workspace-write` sandbox, approval `ask`: leaving it asks you (a card) |
-| `auto` | Auto-approve | `auto`: the same sandbox; its automatic reviewer decides leaving it | `auto`: its classifier decides each action | A local executor on Unix: Core answers every permission request itself, never you (see [Core answers an OpenCode executor at Auto-approve](#core-answers-an-opencode-executor-at-auto-approve-yn-78)). Another OpenCode Agent at this level: everything is allowed but a folder outside its own and a loop of the same failing call, which ask; reading a `.env` file asks | The same sandbox: Core refuses leaving it and asks no one. dsh has no reviewer |
+| `ask` | Ask you first | `ask`: its workspace-write sandbox; leaving it asks you | `default`: what its settings don't allow asks you | Everything asks but reading (a `.env` file asks), searching, listing, asking you and its to-do list | `workspace-write` sandbox, approval `ask`: leaving it asks you (a card). Inside it, commands and edits run without asking, and reads go anywhere, where OpenCode asks before each, so routing gives dsh no executor at this level (`askNotRouted`, see [dsh as the Flash executor](#dsh-as-the-flash-executor-yn-277)) |
+| `auto` | Auto-approve | `auto`: the same sandbox; its automatic reviewer decides leaving it | `auto`: its classifier decides each action | A local executor on Unix: Core answers every permission request itself, never you (see [Core answers an OpenCode executor at Auto-approve](#core-answers-an-opencode-executor-at-auto-approve-yn-78)). Another OpenCode Agent at this level: everything is allowed but a folder outside its own and a loop of the same failing call, which ask; reading a `.env` file asks | The same sandbox: Core refuses leaving it and asks no one. dsh has no reviewer. An executor's file tools are refused what an OpenCode executor's are: reading a `.env` file, a protected location, Core's data directory, and writing outside the project and its own temporary directory; any other file reads, as it does for OpenCode (see [Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277)). Another dsh Agent at this level reads and writes as dsh does |
 | `full` | Full access | `full`: no sandbox, never asks | Doesn't keep it: Yuzuno never starts it in a mode that skips its checks | Everything is allowed | `danger-full-access`, approval `never`: nothing is sandboxed |
 | `read-only` | Read only | `read-only`: its read-only sandbox without network, never asks; see [Read only](#read-only-yn-74) | `default`, without its shell, file writes, web or sub-agents; see [Read only](#read-only-yn-74) | Everything is denied but reading (not a `.env` file), searching, listing and the Yuzuno tools below | Doesn't keep it: its network, `web_fetch` and MCP tools are open at every level |
 
 No level is each harness's own default for new Agents, kept everywhere. On
 OpenCode that is its own configuration: its default agent allows everything
-but reading a `.env` file. On dsh it is Ask you first.
+but reading a `.env` file. On dsh it is Ask you first, so routing gives dsh
+no executor whose template names no level either.
 
 dsh keeps a level as its sandbox and approval policy, written in Core's own
 configuration patch at each start and read back before dsh runs; a level
@@ -914,6 +915,96 @@ It runs only in a lab Job, never against the daily Core. It needs:
 cargo test --locked --lib -- --ignored --exact --nocapture \
   routing_policy::e2e_tests::a_routed_deepseek_executor_does_one_real_turn_and_submits_its_result_with_its_key_in_its_own_process_only
 ```
+
+### dsh as the Flash executor (YN-277)
+
+A dsh candidate on DeepSeek Flash can take the fast-tier work of OpenCode's
+Flash candidate. `routing_policy::dsh_e2e_tests` holds the lab check for it,
+run as the OpenCode one above, with `YUZUNO_DSH_BIN` (a real dsh) instead of
+`YUZUNO_OPENCODE_BIN`. A lead dispatches with a fast Auto-approve template,
+and the test checks that:
+
+- for a fast executor at Ask you first, the same policy gives dsh nothing (`askNotRouted`);
+- routing passes over OpenCode's Flash candidate, which is off, and chooses dsh's;
+- the executor is dsh on `deepseek-flash` at Auto-approve, with the key's profile;
+- the key is in its own dsh and what that started, and in no other process of the lab Core;
+- it starts with [Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277) in place, which an executor at Auto-approve gets, and with its own temporary directory as its dsh's `TMPDIR`, `TMP` and `TEMP`;
+- the project's `.env` is in none of its processes;
+- its first Turn reads the task's mail, works through the Workspace MCP, commits and submits its result with the dispatch's ID;
+- the dispatcher gets that result's mail;
+- after a disconnect, a reconnect resumes its session in a new dsh with the same temporary directory, and a second Turn, from the lead's mail, writes a file there with its file tool;
+- no file of the lab Core but its key store holds the key.
+
+```sh
+cargo test --locked --lib -- --ignored --exact --nocapture \
+  routing_policy::dsh_e2e_tests::a_routed_dsh_flash_executor_takes_its_tasks_mail_and_submits_its_result_to_its_dispatcher_through_the_workspace_mcp
+```
+
+A candidate for it, with the off-peak window an OpenCode Flash candidate has:
+
+```json
+{ "id": "c-dsh-flash", "label": "dsh Flash", "enabled": true, "harness": "dsh", "model": "deepseek-flash",
+  "tiers": ["fast"], "credential": { "kind": "apiKey", "keyId": "deepseek" }, "unknown": "skip",
+  "conditions": [ { "kind": "timeWindow", "inside": false, "minMinutesLeft": 30,
+    "schedule": { "timeZone": "UTC", "slots": [ { "days": [1,2,3,4,5], "from": "01:00", "to": "04:00" },
+                                                { "days": [1,2,3,4,5], "from": "06:00", "to": "10:00" } ] } } ] }
+```
+
+**Ask you first goes to another candidate.** At Ask you first, OpenCode asks
+you before each command, each edit, and each read outside its folder or of a
+`.env` file. dsh asks only before going past its sandbox: inside it, it runs
+commands and edits files without asking, and it reads anywhere. It can't ask
+as often, so routing gives dsh no executor at Ask you first (`askNotRouted`),
+whether the template names that level or names none (dsh's default is Ask you
+first). The executor goes to the next candidate, at its dispatch and again at
+a waiting executor's start. With none, it waits as `whenNone` says, and dsh
+never stands in for it. A preview that names no level judges none. A dsh Agent
+made at Ask you first another way, by hand or from a fixed template that names
+dsh, starts as before: dsh's own Ask you first, without the file fence, which
+is not OpenCode's.
+
+Where else it falls back to another candidate:
+- **Read only.** dsh doesn't keep it (`levelNotKept`).
+- **Another machine.** dsh runs on the Core host only (`hostOnly`).
+- **A dsh the fence can't fence.** At Auto-approve, its start is refused, and the executor is rebuilt once on its next candidate before the task's mail reaches it.
+- **No temporary directory of its own.** At Auto-approve, an executor Core can't give one (as for OpenCode: its path too long for the platform, Core's temporary root unusable) fails its start before its dsh runs, naming why, and is rebuilt the same way.
+
+dsh's shell, and the other programs it runs, are not read-fenced, as
+OpenCode's shell isn't. They write where dsh's own sandbox lets them: the
+project and the executor's temporary directory, and a `/tmp` of their own
+with bubblewrap, the host's `/tmp` with Landlock or on macOS (see
+[Yuzuno's file fence](dsh.md#yuzunos-file-fence-yn-277)).
+
+**A spend cap falls back only with `unknown: "skip"`.** Core counts no spend
+of dsh ([The daily API spend](#the-daily-api-spend)), so the Workspace's daily
+cap (`dailyApiCapUsd`) and a `dailyApiCap` condition are unknown for a dsh
+candidate (`spendNotCounted`). The candidate's own `unknown` rule decides, and
+this guide changes no policy's rule:
+- `unknown: "skip"`, as the candidate above has it: its state is `unknown`, and
+  routing passes it over for the next candidate. With none, the executor waits.
+- `unknown: "pass"`: its state is `chosen`, with `spendNotCounted` among its
+  reasons. The cap limits nothing: dsh is chosen after the day's spend has
+  passed it, and what dsh spends is not added to the day. That is the policy's
+  explicit choice, not a fallback.
+
+`routing_policy::tests::the_guides_dsh_flash_candidate_previews_as_the_guide_says_with_unknown_skip_and_pass`
+previews the candidate above both ways through `POST /api/routing/evaluate`,
+with the Workspace's cap and with its own; a preview saves nothing.
+
+**What a dsh executor costs is an estimate.** The lab check reads the token
+counts dsh writes in its session files (cache hits, cache misses and output,
+for each model call) and prices them at DeepSeek's published prices. That is
+an estimate, not a bill. It doesn't show:
+- that the counts match DeepSeek's account: they carry no request ID to match
+  against its usage records;
+- that each model call is counted once: dsh's retries of a failed call, a
+  resumed session after a reconnect, and the model calls of `web_search` are
+  not shown to be in the counts once each;
+- the price: the split between cache hits and misses, and the peak or off-peak
+  rate, come from that reading, not from a bill.
+
+Until something matches them against DeepSeek's account, Core can't hold dsh
+to a cap.
 
 ### More routes in S3b
 

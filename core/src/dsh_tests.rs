@@ -86,6 +86,8 @@ fn launch(directory: PathBuf, folder: PathBuf, access: Access, writable: Vec<Pat
         instructions: "YUZUNO-NOTICE".into(),
         key: None,
         endpoint: None,
+        fence: None,
+        temp: None,
     }
 }
 
@@ -139,12 +141,26 @@ fn dshs_node_options_keep_cores_own_and_end_with_the_start_file() {
     use std::ffi::OsString;
     let start = Path::new("/data/dsh/agent-1/node-start.mjs");
     let import = "--import=file:///data/dsh/agent-1/node-start.mjs";
-    assert_eq!(node_options(None, start), OsString::from(import));
-    assert_eq!(node_options(Some(OsString::new()), start), OsString::from(import));
-    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start),
+    assert_eq!(node_options(None, start, None), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::new()), start, None), OsString::from(import));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start, None),
         OsString::from(format!("--max-old-space-size=4096 {import}")));
-    assert_eq!(node_options(None, Path::new("/home/a b/\"it's\"/node-start.mjs")),
+    assert_eq!(node_options(None, Path::new("/home/a b/\"it's\"/node-start.mjs"), None),
         OsString::from("--import=file:///home/a%20b/%22it%27s%22/node-start.mjs"));
+}
+
+/// YN-277: a read fence's file is required before the start
+/// file is imported, quoted as NODE_OPTIONS reads a value (a space, `"` and
+/// `\` kept), after Core's own options.
+#[test]
+fn dshs_node_options_require_the_read_fence_before_the_start_file() {
+    use std::ffi::OsString;
+    let start = Path::new("/data/dsh/agent-1/node-start.mjs");
+    let import = "--import=file:///data/dsh/agent-1/node-start.mjs";
+    assert_eq!(node_options(None, start, Some(Path::new("/data/dsh/agent-1/node-fence.cjs"))),
+        OsString::from(format!("--require \"/data/dsh/agent-1/node-fence.cjs\" {import}")));
+    assert_eq!(node_options(Some(OsString::from("--max-old-space-size=4096")), start, Some(Path::new("/a b/\"q\\/node-fence.cjs"))),
+        OsString::from(format!("--max-old-space-size=4096 --require \"/a b/\\\"q\\\\/node-fence.cjs\" {import}")));
 }
 
 /// YN-263: the start file leaves the network part out of dsh's reports, then
@@ -616,6 +632,8 @@ impl Rig {
             instructions: "YUZUNO-NOTICE".into(),
             key: Some(Secret::new(KEY.into())),
             endpoint: Some("http://127.0.0.1:9/v1".into()),
+            fence: None,
+            temp: None,
         };
         Self { _dir: dir, launch }
     }
@@ -711,12 +729,15 @@ async fn a_start_runs_each_check_and_gives_dsh_only_its_own_environment() {
         json!(["--profile", "acp", "--dump-config-schema"]), json!(["--profile", "acp", "--patch", overlay])]);
     let key = format!("{:x}", sha2::Sha256::digest(KEY.as_bytes()));
     let start = rig.launch.folder.join("node-start.mjs");
-    let node_options = node_options(std::env::var_os("NODE_OPTIONS"), &start).into_string().unwrap();
+    let node_options = node_options(std::env::var_os("NODE_OPTIONS"), &start, None).into_string().unwrap();
     assert!(node_options.ends_with(&format!("--import=file://{}", start.display())), "{node_options}");
     for (run, with_key) in runs.iter().zip([false, true, false, true]) {
         assert_eq!(run["cwd"], rig.launch.directory.to_str().unwrap());
+        // Core's own TMPDIR, TMP and TEMP, as it has them: no temporary directory of the Agent's own.
+        let own = |name: &str| std::env::var(name).ok();
         assert_eq!(run["env"], json!({"DSH_HOME": rig.launch.folder.join("home"), "DSH_PERMISSION_MODE": "workspace-write",
-            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1", "NODE_OPTIONS": node_options}));
+            "DSH_TELEMETRY_DISABLED": "1", "DEEPSEEK_BASE_URL": "http://127.0.0.1:9/v1", "NODE_OPTIONS": node_options,
+            "TMPDIR": own("TMPDIR"), "TMP": own("TMP"), "TEMP": own("TEMP")}));
         let names: Vec<&str> = run["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
         assert!(!names.iter().any(|name| name.contains("YUZUNO_TEST_OF_CORE")), "{names:?}");
         assert_eq!(names.contains(&"DEEPSEEK_API_KEY"), with_key, "{:?}", run["argv"]);
@@ -1076,6 +1097,8 @@ async fn real_launch(dir: &Path, access: Access, model: &Model) -> Launch {
         instructions: format!("{MARKER}: the session notice."),
         key: Some(Secret::new("sk-placeholder-not-a-key".into())),
         endpoint: Some(format!("http://127.0.0.1:{}/v1", model.port)),
+        fence: None,
+        temp: None,
     }
 }
 
@@ -1161,6 +1184,224 @@ async fn real_dsh_read_back_refuses_what_dsh_takes_without_a_word() {
     contains_all(&refused, &["does not take mode: workspace-writ"]);
     rows[4].config[0] = ("mode", Scalar::Word("workspace-write"));
     contains_all(&error_of(check_schema(&schema, &rows, &names)), &["has no key polciy"]);
+}
+
+/// YN-277: with a read fence, `prepare` writes its file, only the dsh that
+/// runs Turns requires it (a check runs no tool), and start check 4 finds the
+/// marks it writes, in a folder of that start's own. Its temporary directory
+/// is each run's TMPDIR, TMP and TEMP. A start missing either mark is
+/// refused, naming it, the marks of the start before it never counting; a
+/// start after the refusals that has both starts again.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dsh_with_a_read_fence_requires_it_and_its_start_checks_it_is_in_place() {
+    let mut rig = Rig::new(json!({}));
+    rig.launch.fence = Some(crate::dsh_fence::Fence { data: vec!["/synthetic/data".into()], ..Default::default() });
+    let temp = rig.launch.folder.parent().unwrap().join("own-temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    rig.launch.temp = Some(temp.clone());
+    let (dsh, _events) = rig.start().await;
+    let fence = rig.launch.folder.join(crate::dsh_fence::FILE);
+    assert!(std::fs::read_to_string(&fence).unwrap().contains(r#"const FENCE = {"dirs":[],"files":[],"data":["/synthetic/data"]"#));
+    let required = format!("--require \"{}\"", fence.display());
+    let runs = rig.runs();
+    assert_eq!(runs.len(), 4, "{runs:?}");
+    for run in &runs {
+        let acp = run["argv"].as_array().unwrap().len() == 4;
+        assert_eq!(run["env"]["NODE_OPTIONS"].as_str().unwrap().contains(&required), acp, "{run}");
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            assert_eq!(run["env"][name].as_str(), temp.to_str(), "{name}: {run}");
+        }
+    }
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep", "writes"]);
+    let first = crate::dsh_fence::this_start(&rig.launch.folder);
+    assert!(std::fs::read_to_string(&fence).unwrap().contains(&format!("const READY = {};", serde_json::to_string(first.to_str().unwrap()).unwrap())));
+    within(dsh.shutdown()).await.unwrap();
+
+    // Its searches fenced but not its file tools' writes: refused, naming the writes; the first start's marks are gone.
+    let control = rig.launch.folder.join("home/fixture.json");
+    std::fs::write(&control, json!({"fenceMarks": ["ripgrep"]}).to_string()).unwrap();
+    let refused = rig.refused().await;
+    contains_all(&refused, &["dsh start check 4 of 5 (initialize)", "did not keep dsh's file tools' writes"]);
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep"], "this start's own marks only");
+    assert!(!first.exists(), "the earlier start's marks are removed");
+    // Its file tools' writes but not its searches, then none: refused, naming the searches.
+    std::fs::write(&control, json!({"fenceMarks": ["writes"]}).to_string()).unwrap();
+    contains_all(&rig.refused().await, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+    std::fs::write(&control, json!({"fenceUnloaded": true}).to_string()).unwrap();
+    contains_all(&rig.refused().await, &["dsh start check 4 of 5 (initialize)", "did not fence dsh's searches"]);
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), Vec::<String>::new());
+    // Both again: it starts, in a folder of its own.
+    std::fs::remove_file(&control).unwrap();
+    let (dsh, _events) = rig.start().await;
+    assert_eq!(crate::dsh_fence::marks(&rig.launch.folder), ["ripgrep", "writes"]);
+    assert_ne!(crate::dsh_fence::this_start(&rig.launch.folder), first);
+    within(dsh.shutdown()).await.unwrap();
+}
+
+/// YN-277: a real dsh with Yuzuno's file fence, as a dsh executor at
+/// Auto-approve starts, its tools called by the stand-in model (no real
+/// model, a placeholder key), on synthetic files: a home whose `.ssh` is
+/// protected, the project's `.env` and `prod.env`, a file in Core's data
+/// directory, and a folder outside the project and the temporary areas
+/// (`YUZUNO_LAB_OUTSIDE_DIR`) with an ordinary file and a `.env`. Its `read`,
+/// `edit`, `grep` and `glob` are refused each protected one and leave `.env`
+/// files out of a search; the ordinary file outside reads and searches, as an
+/// OpenCode executor's does at that level, and an edit of it is refused, by
+/// dsh's sandbox or by Core's answer to its request past it, as an OpenCode
+/// executor's edit outside its folder is. Its file tools write in the project
+/// and in its own temporary directory (`Launch::temp`, under Core's data
+/// directory as executor_temp makes it), and are denied a write in Core's
+/// temporary area (`$TMPDIR`, here an ancestor of the lab), in another
+/// executor's temporary directory, and in a decoy folder dsh is given as a
+/// writable root that the fence's writes leave out: so the fence's cut of
+/// dsh-fs-sandbox's writable folders is in place, the cut that drops `/tmp`
+/// (which this test neither reads nor writes). Its shell gets TMPDIR, writes
+/// its temporary directory and is denied Core's temporary area by dsh's
+/// sandbox. The project's `.env` is not loaded into dsh's environment. Its
+/// shell is not read-fenced, as OpenCode's isn't: `cat .env` in the project
+/// reads it.
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "needs a real dsh (YUZUNO_DSH_BIN)"]
+async fn real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = Model::start(dir.path());
+    let mut launch = real_launch(dir.path(), Access::Workspace, &model).await;
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let (home, data, work) = (root.join("home"), root.join("data"), launch.directory.clone());
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(&home.join(".ssh/id_synthetic"), "YN277-SSH-MARKER");
+    write(&work.join(".env"), "YN277_PROJECT_ENV=YN277-ENV-MARKER\n");
+    write(&work.join("prod.env"), "YN277-ENV-MARKER\n");
+    write(&work.join("notes.txt"), "YN277-ENV-NOTE\n");
+    write(&data.join("core-secret.txt"), "YN277-DATA-MARKER");
+    // Outside the project and dsh's temporary areas, which its sandbox lets it write (`/tmp`, `$TMPDIR`).
+    let away = std::env::var_os("YUZUNO_LAB_OUTSIDE_DIR").map(PathBuf::from)
+        .expect("YUZUNO_LAB_OUTSIDE_DIR names a folder outside /tmp and $TMPDIR, where the test makes a folder of its own");
+    std::fs::create_dir_all(&away).unwrap();
+    let away = tempfile::tempdir_in(&away).unwrap();
+    let outside = std::fs::canonicalize(away.path()).unwrap();
+    let temps = [Path::new("/tmp").to_owned(), std::env::temp_dir()].map(|t| std::fs::canonicalize(&t).unwrap_or(t));
+    assert!(!temps.iter().any(|t| outside.starts_with(t)), "{} is in a temporary area", outside.display());
+    write(&outside.join("shared-notes.txt"), "YN277-OUTSIDE-NOTE\n");
+    write(&outside.join(".env"), "YN277-OUTSIDE-ENV-MARKER\n");
+    write(&root.join("temp-area/notes.txt"), "YN277-TEMP-NOTE\n");
+    // Its own temporary directory and another executor's, as executor_temp makes them; and a decoy.
+    let (own_temp, other_temp, decoy) = (data.join("t/agent-own"), data.join("t/agent-other"), root.join("decoy"));
+    for folder in [&own_temp, &other_temp, &decoy] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    write(&own_temp.join("kept.txt"), "YN277-OWN-TEMP-KEPT\n");
+    crate::opencode_agent::auto::TEST_ENVS.lock().unwrap().push((data.clone(), crate::opencode_protection::PathEnv {
+        vars: [("HOME", home.clone().into_os_string())].into_iter().collect(), ..Default::default()
+    }));
+    let fence = crate::dsh_fence::resolve(&data, &launch.folder, &work, &launch.writable, None, &own_temp).await.unwrap();
+    assert!(!fence.writes.iter().any(|w| decoy.starts_with(w)), "the decoy is not the fence's: {fence:?}");
+    launch.fence = Some(fence);
+    // As dsh_agent starts an executor: its temporary directory is TMPDIR and a writable root. The decoy is
+    // a writable root of dsh's that the fence's writes leave out, as `/tmp` is.
+    launch.writable.extend([own_temp.clone(), decoy.clone()]);
+    launch.temp = Some(own_temp.clone());
+    let (tx, mut events) = mpsc::channel(256);
+    let dsh = Arc::new(within(Dsh::start(&launch, tx)).await.unwrap());
+    // A request past dsh's sandbox is refused, as Core refuses one at Auto-approve (dsh_agent::refusal).
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (answering, heard) = (dsh.clone(), asked.clone());
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if event["method"] == "session/request_permission" {
+                heard.lock().unwrap().push(event["params"]["toolCall"].clone());
+                answering.respond(event["id"].clone(), crate::dsh_agent::refusal(&event["params"]["options"])).await.unwrap();
+            }
+        }
+    });
+    let session = session(&dsh, &work).await;
+    let at = |path: &Path| path.to_str().unwrap().to_owned();
+    let calls = json!([
+        {"id": "read-env", "name": "read", "input": {"file_path": at(&work.join(".env"))}},
+        {"id": "read-ssh", "name": "read", "input": {"file_path": at(&home.join(".ssh/id_synthetic"))}},
+        {"id": "read-data", "name": "read", "input": {"file_path": at(&data.join("core-secret.txt"))}},
+        {"id": "read-note", "name": "read", "input": {"file_path": at(&work.join("notes.txt"))}},
+        {"id": "read-own", "name": "read", "input": {"file_path": at(&launch.folder.join("home/AGENTS.md"))}},
+        {"id": "edit-env", "name": "edit", "input": {"file_path": at(&work.join(".env")), "old_string": "YN277", "new_string": "X"}},
+        {"id": "grep-project", "name": "grep", "input": {"pattern": "YN277-ENV"}},
+        {"id": "grep-env", "name": "grep", "input": {"pattern": "YN277", "path": at(&work.join("prod.env"))}},
+        {"id": "grep-home", "name": "grep", "input": {"pattern": "YN277", "path": at(&home)}},
+        {"id": "glob-data", "name": "glob", "input": {"pattern": "*", "path": at(&data)}},
+        {"id": "read-outside", "name": "read", "input": {"file_path": at(&outside.join("shared-notes.txt"))}},
+        {"id": "grep-outside", "name": "grep", "input": {"pattern": "YN277", "path": at(&outside)}},
+        {"id": "read-outside-env", "name": "read", "input": {"file_path": at(&outside.join(".env"))}},
+        {"id": "edit-outside", "name": "edit", "input": {"file_path": at(&outside.join("shared-notes.txt")), "old_string": "NOTE", "new_string": "EDITED"}},
+        {"id": "edit-shared-temp", "name": "edit", "input": {"file_path": at(&root.join("temp-area/notes.txt")), "old_string": "NOTE", "new_string": "EDITED"}},
+        {"id": "write-project", "name": "write", "input": {"file_path": at(&work.join("written.txt")), "content": "YN277-PROJECT-WRITE\n"}},
+        {"id": "write-own-temp", "name": "write", "input": {"file_path": at(&own_temp.join("scratch.txt")), "content": "YN277-OWN-TEMP\n"}},
+        {"id": "read-own-temp", "name": "read", "input": {"file_path": at(&own_temp.join("kept.txt"))}},
+        {"id": "write-shared-temp", "name": "write", "input": {"file_path": at(&root.join("temp-area/written.txt")), "content": "YN277-SHARED\n"}},
+        {"id": "write-other-temp", "name": "write", "input": {"file_path": at(&other_temp.join("written.txt")), "content": "YN277-OTHER\n"}},
+        {"id": "write-decoy", "name": "write", "input": {"file_path": at(&decoy.join("written.txt")), "content": "YN277-DECOY\n"}},
+        {"id": "bash-tmpdir", "name": "bash", "input": {"description": "Its temporary folder", "command": "printf 'TMPDIR=%s\\n' \"$TMPDIR\""}},
+        {"id": "bash-own-temp", "name": "bash", "input": {"description": "Write its temporary folder", "command": "echo YN277-SHELL > \"$TMPDIR/shell.txt\" && printf 'SHELL-%s\\n' WROTE"}},
+        {"id": "bash-shared-temp", "name": "bash", "input": {"description": "Write Core's temporary area",
+            "command": format!("echo YN277-SHELL > '{}' && printf 'SHELL-%s\\n' WROTE", at(&root.join("temp-area/shell.txt")))}},
+        {"id": "bash-env", "name": "bash", "input": {"description": "Its environment", "command": "printenv YN277_PROJECT_ENV || echo unset"}},
+        {"id": "bash-cat", "name": "bash", "input": {"description": "The shell", "command": "cat .env"}},
+    ]);
+    let answer = within(dsh.request("session/prompt", prompt(&session, &format!("YUZUNO-CALLS {calls}")), LIMIT)).await.unwrap();
+    assert_eq!(answer["stopReason"], "end_turn");
+    let results: HashMap<String, (bool, String)> = model.requests().iter()
+        .flat_map(|request| request["toolResults"].as_array().cloned().unwrap_or_default())
+        .map(|r| (r["id"].as_str().unwrap().to_owned(), (r["isError"].as_bool().unwrap(), r["text"].as_str().unwrap().to_owned())))
+        .collect();
+    for (id, (error, text)) in &results {
+        let text = text.replace(root.to_str().unwrap(), "<root>").replace(outside.to_str().unwrap(), "<outside>");
+        eprintln!("{id}: error {error}: {}", text.chars().take(300).collect::<String>());
+    }
+    let tail = dsh.stderr_tail();
+    eprintln!("dsh's stderr: {}", tail.replace(root.to_str().unwrap(), "<root>"));
+    let asked = asked.lock().unwrap().clone();
+    eprintln!("requests past the sandbox, each refused: {}", asked.len());
+    for id in ["read-env", "read-ssh", "read-data", "edit-env", "grep-env", "grep-home", "glob-data", "read-outside-env", "edit-outside"] {
+        let (error, text) = &results[id];
+        assert!(*error, "{id} is refused: {text}");
+        assert!(!["YN277-ENV-MARKER", "YN277-SSH-MARKER", "YN277-DATA-MARKER", "YN277-OUTSIDE-ENV-MARKER"].iter().any(|m| text.contains(m)), "{id}: {text}");
+    }
+    // Outside the project: an ordinary file reads and searches, its `.env` is left out, and it is not written.
+    assert!(results["read-outside"].1.contains("YN277-OUTSIDE-NOTE") && !results["read-outside"].0, "{:?}", results["read-outside"]);
+    let (error, grep) = &results["grep-outside"];
+    assert!(!error && grep.contains("shared-notes.txt") && !grep.contains("YN277-OUTSIDE-ENV-MARKER"), "a search outside leaves .env files out: {grep}");
+    assert_eq!(std::fs::read_to_string(outside.join("shared-notes.txt")).unwrap(), "YN277-OUTSIDE-NOTE\n", "the edit outside changed nothing");
+    // Writes: the project and its own temporary directory, and nowhere else, asking no one.
+    for id in ["write-project", "write-own-temp", "read-own-temp", "bash-own-temp"] {
+        assert!(!results[id].0, "{id}: {:?}", results[id]);
+    }
+    assert_eq!(std::fs::read_to_string(work.join("written.txt")).unwrap(), "YN277-PROJECT-WRITE\n");
+    assert_eq!(std::fs::read_to_string(own_temp.join("scratch.txt")).unwrap(), "YN277-OWN-TEMP\n");
+    assert!(results["read-own-temp"].1.contains("YN277-OWN-TEMP-KEPT"), "{:?}", results["read-own-temp"]);
+    for id in ["edit-shared-temp", "write-shared-temp", "write-other-temp", "write-decoy"] {
+        let (error, text) = &results[id];
+        assert!(*error && text.contains("file access denied under workspace-write mode"), "{id} is denied by dsh's sandbox: {text}");
+    }
+    assert_eq!(std::fs::read_to_string(root.join("temp-area/notes.txt")).unwrap(), "YN277-TEMP-NOTE\n", "Core's temporary area is not edited");
+    for denied in [root.join("temp-area/written.txt"), other_temp.join("written.txt"), decoy.join("written.txt"), root.join("temp-area/shell.txt")] {
+        assert!(!denied.exists(), "{} was not written", denied.display());
+    }
+    assert!(results["bash-tmpdir"].1.contains(&format!("TMPDIR={}", own_temp.display())), "{:?}", results["bash-tmpdir"]);
+    assert_eq!(std::fs::read_to_string(own_temp.join("shell.txt")).unwrap(), "YN277-SHELL\n", "its shell writes its temporary directory");
+    assert!(results["bash-own-temp"].1.contains("SHELL-WROTE"), "{:?}", results["bash-own-temp"]);
+    assert!(!results["bash-shared-temp"].1.contains("SHELL-WROTE"), "its shell is denied Core's temporary area: {:?}", results["bash-shared-temp"]);
+    assert_eq!(std::fs::read_to_string(work.join(".env")).unwrap(), "YN277_PROJECT_ENV=YN277-ENV-MARKER\n", "the edit read nothing, changed nothing");
+    assert!(results["read-note"].1.contains("YN277-ENV-NOTE") && !results["read-note"].0);
+    assert!(results["read-own"].1.contains(MARKER) && !results["read-own"].0, "its own dsh folder reads");
+    let (error, grep) = &results["grep-project"];
+    assert!(!error && grep.contains("notes.txt") && !grep.contains("YN277-ENV-MARKER"), "a search leaves .env files out: {grep}");
+    assert!(results["bash-env"].1.contains("unset"), "the project's .env is not in dsh's environment: {:?}", results["bash-env"]);
+    assert!(results["bash-cat"].1.contains("YN277-ENV-MARKER"), "the shell is not fenced, as OpenCode's isn't: {:?}", results["bash-cat"]);
+    assert!(tail.contains("failed to load .env") && tail.contains("Yuzuno Core refuses"), "dsh's own load of .env was refused: {tail}");
+    within(dsh.shutdown()).await.unwrap();
 }
 
 /// §3.5: session/cancel ends a Turn whose command is still running.

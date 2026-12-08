@@ -132,7 +132,7 @@ pub(crate) async fn prepare(folder: &Path, data_dir: &Path, attachment: Option<&
 /// Core's environment for the resolver. A test's Workspace never reads the
 /// real one: it reads what the test set for its data directory, else a
 /// synthetic home under it that does not exist.
-fn path_env(data_dir: &Path, extra: Vec<String>) -> PathEnv {
+pub(crate) fn path_env(data_dir: &Path, extra: Vec<String>) -> PathEnv {
     #[cfg(test)]
     {
         let set = TEST_ENVS.lock().unwrap().iter().find(|(dir, _)| dir == data_dir).map(|(_, env)| env.clone());

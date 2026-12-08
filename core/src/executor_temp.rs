@@ -1,7 +1,10 @@
 //! Each OpenCode executor's own temporary directory (YN-78 S2a, design 3.1
 //! and 3.2): the one its `opencode serve` gets as TMPDIR, TMP and TEMP.
 //!
-//! Only a local OpenCode executor whose level is ask, auto or full gets one.
+//! Only a local OpenCode executor whose level is ask, auto or full gets one,
+//! and a dsh executor at Auto-approve (YN-277), whose dsh gets it the same
+//! way and whose file tools write there and in its project only
+//! (dsh_fence): that one doesn't start without it (`required_at_start`).
 //! read-only, an Agent with no level and a standing Agent get none, and keep
 //! today's behaviour (no TMPDIR from Core). The default root is
 //! `<Core's data directory>/t`, which the cleanup checks already refuse to
@@ -343,9 +346,10 @@ pub(crate) fn bootstrap(store: &Store, data: &Path) -> Result<()> {
 /// have one: created or reused, and recorded. None leaves today's behaviour
 /// (no TMPDIR from Core), with the reason kept for its detail when it is
 /// eligible and none could be used.
-/// Whether this Agent may get a temporary directory: an OpenCode executor
-/// at ask, auto or full. An ineligible Agent never touches the root registry,
-/// so its start cannot be stopped by one.
+/// Whether this Agent may get a temporary directory: an executor at ask,
+/// auto or full (its callers: an OpenCode executor's start, and a dsh
+/// executor's at Auto-approve). An ineligible Agent never touches the root
+/// registry, so its start cannot be stopped by one.
 fn eligible(store: &Store, agent: &str) -> Result<bool> {
     #[cfg(not(unix))]
     {
@@ -434,6 +438,20 @@ pub(crate) async fn ensure_at_start_gated(ws: &crate::workspace::Workspace, agen
         allocate_at_start(&store, &data, &agent)
     })
     .await?
+}
+
+/// A dsh executor's temporary directory at Auto-approve (YN-277), as
+/// `ensure_at_start_gated` gives it: its file tools write in it and in its
+/// project only, so without one its start fails, before its session and any
+/// Turn, naming why (the reason kept for its detail).
+pub(crate) async fn required_at_start(ws: &crate::workspace::Workspace, agent: &str) -> Result<Given> {
+    if let Some(given) = ensure_at_start_gated(ws, agent).await? {
+        return Ok(given);
+    }
+    let id = agent.to_owned();
+    let note = ws.stored(move |store| Ok(view(&*store.db.read()?, &id)?.and_then(|view| view["note"].as_str().map(str::to_owned)))).await?;
+    bail!("Yuzuno can't give this executor a temporary folder of its own, the only one outside its project its file tools may write: {}",
+        note.as_deref().unwrap_or("it is not an executor whose level lets it work alone"))
 }
 
 /// Records the first release of this Agent's temporary directory; a later
@@ -657,6 +675,14 @@ pub(crate) fn still_current(data: &Path, agent: &str, path: &Path, dev: i64, ino
     let root = plain_absolute(&data.join(ROOT_NAME)).map_err(|error| format!("{error:#}"))?;
     let prefixes = prefixes(agent).map_err(|error| format!("{error:#}"))?;
     verify(path, dev, ino).and_then(|()| within_root(path, &root, &prefixes))
+}
+
+/// A lab folder short enough for an executor's temporary directory under
+/// its data directory (`<lab>/data/t/<name>`, within the platform's limit):
+/// the usual one, but `/tmp` on macOS, whose `$TMPDIR` is too long.
+#[cfg(test)]
+pub(crate) fn short_tempdir() -> tempfile::TempDir {
+    if cfg!(target_os = "macos") { tempfile::Builder::new().prefix("yn-").tempdir_in("/tmp") } else { tempfile::tempdir() }.unwrap()
 }
 
 #[cfg(all(test, unix))]

@@ -383,3 +383,5 @@ mod tests;
 mod e2e_tests;
 #[cfg(all(test, unix))]
 mod dsh_start_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod dsh_e2e_tests;

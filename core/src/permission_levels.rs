@@ -3,7 +3,8 @@
 //! "Permission levels"). An executor that follows routing runs on whichever
 //! harness routing chooses, so its permission can't be one harness's own
 //! value; a level is, and routing passes over a candidate whose harness
-//! doesn't keep it (`levelNotKept`, routing_policy::evaluate).
+//! doesn't keep it (`levelNotKept`, routing_policy::evaluate), and over dsh
+//! for an executor at Ask you first (`askNotRouted`, `routes`, YN-277).
 //!
 //! - `ask`: what isn't already allowed asks the user. Codex's `ask` preset
 //!   (its workspace-write sandbox; leaving it asks the user), Claude Code's
@@ -481,6 +482,28 @@ pub(crate) fn not_kept(id: &str, harness: &str) -> Value {
         "params": {"level": id, "harness": harness}})
 }
 
+/// Whether routing gives a candidate of `harness` an executor of level `id`
+/// (None: none named, so the level its harness starts an Agent at): one it
+/// keeps (`keeps`), but never dsh at Ask you first, its own default (YN-277).
+/// OpenCode at Ask you first asks the user before each command, edit and
+/// read outside its folder; dsh asks only past its sandbox, so it can't ask
+/// as often, and a routed executor at Ask you first goes to another candidate
+/// or waits. A dsh Agent made at Ask you first any other way (by hand, or
+/// from a fixed template) starts as before.
+pub(crate) fn routes(id: Option<&str>, harness: &str) -> bool {
+    keeps(id, harness) && !(harness == "dsh" && id.is_none_or(|id| id == "ask"))
+}
+
+/// Why routing passes over a candidate of `harness` that keeps the level but isn't given it (`routes`).
+pub(crate) fn not_routed(harness: &str) -> Value {
+    let name = harness_name(harness);
+    json!({"code": "askNotRouted",
+        "message": format!("At Ask you first, {name} runs commands and edits files in its sandbox without asking, \
+            where OpenCode asks before each, so routing gives it no executor at that level"),
+        "messageZh": format!("在「先问你」等级，{name} 在沙箱里运行命令、修改文件都不先问，而 OpenCode 每次都先问，所以路由不把这个等级的执行者交给它"),
+        "params": {"level": "ask", "harness": harness}})
+}
+
 /// An OpenCode executor's level, which each start of its `opencode serve`
 /// reads again: kept in its own table, as the runtime profile is
 /// (routing_launch.rs), since older Cores rewrite the Agent's record and drop
@@ -619,6 +642,23 @@ mod tests {
         assert_eq!(why["message"], "Its permission level is Full access, which Claude Code doesn't keep");
         assert_eq!(why["messageZh"], "它的权限等级是「完全放开」，Claude Code 不支持这个等级");
         assert_eq!(not_kept("auto", "later")["message"], "Its permission level is Auto-approve, which later doesn't keep");
+    }
+
+    /// YN-277: routing gives dsh no executor at Ask you first, named or its default, and
+    /// every other level dsh keeps; other harnesses as they keep them.
+    #[test]
+    fn routing_gives_dsh_no_executor_at_ask_you_first_and_the_rest_as_kept() {
+        assert!(!routes(Some("ask"), "dsh") && !routes(None, "dsh"), "Ask you first, named or dsh's default");
+        assert!(routes(Some("auto"), "dsh") && routes(Some("full"), "dsh") && !routes(Some(READ_ONLY), "dsh"));
+        for harness in ["codex", "claude", "opencode"] {
+            for id in [None, Some("ask"), Some("auto"), Some("full"), Some(READ_ONLY)] {
+                assert_eq!(routes(id, harness), keeps(id, harness), "{harness} {id:?}");
+            }
+        }
+        let why = not_routed("dsh");
+        assert_eq!((why["code"].clone(), why["params"].clone()), (json!("askNotRouted"), json!({"level": "ask", "harness": "dsh"})));
+        assert_eq!(why["message"], "At Ask you first, DeepSeek Harness runs commands and edits files in its sandbox without asking, \
+            where OpenCode asks before each, so routing gives it no executor at that level");
     }
 
     #[test]

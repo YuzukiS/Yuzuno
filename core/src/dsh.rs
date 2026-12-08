@@ -15,7 +15,8 @@
 //!    (`check_dump`);
 //! 3. the keys and values Core writes, against dsh's own schema
 //!    (`check_schema`);
-//! 4. the answer to `initialize` (`check_initialize`).
+//! 4. the answer to `initialize` (`check_initialize`), and with a read
+//!    fence, that fence in place (`dsh_fence::engaged`).
 //!
 //! The fifth, the answer to `session/new` or `session/resume`, is the
 //! caller's (`check_session`).
@@ -353,8 +354,12 @@ pub struct Launch {
     /// `workspaceRoot`. An existing absolute path.
     pub directory: PathBuf,
     pub access: Access,
-    /// More folders the sandbox may write (`writable_roots`).
+    /// More folders the sandbox may write (`writable_roots`, and `temp`).
     pub writable: Vec<PathBuf>,
+    /// The executor's own temporary directory (executor_temp), given to dsh
+    /// as TMPDIR, TMP and TEMP; it is in `writable` too. None leaves Core's
+    /// own.
+    pub temp: Option<PathBuf>,
     /// `$DSH_HOME/AGENTS.md`, rewritten at every start: the session notice and
     /// the Brief's rules, as Codex gets them in developerInstructions (§3.1).
     pub instructions: String,
@@ -364,6 +369,9 @@ pub struct Launch {
     /// the dsh that only lists models, an address nothing answers
     /// (`dsh_agent::catalog_launch`). None uses dsh's own address for DeepSeek.
     pub endpoint: Option<String>,
+    /// The file fence its dsh starts with (dsh_fence): for an executor at
+    /// Auto-approve. None for none.
+    pub fence: Option<crate::dsh_fence::Fence>,
 }
 
 impl Launch {
@@ -429,12 +437,17 @@ pub(crate) struct Prepared {
     pub(crate) overlay: PathBuf,
     /// NODE_START in the folder.
     pub(crate) start: PathBuf,
+    /// dsh_fence::FILE in the folder, with a fence.
+    pub(crate) fence: Option<PathBuf>,
+    /// This start's folder for the fence's marks (`dsh_fence::ready_for_start`), with a fence.
+    pub(crate) ready: Option<PathBuf>,
     pub(crate) rows: Vec<Row>,
 }
 
 /// Writes the Agent's dsh folder for a start (§3.1): the folder and its
-/// `home/` (0700), the overlay, NODE_START and `home/AGENTS.md` (0600), each
-/// replaced whole.
+/// `home/` (0700), the overlay, NODE_START, with a fence dsh_fence::FILE and
+/// a new folder for this start's marks (each earlier start's removed), and
+/// `home/AGENTS.md` (0600), each replaced whole.
 pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     ensure!(launch.directory.is_absolute() && launch.directory.is_dir(), "The Agent's folder must be an existing absolute path");
     let root = std::fs::canonicalize(&launch.directory).context("The Agent's folder cannot be resolved")?;
@@ -451,8 +464,17 @@ pub(crate) fn prepare(launch: &Launch) -> Result<Prepared> {
     replace(&overlay, overlay_text(&rows).as_bytes())?;
     let start = folder.join(NODE_START);
     replace(&start, node_start(std::env::var_os("NODE_OPTIONS").as_deref()).as_bytes())?;
+    let (fence, ready) = match &launch.fence {
+        Some(fence) => {
+            let ready = crate::dsh_fence::ready_for_start(&folder)?;
+            let path = folder.join(crate::dsh_fence::FILE);
+            replace(&path, crate::dsh_fence::text_of(fence, &ready)?.as_bytes())?;
+            (Some(path), Some(ready))
+        }
+        None => (None, None),
+    };
     replace(&home.join("AGENTS.md"), launch.instructions.as_bytes())?;
-    Ok(Prepared { home, overlay, start, rows })
+    Ok(Prepared { home, overlay, start, fence, ready, rows })
 }
 
 fn private(path: &Path, mode: u32) -> Result<()> {
@@ -543,18 +565,23 @@ impl Drop for Group {
 /// group of its own, with its environment (§3.1). Core's own environment is
 /// passed on without any DSH_* or DEEPSEEK_* of its own (its proxies stay:
 /// dsh reaches DeepSeek through them), then DSH_HOME, DSH_PERMISSION_MODE as
-/// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS loading NODE_START,
-/// and with `key` the Agent's key.
+/// the overlay's, DSH_TELEMETRY_DISABLED=1, NODE_OPTIONS loading NODE_START
+/// (and `fence`, the read fence's file, for the dsh that runs Turns only: a
+/// check runs no tool), TMPDIR, TMP and TEMP its `temp`, if any, and with
+/// `key` the Agent's key.
 /// No key or token is ever in its arguments.
-fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool) -> Command {
+fn command(launch: &Launch, prepared: &Prepared, args: &[&OsStr], key: bool, fence: Option<&Path>) -> Command {
     let mut command = bare(&launch.program, &launch.directory, &prepared.home);
     command.args(args).env("DSH_PERMISSION_MODE", launch.access.mode());
-    command.env("NODE_OPTIONS", node_options(std::env::var_os("NODE_OPTIONS"), &prepared.start));
+    command.env("NODE_OPTIONS", node_options(std::env::var_os("NODE_OPTIONS"), &prepared.start, fence));
     if let (true, Some(secret)) = (key, &launch.key) {
         command.env("DEEPSEEK_API_KEY", secret.expose());
     }
     if let Some(endpoint) = &launch.endpoint {
         command.env("DEEPSEEK_BASE_URL", endpoint);
+    }
+    if let Some(temp) = &launch.temp {
+        command.env("TMPDIR", temp).env("TMP", temp).env("TEMP", temp);
     }
     command
 }
@@ -586,17 +613,24 @@ pub(crate) fn node_start(own: Option<&OsStr>) -> String {
 }
 
 /// dsh's NODE_OPTIONS at an Agent's start: Core's own, if any, then the
-/// import of `start` (NODE_START), whose path `prepare` checked is UTF-8.
-pub(crate) fn node_options(inherited: Option<std::ffi::OsString>, start: &Path) -> std::ffi::OsString {
-    let import = format!("--import={}", crate::input_files::file_uri(start.to_str().expect("checked UTF-8 in prepare")));
-    match inherited.filter(|options| !options.is_empty()) {
-        Some(mut options) => {
+/// require of `fence` (dsh_fence::FILE), quoted as NODE_OPTIONS reads a
+/// value with spaces, then the import of `start` (NODE_START), whose paths
+/// `prepare` checked are UTF-8. Node runs a `--require` in each worker thread
+/// too, and an `--import` in the main thread only.
+pub(crate) fn node_options(inherited: Option<std::ffi::OsString>, start: &Path, fence: Option<&Path>) -> std::ffi::OsString {
+    let mut options = inherited.filter(|options| !options.is_empty()).unwrap_or_default();
+    let mut add = |option: String| {
+        if !options.is_empty() {
             options.push(" ");
-            options.push(import);
-            options
         }
-        None => import.into(),
+        options.push(option);
+    };
+    if let Some(fence) = fence {
+        let path = fence.to_str().expect("checked UTF-8 in prepare").replace('\\', "\\\\").replace('"', "\\\"");
+        add(format!("--require \"{path}\""));
     }
+    add(format!("--import={}", crate::input_files::file_uri(start.to_str().expect("checked UTF-8 in prepare"))));
+    options
 }
 
 /// `program` in `directory`, in a group of its own, with Core's environment
@@ -724,7 +758,7 @@ pub async fn check(launch: &Launch) -> Result<Checked> {
 }
 
 async fn read_version(launch: &Launch, prepared: &Prepared) -> Result<(Version, Standing)> {
-    version_of(run(command(launch, prepared, &["--version".as_ref()], false), VERSION_LIMIT, VERSION_MOST, "--version").await?)
+    version_of(run(command(launch, prepared, &["--version".as_ref()], false, None), VERSION_LIMIT, VERSION_MOST, "--version").await?)
 }
 
 /// The dsh `program` names as step 1 of a start reads it (§5.1), before any
@@ -744,7 +778,7 @@ fn version_of(output: Output) -> Result<(Version, Standing)> {
 
 async fn read_dump(launch: &Launch, prepared: &Prepared) -> Result<String> {
     let args: [&OsStr; 5] = ["--profile".as_ref(), "acp".as_ref(), "--patch".as_ref(), prepared.overlay.as_os_str(), "--dump-config".as_ref()];
-    let output = run(command(launch, prepared, &args, true), DUMP_LIMIT, DUMP_MOST, "--dump-config").await?;
+    let output = run(command(launch, prepared, &args, true, None), DUMP_LIMIT, DUMP_MOST, "--dump-config").await?;
     ensure!(output.status.success(), "`dsh --dump-config` failed ({})", status_said(&output));
     // dsh warns of a patch it could not apply on stderr only, and exits 0.
     ensure!(output.stderr.is_empty(), "`dsh --dump-config` wrote on stderr: {}", said(&output.stderr));
@@ -857,7 +891,7 @@ async fn schema(launch: &Launch, prepared: &Prepared, version: &Version) -> Resu
         return Ok(schema.clone());
     }
     let args: [&OsStr; 3] = ["--profile".as_ref(), "acp".as_ref(), "--dump-config-schema".as_ref()];
-    let output = run(command(launch, prepared, &args, false), DUMP_LIMIT, SCHEMA_MOST, "--dump-config-schema").await?;
+    let output = run(command(launch, prepared, &args, false, None), DUMP_LIMIT, SCHEMA_MOST, "--dump-config-schema").await?;
     ensure!(output.status.success(), "`dsh --dump-config-schema` failed ({})", status_said(&output));
     let schema = Arc::new(tokio::task::spawn_blocking(move || read_schema(&output.stdout)).await??);
     SCHEMAS.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, schema.clone());
@@ -1055,7 +1089,7 @@ impl Dsh {
     pub async fn start(launch: &Launch, events: impl Into<EventSender>) -> Result<Self> {
         let checked = check(launch).await?;
         let args: [&OsStr; 4] = ["--profile".as_ref(), "acp".as_ref(), "--patch".as_ref(), checked.prepared.overlay.as_os_str()];
-        let mut command = command(launch, &checked.prepared, &args, true);
+        let mut command = command(launch, &checked.prepared, &args, true, checked.prepared.fence.as_deref());
         command.stdin(Stdio::piped());
         let mut child = command.spawn().with_context(|| format!("dsh could not be started; {UPDATE}"))?;
         let group = Group::new(child.id());
@@ -1100,6 +1134,9 @@ impl Dsh {
             }
         };
         check_initialize(&answer).context("dsh start check 4 of 5 (initialize)")?;
+        if let Some(ready) = &checked.prepared.ready {
+            crate::dsh_fence::engaged(ready).context("dsh start check 4 of 5 (initialize)")?;
+        }
         dsh.initialized = answer;
         Ok(dsh)
     }

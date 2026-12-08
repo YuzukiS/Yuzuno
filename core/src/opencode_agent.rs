@@ -3297,7 +3297,7 @@ fn answer(p: &PendingRequest, response: &Value) -> Result<Answer> {
 }
 
 #[path = "opencode_auto.rs"]
-mod auto;
+pub(crate) mod auto;
 
 /// Why an executor at Auto-approve has no working connection: Core's own
 /// answers to its requests could not be made ready, and it is not run with
