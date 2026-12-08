@@ -159,6 +159,68 @@ justification and the folder. **Allow once** sends dsh's allow-once option,
 goes once, only to the dsh that asked. An interrupt or a close answers an
 open card `cancelled`. A card's Turn ending takes the card with it.
 
+### Auto-approve: Yuzuno's read fence (YN-277)
+
+At Auto-approve, dsh's own file tools are refused what Core refuses an
+OpenCode executor's at that level
+([Core answers an OpenCode executor at Auto-approve](executor-routing.md#core-answers-an-opencode-executor-at-auto-approve-yn-78)):
+
+- reading a `.env` file (`*.env`, `*.env.*`; a `*.env.example` may be read),
+  anywhere, the project's included;
+- reading a protected location, the same list as OpenCode's, whether or not
+  it exists;
+- reading Core's data directory, but the executor's own dsh folder, its
+  attached files and its temporary directory;
+- a search (`grep`, `glob`) of a `.env` file, or of a folder that is or holds
+  a protected location or Core's data directory, or of `/`. Every other
+  search leaves `.env` files out.
+
+Each check looks at the path the tool names and at its real path, links
+followed. A refusal fails only that tool call, with `EACCES` and the reason.
+The executor's `AGENTS.md` lists the rules and the protected locations.
+
+**How.** dsh's sandbox limits writes only, so the fence is in dsh's own Node.
+Each start at Auto-approve writes `node-fence.cjs` in the executor's dsh
+folder, and NODE_OPTIONS requires it before dsh runs. Node runs it in each of
+dsh's worker threads too.
+
+- The fence wraps the `fs` calls that read a path: `readFile`, `open` with read
+  access, `createReadStream`, `readdir`, `opendir`, and the source of
+  `copyFile`, `cp`, `link` and `rename`. `read`, `read_image`, `edit`,
+  skills, attached files and dsh's own start all read through them.
+- dsh's `grep` and `glob` run ripgrep through one function. A module hook
+  gives dsh a fenced copy of it. Any other import of ripgrep's package is
+  refused.
+- dsh loads the project's `.env` and its home's into its environment as it
+  starts. At Auto-approve those reads are refused too, so neither reaches dsh
+  or the commands it runs. dsh says so on its stderr.
+
+**Checked before any Turn.** Once the fence has fenced dsh's searches, it
+writes `fence-state.json` beside the fence file. dsh 0.2.2-rc.5 does that
+before it answers `initialize`. Without the file, start check 4 refuses the
+start. A Node without module hooks fails the start the same way. A refused
+start is a definite failure, so a routed executor is rebuilt once on its next
+candidate, before the task's mail reaches it. The checks Core runs before that
+(`--version`, the configuration and its schema) run no tool and don't load
+the fence.
+
+**What it is not.**
+- It is no sandbox, as OpenCode's answers are none. The commands dsh's `bash`
+  runs, and what they start, don't load the fence and can read whatever your
+  account can: `cat .env` in the project reads it. OpenCode 2.2.5 asks only
+  for a command's directory changes, so a command it runs in the project
+  reads anywhere too.
+- A hard link to a protected file under another name is not recognized,
+  as on OpenCode.
+- Nothing is fenced at Ask you first or Full access.
+
+Tests: `dsh_fence::tests` runs the fence in Node against synthetic files, in
+CI. Two lab tests use a real dsh:
+- `dsh_tests::real_dsh_with_the_read_fence_refuses_its_file_tools_what_an_opencode_executor_is_refused`
+  has the stand-in model call each tool.
+- `routing_policy::dsh_e2e_tests` runs a real Flash Turn with the fence in
+  place.
+
 ## Workspace MCP
 
 Each start names the Workspace MCP to dsh in `session/new` and
