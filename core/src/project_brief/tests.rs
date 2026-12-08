@@ -2203,6 +2203,8 @@ mod reply_file_tests;
 mod ask_note_tests;
 #[path = "reply_order_tests.rs"]
 mod reply_order_tests;
+#[path = "follow_through_tests.rs"]
+mod follow_through_tests;
 #[path = "ask_hint_tests.rs"]
 mod ask_hint_tests;
 #[path = "as_of_tests.rs"]

@@ -33,6 +33,7 @@ export const lookText = strings(
     taskState: { todo: "not started", doing: "in progress", blocked: "blocked", review: "in review", done: "done", cancelled: "cancelled",
       archived: "archived" } as Record<string, string>,
     needs: "Needs you",
+    answered: "Answered",
     more: (n: number) => ` (+${n} more)`,
     elsewhere: (n: number) => `under R-${n}`,
     decide: "Decide",
@@ -74,6 +75,7 @@ export const lookText = strings(
     alsoGoing: (n) => `另 ${n} 项进行中`,
     taskState: { todo: "未开始", doing: "进行中", blocked: "受阻", review: "待审", done: "已完成", cancelled: "已取消", archived: "已归档" },
     needs: "需要你",
+    answered: "已回答",
     more: (n) => `（另 ${n} 项）`,
     elsewhere: (n) => `在 R-${n} 下`,
     decide: "去决定",
@@ -182,7 +184,7 @@ function NotYet() {
  * (R-55, design A §4 rule 3): no line links to it.
  */
 export function LookLines({
-  block, projectId, fact, reply = false, askCard = null, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend, resending = false,
+  block, projectId, fact, reply = false, askCard = null, askAnswered = false, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend, resending = false,
   readOnly = false, acceptActions,
 }: {
   block: RequestBlock;
@@ -192,6 +194,8 @@ export function LookLines({
   reply?: boolean;
   /** The Ask answered here, drawn whole in its place (R-55 §4: a few options, no form). */
   askCard?: ReactNode | null;
+  /** `askCard` is answered: its line says so, in whichever group its block now is (R-84 ①), not that it needs you. */
+  askAnswered?: boolean;
   /** The open Asks of its own besides `askCard`: how many, and the first, which Decide lands on. */
   askMore?: { count: number; key: string; title: string } | null;
   onDecide: (key: string) => void;
@@ -307,7 +311,7 @@ export function LookLines({
       )}
       {askCard ? (
         <div className="request-look-line" data-look="ask" data-inline="">
-          <span className="request-look-label">{t.needs}</span>
+          <span className="request-look-label">{askAnswered ? t.answered : t.needs}</span>
           <div className="request-look-card">{askCard}</div>
         </div>
       ) : null}

@@ -9,7 +9,7 @@ import { requestDomId } from "./brief-layout";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import type { HomeTarget } from "./home-navigation";
-import { useLeaveOut } from "./confirm-leave";
+import { useLeaveOut, writingIn } from "./confirm-leave";
 import { RequestAccept } from "./RequestAccept";
 import { SectionCard } from "./SectionCard";
 import type { HomeData, NeedsYouItem, Section } from "./types";
@@ -137,9 +137,18 @@ export function NeedsYou({
   const [confirmedHere, setConfirmedHere] = useState<ReadonlyMap<string, string | null>>(() => new Map());
   const confirmedFor = (key: string, item: NeedsYouItem | undefined) =>
     item?.kind === "request" && confirmedHere.has(key) && confirmedHere.get(key) === (item.deliveredAt ?? null);
+  // An Ask answered in this visit (R-84 ①): Core lists it no more, so it counts no more; it stays in its place,
+  // answered, only to leave (useLeaveOut), unless the user still writes in it, and is let go once it has left.
+  const answeredOut = useRef(new Set<string>());
+  for (const key of byKey.keys()) answeredOut.current.delete(key);
+  const [, setAnsweredLeft] = useState(0);
+  const answeredHere = (key: string) => {
+    const item = before.items.get(key);
+    return !!item && !byKey.has(key) && !answeredOut.current.has(key) && askOf(item)?.ask?.state === "replied";
+  };
   const kept = (key: string) => {
     const item = before.items.get(key);
-    return !!item && (askOf(item)?.ask?.state === "replied" || confirmedFor(key, item));
+    return !!item && (answeredHere(key) || confirmedFor(key, item));
   };
   const order = heldOrder(before.order, [...byKey.keys()], kept);
   const shown: Shown[] = order.map((key) => {
@@ -156,7 +165,7 @@ export function NeedsYou({
   });
   const cards = shown.filter((entry) => entry.kind !== "row");
   const rows = shown.filter((entry): entry is Extract<Shown, { kind: "row" }> => entry.kind === "row");
-  const leaving = order.filter((key) => !byKey.has(key) && confirmedFor(key, before.items.get(key)));
+  const leaving = order.filter((key) => !byKey.has(key) && (confirmedFor(key, before.items.get(key)) || answeredHere(key)));
   const section = useRef<HTMLElement>(null);
   useLeaveOut(leaving, {
     find: (key) => [...(section.current?.querySelectorAll<HTMLElement>(".home-needs-card") ?? [])].find((card) => card.dataset.needsYou === key) ?? null,
@@ -174,12 +183,17 @@ export function NeedsYou({
         null
       );
     },
-    left: (keys) =>
+    left: (keys) => {
+      for (const key of keys) if (!confirmedHere.has(key)) answeredOut.current.add(key);
+      setAnsweredLeft((n) => n + 1);
       setConfirmedHere((was) => {
         const next = new Map(was);
         for (const key of keys) next.delete(key);
         return next;
-      }),
+      });
+    },
+    // An answered Ask waits while the user still writes in it (another answer, a note).
+    hold: (card) => !confirmedHere.has(card.dataset.needsYou ?? "") && writingIn(card),
   });
   const from = (entry: Exclude<Shown, { kind: "row" }>) => (
     <span className="home-needs-from">

@@ -57,7 +57,11 @@ export type BlockFact =
   /** 6. No task yet: the front desk's newest note, or delivered and being looked at. */
   | { kind: "waiting"; note: string | null; at: string }
   /** 7. In progress, the newest task's newest: the user's reply when newer than its card… */
-  | { kind: "replied"; title: string; reply: string; who: Who | null; task: string; at: string; taken: boolean }
+  | {
+      kind: "replied"; title: string; reply: string; who: Who | null; task: string; at: string; taken: boolean;
+      /** Whether the reply reached its Agent, as its receipt says now (R-84 ②); absent where Core does not say. */
+      delivery?: import("./types").ReplyDelivery["status"];
+    }
   /** …else its card's title, by who wrote it… */
   | { kind: "card"; title: string; who: Who | null; author: string; task: string; at: string; stale: boolean }
   /** …else whom it went to. */
@@ -516,6 +520,7 @@ function progressOf(row: TaskRow, request: ProjectRequest): { fact: BlockFact; a
         task: row.task.id,
         at: replied.ask.repliedAt!,
         taken: replied.ask.state === "resolved",
+        ...(replied.ask.state === "replied" && replied.ask.delivery ? { delivery: replied.ask.delivery.status } : {}),
       },
       at: repliedAt,
     };

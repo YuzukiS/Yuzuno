@@ -588,6 +588,18 @@
   border-radius: 50%;
   background: var(--home-ink-2);
 }
+/* R-84 ①: its Ask answered here, while it leaves Needs you; a state, never the user's to-do, so never solid. */
+.request-block-answered {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--home-ink-2);
+  white-space: nowrap;
+}
 .request-block-now {
   grid-area: now;
   display: grid;
@@ -1148,6 +1160,11 @@
 }
 .request-look-related + .request-look-related {
   margin-left: 8px;
+}
+/* R-84 ②: a reply its receipt says may not have reached its Agent; the answer card has its ways on. */
+.request-fact-trouble {
+  color: var(--home-error);
+  font-weight: 600;
 }
 
 /* YN-269 (R-82 §2.6): the report version a follow-up was written beside, a link among its tags; it opens that version. */

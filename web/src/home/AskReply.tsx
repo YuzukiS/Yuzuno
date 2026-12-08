@@ -49,10 +49,12 @@ type ReplyContext = {
  * this page shows another Workspace or is older than Core expects (an older
  * Core, which does not know the field, says so too).
  */
-function askRefusal(error: unknown): "changed" | "resolved" | "removed" | "reload" | null {
+function askRefusal(error: unknown): "changed" | "resolved" | "archived" | "removed" | "reload" | null {
   const text = errorText(error);
   if (/^ask_changed:/.test(text)) return "changed";
   if (/^ask_resolved:/.test(text)) return "resolved";
+  // Its task ended, and its answer left with it (R-84 ③).
+  if (/^ask_archived:/.test(text)) return "archived";
   if (/^section_removed:/.test(text)) return "removed";
   if (/^(workspace_changed|ask_version_required):/.test(text)) return "reload";
   if (error instanceof HttpError && /unknown field `(askVersion|workspaceId|form)`/.test(text)) return "reload";
@@ -141,10 +143,10 @@ function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string
       const refused = asks ? askRefusal(e) : null;
       // An older Core refused the field before reading the reply: never submitted.
       if (refused === "reload" && e instanceof HttpError && e.code !== "message_not_submitted") dropPendingReply(slot);
-      setError(refused === "changed" ? t.askChanged : refused === "resolved" ? t.askResolved
+      setError(refused === "changed" ? t.askChanged : refused === "resolved" ? t.askResolved : refused === "archived" ? t.askArchived
         : refused === "removed" ? t.askRemoved : refused === "reload" ? t.askReloadHome : errorText(e));
       // Home reads the ask again, so the question as it is now shows beside the reply kept.
-      if (refused === "changed" || refused === "resolved" || refused === "removed") onSent();
+      if (refused === "changed" || refused === "resolved" || refused === "archived" || refused === "removed") onSent();
       throw e;
     } finally {
       setBusy(false);

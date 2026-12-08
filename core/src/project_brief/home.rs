@@ -388,6 +388,10 @@ impl<'a> Shown<'a> {
         if let Some(snapshot) = self.kept.get(&row.seq).filter(|_| !index).and_then(|kept| answered(row, self.name, kept)) {
             section["ask"]["replySnapshot"] = snapshot;
         }
+        // Whether the reply a live replied ask shows reached its Agent (R-84 ②), by its receipt as it is now.
+        if let Some(delivery) = self.kept.get(&row.seq).filter(|_| row.live && row.replied_ask()).and_then(delivery) {
+            section["ask"]["delivery"] = delivery;
+        }
         if let Some(found) = self.refreshes.get(&row.identity).filter(|_| refresh) {
             section["refresh"] = found.clone();
         }
@@ -737,6 +741,23 @@ fn offered(field: &Value) -> Option<Value> {
     }
     let options = field["options"].as_array().into_iter().flatten();
     Some(json!(options.filter_map(|o| o["label"].as_str().or(o["id"].as_str())).collect::<Vec<_>>()))
+}
+
+/// `ask.delivery` of web/src/home/types.ts (R-84 ②): what the receipt of the reply a replied ask shows says now, in
+/// the user's terms. `queued`: Core holds it for the Agent's running Turn; `delivered`: the Agent's runtime took it
+/// (accepted), which says nothing of what the Agent did with it; `unknown`: the runtime never confirmed it (a queued
+/// reply whose Turn ended first, a Core restart while sending); `failed`: the runtime refused it after all; with the
+/// Agent it went to. None for a reply whose receipt Core no longer has, or never named (from before it kept which
+/// message a reply is).
+fn delivery(kept: &sections::KeptReply) -> Option<Value> {
+    let (agent, status) = kept.receipt.as_ref()?;
+    let status = match status.as_str() {
+        "accepted" => "delivered",
+        "queued" => "queued",
+        "rejected" => "failed",
+        _ => "unknown",
+    };
+    Some(json!({"status": status, "agentId": agent}))
 }
 
 /// An answered ask's reply as the user gave it to the version it answers (YN-223): the snapshot Core kept with it; or,
@@ -1260,6 +1281,7 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
             let (code, why) = match &current {
                 None => ("section_removed", "it is no longer on Home"),
                 Some(row) if row.history_reason.as_deref() == Some("removed") => ("section_removed", "its author removed it"),
+                Some(row) if row.kind == "ask" && row.history_reason.as_deref() == Some("archived") => ("ask_archived", "its task has ended"),
                 Some(row) if row.kind == "ask" && !row.unresolved_ask() => ("ask_resolved", "its author resolved it"),
                 _ => ("ask_changed", "it changed after you began this reply"),
             };
@@ -1336,19 +1358,20 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         Some(proposal) => Some(crate::project_requests::keep_proposal(ws, &project, proposal).await.map_err(not_opened)?),
         None => None,
     };
+    // The user's words as the ask keeps them: an option's label and their text, or a form's answers, then the
+    // user's note beside them (YN-213).
+    let words = match (&chosen, extra_text(chosen.as_ref(), &input.text)) {
+        (Some((_, label)), None) => label.clone(),
+        (Some((_, label)), Some(text)) => format!("{label}: {text}"),
+        (None, text) => text.unwrap_or_default().to_owned(),
+    };
+    let words = match note {
+        Some(note) if input.form.is_some() => format!("{words}\n\n{note}"),
+        _ => words,
+    };
     // Marked on that version only, if it is still the live ask now.
     if shown.is_some() && delivered(&receipt) {
-        let reply = match (&chosen, extra_text(chosen.as_ref(), &input.text)) {
-            (Some((_, label)), None) => label.clone(),
-            (Some((_, label)), Some(text)) => format!("{label}: {text}"),
-            (None, text) => text.unwrap_or_default().to_owned(),
-        };
-        // A form's answers, then the user's note beside them (YN-213).
-        let reply = match note {
-            Some(note) if input.form.is_some() => format!("{reply}\n\n{note}"),
-            _ => reply,
-        };
-        let reply: String = reply.chars().take(2000).collect();
+        let reply: String = words.chars().take(2000).collect();
         // The form's answers by option id, kept only as form_answers took them
         // for the version shown (a retry sent the same answers).
         let form = match (&shown, &input.form) {
@@ -1372,6 +1395,31 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         });
         if crate::db::blocking(marked).await? {
             announce(ws, Some(&project));
+        }
+    }
+    // The answer goes into the activity of the task the ask is the card of (R-84 ④), once per message, in the order
+    // Core accepted the messages: a retry of the same reply finds it there, and one of an earlier reply is not
+    // written after a newer answer. The reply was delivered whatever happens to the record, so a failure to write it
+    // is logged rather than returned: Home keeps no draft of a delivered answer, and a proposal's request still opens.
+    if let Some(row) = shown.as_ref().filter(|_| delivered(&receipt)) {
+        let (store, row, id, words, said) = (ws.store.clone(), row.clone(), project.clone(), words.clone(), digest.clone());
+        let (agent, client, images, files) =
+            (input.agent_id.clone(), input.client_message_id.clone(), input.images.clone(), input.files.clone());
+        let recorded = crate::db::blocking(move || {
+            let title = row.data["title"].as_str().unwrap_or_default().to_owned();
+            super::reply_record::record(&store, &row, &super::reply_record::Answer {
+                project: &id, version, title: &title, words: &words, said: &said, images: &images, files: &files,
+                agent: &agent, client: &client,
+            })
+        }).await;
+        match recorded {
+            Ok(true) => {
+                let _ = ws.changes.send(json!({"collaboration": true, "tasks": true}));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("Home delivered the answer to {key} of Project {project} but could not keep it in its task's activity: {error:#}")
+            }
         }
     }
     // The request the proposal opened goes to its front desk: not sent now, it stays kept, not confirmed delivered,

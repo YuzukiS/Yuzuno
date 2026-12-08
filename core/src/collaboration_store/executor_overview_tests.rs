@@ -1,4 +1,4 @@
-use super::{overview, step_states, Facts};
+use super::{gate_asks, overview, step_states, Facts};
 use crate::executor_lifecycle::tests::{role, task, task_is};
 use crate::{github::client::Repository, model::AgentDetail, store::Store};
 use rusqlite::params;
@@ -171,6 +171,27 @@ fn a_gate_waits_for_its_ask_and_is_done_once_you_answer() {
 /// The route's read: none for another Agent; an executor's lifecycle, task,
 /// steps (its delivery mode's when its dispatch kept no template), PR with
 /// its diff size, CI, review and its own Jobs.
+/// R-84 ③: a gate's Ask the user answered stays answered once its task's end archived it with the task's card; one
+/// archived while still open is no answer of the user's.
+#[test]
+fn a_gate_answered_before_its_task_ended_stays_answered() {
+    let (_dir, s) = store();
+    let (public, internal) = task(&s, "Gate work");
+    {
+        let db = s.db.write().unwrap();
+        for (key, state) in [("gate/approve", "replied"), ("gate/other", "open")] {
+            db.execute("INSERT INTO project_brief_sections(project_id,key,live,kind,version,owner_id,owner_name,data,ask_state,ask_since,
+                    replied_at,history_reason,history_at,updated_at)
+                VALUES('p1',?1,0,'ask',1,'e1','e1',?2,?3,'2026-11-07T10:05:00Z',?4,'archived','2026-11-07T11:00:00Z','2026-11-07T10:05:00Z')",
+                params![key, json!({"title":"Gate","ask":{"question":"Go on?","gate":{"taskId":public,"step":1}}}).to_string(), state,
+                    (state == "replied").then_some("2026-11-07T10:06:00Z")]).unwrap();
+        }
+    }
+    let asks = gate_asks(&s.db.read().unwrap(), "e1", &internal).unwrap();
+    let states: Vec<(&str, &str)> = asks.iter().map(|a| (a["key"].as_str().unwrap(), a["state"].as_str().unwrap())).collect();
+    assert_eq!(states, [("gate/approve", "replied")]);
+}
+
 #[test]
 fn an_executors_overview_reads_its_task_pr_and_jobs_and_another_agent_has_none() {
     let (_dir, s) = store();
