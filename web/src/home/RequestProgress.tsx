@@ -38,6 +38,8 @@ export const progressText = strings(
     planned: "planned",
     label: {
       done: (n: number, m: number) => `Done ${n}/${m}`,
+      /** Beside a delivery line (YN-274): the outcomes its Agents marked done, apart from delivering them. */
+      features: (n: number, m: number) => `Features done ${n}/${m}`,
       usable: (k: number) => `usable ${k}`,
       merged: (k: number) => `${k} merged · install not verified`,
     },
@@ -98,6 +100,7 @@ export const progressText = strings(
     planned: "计划",
     label: {
       done: (n, m) => `完成 ${n}/${m}`,
+      features: (n, m) => `功能已完成 ${n}/${m}`,
       usable: (k) => `可用 ${k}`,
       merged: (k) => `${k} 项已合入 · 安装待核实`,
     },
@@ -153,10 +156,12 @@ export function StateMark({ state, redo = false }: { state: BlockState; redo?: b
 
 /**
  * The label beside a bar: done n of m, whatever kind of work, and apart from it what Core verified usable in the
- * release and what merged with its install not verified (the lead's rule on YN-227, comment 12387).
+ * release and what merged with its install not verified (the lead's rule on YN-227, comment 12387). An Agent's Plan
+ * above a delivery line counts its features done (YN-274, R-88), the line below saying what delivering them lacks.
  */
-function barLabel(now: BlockNow & { kind: "bar" }, t: ReturnType<typeof progressText>) {
-  return [t.label.done(now.done, now.total), now.available ? t.label.usable(now.available) : null, now.merged ? t.label.merged(now.merged) : null]
+function barLabel(now: BlockNow & { kind: "bar" }, t: ReturnType<typeof progressText>, features: boolean) {
+  return [(features ? t.label.features : t.label.done)(now.done, now.total), now.available ? t.label.usable(now.available) : null,
+    now.merged ? t.label.merged(now.merged) : null]
     .filter(Boolean)
     .join(" · ");
 }
@@ -185,12 +190,12 @@ function detailOf(segment: Pick<Segment, "detail" | "facts">, t: ReturnType<type
  * outcome and its state. Past five cells the bar goes on in a second row (R-64), so each name keeps a fifth of the
  * width; the order, read aloud and by Tab, is the outcomes' own.
  */
-export function ProgressBar({ now, dim }: { now: BlockNow & { kind: "bar" }; dim: boolean }) {
+export function ProgressBar({ now, dim, features = false }: { now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean }) {
   const t = progressText(useLanguage());
   const [shown, setShown] = useState<string | null>(null);
   const detailId = useId();
   const cells = barCells(now.segments);
-  const label = barLabel(now, t);
+  const label = barLabel(now, t, features);
   const stateOf = (cell: BarCell) => `${stateWord(cell.state, cell.segments[0].plan, t)}${cell.segments.some((s) => s.asking) ? ` · ${t.asking}` : ""}`;
   const open = cells.find((cell) => cell.key === shown);
   return (

@@ -32,6 +32,7 @@ import {
   DetailLists, EvidenceList, NextLine, ProgressBar, ProjectWord, StateMark, progressText, useFollowUpName,
 } from "./RequestProgress";
 import { LookLines, RelatedLine, lookText } from "./RequestLook";
+import { DeliveryRow } from "./RequestDelivery";
 import { NoteText } from "./NoteText";
 import { ReplyAbout } from "./ReplyAbout";
 import type { Section } from "./types";
@@ -738,9 +739,12 @@ export function RequestBlockView({
       readOnly={common.readOnly}
     />
   );
-  const progress = bar && (
-    <div className="request-block-now" data-track={plan ? undefined : ""}>
-      <ProgressBar now={bar} dim={!!plan && !!block.stale} />
+  // YN-274 (R-88): under the bar of what its Agents marked done, what Yuzuno knows of delivering its PRs, each once.
+  const delivery = block.delivery;
+  const progress = (bar || delivery) && (
+    <div className="request-block-now" data-track={bar && !plan ? "" : undefined}>
+      {bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!delivery} />}
+      {delivery && <DeliveryRow delivery={delivery} />}
       {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} />}
     </div>
   );

@@ -2,6 +2,7 @@ import { changedSinceSeen } from "./brief-layout.ts";
 import { runsText, visibleRuns } from "./card-face.ts";
 import { sectionSummary } from "./card-summary.ts";
 import { summaryOf } from "./report/report-model.ts";
+import { deliveryOf, type BlockDelivery } from "./request-delivery.ts";
 import type { Deliverable, Delivery, ProjectRequest, RequestCard, RequestPull, RequestReply, RouteAgent } from "./project-talk-api";
 import type { Section } from "./types";
 
@@ -139,6 +140,12 @@ export type RequestBlock = {
   next: BlockNext | null;
   /** What it has and still lacks, by outcome; only with a bar. */
   details: BlockDetails | null;
+  /**
+   * What Yuzuno knows of delivering its own tasks' PRs (YN-274, R-88): each PR once, its current head's checks, review
+   * and merge entry, or whether it merged and is installed; none without such a PR. Its bar says only what the tasks'
+   * Agents marked done.
+   */
+  delivery: BlockDelivery | null;
   /** With no Plan to name its outcomes, the bar Core draws from its own tasks and PRs (YN-237 ③); none otherwise. */
   track: (BlockNow & { kind: "bar" }) | null;
   /**
@@ -218,11 +225,12 @@ export type BlockState =
 
 /**
  * One outcome on a request's bar (R-38 §3): a step of the Plan its task's card names as `summary.progress`. Its text
- * before the first " — " is its name, the rest its detail. Of a step its author marked done: merged, when every PR
- * it names is exactly one PR its task links and each is merged; available, when each of those is also in the
- * release (Core kept the commit ancestry); else done, as its author marked it, with what is known of each PR in
- * `facts` (the lead's rule on YN-227, comment 12387). doing, blocked, todo as the step says. `asking`: its task has
- * an open Ask, on its first step not done.
+ * before the first " — " is its name, the rest its detail. Its state is its author's (YN-274, R-88), only ever moved
+ * forward by what Core knows: merged, when every PR it names is exactly one PR its task links and each is merged;
+ * available, when each of those is also in the release (Core kept the commit ancestry); else done, doing, blocked or
+ * todo as its author marked it, with what is known of each PR in `facts` (the lead's rule on YN-227, comment 12387).
+ * A PR not merged yet is said by the block's delivery line, never by its steps. `asking`: its task has an open Ask, on
+ * its first step not done.
  */
 export type Segment = {
   id: string;
@@ -681,17 +689,15 @@ function factsOf(step: PlanStep, linked: readonly RequestPull[]): PullFact[] {
 }
 
 /**
- * A step's state from what Core knows of the PRs it names (YN-237 ③: the stages follow known evidence; the Plan names
- * the outcomes). When each PR it names is one PR its task links and none was closed unmerged, those PRs say it,
- * whatever its author marked: available, each merged and in the release (by commit); merged, each merged; in
- * progress, one still open or a draft (a step marked done whose PR has not merged is not done yet). Otherwise, or
- * naming none, as its author marked it (R-38, the lead's rule on YN-227, comment 12387, where evidence is lacking).
+ * A step's state (YN-274, R-88): its author's, moved only forward by what Core knows of the PRs it names. When each PR
+ * it names is one PR its task links and each is merged: available, each also in the release (by commit); else merged.
+ * Otherwise as its author marked it, whatever an open PR says: several outcomes delivered by one PR are each as done
+ * as their author says, and that PR's checks, review and merge are the block's delivery line (`deliveryOf`), once.
  */
 function stepState(marked: PlanStep["state"], facts: readonly PullFact[]): Segment["state"] {
   const prs = facts.flatMap((fact) => (fact.kind === "linked" ? [fact.pr] : []));
-  if (!facts.length || prs.length !== facts.length || prs.some((pr) => pr.state === "closed" || pr.state === "unknown")) return marked;
-  if (prs.every((pr) => pr.state === "merged")) return prs.every((pr) => pr.installed === true) ? "available" : "merged";
-  return marked === "blocked" ? "blocked" : "doing";
+  if (!facts.length || prs.length !== facts.length || !prs.every((pr) => pr.state === "merged")) return marked;
+  return prs.every((pr) => pr.installed === true) ? "available" : "merged";
 }
 
 const TEAM_STATES = new Set(["queued", "starting", "running", "delivering"]);
@@ -942,6 +948,7 @@ function requestProgress(request: ProjectRequest, own: readonly TaskRow[], joine
         }
       : null,
     evidence: evidenceOf(rows),
+    delivery: deliveryOf(rows.flatMap((row) => row.prs)),
     stale: bar
       ? staleOf(request, rows, newest?.updatedAt, bar.sources.some((section) => !!section.status?.stale))
       : written
