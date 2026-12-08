@@ -205,11 +205,13 @@ candidate, before the task's mail reaches it. The checks Core runs before that
 the fence.
 
 **What it is not.**
-- It is no sandbox, as OpenCode's answers are none. The commands dsh's `bash`
-  runs, and what they start, don't load the fence and can read whatever your
-  account can: `cat .env` in the project reads it. OpenCode 2.2.5 asks only
-  for a command's directory changes, so a command it runs in the project
-  reads anywhere too.
+- It is no sandbox, as OpenCode's answers are none. What dsh runs outside
+  its own Node doesn't load the fence and can read whatever your account
+  can: the commands of its `bash` and its background jobs, the programs of
+  its `workflow` tool (a Node process of their own), and what they start.
+  `cat .env` in the project reads it. OpenCode 2.2.5 asks only for a
+  command's directory changes, so a command it runs in the project reads
+  anywhere too.
 - A hard link to a protected file under another name is not recognized,
   as on OpenCode.
 - Nothing is fenced at Ask you first or Full access.

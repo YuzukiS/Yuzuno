@@ -953,7 +953,8 @@ Where it still falls back to another candidate:
 - **Another machine.** dsh runs on the Core host only (`hostOnly`).
 - **A dsh the fence can't fence.** At Auto-approve its start is refused, and the executor is rebuilt once on its next candidate.
 
-dsh's shell is not fenced, as OpenCode's isn't (see the read fence).
+dsh's shell, and the other programs it runs, are not fenced, as OpenCode's
+shell isn't (see the read fence).
 
 ### More routes in S3b
 
