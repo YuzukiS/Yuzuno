@@ -454,3 +454,14 @@ p.request-deliverable:hover {
 .request-mention-note.is-failed {
   color: var(--error-ink);
 }
+
+/* YN-269 (R-82 §2.6): under a follow-up, the report version it was written beside; it opens that version. */
+.project-talk-about {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: inherit;
+}
+.app.phone .project-talk-about {
+  min-height: 44px;
+}

@@ -249,6 +249,14 @@ export const olderCoreImages = (error: unknown) =>
 export const olderCoreFiles = (error: unknown) =>
   error instanceof HttpError && /unknown field `files`/.test(errorText(error));
 
+/**
+ * A Core from before report versions on follow-ups (YN-269, R-82) refuses a follow-up's `about` as it reads the body,
+ * before anything is kept or sent: only this explicit refusal (4xx, "unknown field `about`") lets the page send the
+ * same follow-up again without it. A timeout, a lost answer, a 5xx or any other refusal is not this.
+ */
+export const olderCoreAbout = (error: unknown) =>
+  error instanceof HttpError && error.status >= 400 && error.status < 500 && /unknown field `about`/.test(errorText(error));
+
 /** A Core from before notes on an ask and a form's own words (YN-213) refuses a reply that has
  * either, or a form's answers with images or files: nothing was sent, and it is never sent as
  * something else, such as an answer. */

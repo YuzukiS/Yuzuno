@@ -1149,3 +1149,21 @@
 .request-look-related + .request-look-related {
   margin-left: 8px;
 }
+
+/* YN-269 (R-82 §2.6): the report version a follow-up was written beside, a link among its tags; it opens that version. */
+.request-thread-about {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border-style: dashed;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+button.request-thread-about:hover {
+  border-color: var(--home-ink-2);
+  color: var(--ink);
+}
+.app.phone button.request-thread-about {
+  min-height: 44px;
+}

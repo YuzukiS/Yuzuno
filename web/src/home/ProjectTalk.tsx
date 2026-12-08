@@ -40,6 +40,7 @@ import {
   type InstalledRelease,
 } from "./project-talk-api";
 import { NoteText } from "./NoteText";
+import { ReplyAbout } from "./ReplyAbout";
 import { talkText, type DraftHeld } from "./talk-text";
 import type { ReportReading } from "./report/report-model";
 import "./project-talk.css";
@@ -448,11 +449,21 @@ export function ProjectTalk({
   const sendSlot = talkSlot(workspaceId, projectId, quote?.n);
   const images = draft.images ?? [];
   const files = draft.files ?? [];
+  // The report version on the screen (R-82 §2.6), for a follow-up to one of the requests it came from: none otherwise.
+  const aboutTarget = quote && reading?.projectId === projectId && reading.sectionId !== null && reading.requests.some((r) => r.n === quote.n)
+    ? { sectionId: reading.sectionId, version: reading.version } : null;
+  // Whether this Core takes it, as its newest page of requests says (`followUpAbout`): null before one is read, when
+  // it goes, and only Core's explicit refusal of the field takes it out again (sendWords). Once refused, never again.
+  const [aboutRefused, setAboutRefused] = useState(false);
+  const takesAbout = aboutRefused ? false : page ? page.followUpAbout === true : null;
   const outgoing = {
     ...trimmed(words),
     ...(images.length ? { images: images.map((image) => image.id) } : {}),
     ...(files.length ? { files } : {}),
+    ...(aboutTarget && takesAbout !== false ? { about: aboutTarget } : {}),
   };
+  // A follow-up an older Core took without its version: said once under the field, until the next send.
+  const [aboutDropped, setAboutDropped] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const kept = pendingWords(sendSlot);
   // Kept from a send Core did not answer; not the send under way, which is kept in the slot as it goes.
@@ -532,6 +543,7 @@ export function ProjectTalk({
     setOffer(null);
     setBusy(true);
     setSendError("");
+    setAboutDropped(null);
     onDismissNotice?.();
     const sending = sendWords(sendSlot, projectId, workspaceId, outgoing, quote?.n);
     // The words' client ID, kept in their slot before anything goes.
@@ -541,6 +553,10 @@ export function ProjectTalk({
       : null;
     try {
       const answer = await sending;
+      if (answer.aboutDropped && quote) {
+        setAboutRefused(true);
+        setAboutDropped(quote.n);
+      }
       const focused = !!formRef.current?.contains(document.activeElement);
       setDraft((was) => {
         const next = afterSent(was, sent);
@@ -796,6 +812,8 @@ export function ProjectTalk({
               {replyDelivered(reply)
                 ? <span className="project-talk-receipt">{t.passedTo(reply.deliveredTo.map((to) => nameOf(to.agentId)).join(language === "zh-Hans" ? "、" : ", "))}</span>
                 : unconfirmed(`f:${n}:${reply.n}`, request, reply)}
+              {/* YN-269: the report version it was written beside, which opens as it was. */}
+              {reply.about && <ReplyAbout about={reply.about} workspaceId={workspaceId} projectId={projectId} className="talk-link project-talk-about" />}
             </span>
           </li>
         );
@@ -970,6 +988,7 @@ export function ProjectTalk({
       </div>
       <ReplyLength text={words.text} />
       {unanswered && <p className="home-note" role="status">{t.kept}</p>}
+      {aboutDropped !== null && <p className="home-note" role="status" data-about-dropped="">{t.aboutDropped(aboutDropped)}</p>}
       {(sendError || loadError) && (
         <p className="inline-error" role="alert">
           {sendError || loadError}
@@ -978,7 +997,11 @@ export function ProjectTalk({
       {deskId && !quote ? (
         <p className="project-talk-hint">{t.hint(deskName)}</p>
       ) : deskId && quote ? (
-        <p className="project-talk-hint">{t.followHint(deskName, quote.n)}</p>
+        <p className="project-talk-hint">
+          {t.followHint(deskName, quote.n)}
+          {/* R-82 §2.6: whether the version read goes with it. */}
+          {aboutTarget && <span data-about-hint={takesAbout === false ? "older" : ""}> {takesAbout === false ? t.aboutOlderCore : t.aboutNote(aboutTarget.version)}</span>}
+        </p>
       ) : desk && !deskId ? (
         // Why the field takes nothing, where it is.
         <p className="project-talk-hint" data-missing="">

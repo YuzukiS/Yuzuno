@@ -62,6 +62,12 @@ const other = { ...archived, id: 300, key: "beta-note", title: "Beta 运行报�
 const steady = { id: 401, key: "steady", kind: "status", title: "项目状态", version: 1, owner: lead, updatedAt: at(30), updatedTurnId: "t1",
   body: { root: "b", elements: { b: node("BriefBody", {}, ["a"]), a: node("Markdown", { text: "一切正常。" }) } }, attachments: [], refs: {},
   seen: null, history: false, status: { asOf: at(20), validFor: 86_400, stale: false } };
+// A14 (YN-269): a report the user read at version 3, live at 5 since; an earlier follow-up to R-79 was written beside v3.
+const notes = { id: 279, key: "r79-notes", kind: "report", title: "R-79 设计笔记", version: 5, owner: lead, updatedAt: at(40), updatedTurnId: "t1",
+  body: steady.body, attachments: [], refs: {}, seen: null, history: false };
+const notesV3 = { ...notes, title: "R-79 设计笔记（初稿）", version: 3, updatedAt: at(150), history: true, historyReason: "seen" };
+const earlier = { n: 1, text: "第三版里的第二条呢？", textBlocks: null, images: [], files: [], at: at(140), messageId: "m79-1",
+  deliveredTo: [{ agentId: "l", delivery: "accepted" }], about: { sectionId: 279, key: "r79-notes", version: 3, title: notesV3.title } };
 const panel = (id, name, editors, sections, history) => ({
   project: { id, name }, agents: { working: 0, idle: 1, waiting: 0, error: 0, offline: 0, total: 1 },
   contentEditors: { version: 1, editorAgentIds: editors }, errors: [], pending: [], jobs: [], unseen: 0, missing: [],
@@ -69,7 +75,7 @@ const panel = (id, name, editors, sections, history) => ({
 });
 const home = () => ({
   generatedAt: at(0), order: ["p-dev", "p-two"], needsYou: [],
-  projects: [panel("p-dev", "Atlas dev", ["l"], [steady], [archived]), panel("p-two", "Beta ops", ["m"], [other], [])],
+  projects: [panel("p-dev", "Atlas dev", ["l"], [steady, notes], [archived, notesV3]), panel("p-two", "Beta ops", ["m"], [other], [])],
 });
 const desk = { agentId: "l", name: "lead-1" };
 const requestRow = (n, title, replies = []) => ({
@@ -121,7 +127,7 @@ async function check(run) {
     reducedMotion: run.motion ? "no-preference" : "reduce",
     ...(run.phone ? { isMobile: engine === "chromium", hasTouch: true } : {}),
   });
-  let replies = [];
+  let replies = [earlier];
   await context.addInitScript(([language, key, slot]) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
@@ -142,7 +148,7 @@ async function check(run) {
     if (path === "/api/projects/p-dev/front-desk") return route.fulfill({ json: { version: 1, agentId: null, effectiveAgentId: "l" } });
     if (path === "/api/projects/p-two/front-desk") return route.fulfill({ json: { version: 1, agentId: null, effectiveAgentId: "m" } });
     if (path === "/api/projects/p-dev/requests" && method === "GET")
-      return route.fulfill({ json: { requests: [requestRow(79, "你觉得独立吗", replies), requestRow(77, "分页")], hasMore: false } });
+      return route.fulfill({ json: { requests: [requestRow(79, "你觉得独立吗", replies), requestRow(77, "分页")], hasMore: false, followUpAbout: true } });
     if (path === "/api/projects/p-two/requests" && method === "GET") return route.fulfill({ json: { requests: [], hasMore: false } });
     if (path === "/api/collaboration/github_repositories") return route.fulfill({ json: { repositories: [], links: [] } });
     if (method !== "GET") {
@@ -150,7 +156,9 @@ async function check(run) {
       report.posts.push({ run: run.name, method, path, body: request.postDataJSON?.() ?? null });
       if (path === "/api/projects/p-dev/requests/79/replies") {
         const body = request.postDataJSON();
-        replies = [{ n: 2, text: body.text, textBlocks: null, images: [], files: [], at: at(0), messageId: body.clientMessageId, deliveredTo: [] }];
+        // As Core keeps it (YN-269): the version named, with that version's key and title.
+        const about = body.about ? { ...body.about, key: "yn-266", title: archived.title } : null;
+        replies = [earlier, { n: 2, text: body.text, textBlocks: null, images: [], files: [], at: at(0), messageId: body.clientMessageId, deliveredTo: [], about }];
         return route.fulfill({ json: { reply: { n: 2 }, receipts: [] } });
       }
       return route.fulfill({ status: 500, json: { error: "not answered by this fixture" } });
@@ -334,15 +342,24 @@ async function check(run) {
       assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".home-report .report-bar")).position), "sticky");
     }
 
-    // Enter sends the follow-up to R-79; Show lands on it (A1, A13).
-    await field().click();
-    await page.keyboard.press("Enter");
+    // Enter (Send, on a phone) sends the follow-up to R-79, naming the version on the screen; Show lands on it (A1, A13, A14, A17).
+    if (!run.phone) {
+      const said = await page.locator(".home-dock .project-talk-hint [data-about-hint]").innerText();
+      assert.match(said, run.language === "en" ? /reading version 4/ : /第 4 版/, "the hint says the version goes");
+    }
+    // On a phone Return writes a new line (device-preferences.ts returnKey): Send is tapped there.
+    if (run.phone) await page.locator(".home-dock .project-talk-send").tap();
+    else {
+      await field().click();
+      await page.keyboard.press("Enter");
+    }
     const notice = page.locator(".home-dock .project-talk-notice");
     // The notice says "Sending…" first, then where it went.
     await page.waitForFunction(() => /R-79/.test(document.querySelector(".home-dock .project-talk-notice")?.textContent ?? ""), null, { timeout: 5000 });
     const sent = report.posts.filter((post) => post.run === run.name);
     assert.equal(sent.length, 1, "one follow-up sent");
     assert.equal(sent[0].body.text, "你觉得独立，再看");
+    assert.deepEqual(sent[0].body.about, { sectionId: 266, version: 4 }, "the version on the screen");
     await shot(page, "sent");
     await notice.locator(".talk-link").click();
     await page.locator(".home-report").waitFor({ state: "detached", timeout: 5000 });
@@ -351,6 +368,22 @@ async function check(run) {
     await page.waitForFunction(() => document.activeElement?.matches?.('[data-request-block="79"] .request-thread li[data-reply="2"]'), null, { timeout: 5000 });
     await shot(page, "landed");
     pass("sent to R-79; Show closes the report and lands on that follow-up", { body: sent[0].body.text });
+
+    // Under each follow-up, the version it was written beside; v3 opens as it was, saying v5 is current (A14).
+    const thread = page.locator('[data-request-block="79"] .request-thread');
+    const v4 = await thread.locator('li[data-reply="2"] .request-thread-about').innerText();
+    assert.match(v4, run.language === "en" ? /“R-79 独立性检查” v4/ : /读「R-79 独立性检查」第 4 版时写/);
+    await thread.locator('li[data-reply="1"] .request-thread-about').click();
+    await page.locator(".home-report .report-head h1").waitFor({ timeout: 10_000 });
+    const opened = await page.evaluate(() => ({ hash: location.hash, title: document.querySelector(".home-report .report-head h1")?.textContent ?? "",
+      notice: document.querySelector(".home-report .report-notice")?.textContent ?? "" }));
+    assert.ok(opened.hash.includes("k=r79-notes") && opened.hash.includes("v=3") && opened.hash.includes("s=279"), `version 3: ${JSON.stringify(opened)}`);
+    assert.equal(opened.title, "R-79 设计笔记（初稿）");
+    assert.match(opened.notice, run.language === "en" ? /Version 5 is current/ : /当前是第 5 版/, "a newer version is said");
+    await shot(page, "about-v3");
+    await page.locator(".home-report .report-back").click();
+    await page.locator(".home-report").waitFor({ state: "detached", timeout: 5000 });
+    pass("each follow-up names its report version; an older one opens as it was, the newer said", { v4, opened });
 
     // Another project's report: that project's composer, one form only (A15).
     await page.evaluate((hash) => (location.hash = hash), reportHash("p-two", "beta-note", 2, 300));

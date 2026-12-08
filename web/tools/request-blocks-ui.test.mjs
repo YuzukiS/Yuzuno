@@ -32,6 +32,7 @@ import {ProjectOthers} from ${JSON.stringify(path.join(root, "src/home/ProjectOt
 import {pageBlocks} from ${JSON.stringify(path.join(root, "src/home/request-blocks.ts"))};
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
 import {ReportOpen} from ${JSON.stringify(path.join(root, "src/home/report/report-open.ts"))};
+import {MessageLinks} from ${JSON.stringify(path.join(root, "src/deep-link.ts"))};
 const root=createRoot(document.getElementById('root'));
 const headRoot=createRoot(document.getElementById('head'));
 window.calls=[];
@@ -70,8 +71,10 @@ function Page({requests, sections, readOnly}) {
     onDecide={(key) => { window.calls.push({decide: key}); show(block.key, 'cards'); }} common={common}/>)}
     {project && <div className="needs"><ProjectAsks block={project} common={common}/></div>}</div>;
 }
+// YN-269: with window.reportLinks, the app's report links, which record each report version opened.
+const reportLinked=(page)=>window.reportLinks?<MessageLinks.Provider value={{href:()=>null,open(){},reportHref:()=>null,openReport:(link)=>window.calls.push({opened: link})}}>{page}</MessageLinks.Provider>:page;
 window.renderPage=(props)=>flushSync(()=>root.render(<CardAgents.Provider value={new Map(window.agents.map((a)=>[a.id,a]))}>
-  <ReportOpen.Provider value={opener}><Page {...props}/></ReportOpen.Provider></CardAgents.Provider>));`,
+  <ReportOpen.Provider value={opener}>{reportLinked(<Page {...props}/>)}</ReportOpen.Provider></CardAgents.Provider>));`,
   );
   const result = await build({
     root,
@@ -1389,6 +1392,32 @@ test("a follow-up opened as its own request: both requests link to each other, a
     const tags = (key) => [...page.block(44).querySelectorAll(`.request-thread > li[data-thread-item="${key}"] .request-thread-tag`)].map(page.text);
     assert.deepEqual(tags("reply:2"), [t("Delivered", "已送达"), t("Replied ↓", "已回复 ↓"), t("Opened as R-52", "已另开为 R-52")]);
     assert.deepEqual(tags("reply:1").includes(t("Opened as R-52", "已另开为 R-52")), false, "only the follow-up opened");
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+// YN-269 (R-82 §2.6): a follow-up written while reading a report says which version among its tags in Conversation;
+// pressed, that very version opens, by its identity on Home, though the report is at a newer version now. A Core from
+// before kept none: nothing is said.
+test("R-82 a follow-up written beside a report names its version in Conversation, and that version opens", async () => {
+  const data = r44("waiting");
+  const r = data.requests[0];
+  const about = { sectionId: 13, key: "yn-91", version: 2, title: "R-44 · the sidebar's rule" };
+  const withAbout = { ...r, replies: r.replies.map((reply) => (reply.n === 2 ? { ...reply, about } : { ...reply, about: null })) };
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    page.window.reportLinks = true;
+    page.window.renderPage({ ...data, requests: [withAbout] });
+    await tick();
+    page.block(44).querySelector('.request-block-foot > .request-block-more[data-view="thread"]').click();
+    await tick();
+    const link = page.block(44).querySelector('.request-thread > li[data-reply="2"] button.request-thread-about');
+    assert.equal(page.text(link), t("Written while reading “R-44 · the sidebar's rule” v2", "读「R-44 · the sidebar's rule」第 2 版时写"));
+    assert.equal(page.block(44).querySelector('.request-thread > li[data-reply="1"] .request-thread-about'), null, "none where it named none");
+    link.click();
+    assert.deepEqual(page.calls().at(-1), { opened: { workspaceId: "ws", projectId: "p1", key: "yn-91", version: 2, sectionId: 13 } },
+      "version 2, though the report is at 3");
     assert.deepEqual(page.errors, []);
   }
 });

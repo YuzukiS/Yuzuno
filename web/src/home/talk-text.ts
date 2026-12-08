@@ -94,6 +94,12 @@ export const talkText = strings(
     followHint: (desk: string, n: number) => `Goes to the project's front desk ${desk}, which asks R-${n}'s responsible Agents; your words go as they are.`,
     sendFollowUp: (n: number) => `Send the follow-up to R-${n}`,
     showFollowUpLabel: (n: number) => `Show this follow-up to R-${n}`,
+    // YN-269: the report version a follow-up was written beside.
+    aboutNote: (version: number) => `It will say you were reading version ${version}.`,
+    aboutOlderCore: "This Core can't note the report version yet.",
+    aboutDropped: (n: number) => `Follow-up to R-${n} sent, without the report version: this Core can't note it yet.`,
+    writtenWhileReading: (title: string, version: number) => `Written while reading “${title}” v${version}`,
+    openAboutLabel: (title: string, version: number) => `Open version ${version} of the report “${title}”, read as this follow-up was written`,
     cancelFollowUp: "Not a follow-up",
     /** Follow up or a suggested follow-up of R-n while the draft holds something (R-72): nothing changes until the user
      * chooses. `suggestion`: a suggestion was picked; else Follow up. */
@@ -249,6 +255,11 @@ export const talkText = strings(
     followHint: (desk, n) => `交给项目前台 ${desk}，由它问 R-${n} 的卡片负责人；你的原话原样带过去`,
     sendFollowUp: (n) => `发送对 R-${n} 的补充`,
     showFollowUpLabel: (n) => `查看 R-${n} 的这条补充`,
+    aboutNote: (version) => `会注明你读的是第 ${version} 版。`,
+    aboutOlderCore: "这个 Core 还不能注明报告版本。",
+    aboutDropped: (n) => `对 R-${n} 的补充已发出，未注明版本：这个 Core 还不能注明报告版本。`,
+    writtenWhileReading: (title, version) => `读「${title}」第 ${version} 版时写`,
+    openAboutLabel: (title, version) => `打开写这条补充时读的报告「${title}」第 ${version} 版`,
     cancelFollowUp: "不补充了",
     offerAsk: (held, n, suggestion) =>
       held.kind === "words"

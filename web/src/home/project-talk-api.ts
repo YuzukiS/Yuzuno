@@ -10,7 +10,7 @@ import { api, HttpError, post } from "../api";
 import type { TextBlock } from "../message-content";
 import { randomId } from "../random-id";
 import type { MessageReceipt } from "../types";
-import { outboxKey } from "./home-api";
+import { olderCoreAbout, outboxKey } from "./home-api";
 import type { HomeFile } from "./home-files";
 import { draftStore } from "./reply-drafts";
 import type { SuggestedFollowUps } from "./types";
@@ -117,7 +117,18 @@ export type RequestReply = {
   deliveredTo: { agentId: string; delivery: Delivery; name?: string }[];
   /** The request it was opened as (YN-248 ③), when the user asked for it as one of its own; null or none otherwise. */
   splitTo?: SplitLink | null;
+  /** The report version the user was reading as they wrote it (YN-269, R-82); null, or none from an older Core, without one. */
+  about?: RequestAbout | null;
 };
+
+/**
+ * A report version as a follow-up names it (YN-269): its identity on Home (`sectionId`) and the version on the user's
+ * screen. What the page sends.
+ */
+export type ReportAbout = { sectionId: number; version: number };
+
+/** The report version a follow-up was written beside, as Core kept it then: with that version's key and title. */
+export type RequestAbout = ReportAbout & { key: string; title: string };
 
 /**
  * One end of a follow-up's link (YN-248 ③, split.rs): the other request by number, the follow-up by its number in the
@@ -203,6 +214,8 @@ export type RequestPage = {
    * or while any merged one is not known yet, absent from an older Core.
    */
   mergedAfterInstalled?: number | null;
+  /** This Core takes a follow-up's report version (`about`, YN-269); absent from an older Core, which refuses it. */
+  followUpAbout?: boolean;
 };
 
 const base = (projectId: string) => `/projects/${encodeURIComponent(projectId)}`;
@@ -268,7 +281,9 @@ export const delivered = (delivery: Delivery) => delivery === "accepted" || deli
  * or for a follow-up to request `n`: the same words again go with the same
  * client ID, so Core never keeps or sends them twice.
  */
-type Outbound = { text: string; textBlocks?: TextBlock[]; images?: string[]; files?: HomeFile[]; clientMessageId: string; at: string };
+type Outbound = {
+  text: string; textBlocks?: TextBlock[]; images?: string[]; files?: HomeFile[]; about?: ReportAbout; clientMessageId: string; at: string;
+};
 const outbox = draftStore<Outbound>("yuzuno.project-talk-outbox.v1");
 
 export const talkSlot = (workspaceId: string, projectId: string, request?: number) =>
@@ -277,8 +292,11 @@ export const talkSlot = (workspaceId: string, projectId: string, request?: numbe
 /** The words sent in this slot whose delivery is not confirmed. */
 export const pendingWords = (slot: string): Outbound | undefined => outbox.load()[slot];
 
-/** What the user says: the words, their pasted blocks, the images attached (YN-134) by their IDs, and the files (YN-145). */
-export type Words = { text: string; textBlocks?: TextBlock[]; images?: string[]; files?: HomeFile[] };
+/**
+ * What the user says: the words, their pasted blocks, the images attached (YN-134) by their IDs, and the files (YN-145);
+ * for a follow-up, the report version they were reading (`about`, YN-269), when the page sends one.
+ */
+export type Words = { text: string; textBlocks?: TextBlock[]; images?: string[]; files?: HomeFile[]; about?: ReportAbout };
 
 const sameIds = (a?: readonly string[], b?: readonly string[]) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 
@@ -299,18 +317,27 @@ export const forgetWords = (slot: string) => outbox.save(slot, null);
  * before keeping it. Without an answer the words stay in the slot. A new
  * request comes back as Core answered it (`request`), when whole (YN-226);
  * the client ID is in the slot before anything is sent (`pendingWords`).
+ *
+ * A follow-up's report version (`about`, YN-269) is part of what the slot
+ * keeps: the same words again go as kept, with the version they first went
+ * with or none, whatever the page would send now, so a send whose answer was
+ * lost is never sent again as something else. Only an older Core's explicit
+ * refusal of the field (`olderCoreAbout`), which kept and sent nothing, takes
+ * it out of the slot: the same message then goes once more without it, under
+ * the same client ID (`aboutDropped`).
  */
 export async function sendWords(slot: string, projectId: string, workspaceId: string, words: Words, request?: number) {
   const kept = pendingWords(slot);
   const same = kept && kept.text === words.text && sameBlocks(kept.textBlocks, words.textBlocks) && sameIds(kept.images, words.images) &&
     sameFileRefs(kept.files, words.files);
-  const record: Outbound = same
+  let record: Outbound = same
     ? kept
     : {
         text: words.text,
         ...(words.textBlocks?.length ? { textBlocks: words.textBlocks } : {}),
         ...(words.images?.length ? { images: words.images } : {}),
         ...(words.files?.length ? { files: words.files } : {}),
+        ...(request && words.about ? { about: { sectionId: words.about.sectionId, version: words.about.version } } : {}),
         clientMessageId: randomId(),
         at: new Date().toISOString(),
       };
@@ -319,22 +346,40 @@ export async function sendWords(slot: string, projectId: string, workspaceId: st
     if (pendingWords(slot)?.clientMessageId === record.clientMessageId) forgetWords(slot);
   };
   const path = request ? `${base(projectId)}/requests/${request}/replies` : `${base(projectId)}/requests`;
+  type Answer = { receipt?: MessageReceipt; receipts?: MessageReceipt[]; request?: unknown; reply?: { n?: unknown } };
+  const go = (value: Outbound) => post<Answer>(path, {
+    workspaceId,
+    text: value.text,
+    ...(value.textBlocks ? { textBlocks: value.textBlocks } : {}),
+    // Only with images, files or a report version: words without go to an older Core as before.
+    ...(value.images?.length ? { images: value.images } : {}),
+    ...(value.files?.length ? { files: value.files } : {}),
+    ...(value.about ? { about: value.about } : {}),
+    clientMessageId: value.clientMessageId,
+  });
   try {
-    const answer = await post<{ receipt?: MessageReceipt; receipts?: MessageReceipt[]; request?: unknown; reply?: { n?: unknown } }>(path, {
-      workspaceId,
-      text: record.text,
-      ...(record.textBlocks ? { textBlocks: record.textBlocks } : {}),
-      // Only with images or files: words without go to an older Core as before.
-      ...(record.images?.length ? { images: record.images } : {}),
-      ...(record.files?.length ? { files: record.files } : {}),
-      clientMessageId: record.clientMessageId,
-    });
+    let answer: Answer;
+    let aboutDropped = false;
+    try {
+      answer = await go(record);
+    } catch (error) {
+      if (!record.about || !olderCoreAbout(error)) throw error;
+      // An older Core refused the version as it read the body, keeping and sending nothing: the same follow-up, under
+      // the same client ID, once more without it.
+      const without: Outbound = { ...record };
+      delete without.about;
+      record = without;
+      outbox.save(slot, record);
+      aboutDropped = true;
+      answer = await go(record);
+    }
     settle();
     return {
       clientMessageId: record.clientMessageId,
       receipts: answer.receipts ?? (answer.receipt ? [answer.receipt] : []),
       request: request ? null : answered(answer.request, record.clientMessageId),
       reply: request && typeof answer.reply?.n === "number" ? answer.reply.n : null,
+      aboutDropped,
     };
   } catch (error) {
     // Core says nothing was kept or sent: sending again is a new message.
@@ -351,7 +396,7 @@ export async function sendWords(slot: string, projectId: string, workspaceId: st
 export function resendKept(
   projectId: string,
   workspaceId: string,
-  kept: { text: string; textBlocks: TextBlock[] | null; images?: string[]; files?: HomeFile[]; messageId: string },
+  kept: { text: string; textBlocks: TextBlock[] | null; images?: string[]; files?: HomeFile[]; about?: RequestAbout | null; messageId: string },
   request?: number,
 ) {
   const path = request ? `${base(projectId)}/requests/${request}/replies` : `${base(projectId)}/requests`;
@@ -361,6 +406,8 @@ export function resendKept(
     ...(kept.textBlocks ? { textBlocks: kept.textBlocks } : {}),
     ...(kept.images?.length ? { images: kept.images } : {}),
     ...(kept.files?.length ? { files: kept.files } : {}),
+    // The version it was kept with (YN-269): Core finds it only as it was.
+    ...(request && kept.about ? { about: { sectionId: kept.about.sectionId, version: kept.about.version } } : {}),
     clientMessageId: kept.messageId,
   });
 }
