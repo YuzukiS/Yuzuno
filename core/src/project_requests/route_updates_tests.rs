@@ -70,7 +70,7 @@ async fn a_card_names_who_wrote_its_progress_and_who_reported_its_result_and_whe
         json!({"deliverables":[{"kind":"report","key":"r87-report"},{"kind":"answer","text":"暂不建议开始。"}]}));
     let second_at = second["task"]["result"]["reportedAt"].clone();
     assert_ne!(first_at, second_at);
-    assert_eq!(since(&lab.card_of(n)), vec![first_at, second_at]);
+    assert_eq!(since(&lab.card_of(n)), vec![first_at, second_at.clone()]);
     // A result that names none keeps the earlier list, said as that result's.
     let third = lab.deliver("lead", &key, "r3", json!({}));
     let card = lab.card_of(n);
