@@ -377,7 +377,7 @@ async fn an_ask_opened_after_the_page_showed_the_request_stops_its_confirm_befor
     assert_eq!(lab.accepting().await, vec![n]);
     let ask = format!("{}/keep", key.to_lowercase());
     lab.brief("desk", json!({"op":"put","key":ask,"kind":"ask","title":"保留几天？","body":ask_body("保留期"),
-        "ask":{"question":"日志保留几天？","reply":{"options":[{"id":"7","label":"7 天"},{"id":"30","label":"30 天"}]}},"task":key})).await;
+        "ask":{"question":"日志保留几天？","reply":{"options":[{"id":"d7","label":"7 天"},{"id":"d30","label":"30 天"}]}},"task":key})).await;
     assert_eq!(lab.request(n)["deliveredAt"], shown, "the delivery is as the page showed it");
     let before = lab.task(&key);
     let (status, refused) = lab.confirm_with(n, json!({"workspaceId":lab.workspace,"deliveredAt":shown})).await;
