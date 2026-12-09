@@ -318,6 +318,13 @@ struct Inner {
     /// Handed to the helper at Stop: in the moments before this Core exits,
     /// not its own to wait for, reconnect or start another bridge for.
     handed: HashSet<String>,
+    /// Left on their machines at Detach (`Keep::Rides`): no longer waited
+    /// for here, the next Core's remote recovery takes them back. They stay
+    /// left while the update goes on, a seal that met new work and waits
+    /// again included (nothing of them is in this Core to restore); once it
+    /// ends here (`handoff_plan(None)`, admission reopened) they are this
+    /// Core's again, and its remote recovery takes their Turns back.
+    left: HashSet<String>,
     /// Taken over from the Core this one replaced: not handed over again.
     adopted: HashSet<String>,
     /// Being taken over now: no other bridge may start for them.
@@ -591,6 +598,7 @@ impl Workspace {
         inner.plan = operation.map(str::to_owned);
         if operation.is_none() {
             inner.remote = Adopts::default();
+            inner.left.clear();
         }
         // Any update planned or ended here comes after the one it took
         // sessions over in.
@@ -664,6 +672,18 @@ impl Workspace {
         let inner = self.handoff.inner.lock().unwrap();
         inner.handed.contains(id) || inner.parked.iter().any(|kept| kept.agent_id == id)
     }
+
+    /// Whether Detach left `id` on its machine, riding the update
+    /// (`Keep::Rides`): its Turn goes on there, not waited for here.
+    pub(crate) fn handoff_left(&self, id: &str) -> bool {
+        self.handoff.inner.lock().unwrap().left.contains(id)
+    }
+
+    /// Detach left `id` on its machine (lifecycle.rs `detach_for_update`).
+    pub(crate) fn handoff_leave(&self, id: &str) {
+        self.handoff.inner.lock().unwrap().left.insert(id.to_owned());
+    }
+
 
     /// Whether a busy Agent's session is kept through the update planned now
     /// instead of waited for: a local Claude session of this Core's own,

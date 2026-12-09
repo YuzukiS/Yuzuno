@@ -108,7 +108,8 @@ impl Runtime for WorkspaceRuntime {
         for agent in self.0.store.agents()? {
             if agent.closed_at.is_some() { continue; }
             // Parked for the update: its session runs on, handed over at Stop.
-            if self.0.handoff_parked(&agent.id) { continue; }
+            // Left on its machine at Detach: its Turn runs on there (YN-280).
+            if self.0.handoff_parked(&agent.id) || self.0.handoff_left(&agent.id) { continue; }
             let (agent, activity) = self.0.store.update_readiness(&agent.id)?;
             if agent.closed_at.is_some() { continue; }
             let shells = || background_blocker(crate::background_shells::shells(&self.0, &agent.id));
@@ -150,7 +151,7 @@ impl Runtime for WorkspaceRuntime {
             }
             // Handed over at Stop and taken over, not reconnected, by the
             // next Core (handoff.rs).
-            if self.0.handoff_parked(&agent.id) {
+            if self.0.handoff_parked(&agent.id) || self.0.handoff_left(&agent.id) {
                 continue;
             }
             // Rides the update on its machine's host (handoff.rs
@@ -337,6 +338,7 @@ impl Workspace {
             let _held = gate.lock().await;
             if riding.contains(&id) {
                 self.detach_riding_codex(&id, &connection).await?;
+                self.handoff_leave(&id);
             } else {
                 self.detach_idle_codex(&id, &connection).await?;
             }
@@ -353,6 +355,7 @@ impl Workspace {
             let _held = gate.lock().await;
             if riding.contains(&id) {
                 self.detach_riding_claude(&id, &connection).await?;
+                self.handoff_leave(&id);
             } else {
                 self.detach_idle_claude(&id, &connection).await?;
             }

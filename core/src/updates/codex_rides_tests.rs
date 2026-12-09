@@ -128,6 +128,24 @@ async fn an_update_leaves_a_remote_codex_turn_waiting_for_approval_on_its_app_se
     assert!(asked.lock().unwrap().is_empty(), "the machine was asked nothing (no stop): {:?}", asked.lock().unwrap());
     let sent = std::fs::read_to_string(&methods).unwrap_or_default();
     assert!(sent.is_empty(), "the app-server was sent nothing (no answer, no interrupt): {sent}");
+    {
+        // Left on its machine, it holds neither the settle after Detach nor
+        // Stop (control.rs), and no second Detach touches it.
+        let runtime = WorkspaceRuntime(ws.clone());
+        assert!(ws.handoff_left("a"));
+        assert!(runtime.blockers().unwrap().is_empty(), "{:?}", runtime.blockers().unwrap());
+        assert!(runtime.sessions().unwrap().is_empty());
+        ws.detach_for_update().await.unwrap();
+        // Should the update end here instead (Abort), it is this Core's
+        // again, waited for as any busy session until recovery takes it back.
+        ws.handoff_plan(None);
+        assert!(!ws.handoff_left("a"));
+        ws.handoff_plan(Some("op"));
+        ws.handoff_plan_remote(codex);
+        let blockers = runtime.blockers().unwrap();
+        assert!(blockers.len() == 1 && !blockers[0].handoff && blockers[0].waits.as_deref() == Some("notReady"), "{blockers:?}");
+        ws.handoff_plan(None);
+    }
 
     // The next Core, on the same data: offline with its thread, so its
     // remote recovery reconnects it (start_remote_recovery).
