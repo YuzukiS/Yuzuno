@@ -196,7 +196,7 @@ import { OutgoingMessages } from "./OutgoingMessages";
 import { sendingInTurn } from "./delivery-note";
 import { CurrentTurnPrompt } from "./CurrentTurnPrompt";
 import { Jobs, ConversationJobs } from "./Jobs";
-import { WorkActivityColumn, WorkActivityEntry, WorkActivityProvider } from "./WorkDock";
+import { WorkActivityColumn, WorkActivityProvider } from "./WorkDock";
 import { RailTurnIndex } from "./RailTurnIndex";
 import { ConversationSubAgentDock } from "./ClaudeSubAgentDock";
 import { ConversationBackgroundTaskDock } from "./ClaudeBackgroundTasks";
@@ -557,13 +557,13 @@ export function App() {
   // The list covers the open view instead of replacing it, so its drafts,
   // reading place and any annotation stay as they were.
   const phone = usePhone();
-  // Both head entries open a view *in the rail*, so opening one has to bring
-  // the rail back: collapsed from the toolbar the rail is `display: none`
-  // (styles.css `.rail-hidden .rail`), and a press that only swapped which
-  // view it renders changed nothing a reader could see — while the index
-  // beside it still reported itself open. On a touched screen that is the
-  // whole way in to the work list and the Turn index, since the docks there
-  // take no presses, so it was a dead path (#459 R1, P2).
+  // The docks' own entries (R-92: the work dock's heading, the Turn dock's
+  // position) open a view *in the rail*, so opening one has to bring the rail
+  // back: collapsed from the toolbar the rail is `display: none` (styles.css
+  // `.rail-hidden .rail`), and a press that only swapped which view it
+  // renders changed nothing a reader could see. On a touched screen wider
+  // than a phone these entries are the docks' only parts a finger presses,
+  // so that would have been a dead path (#459 R1, P2).
   //
   // Each press answers what is *on screen*, not what was last asked for.
   // Reading the view's own state instead left a second dead press: with the
@@ -573,24 +573,20 @@ export function App() {
   // that is on screen leaves the rail as it is: the reader asked for the
   // view to go, not for the column to.
   //
-  // On a phone each opens its drawer the way the drawer's own buttons do,
-  // through the dock's motion: setting it directly skipped T-19's way in and
-  // out (#459 R8, P3).
-  const chooseDock = dockMotion.choose;
+  // A phone has no rail beside the conversation: its Work and Turns buttons
+  // open the docks as panels instead (PhoneDocks.tsx).
   const openWorkView = useCallback(() => {
-    if (phone) return chooseDock(phoneDock === "work" ? null : "work");
     if (railWork && railOpen) return setRailWork(false);
     setRailIndex(false);
     setRailWork(true);
     setRailOpen(true);
-  }, [phone, phoneDock, chooseDock, railWork, railOpen]);
+  }, [railWork, railOpen]);
   const openIndexView = useCallback(() => {
-    if (phone) return chooseDock(phoneDock === "turns" ? null : "turns");
     if (railIndex && railOpen) return setRailIndex(false);
     setRailWork(false);
     setRailIndex(true);
     setRailOpen(true);
-  }, [phone, phoneDock, chooseDock, railIndex, railOpen]);
+  }, [railIndex, railOpen]);
   // Touch rows wherever a finger is the pointer, not only where the phone
   // layout applies: a folding phone opened is wide and still all touch (T-15).
   const touchInput = useTouchInput();
@@ -3913,9 +3909,9 @@ export function App() {
           <WorkActivityColumn
             onBack={() => {
               // Before the column goes, so the browser does not drop focus on
-              // `body` when the button inside it is removed. The entry itself
-              // is in the head and stays mounted either way.
-              document.querySelector<HTMLElement>(".work-activity-entry")?.focus();
+              // `body` when the button inside it is removed. The entry that
+              // opened it is on the work dock and stays mounted either way.
+              document.querySelector<HTMLElement>(".conversation-body > .work-dock > .work-dock-open")?.focus();
               setRailWork(false);
             }}
           />
@@ -3925,7 +3921,11 @@ export function App() {
             readingTurnId={readingTurn}
             loadedNumbering={!!currentDetail?.history}
             onNavigate={navigateToTurn}
-            onBack={() => setRailIndex(false)}
+            onBack={() => {
+              // The same for the index: back to the Turn dock's position.
+              document.querySelector<HTMLElement>(".conversation-body > .turn-dock .turn-dock-position")?.focus();
+              setRailIndex(false);
+            }}
           />
         ) : (
         <>
@@ -4249,30 +4249,8 @@ export function App() {
                         ? shell.compacting
                         : shell.status[agent.status]}
                   </span>
-                  {/* One line for the Jobs, runs and sub-agents this
-                      conversation has, where there is room to read it; the
-                      dock keeps the detail (T-15). */}
-                  <WorkActivityEntry
-                    expanded={phone ? phoneDock === "work" : railWork && railOpen}
-                    drawer={phone}
-                    onOpen={openWorkView}
-                  />
-                  {/* And beside it, the way into where the reader is: the
-                      rail takes the index where there is a rail, and a phone
-                      opens the drawer it already has. One entry either way,
-                      rather than one per shape (T-15). */}
-                  <Tip side="bottom" describe={false} content={<TipText title={shell.readingIndex} />}>
-                    <button
-                      type="button"
-                      className="conversation-index-entry"
-                      aria-expanded={phone ? phoneDock === "turns" : railIndex && railOpen}
-                      aria-label={shell.readingIndex}
-                      onClick={openIndexView}
-                    >
-                      <History size={14} aria-hidden="true" />
-                      <span>{readingTurnNumber || logicalTurns.length}/{logicalTurns.length}</span>
-                    </button>
-                  </Tip>
+                  {/* The work list and the Turn index are opened from the
+                      docks on each side, not from here (R-92). */}
                 </div>
               </div>
               <div
@@ -4765,7 +4743,10 @@ export function App() {
                 </div>
               </div>
               {/* Jobs and CI on the left edge; the turn dock is on the right. */}
-              <ConversationJobs key={`job-cards-${selected}`} agentId={agent.id} revision={String(jobsRevision)} disabled={previewMode}>
+              <ConversationJobs key={`job-cards-${selected}`} agentId={agent.id} revision={String(jobsRevision)} disabled={previewMode}
+                // The dock's own way into the whole work list in the rail,
+                // where there is a rail (R-92).
+                list={phone ? undefined : { open: railWork && railOpen, onOpen: openWorkView }}>
                 {/* Sub-agents of the loaded Turns, under the jobs and runs. */}
                 <ConversationSubAgentDock agent={agent} turns={currentDetail?.turns || EMPTY_TURNS}
                   running={currentDetail?.conversation?.runningSubAgents} onNavigate={navigateToTurn} />
@@ -4787,11 +4768,13 @@ export function App() {
                   loading: conversationInputs.loading, onEarlier: conversationInputs.loadEarlier } : undefined}
                 atLatest={atBottom && !historyReading}
                 onLatest={backToLatest}
-                // A phone presses this dock in its drawer, so there it keeps
-                // its larger rows. Everywhere else a finger reads it and
-                // chooses from the index instead, so it is a scale and its
-                // rows are the smaller ones again (T-15, V8).
+                // A phone opens this dock as a panel of rows to read and
+                // press (R-92). Everywhere else a finger reads it and chooses
+                // from the index instead, so it is a scale (T-15, V8).
                 touch={phone}
+                panelOpen={phone && dockMotion.shown === "turns"}
+                // Its position opens the whole index in the rail (R-92).
+                fullIndex={phone ? undefined : { open: railIndex && railOpen, onOpen: openIndexView }}
               />
               {phone && (
                 <PhoneDockButtons

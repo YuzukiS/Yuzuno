@@ -32,8 +32,6 @@ const WHEEL_STEP = 60;
 /** Row heights, here so the glide below can place rows without measuring. */
 const NUMBER_ROW = 32;
 const BAR_ROW = 11;
-/** A numbered Turn's row on a phone: a finger's height. */
-const TOUCH_NUMBER_ROW = 44;
 /** Distance within which the pointer magnifies rows, strongest at its tip. */
 const LENS = 64;
 /** The rows' glide: --motion-medium with --ease-standard (styles.css). */
@@ -72,6 +70,10 @@ const text = strings({
   earlierInputs: "Load earlier inputs",
   inTurn: (turn: number) => `Turn ${turn}`,
   readingNow: "reading",
+  // The position's way into the whole index in the rail (R-92).
+  indexTitle: "Where you are reading",
+  indexOpen: "Open the list",
+  indexClose: "Close the list",
 }, {
   compacting: "正在压缩",
   working: "工作中",
@@ -94,6 +96,9 @@ const text = strings({
   earlierInputs: "载入更早的输入",
   inTurn: (turn) => `Turn ${turn}`,
   readingNow: "正在阅读",
+  indexTitle: "阅读位置",
+  indexOpen: "打开列表",
+  indexClose: "关闭列表",
 });
 type DockWords = ReturnType<typeof text>;
 
@@ -146,6 +151,8 @@ export function TurnNavigator({
   loadedNumbering = false,
   readingTurnId,
   touch = false,
+  panelOpen = false,
+  fullIndex,
   by,
   inputs,
 }: {
@@ -161,8 +168,19 @@ export function TurnNavigator({
   atLatest?: boolean;
   /** Back to the latest content, as the conversation's own button does. */
   onLatest?: () => void;
-  /** Chosen by touch (a phone, PhoneDocks.tsx): numbered Turns are 44 px rows. */
+  /**
+   * A phone (PhoneDocks.tsx): the dock is a panel of rows to read and press,
+   * newest first, by inputs or by Turns (R-92), rather than a scale.
+   */
   touch?: boolean;
+  /** On a phone, whether its panel is on screen: only then are its rows drawn. */
+  panelOpen?: boolean;
+  /**
+   * The way into the whole Turn index in the rail, from the dock's position
+   * (R-92). Where a finger reads the dock as a scale this is the one part of
+   * it besides its switch that takes a press.
+   */
+  fullIndex?: { open: boolean; onOpen: () => void };
   /** How the conversation is read, and the switch between the two (T-6). */
   by?: { value: ReadBy; onChange: (value: ReadBy) => void };
   /** Reading by inputs: where the entries are in all of them, and earlier ones. */
@@ -203,12 +221,11 @@ export function TurnNavigator({
   const shown = dockWindow(turns.length, center, turnDock.numbers, turnDock.bars);
   // Where each shown Turn's row sits, from the list's middle (the dock stays
   // vertically centred), and whether it is a number or a bar.
-  const numberRow = touch ? TOUCH_NUMBER_ROW : NUMBER_ROW;
   const layout = useMemo(() => {
     const rows = shown.map(({ index, distance }) => ({
       id: turns[index]?.id,
       kind: distance ? "bar" : "number",
-      height: distance ? BAR_ROW : numberRow,
+      height: distance ? BAR_ROW : NUMBER_ROW,
     }));
     let y = -rows.reduce((sum, row) => sum + row.height, 0) / 2;
     const places = new Map<string, { y: number; kind: string }>();
@@ -217,7 +234,7 @@ export function TurnNavigator({
       y += row.height;
     }
     return places;
-  }, [turnKey, center, turnDock.numbers, turnDock.bars, numberRow]);
+  }, [turnKey, center, turnDock.numbers, turnDock.bars]);
   const placed = useRef(layout);
   const lensFrame = useRef(0);
   const highlighted = dialogTurn ?? hover ?? (focusPreview ? focused : null);
@@ -390,6 +407,13 @@ export function TurnNavigator({
     positionPreview(target);
   });
 
+  // A phone's panel opens at the row being read, once: a render while it
+  // is open (a reply streaming in) leaves the list where the reader put it.
+  const readingRow = useRef<HTMLLIElement | null>(null);
+  useLayoutEffect(() => {
+    if (touch && panelOpen) readingRow.current?.scrollIntoView?.({ block: "nearest" });
+  }, [touch, panelOpen]);
+
   const language = useLanguage();
   const t = text(language);
   const label = inputs ? t.input : t.label(!!loadedNumbering);
@@ -399,6 +423,7 @@ export function TurnNavigator({
   const unconfirmed = (entry: NativeTurn | undefined) => entry?._yuzunoInputOf?.by === "unconfirmed";
   const number = (at: number) => (inputs ? inputs.offset : 0) + at + 1;
   const total = inputs ? inputs.total : turns.length;
+  const readingLabel = inputs ? t.readingInput(number(index), total) : t.reading(!!loadedNumbering, index + 1, turns.length);
   // No numbered Turns: the reader hid the dock in Settings. With nothing to
   // number, the switch still shows.
   if ((!turns.length && !by) || turnDock.numbers === 0) return null;
@@ -420,32 +445,60 @@ export function TurnNavigator({
       </button>
     </Tip>
   );
-  // On a phone the inputs are a list to read, each with its words: the
-  // newest first, earlier ones loaded at its foot.
-  if (touch && inputs) {
+  // What a Turn or an input says, as its preview does on a wider screen.
+  const said = (turn: NativeTurn) =>
+    userRequests(turn)[0]?.text ??
+    (turn._yuzunoSource === "peer"
+      ? t.collaboration
+      : turn._yuzunoSource === "native"
+        ? nativeTurnLabel(turn, turnWords(language))
+        : t.noMessage);
+  // On a phone the dock is a list to read, each row with its words: the
+  // newest first, Back to latest beside the switch above them (both stay
+  // as the rows scroll) and earlier inputs at the foot
+  // (R-92: by Turns too, where it was a column of bare numbers). Its rows
+  // are drawn only while the panel shows; the closed dock keeps its place
+  // for the Turns button (phone-docks.css).
+  if (touch) {
     return (
-      <nav ref={nav} className="turn-dock input-list" aria-label={navLabel}>
-        {switcher}
-        <ol>
-          {turns.map((entry, at) => ({ entry, at })).reverse().map(({ entry, at }) => {
-            const of = entry._yuzunoInputOf!;
-            return (
-              <li key={entry.id} ref={at === index ? (row) => row?.scrollIntoView({ block: "nearest" }) : undefined}>
-                <button type="button" className="input-list-row" data-active={at === index}
-                  data-unconfirmed={unconfirmed(entry) || undefined}
-                  aria-current={at === index ? "location" : undefined} onClick={() => onNavigate(entry.id)}>
-                  <span className="input-list-number">{unconfirmed(entry) ? "·" : number(at)}</span>
-                  <span className="input-list-text">{userRequests(entry)[0]?.text ?? t.noMessage}</span>
-                  <small>
-                    {[t.inTurn(of.turn), unconfirmed(entry) ? t.unconfirmed : "", at === index ? t.readingNow : ""]
-                      .filter(Boolean).join(" · ")}
-                  </small>
+      <nav ref={nav} className="turn-dock touch-list" aria-label={navLabel}>
+        {panelOpen && (
+          <>
+            <div className="touch-list-head">
+              {switcher || <h2 className="touch-list-heading">{t.heading(!!loadedNumbering)}</h2>}
+              {!atLatest && onLatest && (
+                <button type="button" className="touch-list-latest" onClick={onLatest}>
+                  <ArrowDownToLine size={14} aria-hidden="true" />
+                  {t.latestTitle}
                 </button>
-              </li>
-            );
-          })}
-        </ol>
-        {earlier}
+              )}
+            </div>
+            <ol>
+              {turns.map((entry, at) => ({ entry, at })).reverse().map(({ entry, at }) => {
+                const of = entry._yuzunoInputOf;
+                const here = at === index;
+                return (
+                  <li key={entry.id} ref={here ? readingRow : undefined}>
+                    <button type="button" className="touch-list-row" data-active={here}
+                      data-unconfirmed={unconfirmed(entry) || undefined}
+                      aria-current={here ? "location" : undefined}
+                      onClick={() => onNavigate(entry.id)}>
+                      <span className="touch-list-number">
+                        {unconfirmed(entry) ? "·" : number(at)}
+                      </span>
+                      <span className="touch-list-text">{said(entry)}</span>
+                      <small>
+                        {[of ? t.inTurn(of.turn) : turnStatus(entry, t), unconfirmed(entry) ? t.unconfirmed : "",
+                          here ? t.readingNow : ""].filter(Boolean).join(" · ")}
+                      </small>
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+            {earlier}
+          </>
+        )}
       </nav>
     );
   }
@@ -543,7 +596,7 @@ export function TurnNavigator({
               key={turn.id}
               data-kind={bar ? "bar" : "number"}
               data-dock-turn={turn.id}
-              style={{ height: bar ? BAR_ROW : numberRow }}
+              style={{ height: bar ? BAR_ROW : NUMBER_ROW }}
             >
               <button
                 type="button"
@@ -605,15 +658,27 @@ export function TurnNavigator({
           );
         })}
       </ol>
-      {turns.length > 0 && (
-        <span
-          className="turn-dock-position"
-          aria-label={inputs ? t.readingInput(number(index), total) : t.reading(!!loadedNumbering, index + 1, turns.length)}
-        >
+      {turns.length > 0 && (fullIndex ? (
+        // Where the reader is, and the way into the whole index (R-92): what
+        // the head of the conversation used to carry beside the name.
+        <Tip content={<TipText title={t.indexTitle} meta={fullIndex.open ? t.indexClose : t.indexOpen} />} describe={false}>
+          <button
+            type="button"
+            className="turn-dock-position"
+            aria-label={`${t.indexTitle} · ${readingLabel}`}
+            aria-expanded={fullIndex.open}
+            onClick={fullIndex.onOpen}
+          >
+            {number(index)}
+            <span>/ {total}</span>
+          </button>
+        </Tip>
+      ) : (
+        <span className="turn-dock-position" aria-label={readingLabel}>
           {number(index)}
           <span>/ {total}</span>
         </span>
-      )}
+      ))}
       {/* Shown while the pointer or focus is at the dock, and only away
           from the latest content. */}
       {!atLatest && onLatest && (

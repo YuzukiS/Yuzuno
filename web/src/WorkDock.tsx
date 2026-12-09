@@ -10,20 +10,25 @@ import {
 } from "react";
 import {
   ArrowLeft,
+  Bot,
   BriefcaseBusiness,
   Check,
   CircleHelp,
   CircleMinus,
   Clock3,
+  GitPullRequest,
+  Github,
+  List,
   LoaderCircle,
   Pause,
+  Terminal,
   X,
   type LucideIcon,
 } from "lucide-react";
 import { langTag, strings, useLanguage, useStrings } from "./i18n";
 import { animates } from "./motion";
 import { Tip, TipText } from "./Tip";
-import { byAttention, workActivity, workKinds, type WorkItem, type WorkKind } from "./work-activity.ts";
+import { byAttention, workKinds, type WorkItem, type WorkKind } from "./work-activity.ts";
 import "./work-dock.css";
 
 // The dock's own words (T-189); labels and names come from its callers.
@@ -51,21 +56,18 @@ const column = strings({
   empty: "这个 Agent 没有在进行的工作。",
 });
 
+// The dock's own way into the whole list in the rail (R-92), which the head
+// of the conversation used to carry as a pill of counts.
 const entry = strings({
   label: "Work activity",
   gathers: "Jobs, CI, reviews and sub-agents",
-  // Each kind says its own thing; there is never a total across them.
-  running: (n: number) => `${n} running`,
-  unknown: (n: number) => `${n} not recognised`,
-  quiet: "nothing running",
   open: "Open the list",
+  close: "Close the list",
 }, {
   label: "工作活动",
   gathers: "Job、CI、审查和子 Agent",
-  running: (n) => `${n} 个在进行`,
-  unknown: (n) => `${n} 个无法识别`,
-  quiet: "没有在进行的工作",
   open: "打开列表",
+  close: "关闭列表",
 });
 
 const text = strings({
@@ -153,14 +155,12 @@ const Registry = createContext<Register | null>(null);
  * ordinary — Claude's background tasks and the conversation's sub-agents are
  * both drawn by SubAgentDock — and with one slot per kind they overwrote each
  * other, while either one's cleanup wrote `[]` and cleared the other's work
- * as well. The counts in the entry and the column were then whichever
- * mounted last (#459 round 1, P1).
+ * as well. The column then listed whichever mounted last (#459 round 1, P1).
  *
  * `present` says this instance has work of its kind at all, counted or not.
  * Some of what the dock draws is deliberately left out of the count — a Job
  * the reader cancelled, a run a later one replaced (row 14) — and with only
- * such work there was nothing here, so the entry and the kind's "Open …" row
- * went with it. On a touched screen wider than a phone the dock takes no
+ * such work there was nothing here, so the kind's "Open …" row went with it. On a touched screen wider than a phone the dock takes no
  * press, so that work was drawn and out of reach (#459 R8, P3). Present, the
  * kind keeps its way into its list, without anything being counted.
  */
@@ -184,11 +184,9 @@ export function useWorkActivity(kind: WorkKind, items: readonly WorkEntry[], ope
 }
 
 /**
- * Holds what the dock's kinds report, above both the dock and the head of
- * the conversation, so the one entry can stand where there is room to read
- * it rather than in the dock's own narrow column (T-15).
+ * Holds what the dock's kinds report, above both the dock and the rail, so
+ * the column there can list all of it, whatever the dock itself draws (T-15).
  */
-const Activity = createContext<ReturnType<typeof workActivity> | null>(null);
 /** The same work, in the order it should be looked at. */
 const Entries = createContext<readonly WorkEntry[]>([]);
 /** Each kind's way into its own whole list, where it offered one. */
@@ -231,16 +229,13 @@ export function WorkActivityProvider({ children }: { children: ReactNode }) {
     const slots = Object.values(work).filter((slot) => slot.kind === kind);
     return slots.some((slot) => slot.present && slot.openList) && !slots.some((slot) => slot.items.length);
   }), [work]);
-  const activity = useMemo(() => workActivity(sorted), [sorted]);
   return (
     <Registry.Provider value={register}>
-      <Activity.Provider value={activity}>
-        <Entries.Provider value={sorted}>
-          <Lists.Provider value={lists}>
-            <Held.Provider value={held}>{children}</Held.Provider>
-          </Lists.Provider>
-        </Entries.Provider>
-      </Activity.Provider>
+      <Entries.Provider value={sorted}>
+        <Lists.Provider value={lists}>
+          <Held.Provider value={held}>{children}</Held.Provider>
+        </Lists.Provider>
+      </Entries.Provider>
     </Registry.Provider>
   );
 }
@@ -297,16 +292,16 @@ function useSettleOnEnd(node: RefObject<HTMLElement | null>, status: string) {
  * checks, the sub-agents, the background tasks and the reviews, each opening
  * the detail it already has. What went wrong stays in its own kind's group,
  * with its state, ahead of the rest of that group; there is no group of its
- * own for it (user decision, YN-17 S2). The entry in the head counts what is
- * running here, so the number on it and what opens here are the same work
- * (T-15, V9).
+ * own for it (user decision, YN-17 S2). The work dock's own heading opens it
+ * (R-92), and it lists everything the kinds registered, whatever the dock
+ * itself has room or settings to draw (T-15, V9).
  */
 export function WorkActivityColumn({ onBack }: { onBack: () => void }) {
   const t = useStrings(column);
   const language = useLanguage();
   const entries = useContext(Entries);
   // Work this build has no word for is shown apart rather than folded into
-  // a kind, as the entry counts it apart. Everything else is in its kind's
+  // a kind. Everything else is in its kind's
   // group, in the order `byAttention` gave the entries: what went wrong
   // first, then what is going on, then what ended well.
   const unknown = entries.filter((e) => e.state === "unrecognized");
@@ -382,86 +377,111 @@ export function WorkActivityColumn({ onBack }: { onBack: () => void }) {
   );
 }
 
+// Each kind's mark, as its own group on the dock draws it (Jobs.tsx,
+// CiJobs.tsx, SubAgentPanels.tsx, ClaudeBackgroundTasks.tsx, ReviewJobs.tsx).
+const kindMarks: Record<WorkKind, LucideIcon> = {
+  job: BriefcaseBusiness,
+  run: Github,
+  subAgent: Bot,
+  backgroundTask: Terminal,
+  review: GitPullRequest,
+};
+
+/**
+ * The dock when its kinds draw nothing there, Appearance having set them to
+ * 0, while they still have work: each such kind's heading, which opens its
+ * list. Drawn only then (WorkDock), it keeps the dock's box from being
+ * empty, so the dock, its way into the whole list and a phone's Work button
+ * stay: the head's pill, which opened the list whatever the dock drew, is
+ * gone (R-92; #1203 review, P2).
+ */
+function WorkDockRest() {
+  const t = useStrings(column);
+  const entries = useContext(Entries);
+  const lists = useContext(Lists);
+  const held = useContext(Held);
+  const labels: Record<WorkKind, string> = {
+    job: t.jobs, run: t.runs, subAgent: t.subAgents, backgroundTask: t.backgroundTasks, review: t.reviews,
+  };
+  const kinds = workKinds.filter((kind) => lists[kind] && (held.includes(kind) || entries.some((e) => e.kind === kind)));
+  if (!kinds.length) return null;
+  return (
+    <div className="work-dock-rest">
+      {kinds.map((kind) => {
+        const Mark = kindMarks[kind];
+        return (
+          <WorkDockGroup key={kind} label={labels[kind]} icon={<Mark size={14} />} onOpen={(from) => lists[kind]?.(from)}>
+            {null}
+          </WorkDockGroup>
+        );
+      })}
+    </div>
+  );
+}
+
 export function WorkDock({
   label,
+  list,
   children,
 }: {
   label: string;
+  /**
+   * The way into this Agent's whole work list in the rail (R-92): the dock's
+   * first stop, where a pointer, a keyboard and, on a touched screen wider
+   * than a phone, a finger all reach it. A phone has no rail beside the
+   * conversation; its Work button opens this dock as a panel instead.
+   */
+  list?: { open: boolean; onOpen: () => void };
   children: ReactNode;
 }) {
+  const t = useStrings(entry);
+  // Whether the kinds draw anything in the box below, for WorkDockRest: each
+  // draws its own group, and mounts or drops it on its own renders.
+  const box = useRef<HTMLDivElement>(null);
+  const [bare, setBare] = useState(false);
+  useLayoutEffect(() => {
+    const scroll = box.current;
+    if (!scroll) return;
+    const look = () => setBare(![...scroll.children].some((child) => !child.classList.contains("work-dock-rest")));
+    look();
+    const watch = new MutationObserver(look);
+    watch.observe(scroll, { childList: true });
+    return () => watch.disconnect();
+  }, []);
   // The scrolling is an inner box, so the dock itself clips nothing: its
   // hover strip (`.work-dock::before`, inset -20px) and each item's tip live
   // outside the dock's 40px, and a scroll container on the dock clipped both
   // — a non-visible overflow on one axis makes the other non-visible too, so
   // `overflow-y: auto` cost the tip its place (#459 new pair, P2).
+  // The list's way in stands before that box, so a dock with no work at all
+  // is still `:has(> .work-dock-scroll:empty)` and not drawn.
   return (
     <nav className="work-dock" aria-label={label} lang={langTag(useLanguage())}>
-      <div className="work-dock-scroll">{children}</div>
+      {list && (
+        <Tip side="right" describe={false}
+          content={<TipText title={t.label} body={t.gathers} meta={list.open ? t.close : t.open} />}>
+          <button
+            type="button"
+            className="work-dock-open"
+            // Its name whatever the dock's width: a narrow dock draws no label.
+            aria-label={t.label}
+            aria-expanded={list.open}
+            onClick={list.onOpen}
+          >
+            <span className="work-dock-node" aria-hidden="true">
+              <List size={14} />
+            </span>
+            <span className="work-dock-label" aria-hidden="true">
+              <strong>{t.label}</strong>
+            </span>
+          </button>
+        </Tip>
+      )}
+      <div className="work-dock-scroll" ref={box}>
+        {children}
+        {bare && <WorkDockRest />}
+      </div>
     </nav>
-  );
-}
-
-/**
- * One line for everything the conversation has running, instead of a column
- * of every piece of it: how many are running, and how many this build has no
- * word for, else "nothing running". What went wrong is not counted here; it
- * is in its own kind's group in the list this opens, which is where the
- * detail stays (user decision, YN-17 S2).
- */
-export function WorkActivityEntry({
-  onOpen,
-  expanded,
-  drawer = false,
-}: {
-  onOpen: (from: HTMLElement) => void;
-  /** Whether the view it opens is on screen, which is not the same as having
-   * been asked for: the rail it lives in can be collapsed (#459 R1, P2). */
-  expanded?: boolean;
-  /** What it opens is the dock itself, as a phone's drawer, rather than the column. */
-  drawer?: boolean;
-}) {
-  const t = useStrings(entry);
-  const activity = useContext(Activity);
-  const entries = useContext(Entries);
-  const lists = useContext(Lists);
-  const held = useContext(Held);
-  if (!activity || (!activity.any && !held.length)) return null;
-  // A phone's drawer is the dock, which draws what Appearance lets it and
-  // nothing more, while this counts everything. With the counted work's kinds
-  // set to 0 there, the press opened a drawer with nothing in it. It opens the
-  // list of what it counted instead, the most pressing kind first (#459 R8,
-  // P3). The dock's own box is the one the drawer shows.
-  const open = (from: HTMLElement) => {
-    const dock = document.querySelector(".conversation-body > .work-dock > .work-dock-scroll");
-    if (drawer && !expanded && (!dock || dock.childElementCount === 0)) {
-      const kind = entries[0]?.kind ?? held[0];
-      const list = (kind && lists[kind]) || Object.values(lists)[0];
-      if (list) return list(from);
-    }
-    onOpen(from);
-  };
-  // Said apart, never added up: these are different kinds of fact.
-  const parts = [
-    activity.current > 0 ? t.running(activity.current) : null,
-    activity.unrecognized > 0 ? t.unknown(activity.unrecognized) : null,
-  ].filter(Boolean);
-  return (
-    <Tip side="bottom" describe={false} content={<TipText title={t.label} body={t.gathers} />}>
-    <button
-      type="button"
-      className="work-activity-entry"
-      // The name is read from what is inside, so the counts a reader can see
-      // are the counts a screen reader says and the words voice control
-      // listens for. An aria-label would be a second copy of them, free to
-      // drift from the first (T-15, Dev 7).
-      aria-expanded={expanded}
-      onClick={(event) => open(event.currentTarget)}
-    >
-      <BriefcaseBusiness size={13} aria-hidden="true" />
-      <span className="sr-only">{t.label}: </span>
-      <span className="work-activity-counts">{parts.join(" · ") || t.quiet}</span>
-    </button>
-    </Tip>
   );
 }
 

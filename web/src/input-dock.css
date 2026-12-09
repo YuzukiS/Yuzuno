@@ -1,6 +1,6 @@
 /* Reading by your inputs (T-6, TurnNavigator.tsx): the dock's two ways to
    read, an input no record attributes to you, earlier inputs, and on a
-   phone the list of inputs. Colours are the palette's own. */
+   phone the list of inputs or Turns. Colours are the palette's own. */
 .turn-dock-by {
   display: flex;
   flex-direction: column;
@@ -51,14 +51,14 @@
 }
 .turn-dock-by button:focus-visible,
 .turn-dock-earlier:focus-visible,
-.input-list-row:focus-visible {
+.touch-list-row:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 /* Above the dock's own hit area (.turn-dock::before), as its stops are. */
 .turn-dock-by,
 .turn-dock-earlier,
-.input-list ol {
+.touch-list ol {
   position: relative;
 }
 .turn-dock-chip[data-unconfirmed] {
@@ -66,34 +66,81 @@
   color: var(--text-quiet);
 }
 
-/* A phone: the open panel is a list across the conversation. */
-.app.phone .conversation-body[data-phone-dock="turns"] > .turn-dock.input-list {
-  left: 8px;
-  right: calc(var(--conversation-scrollbar) + 6px);
-  width: auto;
-  align-items: stretch;
-  padding: 10px;
-}
-.input-list ol {
+/* A phone: the open panel is a list to read, by inputs or by Turns (R-92,
+   TurnNavigator.tsx), newest first. The switch, or the list's name, stays at
+   the panel's top while the rows scroll under it, and Back to latest beside
+   it: below it, a list opened at the row being read had already scrolled it
+   away. */
+.touch-list ol {
   margin: 0;
   padding: 0;
   list-style: none;
 }
-.input-list .turn-dock-by {
-  flex-direction: row;
-  margin-bottom: 8px;
+.touch-list > .touch-list-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  margin: 0 -10px 8px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-raised);
 }
-.input-list .turn-dock-by button {
+.touch-list-head > :is(.turn-dock-by, .touch-list-heading) {
   flex: 1;
-  min-height: 36px;
+  min-width: 0;
+  margin: 0;
+}
+.touch-list-head > .turn-dock-by {
+  flex-direction: row;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+}
+.touch-list .turn-dock-by button {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
   font-size: calc(10px + var(--font-adjust, 3px));
 }
-.input-list-row {
+.touch-list .turn-dock-by button[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--focus) 50%, transparent);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+.touch-list-heading {
+  color: var(--text-secondary);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 650;
+}
+/* Back to latest needs no pointer to show: while the conversation is away
+   from its end it is there beside the switch, as tall as its buttons. */
+.touch-list-latest {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  justify-content: center;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.touch-list-row {
   display: grid;
-  grid-template-columns: 30px minmax(0, 1fr);
+  grid-template-columns: 34px minmax(0, 1fr);
   gap: 2px 10px;
   width: 100%;
-  min-height: 44px;
+  min-height: 52px;
   padding: 8px 6px;
   border: 0;
   border-bottom: 1px solid var(--line);
@@ -103,31 +150,36 @@
   text-align: left;
   cursor: pointer;
 }
-.input-list-row[data-active="true"] {
+/* Opened at the row being read, clear of the head above it (59px). */
+.touch-list li {
+  scroll-margin-block: 64px 8px;
+}
+.touch-list-row[data-active="true"] {
   border-radius: 8px;
   background: var(--accent-wash);
 }
-.input-list-number {
+.touch-list-number {
   grid-row: span 2;
   color: var(--accent-ink);
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   text-align: right;
 }
-.input-list-row[data-unconfirmed] .input-list-number {
+.touch-list-row[data-unconfirmed] .touch-list-number {
   color: var(--text-quiet);
 }
-.input-list-text {
+.touch-list-text {
   display: -webkit-box;
   overflow: hidden;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-.input-list-row small {
+.touch-list-row small {
   grid-column: 2;
   color: var(--text-quiet);
 }
-.input-list .turn-dock-earlier {
+.touch-list .turn-dock-earlier {
   display: flex;
   gap: 8px;
   justify-content: center;
@@ -135,4 +187,8 @@
   min-height: 44px;
   margin: 10px 0 0;
   border: 1px solid var(--line);
+}
+.touch-list-latest:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }

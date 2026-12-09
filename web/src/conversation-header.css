@@ -17,20 +17,10 @@
 .conversation-header .conversation-title {
   flex: 1;
 }
-/* The entries beside the name take a line of their own rather than slide
-   under the conversation's tools when the name and the status leave them too
-   little: a chip that cannot be pressed is worse than a taller head, and
-   clipping their counts would hide the very thing they are there to say
-   (T-15).
-
-   That was written as two rules, and the second undid the first: `wrap`
-   followed by `nowrap` at the same specificity leaves `nowrap`, so the row
-   never broke and its children overflowed the title's box to the right
-   instead. Measured by Dev 7 and reproduced here at 951x669 by touch with a
-   Claude Agent, the reading index entry ended up at x 561-638 — 77px of it
-   lying over the conversation's tools, where it took 0 of 9 presses, all of
-   them landing on "Model & approvals" — and the Agent's name was squeezed to
-   0px. One rule now, and it wraps. */
+/* The status beside the name takes a line of its own rather than slide
+   under the conversation's tools when the name leaves it too little (T-15).
+   One rule, and it wraps: an earlier `nowrap` after it squeezed the name to
+   0px and pushed what followed it over the tools. */
 .conversation-heading {
   display: flex;
   align-items: center;
@@ -164,7 +154,7 @@
 }
 @container conversation (max-width: 440px) {
   .conversation-header {
-    /* 40px in all, as tall as a finger's entry beside the name. */
+    /* 40px in all, a finger's height. */
     --head-control: 34px;
     --head-inset: 2px;
     gap: 8px;
@@ -190,41 +180,10 @@
     padding: 0;
   }
 }
-/* Narrower still: the name, the work entry and the reading index cannot have
-   a row each. Measured at a 320px screen, the heading took three rows and
-   118px and the header 139px against 55px before this task, and the request
-   pin — which sits at the header's foot — then covered an approval's Allow
-   once and Decline, the one thing that must stay pressable, with the
-   conversation already scrolled to its end (phone-conversation-check,
-   t15-folded-head.mjs). Bounded, the two entries share a row and their text
-   clips as the name above them already does; neither loses a word a reader
-   hears, and each keeps it in its own title. Only here: by a 383px
-   conversation the two already sit on one row at their full width, and
-   clipping them there would cost reading for nothing. */
-@container conversation (max-width: 380px) {
-  .conversation-heading > .work-activity-entry {
-    max-width: 55%;
-  }
-  .conversation-heading > .conversation-index-entry {
-    max-width: 40%;
-  }
-  .work-activity-entry .work-activity-counts,
-  .conversation-index-entry > span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
 /* One height for everything that can be pressed in the head (YN-204, R-16):
-   the tools' group and the two entries beside the name are sized from the
-   same numbers, so their edges and centres line up in every input mode. The
-   head's rows end together: where the name leaves the entries no room they
-   take a second row and the tools come down to it, a row of controls under
-   the name, where the tools floated between the two rows before (85px head
-   at 669 with a long name, tools centred at 172 between rows at 150 and
-   190; 93px on a 390px phone, the same). */
+   the tools' group is sized from these numbers, so its edges and centre line
+   up with the name's row in every input mode. The work list and the Turn
+   index are opened from the docks on each side, not from here (R-92). */
 .conversation-header .conversation-actions {
   padding: var(--head-inset);
 }
@@ -234,20 +193,4 @@
 /* On one row the name and its status are centred on the controls' line. */
 .conversation-heading {
   min-height: var(--head-height);
-}
-.conversation-header :is(.work-activity-entry, .conversation-index-entry) {
-  align-items: center;
-  height: var(--head-height);
-  min-height: 0;
-}
-.conversation-header :is(.work-activity-entry, .conversation-index-entry) {
-  gap: 6px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--surface-soft);
-}
-.conversation-header :is(.work-activity-entry, .conversation-index-entry):is(:hover, :focus-visible) {
-  border-color: var(--line);
-  background: var(--input);
 }

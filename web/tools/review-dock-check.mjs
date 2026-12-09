@@ -188,7 +188,7 @@ for (const r of runs) {
     // A phone opens on the Agent list: the conversation first, then its work dock from its button.
     if (r.phone) await page.locator('.agent-row .agent-select[aria-label="Open Mori"]').click({ timeout: 10_000 });
     await page.locator('[data-composer-input][aria-label="Message Mori"]').waitFor({ timeout: 10_000 });
-    if (r.phone) await page.getByRole("button", { name: "Jobs, CI, reviews and sub-agents", exact: true }).click();
+    if (r.phone) await page.getByRole("button", { name: "Work: Jobs, CI, reviews and sub-agents", exact: true }).click();
     await group.waitFor({ timeout: 10_000 });
     // Appear.
     const first = await settled((f) => f.length === 2, "two entries");
