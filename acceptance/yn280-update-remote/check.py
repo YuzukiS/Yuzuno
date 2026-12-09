@@ -303,7 +303,8 @@ def codex_runtime():
 def codex_setup(provider_port):
     """The installed Codex for the machine's helper, and its config: the
     stand-in model, no account."""
-    (CODEX_ROOT / "bin").mkdir(parents=True)
+    CODEX_ROOT.mkdir(mode=0o700)  # the helper refuses a data root others can read
+    (CODEX_ROOT / "bin").mkdir(mode=0o700)
     os.symlink(codex.CODEX, CODEX_ROOT / "bin" / "codex")
     home = lab.REMOTE_HOME / ".codex"
     home.mkdir(parents=True, mode=0o700)
