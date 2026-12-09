@@ -163,7 +163,9 @@ test('a new credential for the same Workspace MCP replaces the server, keeps the
   const other = { type: 'http', url: 'http://127.0.0.1:4000/other' };
   const f = fixture({ options: { mcpServers: { other } } });
   await f.bridge.handle(start);
-  const renewed = randomBytes(32).toString('hex');
+  // Synthetic, and told apart from the random hex `secret` by its first
+  // character: "r" is no hex digit.
+  const renewed = `renewed-${'R'.repeat(40)}`;
   const next = { url: collaboration.url, headers: { Authorization: `Bearer ${renewed}` } };
   await f.bridge.handle({ id: 'renew', op: 'set_collaboration', collaborationMcp: next });
   const reply = f.events.find(e => e.type === 'response' && e.id === 'renew');
@@ -173,9 +175,18 @@ test('a new credential for the same Workspace MCP replaces the server, keeps the
   for (const token of [secret, renewed]) {
     assert.equal(f.bridge.credentialMask.text(`x ${token} y`), 'x [REDACTED] y');
   }
-  // A credential cut across stderr chunks is held back whichever it is.
-  assert.equal(f.bridge.credentialMask.chunk(`a ${renewed.slice(0, 10)}`), 'a ');
-  assert.equal(f.bridge.credentialMask.chunk(`${renewed.slice(10)} b`), '[REDACTED] b');
+  // Chunk boundaries that hold whatever `secret` is: "x", "y" and "z" begin
+  // neither credential (a boundary of hex letters could begin `secret`).
+  const mask = f.bridge.credentialMask;
+  for (const token of [secret, renewed]) {
+    // A credential cut across stderr chunks is held back whichever it is.
+    assert.equal(mask.chunk(`x ${token.slice(0, 10)}`), 'x ');
+    assert.equal(mask.chunk(`${token.slice(10)} z`), '[REDACTED] z');
+    // A last character that may begin one is held, then released once what
+    // follows shows it does not.
+    assert.equal(mask.chunk(`x ${token[0]}`), 'x ');
+    assert.equal(mask.chunk('z y'), `${token[0]}z y`);
+  }
   // Another endpoint, a malformed one, or an unknown failure is refused.
   await f.bridge.handle({ id: 'elsewhere', op: 'set_collaboration', collaborationMcp: { ...next, url: 'http://127.0.0.1:4999/mcp/other' } });
   assert.match(f.events.find(e => e.id === 'elsewhere').error, /endpoint differs/);
