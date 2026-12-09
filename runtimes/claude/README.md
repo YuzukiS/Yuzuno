@@ -405,6 +405,13 @@ same; only its transport differs.
    - A bridge that ended meanwhile: its last frames are read, then a fresh
      bridge resumes the **same native session**.
 
+   Claude itself ending on the machine is not a dropped session. A bridge
+   that exits without its own `exit` frame (a crash, or a kill) gets one from
+   the host, numbered and kept like its other frames, before a connected Core
+   sees its connection end. Core then ends the turn as unknown, says Claude
+   ended there, and doesn't connect again by itself; the next connection
+   resumes the same native session from its history.
+
    Core's own end of the session (Close) says goodbye (`host_detach`). A Close
    after the connection dropped reaches the machine to say it, if a host runs
    there (the helper's `claude_find`, which never starts one); if it can't,

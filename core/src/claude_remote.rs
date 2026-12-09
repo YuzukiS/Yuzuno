@@ -5,9 +5,13 @@
 //! bridge is numbered and kept. This Core reads each frame's number as it
 //! applies it (`HostLink`), and when the connection drops without its own
 //! word it keeps the last one (`Resume`) and leaves the Turn running and
-//! the approvals waiting, unanswerable for now.
+//! the approvals waiting, unanswerable for now. The Agent's record says the
+//! host holds them (`RemoteAgent::host_holds`, also after this Core
+//! restarted with a Turn or approval open), which is what remote recovery
+//! connects again by itself for. Claude ending there is no drop: the host
+//! says so with an `exit` frame, even for a crash, and the Turn ends.
 //!
-//! The next connection (Reconnect, or the next message) asks the host first
+//! The next connection (recovery, Reconnect or the next message) asks the host first
 //! (`host_attach`), naming the Agent's native session and that last frame:
 //!
 //! - A host from before YN-279 doesn't know the question (its bridge
@@ -173,12 +177,15 @@ fn strings(value: &Value) -> HashSet<String> {
 /// connection takes them up again. Nothing is marked unknown yet.
 pub(crate) fn dropped(d: &mut AgentDetail, machine: &str) {
     d.agent.connection_state = "disconnected".into();
-    let running = d.turns.iter().any(|t| t["status"] == "inProgress");
-    d.agent.status = if running || !d.pending.is_empty() { "uncertain" } else { "offline" }.into();
+    let held = d.turns.iter().any(|t| t["status"] == "inProgress") || !d.pending.is_empty();
+    d.agent.status = if held { "uncertain" } else { "offline" }.into();
+    if let Some(remote) = &mut d.agent.remote {
+        remote.host_holds = held;
+    }
     for p in &mut d.pending {
         p.stale = true;
     }
-    d.agent.error = Some(if running || !d.pending.is_empty() {
+    d.agent.error = Some(if held {
         held_notice(machine)
     } else {
         format!("与 {machine} 的连接意外断开。重连（Reconnect 或发送新消息）后接回同一会话。")
@@ -260,7 +267,24 @@ impl Workspace {
     /// session starts (`claude_ensure`): see the module's documentation.
     pub(crate) async fn claude_host_attach(self: &Arc<Self>, id: &str, c: &Connection, link: &Arc<HostLink>, machine: &RemoteMachine) -> Result<Attached> {
         let agent = self.send_view(id).await?.agent;
-        let (session, was) = (agent.claude_session_id, agent.remote.is_some_and(|r| r.host_resumable));
+        let (was, held) = agent.remote.as_ref().map_or((false, false), |r| (r.host_resumable, r.host_holds));
+        let attached = self.claude_host_reach(id, c, link, machine, agent.claude_session_id, was).await?;
+        // Taken up, or found ended or gone: the host holds nothing for this
+        // Agent any more, and recovery has nothing left to connect for (a
+        // connected Agent it skips anyway, so this is best effort).
+        if held {
+            let _ = self
+                .record_meta(id, "claude/hostTakenUp", json!({}), |m| {
+                    if let Some(remote) = &mut m.agent.remote {
+                        remote.host_holds = false;
+                    }
+                })
+                .await;
+        }
+        Ok(attached)
+    }
+
+    async fn claude_host_reach(self: &Arc<Self>, id: &str, c: &Connection, link: &Arc<HostLink>, machine: &RemoteMachine, session: Option<String>, was: bool) -> Result<Attached> {
         let resume = self.claude_hosts.take_resume(id);
         let keep = |ws: &Self| {
             if let Some(resume) = resume.clone() {
@@ -316,7 +340,7 @@ impl Workspace {
     }
 
     /// Whether the Agent's host keeps a dropped connection's Turn, recorded
-    /// when it changes: what a restarted Core and its recovery go by.
+    /// when it changes: what a restarted Core goes by.
     async fn claude_host_resumable(&self, id: &str, was: bool, now: bool) -> Result<()> {
         if was == now {
             return Ok(());

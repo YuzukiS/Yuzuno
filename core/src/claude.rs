@@ -1921,10 +1921,20 @@ impl Workspace {
                 let sel = self.store.runtime_end_turns(id).unwrap_or(Sel::Open);
                 let _ = self.store.record_event(id, "runtime/error", &message, sel, |d| {
                     d.agent.connection_state = "disconnected".into();
+                    // Nothing is held for a next connection (YN-279).
+                    if let Some(remote) = &mut d.agent.remote {
+                        remote.host_holds = false;
+                    }
                     let busy = d.turns.iter().any(|t| t["status"] == "inProgress");
                     for turn in &mut d.turns { if turn["status"] == "inProgress" { mark_unknown(turn); } }
                     d.agent.status = if busy { "uncertain" } else { "offline" }.into();
                     d.agent.error = Some(match &d.agent.remote {
+                        // Claude itself ended on that machine, its turn with
+                        // it; a host of protocol 2 says so even for a crash
+                        // (remote-host.mjs `endFrame`, YN-279).
+                        Some(remote) if message["type"] == "exit" => format!(
+                            "Claude 在 {} 上已经结束，正在执行的一轮随之结束，是否完成未获确认；等待中的批准不再有效，没有重发任何操作。重连会从同一原生 Session 恢复它保存的历史。（{base}）",
+                            remote.machine.name),
                         // remote-host.mjs: the turn goes on there without Yuzuno.
                         Some(remote) if message["hostBusy"] != true => format!(
                             "与 {} 的连接已断开。正在执行的一轮会在那台机器上继续，等待中的批准会被拒绝（不会代为批准）；那一轮结束后重连，会从同一原生 Session 恢复它保存的历史，而不是逐条重放。（{base}）",

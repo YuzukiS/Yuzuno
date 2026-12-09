@@ -34,6 +34,10 @@ Checks:
 - unreachable: the user closes the Agent while its machine can't be
   reached: the Agent says its host wasn't told; the approval still waits
   there, never allowed, and nothing connects again.
+- crash: Claude's bridge on the machine is killed (SIGKILL) while an
+  approval waits and Core is attached: not a drop. The Turn ends as
+  unknown, the Agent says Claude ended there, nothing connects again by
+  itself, and nothing is answered, run or sent again.
 
 Usage: check.py <report.json>. Needs target/debug/yuzuno-workspace and
 runtimes/claude/node_modules (npm ci). The lab goes under $TMPDIR, whose
@@ -69,7 +73,7 @@ REPORT = {"fixture": "Isolated Core and a user-level sshd on 127.0.0.1 (the same
                      "Workspace MCP reverse forward listens on 127.0.0.2 (lab ssh wrapper), the Claude host's SSH "
                      "session is unchanged",
           "checks": [], "versions": {}}
-SCENARIOS = ("away", "restart", "ended", "close", "unreachable")
+SCENARIOS = ("away", "restart", "ended", "close", "unreachable", "crash")
 SSHD = {}
 
 
@@ -609,6 +613,36 @@ def unreachable(machine):
     return {"turn": turn_id, "closedError": closed.get("error"), "hostState": {k: state.get(k) for k in ("holding", "attached", "pendingCount")}}
 
 
+def crash(machine):
+    MODEL.gates["crash"].set()
+    agent = agent_on(machine, "yn279-crash")
+    turn_id, folder = send(agent, "crash")
+    wait_for("the approval", lambda: answerable(CORE.detail(agent)), 300)
+    # The bridge the host started, identified by its parent and arguments.
+    host = json.loads((folder / "host.json").read_text())["pid"]
+    started = [json.loads(line) for line in host_log(folder).splitlines() if '"bridgeStarted"' in line]
+    pid = started[-1]["pid"]
+    args = Path(f"/proc/{pid}/cmdline").read_bytes().decode(errors="replace")
+    parent = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+    assert parent == host and "bridge.mjs" in args, (parent, host, args)
+    os.kill(pid, signal.SIGKILL)
+    ended_turn = wait_for("Core to see Claude end", lambda: (lambda d: d if d["agent"]["connectionState"] == "disconnected" else None)(CORE.detail(agent)), 60)
+    assert turn(ended_turn, turn_id)["status"] == "outcomeUnknown", turn(ended_turn, turn_id)["status"]
+    error = ended_turn["agent"].get("error") or ""
+    assert "已经结束" in error and "signal SIGKILL" in error, error
+    assert not answerable(ended_turn), ended_turn["pending"]
+    assert not ended_turn["agent"].get("remote", {}).get("hostHolds"), ended_turn["agent"].get("remote")
+    wait_for("the host to end", lambda: not alive(host), 60)
+    time.sleep(10)
+    later = CORE.detail(agent)
+    assert later["agent"]["connectionState"] == "disconnected" and later["agent"].get("error") == error, later["agent"]
+    events = host_events(folder)
+    assert "denied" not in events and not marks("crash"), "nothing answered or run"
+    assert MODEL.count("crash", "task") == 1, "the task was never sent again"
+    return {"turn": turn_id, "turnStatus": turn(ended_turn, turn_id)["status"], "error": error,
+            "agentAfter10s": {k: later["agent"].get(k) for k in ("connectionState", "status")}, "hostLog": events}
+
+
 def main():
     LAB.mkdir(mode=0o700)
     socket_path = DATA_ROOT / "claude" / ("0" * 24) / "claude.sock"
@@ -630,6 +664,7 @@ def main():
         check("ended", lambda: ended(machine))
         check("close", lambda: close(machine))
         check("unreachable", lambda: unreachable(machine))
+        check("crash", lambda: crash(machine))
     finally:
         for gate in MODEL.gates.values():
             gate.set()

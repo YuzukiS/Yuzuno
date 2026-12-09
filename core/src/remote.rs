@@ -1403,7 +1403,7 @@ with tempfile.TemporaryDirectory() as directory:
             ..Default::default()
         };
         // An Agent from before data roots: its runtime is in the legacy root.
-        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, host_instance: None, host_resumable: false }).unwrap();
+        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, host_instance: None, host_resumable: false, host_holds: false }).unwrap();
         old["machine"].as_object_mut().unwrap().remove("dataRoot");
         let old: crate::model::RemoteAgent = serde_json::from_value(old).unwrap();
         assert_eq!(old.machine.root(), LEGACY_ROOT);

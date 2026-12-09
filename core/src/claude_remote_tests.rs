@@ -12,7 +12,8 @@ use std::{
 
 /// Stands in for bridge.mjs: one session, a Turn per `send` that says
 /// "Looking.", then the steps the test writes as `step-<n>.json` in its
-/// folder, each applied once, in order: `say`, `ask` (an approval) or `end`.
+/// folder, each applied once, in order: `say`, `ask` (an approval), `end`
+/// or `crash`.
 /// An answered approval ends the Turn; an allowed one first runs its call
 /// (a line in `ran`). Every command it reads is logged in ops.jsonl. Its
 /// folder is its argument, or YN_TEST_DIR under the host.
@@ -40,6 +41,8 @@ const steps = setInterval(() => {
     if (step.say) say(step.id, step.say);
     if (step.ask) ask(step.ask);
     if (step.end) end(step.end);
+    // As a crash ends it: at once, without an exit frame of its own.
+    if (step.crash) process.exit(3);
   }
 }, 20);
 readline.createInterface({ input: process.stdin }).on('line', line => {
@@ -247,6 +250,7 @@ async fn a_dropped_connection_is_taken_up_again_with_its_turn_output_and_approva
     assert_eq!(turn(&d, &id)["status"], "inProgress", "the Turn goes on there");
     assert!(d.pending.len() == 1 && d.pending[0].stale && d.pending[0].params["_responseSent"] == false, "{:?}", d.pending);
     assert!(d.agent.error.as_deref().unwrap().contains("不会被代为批准或拒绝"));
+    assert!(d.agent.remote.as_ref().unwrap().host_holds, "what recovery connects for");
     step(dir, 2, json!({"id":"msg-away","say":"Output while away."})).await;
     assert!(ops(dir, "respond").is_empty(), "the drop answered nothing");
 
@@ -266,6 +270,7 @@ async fn a_dropped_connection_is_taken_up_again_with_its_turn_output_and_approva
     }).await;
     let d = ws.store.detail("a").unwrap();
     assert_eq!((d.agent.connection_state.as_str(), d.agent.error.as_deref()), ("connected", None));
+    assert!(!d.agent.remote.as_ref().unwrap().host_holds, "taken up: nothing held any more");
     assert_eq!(turn(&d, &id)["status"], "inProgress", "the same Turn");
     assert!(says(&d, &id, "Looking."));
     assert_eq!(ops(dir, "start").len(), 1, "no second start, no new query");
@@ -307,6 +312,7 @@ async fn after_a_core_restart_the_turn_and_its_approval_are_taken_up_without_the
     let restarted = ws.store.detail("a").unwrap().agent;
     assert_eq!(restarted.status, "uncertain", "its host keeps the Turn: to be taken up again");
     assert!(restarted.error.as_deref().unwrap().contains("自动接回"), "{:?}", restarted.error);
+    assert!(restarted.remote.as_ref().unwrap().host_holds);
     ws.start_remote_recovery();
     until("the approval to be read again", || answerable(&ws).len() == 1).await;
     let d = ws.store.detail("a").unwrap();
@@ -360,6 +366,50 @@ async fn a_turn_that_ended_while_away_is_read_then_the_session_starts_again() {
     let starts = ops(dir, "start");
     assert_eq!(starts.len(), 2, "the fresh bridge's own start");
     assert_eq!(starts[1]["sessionId"], "session-1", "the same session");
+}
+
+/// Claude crashes on the machine mid-turn while Core is attached: the host
+/// says it ended (`endFrame`), so the Turn ends as unknown and its approval
+/// can no longer be answered, rather than being taken for a dropped SSH
+/// session whose Turn goes on there; Core doesn't connect again by itself
+/// and resends nothing.
+#[tokio::test]
+async fn claude_crashing_on_the_machine_ends_the_turn_rather_than_waiting_to_be_taken_up() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let Some(mut host) = Host::start(dir) else { return };
+    let ws = agent(dir, "yn279-crash", host.attach()).await;
+    let id = send(&ws, "Look around").await;
+    step(dir, 1, json!({"ask":"r1"})).await;
+    until("Claude to ask", || answerable(&ws).len() == 1).await;
+    step(dir, 2, json!({"crash":true})).await;
+    until("Core to see it end", || ws.store.detail("a").unwrap().agent.connection_state == "disconnected").await;
+
+    let d = ws.store.detail("a").unwrap();
+    assert_eq!(turn(&d, &id)["status"], "outcomeUnknown", "ended, not going on there");
+    assert!(d.pending.iter().all(|p| p.stale), "{:?}", d.pending);
+    let error = d.agent.error.clone().unwrap();
+    assert!(error.contains("已经结束") && error.contains("exit code 3"), "{error}");
+    assert!(!d.agent.remote.as_ref().unwrap().host_holds);
+    let dropped: i64 = ws.store.db.read().unwrap()
+        .query_row("SELECT count(*) FROM journal WHERE agent_id='a' AND kind='claude/hostDropped'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(dropped, 0, "not a drop");
+    assert!(ws.claude_hosts.resume.lock().unwrap().is_empty());
+    for _ in 0..400 {
+        if host.child.try_wait().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(host.child.try_wait().unwrap().is_some(), "nothing held: the host ended: {}", host.log());
+
+    ws.start_remote_recovery();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let d = ws.store.detail("a").unwrap();
+    assert_eq!(d.agent.connection_state, "disconnected");
+    assert_eq!(d.agent.error.as_deref(), Some(error.as_str()), "no attempt to connect again");
+    assert!(ran(dir).is_empty() && ops(dir, "respond").is_empty(), "nothing answered or run");
 }
 
 /// Close after a drop: the host that holds the Turn is told goodbye, so the

@@ -59,6 +59,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       reply({ interrupted: true });
       end({ interrupted: true });
       return;
+    // Ends the process on the spot, as a crash would: no exit frame of its
+    // own unless \`said\`, as bridge.mjs sends one when its query ends.
+    case 'crash':
+      if (c.said) out({ type: 'exit', error: 'query failed' });
+      return setTimeout(() => process.exit(c.code ?? 3), 20);
     case 'status':
       if (process.env.FAKE_STATUS === 'silent') return;
       return reply({ ready: started, sessionId: started ? (process.env.FAKE_SESSION || 'session-1') : null, turnId: turn, pendingCount: pending.size, configuring: false, interrupting: false });
@@ -627,4 +632,54 @@ test('a protocol 1 client finds a host holding for protocol 2 as before: refused
   old.send({ op: 'start', id: '1', cwd: '/tmp', sessionId: 'session-1' });
   assert.equal((await old.next(f => f.type === 'disconnected')).hostBusy, true);
   assert.deepEqual([...host.pending.keys()], ['r1'], 'still waiting, not denied');
+});
+
+for (const said of [false, true]) {
+  test(`a bridge that ends mid-turn ${said ? 'with' : 'without'} its own exit frame: a protocol 2 client reads one exit, numbered, before its connection ends (YN-279)`, async t => {
+    const { host, stopped } = setup(t);
+    await host.listen();
+    const { c } = await resumable(host);
+    c.send({ op: 'send', id: '4', ask: true });
+    await c.next(f => f.type === 'permission');
+    const before = lastSeq(c);
+    c.send({ op: 'crash', id: '5', said });
+    await c.closed;
+    const exits = c.frames.filter(f => f.type === 'exit');
+    assert.equal(exits.length, 1, JSON.stringify(c.frames));
+    assert.equal(exits[0].hostSeq, before + 1);
+    assert.match(exits[0].error, said ? /query failed/ : /Claude ended on this machine without finishing \(exit code 3\)/);
+    assert.equal(await stopped, 0, 'nothing is held: the host stops as before');
+  });
+}
+
+test('a protocol 1 client of a bridge that crashes sees its connection end, as before', async t => {
+  const { host } = setup(t);
+  await host.listen();
+  const c = await client(host.socketPath);
+  c.send({ op: 'start', id: '1', cwd: '/tmp' });
+  await c.next(f => f.id === '1');
+  c.send({ op: 'crash', id: '2' });
+  await c.closed;
+  assert.ok(!c.frames.some(f => f.type === 'exit'));
+});
+
+test('a bridge that crashes while the client is away: back, the client reads its exit after the frames it missed', async t => {
+  const { host, log } = setup(t);
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', stream: 50, every: 40 });
+  await c.next(f => f.event?.n === 1);
+  const after = lastSeq(c);
+  c.socket.destroy();
+  await c.closed;
+  await until(() => host.frames.some(f => f.line.includes('"n":2')));
+  host.bridge.kill('SIGKILL');
+  await until(() => log().some(entry => entry.event === 'bridgeEnded'));
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after } });
+  assert.deepEqual((await back.next(f => f.id === '10')).result.bridge, { id: bridgeId, state: 'ended' });
+  back.send({ op: 'host_replay', id: '11' });
+  const exit = await back.next(f => f.type === 'exit');
+  assert.match(exit.error, /signal SIGKILL/);
+  assert.equal(exit.hostSeq, Math.max(...back.frames.filter(f => f.type !== 'exit').map(f => f.hostSeq ?? 0)) + 1, 'the last frame kept');
 });

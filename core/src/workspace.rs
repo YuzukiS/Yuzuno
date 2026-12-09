@@ -1653,11 +1653,12 @@ impl Workspace {
                     let Ok(_permit) = ws.admission.enter_work() else { break; };
                     if agent.closed_at.is_some() || agent.disconnected_at.is_some() || agent.remote.is_none() { continue; }
                     let recoverable = match agent.harness.as_str() {
-                        // A Turn or approval a dropped connection left open,
-                        // kept by a host that serves the next connection
-                        // (YN-279); any other Claude Agent connects on use.
-                        "claude" => agent.claude_session_id.is_some() && agent.status == "uncertain"
-                            && agent.remote.as_ref().is_some_and(|r| r.host_resumable),
+                        // A Turn or approval a dropped connection or a
+                        // restart left open, held by a host that serves the
+                        // next connection (YN-279); any other Claude Agent,
+                        // or one whose Claude ended there, connects on use.
+                        "claude" => agent.claude_session_id.is_some()
+                            && agent.remote.as_ref().is_some_and(|r| r.host_holds),
                         _ => agent.thread_id.is_some(),
                     };
                     if !recoverable { continue; }
@@ -3024,7 +3025,7 @@ fn record_failure(store: &Store, id: &str, error: &anyhow::Error) -> bool {
     // A remote Claude Agent whose machine's host holds its Turn (YN-279):
     // what still holds is said with the failed attempt, not replaced by it.
     let message = match agent.remote.as_ref() {
-        Some(remote) if agent.harness == "claude" && agent.status == "uncertain" && remote.host_resumable =>
+        Some(remote) if agent.harness == "claude" && remote.host_holds =>
             crate::claude_remote::held_retry_failed(&remote.machine.name, &error.to_string()),
         _ => error.to_string(),
     };

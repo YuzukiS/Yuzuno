@@ -20,6 +20,9 @@
 //   (`host_replay`); without that number (its Core restarted) or once those
 //   frames are no longer kept, it reads only the approvals still waiting.
 //   After HOLD_MS with no client, the host does what it does for protocol 1.
+// - A bridge that exits on its own without an `exit` frame (it crashed, or
+//   was killed) gets one from the host, numbered and kept, so a protocol 2
+//   client reads that Claude ended here rather than a dropped connection.
 // - When a protocol 1 client goes, or a protocol 2 one after `host_detach`
 //   (the user closed the Agent, or its start failed): a pending approval is
 //   denied, never allowed, so the turn can end; then the host closes the
@@ -136,6 +139,8 @@ export class RemoteHost {
     this.frameBytes = 0;
     // Its bridge closed or exited while a protocol 2 client was away.
     this.bridgeEnded = false;
+    // Its bridge sent its own `exit` frame.
+    this.exitSaid = false;
     this.holding = false;
     this.holdTimer = null;
   }
@@ -179,6 +184,7 @@ export class RemoteHost {
     this.frames = [];
     this.frameBytes = 0;
     this.bridgeEnded = false;
+    this.exitSaid = false;
     child.stderr?.on('data', chunk => {
       this.stderrTail = (this.stderrTail + chunk.toString('utf8')).slice(-STDERR_TAIL);
     });
@@ -186,6 +192,7 @@ export class RemoteHost {
     child.on('exit', (code, signal) => {
       if (this.bridge !== child) return;
       this.log('bridgeExited', { code, signal });
+      this.endFrame(code, signal);
       this.bridge = null;
       for (const [, reply] of this.replies) reply.reject(new Error('bridge exited'));
       this.replies.clear();
@@ -200,6 +207,21 @@ export class RemoteHost {
       this.shutdown('bridge exited');
     });
     this.log('bridgeStarted', { pid: child.pid, bridgeId: this.bridgeId });
+  }
+
+  /** A bridge that exited without its own `exit` frame (it crashed, or was
+   * killed): that end as one, numbered and kept like its own would be. A
+   * protocol 2 client, attached now or back later, so reads that Claude
+   * ended here, not a dropped connection whose turn goes on (YN-279). A
+   * protocol 1 client sees its connection end, as before. */
+  endFrame(code, signal) {
+    if (this.exitSaid) return;
+    const how = signal ? `signal ${signal}` : `exit code ${code}`;
+    const message = { type: 'exit', error: `Claude ended on this machine without finishing (${how}).` };
+    const seq = ++this.seq;
+    const tagged = numbered(JSON.stringify(message), message, seq);
+    this.retain(seq, tagged);
+    if (this.client && !this.paused && this.protocol === 2) this.client.write(tagged + '\n');
   }
 
   /** Keeps a numbered frame, dropping the oldest past RETAIN_BYTES. */
@@ -227,6 +249,7 @@ export class RemoteHost {
     const seq = ++this.seq;
     const tagged = numbered(line, message, seq);
     this.retain(seq, tagged);
+    if (message?.type === 'exit') this.exitSaid = true;
     if (message?.type === 'permission' && typeof message.requestId === 'string') {
       this.pending.set(message.requestId, tagged);
       // Asked while no one is attached and no one will be (R1): denied at
