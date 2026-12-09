@@ -68,26 +68,65 @@ counts as clean. Core then waits for the next interest; the card stays online
 as long as complete answers arrive, and shows offline when none has for 30
 seconds.
 
-A session that ends any other way is not restarted automatically:
+## One session per account and data root
 
-- Only OpenSSH reporting that it could not connect or resolve the host
+Before it runs the program, the boot step takes an exclusive lock on
+`<data root>/remote/session.lock` (a private file of the account). The
+program keeps that lock for as long as it runs; no child it starts inherits
+it. A second session for the same account and data root is refused at once
+while the first runs: as `session_running` when the first is an earlier
+session of the same Core, which ends by itself within its 30-second silence
+limit, and as `root_in_use` when it belongs to another Core. Both are
+retried on the backoff below; the card names which one it is. For two Cores
+to read one machine at the same time, give each its own data root.
+
+A data root whose file system cannot lock at all runs the program without
+the lock, as before; its hello says so, and its sessions follow the older,
+stricter rules below.
+
+## When a session is started again
+
+These are retried by themselves, while the card is open or a remote Job is
+held on the machine. The wait starts at 1 second, doubles, and stops at 60
+seconds; the card shows why and when it retries:
+
+- OpenSSH reporting that it could not connect or resolve the host
   (connection refused, timed out, no route, network unreachable, host down, or
-  a DNS failure) is retried. The wait starts at 1 second, doubles, and stops at
-  60 seconds. The card shows the actual retry time only when Core has one.
-- Authentication failure, a changed host key, an unrecognised SSH failure, a
-  missing or too-old `python3`, an unsupported platform, an unsafe data root,
-  a failed upload or start, or a protocol or version mismatch all stop that
-  machine. So does a connection that drops without a proven clean exit, for
-  example a sleeping laptop or a network change: Core cannot confirm the
-  remote program has exited, and starting another could run two.
-- A machine still connecting that is closed (the card folded, the page
-  hidden, or Core stopping) has not proven a clean exit either, so it stops
-  rather than being restarted.
+  a DNS failure).
+- The session lock held by another session (`session_running`,
+  `root_in_use`).
+- A lost connection to a program that said it held the lock (`link_lost`):
+  OpenSSH losing the connection (a reset, a closed connection, its 30-second
+  keep-alive limit), Core's own 30-second silence limit or a stalled write,
+  or the program ending by itself when its input ended or Core went silent.
+  For example a sleeping laptop, a network change or a restarted router. The
+  lock makes sure the new session never runs beside the old one, so remote
+  GPU readings resume without a manual check, and queued GPU Jobs there start
+  once a reading at most 60 seconds old has arrived again.
 
-To start that machine again, open its page in Settings → Machines and make a
-check succeed, or change its target or data root, or restart Core. A later
-`/api/machine-live` read alone does not clear a stopped session, nor do the
-remote Jobs that run there: they are checked every 10 seconds meanwhile.
+Every other end stops that machine until someone acts:
+
+- Authentication failure, a changed host key, a missing or too-old
+  `python3`, an unsupported platform, an unsafe data root, a failed upload or
+  start, or a protocol or version mismatch.
+- A program that said in its goodbye that part of it was stuck (a disk read,
+  a child): a new session could add another stuck process.
+- An unrecognised end of a session that never said hello, or whose program
+  could not take the lock: Core cannot confirm that program has exited, and
+  starting another could run two. So is a machine still connecting that is
+  closed (the card folded, the page hidden, or Core stopping).
+- A session started again that reaches another machine or account
+  (`host_changed`): its hello names another machine id hash or account key
+  than the first session on that target and data root. Nothing it says is
+  used, so no other machine's GPUs are read for this one.
+
+To start a stopped machine again, open its page in Settings → Machines and
+make a check succeed, or change its target or data root, or restart Core. A
+later `/api/machine-live` read alone does not clear a stopped session, nor do
+the remote Jobs that run there: they are checked every 10 seconds meanwhile.
+A Job that was already running on the machine is not affected by any of
+this: its supervisor runs without the session, and Core checks the same
+attempt again when it can.
 
 A change to a machine's `contained` or Codex setting does not restart its
 session. Another machine with the same account and data root is marked as the
@@ -98,9 +137,11 @@ not restart the other.
 
 - A data root on a file system that does not answer can leave the remote
   program stuck in the kernel until that read returns. The card shows what it
-  has; the session cannot be interrupted from Core. After a manual check and a
-  new connection, the earlier blocked process is neither cleaned up nor
-  tracked, and no bound is promised on how many may remain.
+  has; the session cannot be interrupted from Core. A stuck program keeps the
+  session lock, so later sessions are refused as `session_running` until it
+  exits; the card keeps saying so. On a file system without locks, an earlier
+  blocked process is neither cleaned up nor tracked after a manual check and
+  a new connection, and no bound is promised on how many may remain.
 - The macOS memory figure is an estimate (free, speculative and inactive
   pages), and differs from Linux's `MemAvailable`. The card marks it
   "estimated".
@@ -148,7 +189,9 @@ utilization) goes to Core.
   1 second, doubling up to 60.
 - This is the one exception to Core's rule that only its own GPU sampler runs
   `nvidia-smi`, chosen by the user for remote GPU Jobs. Another Core or
-  Workspace on the same account starts its own child; nothing prevents that.
+  Workspace on the same account and data root is refused its session while
+  this one holds the lock (above); one with another data root starts its own
+  child.
   Under WSL, each new child leaks a little Windows driver memory until a
   reboot, as on Core's own host, which is why only one runs and only while
   needed.

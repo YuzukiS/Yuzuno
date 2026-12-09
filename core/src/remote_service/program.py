@@ -49,6 +49,13 @@ gave a reading is not started again for 60 s, after one that did 1 s doubling
 to 60 s. Turned off, or at the exit, the child is ended and reaped. On Darwin
 nothing is looked for: the event says `unavailable`.
 
+The session lock (R-93). boot.py takes an flock on <root>/remote/session.lock
+before the exec and names its descriptor in YUZUNO_REMOTE_LOCK_FD; this
+program checks it is that file, keeps it open and uninherited until its exit,
+and says `lock: true` in its hello. While it runs no other session of this
+account and data root starts, so Core may start one again by itself when its
+connection is lost.
+
 One gate. STOPPING, the busy marks, reads in flight and the child registry
 change only under GATE, and each start (a sample, a read, a child) is checked
 and registered in the same critical section, so nothing new starts once the
@@ -1370,6 +1377,29 @@ def sources():
     return None, None
 
 
+def session_lock():
+    """True when this process holds the data root's session lock: the
+    descriptor boot.py took it on and named in YUZUNO_REMOTE_LOCK_FD is that
+    root's remote/session.lock. Kept open, never inherited, until the exit."""
+    given = os.environ.pop("YUZUNO_REMOTE_LOCK_FD", "")
+    root = os.environ.get("YUZUNO_REMOTE_ROOT")
+    if not given.isdigit() or not root:
+        return False
+    fd = int(given)
+    try:
+        held = os.fstat(fd)
+        named = os.lstat(os.path.join(root, "remote", "session.lock"))
+        if (held.st_dev, held.st_ino) != (named.st_dev, named.st_ino) or not stat.S_ISREG(named.st_mode):
+            return False
+        os.set_inheritable(fd, False)
+    except OSError:
+        return False
+    return True
+
+
+LOCKED = [False]
+
+
 def hello():
     root = os.environ.get("YUZUNO_REMOTE_ROOT")
     host = host_id()
@@ -1389,6 +1419,7 @@ def hello():
         "platform": SYSTEM,
         "python": "%d.%d.%d" % sys.version_info[:3],
         "load": {"cpu": cpu, "memory": memory, "disk": "statvfs", "gpu": None, "why": why},
+        "lock": LOCKED[0],
     }}
 
 
@@ -1442,6 +1473,7 @@ def handle(line):
 def main():
     if sys.version_info < (3, 6):
         return 3
+    LOCKED[0] = session_lock()
     thread = threading.Thread(target=writer)
     thread.daemon = True
     thread.start()

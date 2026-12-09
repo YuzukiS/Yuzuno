@@ -34,6 +34,7 @@ fn hello(host: Option<&str>, account: Option<&str>, received: Instant) -> Arc<St
             cpu: Some(CpuSource::ProcStat),
             memory: Some(MemorySource::Meminfo),
             why: vec![],
+            lock: true,
         },
         received,
     })
@@ -67,7 +68,7 @@ fn every_state_says_what_it_is_and_when_it_began() {
     let rows = vec![
         Row { id: "a".into(), name: "A".into(), live: Live::Idle, since: ago(5) },
         Row { id: "b".into(), name: "B".into(), live: Live::Connecting, since: ago(2) },
-        Row { id: "c".into(), name: "C".into(), live: Live::Offline { retry_at: now + Duration::from_secs(4) }, since: ago(1) },
+        Row { id: "c".into(), name: "C".into(), live: Live::Offline { retry_at: now + Duration::from_secs(4), code: "ssh_unreachable" }, since: ago(1) },
         Row { id: "d".into(), name: "D".into(), live: Live::Unavailable { code: "ssh_auth" }, since: ago(9) },
         online("e", hello(None, None, ago(20)), Some(load(ago(1), Duration::from_millis(500), Duration::from_secs(2))), ago(1), ago(20)),
     ];

@@ -253,7 +253,7 @@ fn only_whole_connect_or_dns_failure_lines_may_back_off() {
 }
 
 fn facts<'a>(exit: Exit, stderr: &'a Stderr) -> Facts<'a> {
-    Facts { detected: None, exit, stdout_seen: false, refused: None, bye_clean: false, eof: false, stderr }
+    Facts { detected: None, exit, stdout_seen: false, refused: None, bye_clean: false, bye_unclean: false, locked: false, eof: false, stderr }
 }
 
 #[test]
@@ -306,6 +306,56 @@ fn exits_follow_the_design_table_in_order() {
         let detected = Facts { detected: Some(code), bye_clean: true, eof: true, ..facts(Exit::Code(0), &refused) };
         assert_eq!(classify(&detected), (After::Stop, Some(code)));
     }
+}
+
+/// R-93: a session whose hello said it held the data root's session lock
+/// backs off when its connection is lost, since none can run beside it;
+/// an authentication or host key failure, a frame the program could not
+/// read, or a program that said part of it was stuck still stops. A held
+/// lock refused at the boot step backs off with who holds it.
+#[test]
+fn a_lost_link_backs_off_only_for_a_session_holding_the_lock() {
+    let empty = stderr("");
+    let reset = stderr("Connection to box-a closed by remote host.\n");
+    let alive = stderr("Timeout, server box-a not responding.\n");
+    let broken = stderr("client_loop: send disconnect: Broken pipe\n");
+    fn locked(exit: Exit, stderr: &Stderr) -> Facts<'_> {
+        Facts { locked: true, stdout_seen: true, ..facts(exit, stderr) }
+    }
+    for (exit, text) in [(Exit::Code(255), &reset), (Exit::Code(255), &alive), (Exit::Code(255), &broken), (Exit::Code(255), &empty), (Exit::Signal, &empty), (Exit::Code(0), &empty), (Exit::Code(5), &empty), (Exit::Code(6), &empty)] {
+        assert_eq!(classify(&locked(exit, text)), (After::Backoff, Some(Code::LinkLost)), "{exit:?} {:?}", String::from_utf8_lossy(&text.head));
+        // The same end without the lock stops, as before.
+        let unlocked = Facts { stdout_seen: true, ..facts(exit, text) };
+        assert_eq!(classify(&unlocked).0, After::Stop, "{exit:?}");
+    }
+    let auth = stderr("user@box-a: Permission denied (publickey).\n");
+    assert_eq!(classify(&locked(Exit::Code(255), &auth)), (After::Stop, Some(Code::SshAuth)));
+    let key = stderr("Host key verification failed.\n");
+    assert_eq!(classify(&locked(Exit::Code(255), &key)), (After::Stop, Some(Code::SshHostKey)));
+    assert_eq!(classify(&locked(Exit::Code(4), &empty)), (After::Stop, Some(Code::Protocol)));
+    for exit in [Exit::Code(1), Exit::Code(137), Exit::Unknown] {
+        assert_eq!(classify(&locked(exit, &empty)), (After::Stop, Some(Code::UncleanExit)), "{exit:?}");
+    }
+    let stuck = Facts { bye_unclean: true, ..locked(Exit::Code(255), &reset) };
+    assert_eq!(classify(&stuck), (After::Stop, Some(Code::SshFailed)));
+    let detected = Facts { detected: Some(Code::Version), ..locked(Exit::Code(255), &reset) };
+    assert_eq!(classify(&detected), (After::Stop, Some(Code::Version)));
+    // Clean is still clean.
+    let clean = Facts { bye_clean: true, eof: true, ..locked(Exit::Code(0), &empty) };
+    assert_eq!(classify(&clean), (After::Clean, None));
+    // The boot step's refusals for a held lock.
+    let marked = |code: &str| format!("{MARK}{NONCE} {{\"error\":{{\"code\":\"{code}\",\"msg\":\"\"}}}}").into_bytes();
+    assert_eq!(boot_line(&marked("session_running"), NONCE), BootLine::Refused(Code::SessionRunning));
+    assert_eq!(boot_line(&marked("root_in_use"), NONCE), BootLine::Refused(Code::RootInUse));
+    for code in [Code::SessionRunning, Code::RootInUse] {
+        let refusal = Facts { refused: Some(code), stdout_seen: true, eof: true, ..facts(Exit::Code(3), &empty) };
+        assert_eq!(classify(&refusal), (After::Backoff, Some(code)));
+    }
+    // The hello's lock: absent or false is not held; anything else is wrong.
+    assert!(!hello_with(|_| {}).unwrap().lock);
+    assert!(hello_with(|data| data["lock"] = json!(true)).unwrap().lock);
+    assert!(!hello_with(|data| data["lock"] = json!(false)).unwrap().lock);
+    assert_eq!(hello_with(|data| data["lock"] = json!("yes")), Err(Code::Protocol));
 }
 
 #[test]

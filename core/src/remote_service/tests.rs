@@ -949,3 +949,76 @@ fn shutdown_reaps_children_before_bye_and_reports_a_pending_read() {
     assert_eq!(bye["data"]["why"], json!(["read_pending"]));
     assert_eq!(finish(child, WAIT).0.code(), Some(0));
 }
+
+fn boot_with(home: &Path, env: &[(&str, &str)]) -> Child {
+    let mut command = Command::new(python());
+    command.args(["-I", "-c", package::BOOT]);
+    base_env(&mut command, home);
+    command.env("YUZUNO_REMOTE_SILENCE", "30");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    command.spawn().expect("boot runs with python")
+}
+
+/// R-93: the boot step takes the data root's session lock and the program
+/// holds it for its whole life, saying so in its hello. Another boot of the
+/// same root refuses at once, telling this Core's earlier session from
+/// another Core's; a child of the program never holds it, so a program
+/// killed outright frees it even while its child lives on.
+#[test]
+fn boot_holds_the_data_roots_session_lock_for_the_programs_life() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let digest = package::digest();
+    let ours = "a".repeat(32);
+    let theirs = "b".repeat(32);
+    let start = |owner: &str, env: &[(&str, &str)]| {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let mut child = boot_with(&home, env);
+        let lines = Lines::new(child.stdout.take().unwrap());
+        let mut stdin = child.stdin.take().unwrap();
+        send(&mut stdin, &json!({"v":1, "nonce":nonce, "digest":digest, "root":"~/data", "owner":owner}));
+        let mut first = marked(&lines.line(WAIT).expect("a boot line"), nonce);
+        if first == json!({"need":true}) {
+            send_raw(&mut stdin, format!("{}\n", package::size()).as_bytes());
+            send_raw(&mut stdin, package::bytes());
+            first = marked(&lines.line(WAIT).expect("ready"), nonce);
+        }
+        (child, lines, stdin, first)
+    };
+    let (holder, lines, stdin, ready) = start(&ours, &[("YUZUNO_REMOTE_TEST_CHILD", "sleep 4")]);
+    assert_eq!(ready, json!({"ready":true}));
+    let hello = lines.value(WAIT);
+    assert_eq!(hello["data"]["lock"], true, "{hello}");
+    let lock = home.join("data").join("remote").join("session.lock");
+    assert_eq!(std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777, 0o600);
+    let holder_record: Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+    assert_eq!((holder_record["owner"].as_str(), holder_record["pid"].as_u64()), (Some(ours.as_str()), Some(holder.id() as u64)));
+    // Held: this Core's next boot and another Core's are refused at once.
+    for (owner, code) in [(ours.as_str(), "session_running"), (theirs.as_str(), "root_in_use")] {
+        let (second, _, _stdin, refused) = start(owner, &[]);
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+        let (status, stderr) = finish(second, WAIT);
+        assert_eq!(status.code(), Some(3), "stderr: {stderr}");
+    }
+    // Killed outright with its child alive: the lock is free all the same.
+    unsafe { libc::kill(holder.id() as i32, libc::SIGKILL) };
+    let (status, _) = finish(holder, WAIT);
+    assert_eq!(status.code(), None);
+    drop(stdin);
+    let (next, lines, stdin, ready) = start(&theirs, &[]);
+    assert_eq!(ready, json!({"ready":true}), "freed although the killed program's child lives");
+    assert_eq!(lines.value(WAIT)["data"]["lock"], true);
+    drop(stdin);
+    let (status, stderr) = finish(next, WAIT);
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    // Once it ended, a boot of the same root is ready again.
+    let (last, lines, stdin, ready) = start(&ours, &[]);
+    assert_eq!(ready, json!({"ready":true}));
+    assert_eq!(lines.value(WAIT)["data"]["lock"], true);
+    drop(stdin);
+    assert_eq!(finish(last, WAIT).0.code(), Some(0));
+}

@@ -1,11 +1,24 @@
 """First step of one remote session: install the program if needed, then run it.
 
-Core sends one JSON line on stdin with the program digest and the data root.
-This script checks the environment and the private folders, writes the program
-from the upload when the installed copy is not the expected digest, writes one
-marked line back, and execs the program. It uses only the standard library and
-Python 3.6 syntax, and every read and write shares one deadline.
+Core sends one JSON line on stdin with the program digest, the data root and
+who it is (`owner`, 32 hex characters naming that Core). This script checks
+the environment and the private folders, takes the data root's session lock,
+writes the program from the upload when the installed copy is not the
+expected digest, writes one marked line back, and execs the program. It uses
+only the standard library and Python 3.6 syntax, and every read and write
+shares one deadline.
+
+The session lock (R-93) is an flock on <root>/remote/session.lock, held by
+the program for as long as it runs: the descriptor survives the exec and no
+child inherits it. While another session holds it this one refuses at once,
+as `session_running` when that session is the same Core's (it ends by itself
+within its 30 s silence limit) and `root_in_use` when it is another Core's.
+So no two sessions of one account and data root run at once, and Core may
+start one again by itself after a connection is lost. A filesystem that
+cannot lock runs the program without it, and the program's hello says so.
 """
+import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +34,8 @@ MAX_LINE = 4096
 MAX_UPLOAD = 8 * 1024 * 1024
 HEX32 = re.compile(r"[0-9a-f]{32}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+LOCK_NAME = "session.lock"
+LOCK_LIMIT = 4096
 ROOT_PART = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -44,6 +59,7 @@ def seconds(name, default):
 
 DEADLINE = time.monotonic() + seconds("YUZUNO_REMOTE_BOOT_DEADLINE", 60)
 NONCE = "0" * 32
+OWNER = ""
 
 
 def remaining():
@@ -158,6 +174,47 @@ def private_dir(path):
         raise Refused("root_unsafe", "the root must be a private directory owned by this account")
 
 
+def session_lock(root, owner):
+    """The data root's session lock, taken, as an inheritable descriptor; None
+    when its filesystem cannot lock. Refuses while another session holds it."""
+    path = os.path.join(root, "remote", LOCK_NAME)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    except OSError:
+        raise Refused("root_unsafe", "the session lock cannot be opened") from None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            raise Refused("root_unsafe", "the session lock must be a private file owned by this account")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            if error.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
+                # No locking here (ENOLCK, ENOTSUP): run as before, unlocked.
+                os.close(fd)
+                return None
+            holder = {}
+            try:
+                holder = json.loads(os.read(fd, LOCK_LIMIT).decode("utf-8"))
+            except Exception:
+                pass
+            if isinstance(holder, dict) and holder.get("owner") not in (None, "", OWNER):
+                raise Refused("root_in_use", "another Yuzuno Core's session uses this data root")
+            raise Refused("session_running", "an earlier session still holds this data root")
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, json.dumps({"owner": OWNER, "pid": os.getpid()}, separators=(",", ":")).encode("utf-8"))
+        os.set_inheritable(fd, True)
+        return fd
+    except BaseException:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        raise
+
+
 def installed(path, digest):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
@@ -226,7 +283,7 @@ def install(path, digest, payload):
 
 
 def main():
-    global NONCE
+    global NONCE, OWNER
     if hasattr(os, "set_blocking"):
         os.set_blocking(1, False)
     try:
@@ -244,6 +301,10 @@ def main():
         digest = request.get("digest")
         if not isinstance(digest, str) or not HEX64.fullmatch(digest):
             raise Refused("bad_request", "the digest is invalid")
+        owner = request.get("owner", "")
+        if owner != "" and (not isinstance(owner, str) or not HEX32.fullmatch(owner)):
+            raise Refused("bad_request", "the owner is invalid")
+        OWNER = owner
         root = root_path(request.get("root"))
         # The version refusal carries the request's nonce: Core only accepts an
         # error line marked with the nonce it sent, so this must come after the
@@ -254,6 +315,7 @@ def main():
             raise Refused("unsupported_platform", "only Linux and macOS are supported")
         for step in ("", "remote", os.path.join("remote", "bin")):
             private_dir(os.path.join(root, step) if step else root)
+        lock = session_lock(root, owner)
         target = os.path.join(root, "remote", "bin", digest + ".py")
         if not installed(target, digest):
             write_all(1, (MARK + NONCE + " " + json.dumps({"need": True},
@@ -272,6 +334,8 @@ def main():
                                                       separators=(",", ":")) + "\n").encode("utf-8"))
         os.environ["YUZUNO_REMOTE_ROOT"] = root
         os.environ["YUZUNO_REMOTE_DIGEST"] = digest
+        if lock is not None:
+            os.environ["YUZUNO_REMOTE_LOCK_FD"] = str(lock)
         os.execv(sys.executable, [sys.executable, "-I", target, "session"])
         return 3
     except Refused as error:

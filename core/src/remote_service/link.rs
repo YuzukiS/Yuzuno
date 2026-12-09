@@ -109,6 +109,10 @@ pub(crate) struct Options {
     pub limits: Limits,
     /// Notified when a jobs event names a change (the Jobs loop's wake-up).
     pub jobs_wake: Option<Arc<Notify>>,
+    /// Who holds the data root's session lock there (R-93): 32 hex
+    /// characters naming this Core, so its boot step can tell an earlier
+    /// session of this Core from another Core's. Empty: not said.
+    pub owner: String,
     /// Tests: every wait for the child first waits until this is true, as
     /// for a child that cannot be reaped.
     #[cfg(test)]
@@ -121,6 +125,7 @@ impl Default for Options {
             ssh: "ssh".into(),
             limits: Limits::PRODUCTION,
             jobs_wake: None,
+            owner: String::new(),
             #[cfg(test)]
             hold_wait: None,
         }
@@ -291,7 +296,11 @@ impl Link {
         validate_machine(machine)?;
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let root = machine.root().to_owned();
-        let first = line(&json!({"v": 1, "nonce": nonce, "digest": package::digest(), "root": root}));
+        let mut first = json!({"v": 1, "nonce": nonce, "digest": package::digest(), "root": root});
+        if !options.owner.is_empty() {
+            first["owner"] = options.owner.clone().into();
+        }
+        let first = line(&first);
         if first.len() > FIRST_LINE_LIMIT {
             bail!("the first line is over {FIRST_LINE_LIMIT} bytes");
         }
@@ -399,6 +408,7 @@ impl Link {
             uploaded: false,
             refused: None,
             bye: None,
+            locked: false,
             eof: false,
             detected: None,
             ended: None,
@@ -590,6 +600,8 @@ struct Driver {
     uploaded: bool,
     refused: Option<Code>,
     bye: Option<Bye>,
+    /// The hello said the program holds the data root's session lock.
+    locked: bool,
     eof: bool,
     detected: Option<Code>,
     ended: Option<Ended>,
@@ -622,6 +634,8 @@ impl Driver {
             stdout_seen: self.stdout_seen,
             refused: self.refused,
             bye_clean: self.bye.as_ref().is_some_and(|bye| bye.clean),
+            bye_unclean: self.bye.as_ref().is_some_and(|bye| !bye.clean),
+            locked: self.locked,
             eof: self.eof,
             stderr: &stderr,
         });
@@ -698,6 +712,7 @@ impl Driver {
             }
         };
         self.last_frame = at;
+        self.locked = hello.lock;
         let hello = Arc::new(Stamped { value: hello, received: at });
         let phase = if self.drain_by.is_some() { Phase::Closing } else { Phase::Online };
         self.state.send_modify(|now| {

@@ -21,10 +21,13 @@
 //! in the machines' registered order, removed ones left out:
 //! - `state`: `idle` (no session), `connecting`, `online`, `offline` or
 //!   `unavailable`.
-//! - `code`: null unless offline or unavailable. Offline is `ssh_unreachable`
-//!   during a backoff, or `silent` for a session with no complete frame for
-//!   30 s: shown so, with no readings, but that changes nothing and starts
-//!   nothing. Unavailable is why nothing starts there now: a transport code
+//! - `code`: null unless offline or unavailable. Offline during a backoff
+//!   says why it began: `ssh_unreachable` (OpenSSH could not connect),
+//!   `link_lost` (the connection to a session holding the data root's lock
+//!   was lost), `session_running` (this Core's earlier session there still
+//!   holds that lock) or `root_in_use` (another Core's session holds it);
+//!   or `silent` for a session with no complete frame for 30 s: shown so,
+//!   with no readings, but that changes nothing and starts nothing. Unavailable is why nothing starts there now: a transport code
 //!   (protocol.rs `Code`) or `machine_invalid` for a record that does not
 //!   validate.
 //! - `since`: when this state began. `retryAt`: only during a backoff, when
@@ -92,8 +95,9 @@ pub(crate) enum Live {
     Connecting,
     /// A session that said hello and goes on.
     Online { hello: Arc<Stamped<Hello>>, load: Option<Arc<Stamped<Load>>>, last_frame: Instant },
-    /// A backoff after OpenSSH could not connect.
-    Offline { retry_at: Instant },
+    /// A backoff, and the code it began with: `ssh_unreachable` (OpenSSH
+    /// could not connect), `link_lost`, `session_running` or `root_in_use`.
+    Offline { retry_at: Instant, code: &'static str },
     Unavailable { code: &'static str },
 }
 
@@ -137,7 +141,7 @@ pub(crate) fn answer(rows: &[Row], local: Option<&str>, now: Instant, wall: Date
                     ("online", None, at(row.since), None, Some(platform), readings(load.as_deref(), now, wall))
                 }
             }
-            Live::Offline { retry_at } => ("offline", Some("ssh_unreachable"), at(row.since), Some(at(*retry_at)), None, Value::Null),
+            Live::Offline { retry_at, code } => ("offline", Some(*code), at(row.since), Some(at(*retry_at)), None, Value::Null),
             Live::Unavailable { code } => ("unavailable", Some(*code), at(row.since), None, None, Value::Null),
         };
         machines.push(json!({
@@ -252,6 +256,12 @@ impl Host for Workspace {
     }
 
     fn start(&self, machine: &RemoteMachine, generation: u64) -> Result<Link> {
+        if !self.machine_live.owner_named() {
+            // Once per Core: a short read of its own Workspace id.
+            if let Ok(id) = self.store.workspace_id() {
+                self.machine_live.name_owner(&id);
+            }
+        }
         Link::start(machine, generation, self.machine_live.options())
     }
 
