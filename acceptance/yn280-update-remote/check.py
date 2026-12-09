@@ -165,13 +165,19 @@ def bundles():
     (inputs / "web/licenses/THIRD_PARTY_NOTICES.txt").write_text("YN-280 lab fixture\n")
     (inputs / "notes.txt").write_text("YN-280 lab fixture; never published\n")
     claude = claude_input()
+    # The debug binaries without their debug sections (the same code, a
+    # tenth of the size), so registering a release copies and hashes it in
+    # seconds rather than minutes.
+    (inputs / "bin").mkdir()
+    for name in ("yuzuno-workspace", "yuzuno-update-helper"):
+        subprocess.run(["strip", "--strip-debug", "-o", str(inputs / "bin" / name), str(TARGET / name)], check=True)
     sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     made = []
     for letter in ("a", "b"):
         printed = io.StringIO()
         with contextlib.redirect_stdout(printed):
             packager.assemble(types.SimpleNamespace(
-                core=TARGET / "yuzuno-workspace", helper=TARGET / "yuzuno-update-helper",
+                core=inputs / "bin/yuzuno-workspace", helper=inputs / "bin/yuzuno-update-helper",
                 licenses=inputs / "licenses", web=inputs / "web", claude=claude,
                 # A development build carries no pinned validator (YN-22).
                 result_validator=ROOT / "runtimes/result-validator", unpinned_validator=True,
@@ -368,7 +374,7 @@ def main():
     for index, bundle in enumerate(made):
         command = [str(helper), "register", "--install-dir", str(managed), "--bundle", bundle["path"],
                    "--manifest-sha256", bundle["manifestSha256"], "--reviewed-source", "YN-280 isolated lab fixture"]
-        subprocess.run(command + (["--initialize"] if index == 0 else []), check=True, capture_output=True, timeout=180)
+        subprocess.run(command + (["--initialize"] if index == 0 else []), check=True, capture_output=True, timeout=600)
     server = ThreadingHTTPServer(("127.0.0.1", 0), lab.ModelHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     setup_ssh(server.server_address[1])
