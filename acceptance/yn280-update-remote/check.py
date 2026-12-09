@@ -367,14 +367,27 @@ def update(core, bundle_b, managed):
     applied = core.request("/updates/apply", {"releaseId": bundle_b, "requestId": str(uuid.uuid4())})
     step("applied", operation=applied.get("operationId"), prepared=prepared_id,
          handoff={k: (handoff.get("handoff") or handoff).get(k) for k in ("supported", "enabled")})
-    seen = []
+    seen = REPORT["blockersSeen"] = []
+    waiting = {}
 
     def finished():
         status = core.request("/updates")
+        now = time.monotonic()
+        held = set()
         for blocker in status.get("blockers") or []:
-            row = {k: blocker.get(k) for k in ("agentId", "reason", "handoff", "rides", "waits")}
+            row = {k: blocker.get(k) for k in ("agentId", "name", "reason", "handoff", "rides", "waits")}
             if row not in seen:
                 seen.append(row)
+            if not blocker.get("handoff"):
+                key = (blocker.get("agentId"), blocker.get("waits"), blocker.get("reason"))
+                held.add(key)
+                waiting.setdefault(key, now)
+        for key in list(waiting):
+            if key not in held:
+                del waiting[key]
+        # A blocker the update does not keep holds it until its deadline: say which, at once.
+        stuck = [key for key, since in waiting.items() if now - since >= 60]
+        assert not stuck, f"the update waits for what it should keep: {stuck}"
         phase = (status.get("operation") or {}).get("phase")
         return status if phase in ("complete", "rolledBack", "failed", "cancelled") else None
     final = until("the update to end", finished, 600)
