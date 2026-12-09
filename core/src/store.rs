@@ -1225,11 +1225,27 @@ pub(crate) fn mark_restarted(d: &mut AgentDetail, newest_in_progress: bool) {
     for receipt in &mut d.message_receipts {
         if receipt.status == "sending" { receipt.status = "uncertain".into(); }
     }
+    // A Claude Agent whose machine's host keeps its Turn (YN-279): taken up
+    // again by itself (`start_remote_recovery`). Held already after a drop,
+    // or now, if this Core's connection had a Turn or approval open; never
+    // what Claude ended or a closed connection left.
+    let open = d.agent.connection_state != "disconnected"
+        && (newest_in_progress || d.pending.iter().any(|p| !p.stale));
+    let held = match &mut d.agent.remote {
+        Some(r) if d.agent.harness == "claude" && r.host_resumable && (r.host_holds || open) => {
+            r.host_holds = true;
+            Some(r.machine.name.clone())
+        }
+        _ => None,
+    };
     d.agent.connection_state = "disconnected".into();
     // An unknown RPC outcome stays unknown across service restarts.
     if d.agent.status != "uncertain" { d.agent.status = "offline".into(); }
     for r in &mut d.pending { r.stale = true; }
-    if newest_in_progress {
+    if let Some(machine) = held {
+        d.agent.status = "uncertain".into();
+        d.agent.error = Some(format!("Workspace 服务已重启；{machine} 上仍在执行或等待批准的这一轮会自动接回，等待中的批准不会被代为批准或拒绝。"));
+    } else if newest_in_progress {
         d.agent.error = Some("Workspace 服务已重启；上次执行是否完成尚未确认。发送新消息时将恢复原会话。".into());
     }
 }

@@ -256,6 +256,13 @@ impl Bridge {
         self.accepting.store(true, Ordering::Release);
     }
 
+    /// Requests take numbers from `next` on (YN-279): a machine's Claude
+    /// host may still pass on answers to what an earlier connection asked,
+    /// by their numbers.
+    pub(crate) fn skip_to(&self, next: u64) {
+        self.next.fetch_max(next, Ordering::Relaxed);
+    }
+
     /// The number the next request takes.
     pub(crate) fn next_request(&self) -> u64 {
         self.next.load(Ordering::Relaxed)
@@ -561,7 +568,9 @@ impl Workspace {
     pub(crate) async fn claude_close_runtime(&self, id: &str) -> Result<()> {
         let connection = self.claudes.lock().unwrap().get(id).cloned();
         let Some(c) = connection else {
-            return Ok(());
+            // A dropped connection's machine may hold its Turn: told goodbye
+            // there, never taken up again by this Close (YN-279).
+            return self.claude_host_goodbye(id).await;
         };
         // Each Turn's status, as the send view has it (T-140).
         let d = self.send_view(id).await?;
@@ -595,6 +604,9 @@ impl Workspace {
             };
             unconfirmed = !ended;
         }
+        // On a machine, its host is told this end is the user's, not a
+        // dropped connection to hold the session for (YN-279).
+        self.claude_host_leave(id, &c).await;
         let generation = c.generation;
         {
             let _owned = self.owner(id).await;
@@ -844,12 +856,23 @@ impl Workspace {
             bridge,
             events: Some(events.clone()),
         };
+        // On a machine: which bridge of its host this connection reads, and
+        // how far (YN-279, claude_remote).
+        let link = d.agent.remote.as_ref().map(|_| self.claude_hosts.open(id, c.generation));
         {
             let _owned = self.owner(id).await;
             self.claudes.lock().unwrap().insert(id.into(), c.clone());
             self.backlogs.track(id, c.generation, backlog.clone());
         }
-        self.claude_event_loop(id, c.generation, rx, &events, backlog);
+        self.claude_event_loop(id, c.generation, rx, &events, backlog, link.clone());
+        if let (Some(remote), Some(link)) = (&d.agent.remote, &link) {
+            match self.claude_host_attach(id, &c, link, &remote.machine).await {
+                // Its running turn taken over: no start, no new query.
+                Ok(crate::claude_remote::Attached::Resumed) => return Ok(c),
+                Ok(_) => {}
+                Err(error) => return Err(self.claude_connect_failed(id, &c, error).await?),
+            }
+        }
         let mut start = start_params(&d.agent);
         // The Agent's own attached files, readable without a prompt and never
         // writable (YN-145): on this machine its own folder, made before the
@@ -892,35 +915,7 @@ impl Workspace {
         }
         let started = match c.bridge.request(start).await {
             Ok(started) => started,
-            Err(error) => {
-                // This query failed to start; end its process first so stderr
-                // closes and its last lines can be read without waiting.
-                c.bridge.close();
-                let error = with_diagnostics(error, c.bridge.settled_diagnostics().await);
-                let owned = self.owner(id).await;
-                let removed = {
-                    let mut connections = self.claudes.lock().unwrap();
-                    let current = connections
-                        .get(id)
-                        .is_some_and(|v| v.generation == c.generation);
-                    if current {
-                        connections.remove(id);
-                    }
-                    current
-                };
-                if removed {
-                    let (agent, message) = (id.to_owned(), error.to_string());
-                    self.stored_owned(owned, move |store| store.update_meta(
-                        &agent,
-                        "claude/connectFailed",
-                        &json!({"error":message}),
-                        |m| {
-                            m.agent.connection_state = "disconnected".into();
-                        },
-                    )).await?;
-                }
-                return Err(error);
-            }
+            Err(error) => return Err(self.claude_connect_failed(id, &c, error).await?),
         };
         let owned = self.owner(id).await;
         anyhow::ensure!(
@@ -975,8 +970,42 @@ impl Workspace {
         Ok(c)
     }
 
+    /// A connection that failed before its session was ready: its process is
+    /// ended first, so stderr closes and its last lines can be read without
+    /// waiting, then it is removed if it is still this Agent's. Returns the
+    /// error to report.
+    async fn claude_connect_failed(&self, id: &str, c: &Connection, error: anyhow::Error) -> Result<anyhow::Error> {
+        c.bridge.close();
+        let error = with_diagnostics(error, c.bridge.settled_diagnostics().await);
+        let owned = self.owner(id).await;
+        let removed = {
+            let mut connections = self.claudes.lock().unwrap();
+            let current = connections
+                .get(id)
+                .is_some_and(|v| v.generation == c.generation);
+            if current {
+                connections.remove(id);
+            }
+            current
+        };
+        if removed {
+            let (agent, message) = (id.to_owned(), error.to_string());
+            self.stored_owned(owned, move |store| store.update_meta(
+                &agent,
+                "claude/connectFailed",
+                &json!({"error":message}),
+                |m| {
+                    m.agent.connection_state = "disconnected".into();
+                },
+            )).await?;
+        }
+        Ok(error)
+    }
+
     /// Applies one connection's events in order, as long as its bridge, or
     /// the bridge a Core update kept for it, sends them (`Bridge::park`).
+    /// `host`: a machine's host numbers its frames; the last one applied is
+    /// kept there (YN-279).
     pub(crate) fn claude_event_loop(
         self: &Arc<Self>,
         id: &str,
@@ -984,12 +1013,16 @@ impl Workspace {
         mut rx: mpsc::Receiver<Value>,
         events: &Arc<crate::updates::events::EventBarrier>,
         backlog: Arc<crate::backlog::Backlog>,
+        host: Option<Arc<crate::claude_remote::HostLink>>,
     ) {
         let ws = self.clone();
         let agent_id = id.to_owned();
         let event_barrier = Arc::downgrade(events);
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
+                if let Some(host) = &host {
+                    host.took(&event);
+                }
                 let native = crate::backlog::is_native(&event);
                 if let Some(barrier) = event_barrier.upgrade() {
                     if barrier.acknowledge(&event) { continue; }
@@ -1000,9 +1033,14 @@ impl Workspace {
                         continue;
                     }
                 }
+                // The end of a Turn taken over without the frames between (YN-279).
+                let filled = host.as_ref().is_some_and(|host| host.gap_ends(&event));
                 let _event = ws.admission.enter_event();
                 ws.dispatch_claude_event(&agent_id, generation, event).await;
                 if native { backlog.applied(); }
+                if filled {
+                    ws.claude_host_fill_gap(&agent_id, generation);
+                }
             }
         });
     }
@@ -1062,7 +1100,7 @@ impl Workspace {
     /// Adds what Claude saved of `session` that the record lacks
     /// (claude_history): every saved message's identity first, page by page,
     /// then only the messages needed, page by page, applied in one update.
-    async fn claude_backfill(self: &Arc<Self>, id: &str, c: &Connection, session: &str) -> Result<()> {
+    pub(crate) async fn claude_backfill(self: &Arc<Self>, id: &str, c: &Connection, session: &str) -> Result<()> {
         let read = c.bridge.request(json!({"op":"history_read","sessionId":session})).await?;
         let read_id = read["readId"].as_str().context("Claude 历史读取没有返回编号")?.to_owned();
         let outcome = async {
@@ -1855,18 +1893,48 @@ impl Workspace {
                 }
             }
             Some("exit" | "disconnected") => {
+                let link = self.claude_hosts.link(id, generation);
+                // How a bridge that ended while no one was attached ended, as
+                // its host replays it: not this connection's end (YN-279).
+                if message["type"] == "exit" && link.as_ref().is_some_and(|link| link.replaying_ended()) {
+                    let _ = self.store.update_meta(id, "claude/hostBridgeEnded", &message, |_| {});
+                    return;
+                }
                 let removed = self.claudes.lock().unwrap().remove(id);
                 if let Some(c) = &removed {
                     c.bridge.close();
+                }
+                // SSH, not the bridge, ended, and not by this Core's choice:
+                // its host holds the turn for the next connection (YN-279).
+                let resume = (message["type"] == "disconnected").then(|| link.and_then(|link| link.resume())).flatten();
+                if let Some(resume) = resume {
+                    let data = json!({"bridgeId":resume.bridge_id,"after":resume.after,"error":message["error"]});
+                    self.claude_hosts.keep_resume(id, resume);
+                    let _ = self.store.record_event(id, "claude/hostDropped", &data, Sel::Open, |d| {
+                        let machine = d.agent.remote.as_ref().map(|r| r.machine.name.clone()).unwrap_or_default();
+                        crate::claude_remote::dropped(d, &machine);
+                    });
+                    self.changed(id);
+                    return;
                 }
                 let base = message["error"].as_str().unwrap_or("Claude 连接已结束；执行完成情况未获确认，恢复只使用原生 Session 历史").to_owned();
                 let sel = self.store.runtime_end_turns(id).unwrap_or(Sel::Open);
                 let _ = self.store.record_event(id, "runtime/error", &message, sel, |d| {
                     d.agent.connection_state = "disconnected".into();
+                    // Nothing is held for a next connection (YN-279).
+                    if let Some(remote) = &mut d.agent.remote {
+                        remote.host_holds = false;
+                    }
                     let busy = d.turns.iter().any(|t| t["status"] == "inProgress");
                     for turn in &mut d.turns { if turn["status"] == "inProgress" { mark_unknown(turn); } }
                     d.agent.status = if busy { "uncertain" } else { "offline" }.into();
                     d.agent.error = Some(match &d.agent.remote {
+                        // Claude itself ended on that machine, its turn with
+                        // it; a host of protocol 2 says so even for a crash
+                        // (remote-host.mjs `endFrame`, YN-279).
+                        Some(remote) if message["type"] == "exit" => format!(
+                            "Claude 在 {} 上已经结束，正在执行的一轮随之结束，是否完成未获确认；等待中的批准不再有效，没有重发任何操作。重连会从同一原生 Session 恢复它保存的历史。（{base}）",
+                            remote.machine.name),
                         // remote-host.mjs: the turn goes on there without Yuzuno.
                         Some(remote) if message["hostBusy"] != true => format!(
                             "与 {} 的连接已断开。正在执行的一轮会在那台机器上继续，等待中的批准会被拒绝（不会代为批准）；那一轮结束后重连，会从同一原生 Session 恢复它保存的历史，而不是逐条重放。（{base}）",
@@ -3623,7 +3691,7 @@ pub(crate) fn deliver_message(d: &mut AgentDetail, root: &std::path::Path, clien
 /// Messages a Claude connection never reported reading. Once it is gone, or
 /// another has replaced it, nothing can confirm them, and nothing sends them
 /// again: their delivery is unknown, which holds up no later message.
-fn settle_unconfirmed_messages(d: &mut AgentDetail) {
+pub(crate) fn settle_unconfirmed_messages(d: &mut AgentDetail) {
     for receipt in &mut d.message_receipts {
         if matches!(receipt.status.as_str(), "sending" | "queued" | "uncertain") {
             receipt.status = "unknown".into();

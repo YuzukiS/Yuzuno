@@ -23,13 +23,24 @@ pub struct RemoteAgent {
     /// with, as `runtime` is Codex's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_instance: Option<String>,
+    /// Claude Code: the host its last connection reached keeps a dropped
+    /// connection's Turn for the next one (host protocol 2, YN-279).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_resumable: bool,
+    /// Claude Code: that host holds a Turn or approval of this Agent's for
+    /// the next connection, as a connection that dropped without goodbye or
+    /// a Core that restarted left it (YN-279). Set only then, and cleared
+    /// once a connection reaches the host again or Claude ended there: what
+    /// `Workspace::start_remote_recovery` connects by itself for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_holds: bool,
 }
 
 impl RemoteAgent {
     /// A new Agent on `machine`, fixed to the data root the machine names now.
     pub fn new(mut machine: RemoteMachine) -> Self {
         machine.data_root = Some(machine.root().to_owned());
-        Self { machine, runtime: None, launch_requested: false, host_instance: None }
+        Self { machine, runtime: None, launch_requested: false, host_instance: None, host_resumable: false, host_holds: false }
     }
 }
 

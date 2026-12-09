@@ -994,8 +994,9 @@ export class ClaudeBridge {
   }
 
   /**
-   * Reads what Claude saved of the session this runtime resumed, in its own
-   * directory, through the SDK's session readers (never the raw transcript
+   * Reads what Claude saved of the session this runtime resumed, or of the
+   * one it started as its own events name it (a Turn Core took over after a
+   * restart, YN-279), in its own directory, through the SDK's session readers (never the raw transcript
    * files, which also hold system prompts and other context): the main
    * chain with system messages, then each sub-agent's messages. Held here
    * for `history_index` / `history_messages` until `history_close` or the
@@ -1005,8 +1006,9 @@ export class ClaudeBridge {
     if (!this.started || this.catalogOnly) throw new Error('Saved history needs a started session');
     if (!this.historyApi) throw new Error('Saved history is not available');
     const sessionId = command.sessionId;
-    if (typeof sessionId !== 'string' || !NATIVE_UUID.test(sessionId) || sessionId !== this.resumed) {
-      throw new Error('Saved history is read only for the session this runtime resumed');
+    const own = sessionId === this.resumed || (this.sessionId !== null && sessionId === this.sessionId);
+    if (typeof sessionId !== 'string' || !NATIVE_UUID.test(sessionId) || !own) {
+      throw new Error('Saved history is read only for the session this runtime resumed or started');
     }
     return this.readHistory(this.historyApi, sessionId, this.cwd);
   }
