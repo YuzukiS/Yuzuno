@@ -639,7 +639,8 @@ def crash(machine):
     events = host_events(folder)
     assert "denied" not in events and not marks("crash"), "nothing answered or run"
     assert MODEL.count("crash", "task") == 1, "the task was never sent again"
-    return {"turn": turn_id, "turnStatus": turn(ended_turn, turn_id)["status"], "error": error,
+    # Not `error`: that key is the check's own failure.
+    return {"turn": turn_id, "turnStatus": turn(ended_turn, turn_id)["status"], "agentError": error,
             "agentAfter10s": {k: later["agent"].get(k) for k in ("connectionState", "status")}, "hostLog": events}
 
 

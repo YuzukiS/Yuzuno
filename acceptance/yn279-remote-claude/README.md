@@ -39,8 +39,22 @@ The network is "lost" by stopping sshd and the sessions it holds, and comes back
 | ended | The turn ends while the network is gone. | When it is back, the turn shows how it ended. The session goes on, and the task is never sent again. |
 | close | SSH drops while an approval waits, and the user closes the Agent. | The host is told goodbye, denies the approval (never allows it) and ends. |
 | unreachable | The user closes the Agent while its machine can't be reached. | The Agent says its host wasn't told. The approval still waits there, never allowed, and nothing connects to the closed Agent again. |
+| crash | Claude's bridge on the machine is killed (`SIGKILL`) while an approval waits and Core is attached. | Not a drop: the turn ends as unknown, the Agent says Claude ended on that machine, nothing connects again by itself, and nothing is answered, run or sent again. |
 
 ## Results
+
+### The review fix, on `f2afddd0`
+
+Review `412a6da9` found that a bridge crashing while Core was attached was taken for a dropped SSH session. The fix is commit `f2afddd0`. The lab ran again as Yuzuno Job `339e4ab5`, with a Git guard on commit `f2afddd0ccd87756c8728557d625fc337146f134` and no tracked changes:
+- **Versions:** unchanged (OpenSSH 10.6p1, Claude Code 2.1.337, Agent SDK 0.3.296, Node 22.23.2).
+- **Files:** the lab Core is a `target/debug` build (sha256 `0eeeaaecbe1e…`). `bridge.mjs` is `32b1e55aa908…` (unchanged) and `remote-host.mjs` is `77e7cf15bb53…`.
+- **Tests in the same Job:** the Core tests around this change passed 346/346, including the new crash test with the real host. The bridge and host tests passed 117/117.
+- **Checks:** all 6 passed (away 26 s, restart 10 s, ended 8 s, close 7 s, unreachable 12 s, crash 12 s). The report stayed local (sha256 `732342aa7a73…`).
+- **crash:** the bridge was identified by its parent (the host) and its arguments, then killed. Core showed the turn as `outcomeUnknown` with "Claude 在 lab-loopback 上已经结束，正在执行的一轮随之结束，是否完成未获确认；等待中的批准不再有效，没有重发任何操作。…（Claude ended on this machine without finishing (signal SIGKILL).）". The host logged `bridgeExited` then `stopping`. Ten seconds later the Agent was still disconnected with the same notice: there was no attempt to connect again. Nothing was denied or run, and the model got the task once.
+
+The next commit only renames that check's report field from `error` to `agentError`, because the script prints a check's `error` as its failure.
+
+### The first run, on `c6f9f0aa`
 
 The lab ran as Yuzuno Job `33b2756e` with a Git guard on commit `c6f9f0aaf22d1a79c5cdbeb81b860e914f8efa05`, with no tracked changes:
 - **Versions:** OpenSSH 10.6p1, Claude Code 2.1.337, Agent SDK 0.3.296, Node 22.23.2, on Linux.
