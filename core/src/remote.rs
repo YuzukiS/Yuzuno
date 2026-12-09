@@ -687,15 +687,29 @@ pub async fn claude_install(machine: &RemoteMachine, digest: &str, archive: &[u8
     let installed: Value = serde_json::from_slice(&helper(machine, json!({"action":"claude_runtime","digest":digest,"root":machine.root(),"contained":machine.contained}), 32 * 1024).await?)?;
     let node = installed["node"].as_str()
         .filter(|node| node.starts_with('/') && !node.chars().any(char::is_control))
-        .context("远程机器找不到 Node.js；请先安装 Node 20 或更新版本")?
+        .context(NODE_MISSING)?
         .to_owned();
     let path = installed["path"].as_str()
         .filter(|path| !path.is_empty() && path.len() <= 16 * 1024 && !path.chars().any(char::is_control))
         .context("远程 helper 没有给出有效的 PATH")?
         .to_owned();
     let tools = ClaudeTools { node, path };
-    if installed["installed"] == true {
-        return Ok(tools);
+    if installed["installed"] != true {
+        claude_upload(machine, digest, archive).await?;
+    }
+    Ok(tools)
+}
+
+/// Uploads this Core's Claude runtime into <data root>/claude-runtime/<digest>
+/// on the machine (CLAUDE_INSTALL, which keeps a complete copy there as it
+/// is). No global Node, npm or CLI change, and no credentials are sent.
+pub async fn claude_upload(machine: &RemoteMachine, digest: &str, archive: &[u8]) -> Result<()> {
+    validate_machine(machine)?;
+    anyhow::ensure!(claude_digest_valid(digest), "Claude Runtime 摘要无效");
+    #[cfg(test)]
+    if let Some((answer, _)) = stand_in(machine) {
+        answer(&json!({"action":"claude_upload","digest":digest,"bytes":archive.len()}))?;
+        return Ok(());
     }
     let operation = async {
         let mut child = ssh()
@@ -718,25 +732,54 @@ pub async fn claude_install(machine: &RemoteMachine, digest: &str, archive: &[u8
         if !output.status.success() {
             bail!("无法安装远程 Claude Runtime：{}", String::from_utf8_lossy(&output.stderr).trim().chars().take(500).collect::<String>());
         }
-        Ok(tools)
+        Ok(())
     };
     timeout(Duration::from_secs(300), operation).await.context("上传 Claude Runtime 超时")?
 }
 
-/// Finds or starts this Workspace/Agent's Claude host on the machine. One
-/// holding an earlier turn for its client is found too (`resume`, YN-279):
-/// this Core takes it over only for the session its Agent runs
-/// (claude_remote.rs `claude_host_attach`).
-pub async fn claude_ensure(machine: &RemoteMachine, workspace_key: &str, agent_id: &str, digest: &str) -> Result<ClaudeHost> {
-    let host: ClaudeHost = serde_json::from_slice(&helper(machine, json!({
+/// What the machine answered a start that checks its runtime in the same
+/// call (`claude_ensure`, YN-280).
+#[derive(Debug)]
+pub enum Ensured {
+    /// The host it found or started.
+    Host(ClaudeHost),
+    /// The helper stopped before it looked for, reused or started a host,
+    /// because this runtime is not installed there or Node.js is not found:
+    /// its structured answer, naming this attempt.
+    NotStarted { runtime_missing: bool, node_missing: bool },
+}
+
+/// What a machine without Node.js is told (the helper's own words).
+pub const NODE_MISSING: &str = "远程机器找不到 Node.js；请先安装 Node 20 或更新版本";
+
+/// Finds or starts this Workspace/Agent's Claude host on the machine, in
+/// the same call that checks this Core's runtime `digest` is installed
+/// there (YN-280; one call where there were two). One holding an earlier
+/// turn for its client is found too (`resume`, YN-279): this Core takes it
+/// over only for the session its Agent runs (claude_remote.rs
+/// `claude_host_attach`). `attempt` names this request: the helper says
+/// `notStarted` only with it, and any other answer (an error, no reply,
+/// another attempt's name) is no proof that nothing was started.
+pub async fn claude_ensure(machine: &RemoteMachine, workspace_key: &str, agent_id: &str, digest: &str, attempt: &str) -> Result<Ensured> {
+    anyhow::ensure!(claude_digest_valid(digest), "Claude Runtime 摘要无效");
+    let answer: Value = serde_json::from_slice(&helper(machine, json!({
         "action":"claude_ensure", "workspaceKey":workspace_key, "agentId":agent_id, "digest":digest,
-        "root":machine.root(), "contained":machine.contained, "resume":true
+        "root":machine.root(), "contained":machine.contained, "resume":true, "attempt":attempt
     }), 16 * 1024).await?).context("无法解析远程 Claude Runtime 信息")?;
+    if answer.get("notStarted").is_some() {
+        match (answer["notStarted"] == true && answer["attempt"] == attempt, answer["runtimeMissing"].as_bool(), answer["nodeMissing"].as_bool()) {
+            (true, Some(runtime_missing), Some(node_missing)) if runtime_missing || node_missing => {
+                return Ok(Ensured::NotStarted { runtime_missing, node_missing });
+            }
+            _ => bail!("远程 helper 说没有启动 Claude，但这个回答不属于这次启动；不能确认没有启动任何东西"),
+        }
+    }
+    let host: ClaudeHost = serde_json::from_value(answer).context("无法解析远程 Claude Runtime 信息")?;
     anyhow::ensure!(
         host.socket.starts_with('/') && !host.socket.chars().any(char::is_control),
         "远程 Claude Runtime socket 路径无效"
     );
-    Ok(host)
+    Ok(Ensured::Host(host))
 }
 
 /// This Workspace/Agent's Claude host on the machine if one runs, never
@@ -1192,6 +1235,76 @@ with tempfile.TemporaryDirectory() as directory:
         assert_eq!(leftovers, [digest.clone()]);
     }
 
+    /// YN-280: a start that checks the runtime and Node in its own call is
+    /// told, by its attempt's name, which is missing, before any host's
+    /// folder is made; a request without a name gets the error it always
+    /// did. Once installed, the same call finds or starts the host.
+    #[cfg(unix)]
+    #[test]
+    fn claude_ensure_names_a_missing_runtime_or_node_to_its_attempt_before_any_host() {
+        use std::io::Write;
+        let Ok(node) = std::process::Command::new("node").arg("--version").output() else {
+            eprintln!("node is not installed; skipped");
+            return;
+        };
+        assert!(node.status.success());
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let root = temp.path().join("claude");
+        fake_runtime(&root, "process.stdin.resume();");
+        let (digest, archive) = claude_runtime_archive(&root).unwrap();
+        // PATH without Node: the helper's own folder alone (python3 named whole).
+        let python = std::process::Command::new("python3").args(["-c", "import sys; print(sys.executable)"]).output().unwrap();
+        let python = String::from_utf8(python.stdout).unwrap().trim().to_owned();
+        let bare = temp.path().join("bare");
+        std::fs::create_dir(&bare).unwrap();
+        let ask_with = |attempt: Option<&str>, node: bool| {
+            let mut command = std::process::Command::new(&python);
+            if !node {
+                command.env("PATH", &bare);
+            }
+            let mut child = command
+                .args(["-c", HELPER])
+                .env("HOME", &home)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut request = json!({"action":"claude_ensure","workspaceKey":"ws","agentId":"agent-one","digest":digest,"root":DEFAULT_ROOT,"resume":true});
+            if let Some(attempt) = attempt {
+                request["attempt"] = json!(attempt);
+            }
+            child.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+            child.wait_with_output().unwrap()
+        };
+        let ask = |attempt: Option<&str>| ask_with(attempt, true);
+        let answer = |output: std::process::Output| {
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let hosts = home.join(".yuzuno/claude");
+        assert_eq!(answer(ask(Some("attempt-1"))), json!({"notStarted":true,"attempt":"attempt-1","runtimeMissing":true,"nodeMissing":false}));
+        assert_eq!(answer(ask_with(Some("attempt-1b"), false)), json!({"notStarted":true,"attempt":"attempt-1b","runtimeMissing":true,"nodeMissing":true}));
+        assert!(!hosts.exists(), "no host's folder was made");
+        let unnamed = ask(None);
+        assert!(!unnamed.status.success());
+        assert!(String::from_utf8_lossy(&unnamed.stderr).contains("尚未安装"), "{}", String::from_utf8_lossy(&unnamed.stderr));
+        assert!(!hosts.exists(), "no host's folder was made");
+        assert!(run_install(&home, &digest, &archive).status.success());
+        // Installed, and Node gone from PATH: still before any host.
+        assert_eq!(answer(ask_with(Some("attempt-1c"), false)), json!({"notStarted":true,"attempt":"attempt-1c","runtimeMissing":false,"nodeMissing":true}));
+        let unnamed = ask_with(None, false);
+        assert!(String::from_utf8_lossy(&unnamed.stderr).contains("Node.js"), "{}", String::from_utf8_lossy(&unnamed.stderr));
+        assert!(!hosts.exists(), "no host's folder was made");
+        let started = ask(Some("attempt-2"));
+        assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+        let host: ClaudeHost = serde_json::from_slice(&started.stdout).unwrap();
+        let _ = std::process::Command::new("kill").args(["-TERM", &host.pid.to_string()]).status();
+        assert!(std::path::Path::new(&host.socket).starts_with(&hosts));
+    }
+
     #[cfg(unix)]
     #[test]
     fn claude_ensure_starts_one_host_and_refuses_while_its_turn_runs_without_yuzuno() {
@@ -1432,7 +1545,7 @@ with tempfile.TemporaryDirectory() as directory:
             ..Default::default()
         };
         // An Agent from before data roots: its runtime is in the legacy root.
-        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, host_instance: None, host_resumable: false, host_holds: false }).unwrap();
+        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, launch_attempt: None, host_instance: None, host_resumable: false, host_holds: false }).unwrap();
         old["machine"].as_object_mut().unwrap().remove("dataRoot");
         let old: crate::model::RemoteAgent = serde_json::from_value(old).unwrap();
         assert_eq!(old.machine.root(), LEGACY_ROOT);

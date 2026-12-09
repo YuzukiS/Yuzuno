@@ -105,6 +105,27 @@ data but do not model TCP slow start:
 | the same through the shared connection | 51.8 | 134.4 | 184.9 | 488.8 |
 | Codex tunnel until its WebSocket answers: 150 ms tries (before) / 20 ms | 152.6 / 104.8 | 174.2 / 167.6 | 555.6 / 452.4 | 1359.3 / 1250.0 |
 
+A Claude Agent's start asks the machine once where this Core's Claude runtime
+is installed: the same call checks the runtime and Node.js and finds or starts
+the host (`claude_ensure` naming its start attempt). Before, a check came
+first, in a call of its own. Where the runtime is missing, the machine says so
+to that attempt before it looks for any host, the runtime is uploaded and the
+host started in a second call, so that case makes two calls, as before. Where
+Node.js is missing, nothing is uploaded. Each call that may start a host still
+goes only after Core has recorded that it asked
+(T-35); the record is taken back only when the machine's structured answer
+names the attempt that alone made it, never after a timeout, a lost answer,
+a broken connection or an error. The helper calls of a start, by the same
+method (median of 8 runs each, in ms; the upload, the same in both, left
+out):
+
+| Round trip | 0 | 10 | 50 | 150 |
+|---|---|---|---|---|
+| runtime installed, own connections: check + ensure (before) / one call | 339.9 / 217.9 | 501.7 / 310.9 | 1073.3 / 604.2 | 2894.5 / 1498.8 |
+| runtime installed, through a shared connection that is up | 203.1 / 159.2 | 254.8 / 180.7 | 441.2 / 273.5 | 1032.8 / 576.4 |
+| runtime missing, own connections: two calls either way | 339.6 / 334.6 | 497.9 / 502.4 | 1077.9 / 1072.1 | 2893.8 / 2877.6 |
+| runtime missing, through a shared connection that is up | 201.5 / 204.3 | 252.4 / 258.0 | 436.5 / 417.4 | 1052.8 / 1052.9 |
+
 Without a bandwidth limit a Jobs call is as fast as before, or up to 31 ms
 slower at a 150 ms round trip (cause not isolated). On a link of 50 ms and
 10 Mbit/s, where the helper's 140 KB count, a Jobs call through a shared
@@ -456,6 +477,12 @@ A Mac registered on the Machines page runs jobs as any SSH machine does: the sam
   - the machine's alias re-pointed mid-run at a second `sshd` that has its own host key and machine identity, then pointed back;
   - a supervisor killed mid-run, then its command exiting with a child left;
   - a GPU Job for this Core's own host behind a machine name, which never runs there, and pause refused for an attempt without a scope of its own.
+- **Real OpenSSH from Core's own tests** (YN-280: the `yn280_loopback_` tests in `core/src/jobs/remote_tests.rs`, run with `--ignored`), with a user-level `sshd` on 127.0.0.1 whose sessions get a synthetic machine-id and GPU:
+  - a GPU Job, and a run whose second stage needs a GPU, wait with why until the machine's own session reads the card, then start on it;
+  - a network cut while an attempt runs: sshd and every session process below it are killed. The attempt is never ended, failed or started again here, and a GPU Job submitted once the last reading is older than 60 s waits. Restored, the same attempt is found ended there, and the waiting GPU Job starts on a new reading;
+  - the Jobs helper of a Core from before YN-280, sent whole as that Core sent it: an attempt it started is read, and another cancelled, through the new boot; one the new helper started is read by it;
+  - Core stopped while a GPU Job runs there: a new Core on the same data finds the same attempt with its card still held and sees it end. It started there once;
+  - the shared connection at the covered-check cadence, in real time (about 8 minutes): see [One connection per machine](#one-connection-per-machine).
 
   This is the same physical host over loopback, not a separate remote Linux machine. For a real one, see the next section.
 

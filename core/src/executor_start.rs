@@ -323,8 +323,55 @@ impl Workspace {
         self.record_meta(id, kind, json!({}), |m| {
             if let Some(remote) = &mut m.agent.remote {
                 remote.launch_requested = true;
+                // Not attributable to one attempt any more.
+                remote.launch_attempt = None;
             }
         }).await
+    }
+
+    /// `launch_requested` for start attempt `attempt` (YN-280): true when it
+    /// set the mark where none was and no host was recorded, so that only it
+    /// may take the mark back (`launch_not_requested`). A mark already there
+    /// (an earlier start's, or another attempt's still asking) stays, and
+    /// from then on is no single attempt's.
+    pub(crate) async fn launch_requested_by(&self, id: &str, kind: &str, attempt: &str) -> Result<bool> {
+        #[cfg(test)]
+        if self.executor_slots.fault_before_launch.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("a test's refusal before the machine was asked to launch anything");
+        }
+        let added = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set = added.clone();
+        let named = attempt.to_owned();
+        self.record_meta(id, kind, json!({"attempt":attempt}), move |m| {
+            if let Some(remote) = &mut m.agent.remote {
+                let alone = !remote.launch_requested && remote.host_instance.is_none();
+                remote.launch_requested = true;
+                remote.launch_attempt = alone.then_some(named);
+                set.store(alone, std::sync::atomic::Ordering::Relaxed);
+            }
+        }).await?;
+        Ok(added.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Takes back the launch mark start attempt `attempt` set alone, once
+    /// its machine answered that attempt, by name, that it stopped before
+    /// looking for, reusing or starting anything (YN-280, Lead 67de711a
+    /// seq 14642). Never a mark it did not set alone, another attempt's, or
+    /// one a host answered. Whether it was taken back.
+    pub(crate) async fn launch_not_requested(&self, id: &str, kind: &str, attempt: &str) -> Result<bool> {
+        let cleared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let set = cleared.clone();
+        let named = attempt.to_owned();
+        self.record_meta(id, kind, json!({"attempt":attempt}), move |m| {
+            if let Some(remote) = &mut m.agent.remote {
+                if remote.launch_attempt.as_deref() == Some(named.as_str()) && remote.host_instance.is_none() {
+                    remote.launch_requested = false;
+                    remote.launch_attempt = None;
+                    set.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }).await?;
+        Ok(cleared.load(std::sync::atomic::Ordering::Relaxed))
     }
 
     async fn agent_name(&self, id: &str) -> String {
