@@ -1025,7 +1025,7 @@ impl Workspace {
             self.backlogs.track(id, generation, backlog.clone());
             connection
         };
-        self.claude_event_loop(id, generation, rx, &events, backlog);
+        self.claude_event_loop(id, generation, rx, &events, backlog, None);
         let checked = async {
             let status = connection.bridge.request(json!({"op":"status"})).await?;
             ensure!(

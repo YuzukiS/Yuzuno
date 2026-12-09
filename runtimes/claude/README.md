@@ -370,24 +370,88 @@ same; only its transport differs.
      `~/.codex`. Without `contained`, the CLI's own login and folders are used,
      as before.
 3. **Disconnects.** Closing the GUI does nothing: Core holds the SSH session.
-   When the SSH session ends (network, Core stopped):
-   - The turn that was running goes on on that machine.
+   When the SSH session ends without Core's goodbye (network lost, Core
+   stopped or restarted), the host keeps the turn for the next connection
+   (host protocol 2, YN-279):
+   - The turn goes on on that machine. An approval it waits for, or asks for
+     later, waits: neither allowed nor denied.
+   - Every bridge frame is numbered (`hostSeq`, from 1 for each bridge) and
+     the newest 64 MiB of them are kept.
+   - Core leaves the turn running and the approval unanswerable for now, and
+     says so.
+   - Once the bridge is idle, the host closes it (Claude has saved the
+     session) and keeps its frames.
+
+   Core makes the next connection by itself, as it does for a remote Codex
+   Agent: its remote recovery tries again with a growing pause (2 s, then up
+   to 30 s) while such a turn or approval is left open, until the machine
+   answers or the user disconnects or closes the Agent. Reconnect or the next
+   message does the same at once. That connection asks the host first
+   (`host_attach`), naming the Agent's native session and the last frame Core
+   applied:
+   - A bridge still running that session is taken over, and no new query
+     starts. The approvals Claude still waits for answer to this connection
+     again, and Claude takes at most one answer for each. Core then reads the
+     frames it missed, in order (`host_replay`). An answer Core sent that the
+     host can't confirm reached Claude stays unanswerable and is said to be
+     unknown (待核); nothing is sent again.
+   - With no frame number to give (Core restarted) or once those frames are
+     no longer kept, only the approvals still waiting are read again. The
+     Agent says the output between is unknown (待核) until the turn ends; then
+     Core adds what Claude saved of it from the session's history, or says
+     the output is still missing if that read fails.
+   - A bridge running another session, or one whose session can't be told,
+     is refused and left as it is.
+   - A bridge that ended meanwhile: its last frames are read, then a fresh
+     bridge resumes the **same native session**.
+
+   Claude itself ending on the machine is not a dropped session. A bridge
+   that exits without its own `exit` frame (a crash, or a kill) gets one from
+   the host, numbered and kept like its other frames, before a connected Core
+   sees its connection end. Core then ends the turn as unknown, says Claude
+   ended there, and doesn't connect again by itself; the next connection
+   resumes the same native session from its history.
+
+   Core's own end of the session (Close) says goodbye (`host_detach`). A Close
+   after the connection dropped reaches the machine to say it, if a host runs
+   there (the helper's `claude_find`, which never starts one); if it can't,
+   the Agent says so. After a goodbye, or 24 hours without a connection, the
+   host does what it did before protocol 2:
    - An approval it is waiting for, or asks for later, is denied ("Yuzuno
      lost its connection …; not approved"), never allowed, so the turn can
      end.
    - If the bridge counts an approval it has not announced, which the host
      cannot name to deny, the host interrupts the turn once.
-   - The bridge's frames meanwhile are not kept.
-   - Core marks the turn's outcome unknown and says so.
    - Once the bridge is idle, the host closes it and exits.
 
-   While that turn still runs, reconnecting is refused: two queries must never
-   write one native session. After it ends, reconnecting starts a fresh host
-   and bridge that resumes the **same native session**. Core then adds what
-   Claude saved meanwhile (the late result) from that session's history. This
-   is recovered history, not an event-by-event replay.
+   What a dropped session costs on the machine, and why these limits:
+   - One host per Agent, so each dropped session is held on its own. While
+     its turn runs: the host's Node process, the bridge and its Claude Code,
+     as when Core was attached. Once the turn is over, the bridge and Claude
+     Code have exited; what stays is the host's Node process and the frames
+     it kept, in memory.
+   - The frames kept are at most 64 MiB per session (`YUZUNO_HOST_RETAIN_BYTES`),
+     the newest kept and the oldest dropped first. That is the same bound a
+     Core update keeps for one session's unread output (`RESIDUAL_LIMIT` in
+     core/src/updates/handoff.rs). A session whose frames since the drop go
+     past it loses only exact replay: its output is read from history
+     instead.
+     A machine with N dropped sessions holds at most N × 64 MiB of frames, as
+     well as N idle Node processes.
+   - The hold lasts 24 hours without a connection (`YUZUNO_HOST_HOLD_MS`),
+     the same as a Job's default timeout: an overnight network loss or a
+     machine left asleep. Then, as on a goodbye, the host denies what still
+     waits and exits once idle, and its frames go with it. Nothing on the
+     machine runs on a timer besides the host itself.
+
+   A Core from before protocol 2 is served as before: its frames are not
+   numbered or kept, and reconnecting while its turn still runs is refused,
+   since two queries must never write one native session. A host from before
+   protocol 2 passes `host_attach` to its bridge, which doesn't know it; Core
+   then starts as before. After such a turn ends, reconnecting resumes the
+   same native session and adds what Claude saved meanwhile from its history.
 4. **Logs.** The host logs lifecycle events only (`host.log`: attached,
-   detached, denied, stopping), never protocol content. The bridge's stderr
+   detached, goodbye, replayed, denied, stopping), never protocol content. The bridge's stderr
    tail is kept in `bridge.stderr` there.
 5. **Login.** The CLI uses its own login on that machine, as SSH sessions see
    it. The machine check runs `claude auth status --json` there (no model
@@ -424,7 +488,8 @@ files that a resumed conversation might need.
 Not supported on a remote machine in this slice:
 - slash-command listing and MCP status;
 - importing saved sessions;
-- live re-attach to a turn after its SSH session ended.
+- the output of a turn between a Core restart and its re-attach, until the
+  turn ends and its saved history is read.
 
 ## Evidence and references (checked 2026-10-12)
 

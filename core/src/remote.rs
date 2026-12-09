@@ -87,7 +87,7 @@ print(json.dumps({"root": str(final), "installed": True}))
 
 /// Joins this SSH session's stdin/stdout to a Claude host's private socket.
 /// The host keeps running when the session ends.
-const CLAUDE_ATTACH: &str = r#"
+pub(crate) const CLAUDE_ATTACH: &str = r#"
 import os, socket, sys, threading
 connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 connection.connect(sys.argv[1])
@@ -698,17 +698,38 @@ pub async fn claude_install(machine: &RemoteMachine, digest: &str, archive: &[u8
     timeout(Duration::from_secs(300), operation).await.context("上传 Claude Runtime 超时")?
 }
 
-/// Finds or starts this Workspace/Agent's Claude host on the machine.
+/// Finds or starts this Workspace/Agent's Claude host on the machine. One
+/// holding an earlier turn for its client is found too (`resume`, YN-279):
+/// this Core takes it over only for the session its Agent runs
+/// (claude_remote.rs `claude_host_attach`).
 pub async fn claude_ensure(machine: &RemoteMachine, workspace_key: &str, agent_id: &str, digest: &str) -> Result<ClaudeHost> {
     let host: ClaudeHost = serde_json::from_slice(&helper(machine, json!({
         "action":"claude_ensure", "workspaceKey":workspace_key, "agentId":agent_id, "digest":digest,
-        "root":machine.root(), "contained":machine.contained
+        "root":machine.root(), "contained":machine.contained, "resume":true
     }), 16 * 1024).await?).context("无法解析远程 Claude Runtime 信息")?;
     anyhow::ensure!(
         host.socket.starts_with('/') && !host.socket.chars().any(char::is_control),
         "远程 Claude Runtime socket 路径无效"
     );
     Ok(host)
+}
+
+/// This Workspace/Agent's Claude host on the machine if one runs, never
+/// started for the asking: None when none does (YN-279, a goodbye).
+pub async fn claude_find(machine: &RemoteMachine, workspace_key: &str, agent_id: &str) -> Result<Option<ClaudeHost>> {
+    let found: Value = serde_json::from_slice(&helper(machine, json!({
+        "action":"claude_find", "workspaceKey":workspace_key, "agentId":agent_id,
+        "root":machine.root(), "contained":machine.contained
+    }), 16 * 1024).await?).context("无法解析远程 Claude Runtime 信息")?;
+    if found["absent"] == true {
+        return Ok(None);
+    }
+    let host: ClaudeHost = serde_json::from_value(found).context("无法解析远程 Claude Runtime 信息")?;
+    anyhow::ensure!(
+        host.socket.starts_with('/') && !host.socket.chars().any(char::is_control),
+        "远程 Claude Runtime socket 路径无效"
+    );
+    Ok(Some(host))
 }
 
 /// SSH joined to the host's socket: its stdin and stdout carry the bridge
@@ -1158,7 +1179,7 @@ with tempfile.TemporaryDirectory() as directory:
         fake_runtime(&root, "process.stdin.resume();");
         let (digest, archive) = claude_runtime_archive(&root).unwrap();
         assert!(run_install(&home, &digest, &archive).status.success());
-        let ensure = |agent: &str| {
+        let ask = |action: &str, agent: &str, resume: bool| {
             let mut child = std::process::Command::new("python3")
                 .args(["-c", HELPER])
                 .env("HOME", &home)
@@ -1168,10 +1189,16 @@ with tempfile.TemporaryDirectory() as directory:
                 .spawn()
                 .unwrap();
             child.stdin.take().unwrap().write_all(serde_json::to_string(&json!({
-                "action":"claude_ensure","workspaceKey":"ws","agentId":agent,"digest":digest,"root":DEFAULT_ROOT
+                "action":action,"workspaceKey":"ws","agentId":agent,"digest":digest,"root":DEFAULT_ROOT,"resume":resume
             })).unwrap().as_bytes()).unwrap();
             child.wait_with_output().unwrap()
         };
+        let ensure_with = |agent: &str, resume: bool| ask("claude_ensure", agent, resume);
+        let find = |agent: &str| serde_json::from_slice::<Value>(&ask("claude_find", agent, false).stdout).unwrap();
+        let ensure = |agent: &str| ensure_with(agent, false);
+        // Asked only to find it, nothing is started (YN-279).
+        assert_eq!(find("agent-one"), json!({"absent":true}));
+        assert!(!home.join(".yuzuno/claude").exists() || std::fs::read_dir(home.join(".yuzuno/claude")).unwrap().next().is_none());
         let first = ensure("agent-one");
         // What the host said, when it ended before its socket was ready.
         let host_out = || {
@@ -1207,6 +1234,19 @@ with tempfile.TemporaryDirectory() as directory:
         let refused = ensure("agent-one");
         assert!(!refused.status.success());
         assert!(String::from_utf8_lossy(&refused.stderr).contains("上一轮仍在"), "{}", String::from_utf8_lossy(&refused.stderr));
+        // A host from before YN-279 is refused even to a Core that can resume.
+        assert!(!ensure_with("agent-one", true).status.success());
+        // One holding its turn for protocol 2 is found for a Core that can
+        // resume it, never for one that can't (YN-279).
+        std::fs::write(std::path::Path::new(&host.root).join("state.json"), r#"{"busy":true,"attached":false,"holding":true,"protocol":2}"#).unwrap();
+        assert!(!ensure("agent-one").status.success());
+        let resumed = ensure_with("agent-one", true);
+        assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+        let resumed: ClaudeHost = serde_json::from_slice(&resumed.stdout).unwrap();
+        assert_eq!((resumed.pid, resumed.instance_id.clone()), (host.pid, host.instance_id.clone()));
+        let found: ClaudeHost = serde_json::from_value(find("agent-one")).unwrap();
+        assert_eq!((found.pid, found.socket.clone()), (host.pid, host.socket.clone()), "found as it runs, whatever its state");
+        assert_eq!(find("agent-two"), json!({"absent":true}), "never started for the asking");
         // Another Agent has its own host.
         let other: ClaudeHost = serde_json::from_slice(&ensure("agent-two").stdout).unwrap();
         let _stop_other = Stop(other.pid);
@@ -1363,7 +1403,7 @@ with tempfile.TemporaryDirectory() as directory:
             ..Default::default()
         };
         // An Agent from before data roots: its runtime is in the legacy root.
-        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, host_instance: None }).unwrap();
+        let mut old = serde_json::to_value(crate::model::RemoteAgent { machine: registered.clone(), runtime: None, launch_requested: false, host_instance: None, host_resumable: false, host_holds: false }).unwrap();
         old["machine"].as_object_mut().unwrap().remove("dataRoot");
         let old: crate::model::RemoteAgent = serde_json::from_value(old).unwrap();
         assert_eq!(old.machine.root(), LEGACY_ROOT);

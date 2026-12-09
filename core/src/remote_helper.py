@@ -257,12 +257,35 @@ def claude_host_ready(host):
             and "remote-host.mjs" in identity and host["root"] in identity)
 
 
-def claude_ensure(request):
-    """Start, or find, this Workspace/Agent's Claude host. A host whose earlier
-    turn still runs without a client is never attached to or replaced."""
+def claude_host_root(request):
+    """The private folder of this Workspace/Agent's Claude host."""
     workspace, agent = request["workspaceKey"], request["agentId"]
     if not isinstance(workspace, str) or not workspace or not isinstance(agent, str) or not agent:
         raise ValueError("Runtime 需要稳定的 Workspace 和 Agent 标识")
+    key = hashlib.sha256(json.dumps([workspace, agent]).encode()).hexdigest()[:24]
+    return data_root(request) / "claude" / key
+
+
+def claude_find(request):
+    """This Workspace/Agent's Claude host if one runs, never started for the
+    asking (YN-279: Core's goodbye after its connection dropped), else
+    {"absent": true}."""
+    root = claude_host_root(request)
+    metadata = root / "host.json"
+    if metadata.is_symlink() or not metadata.is_file():
+        return {"absent": True}
+    host = json.loads(metadata.read_text())
+    if host.get("root") != str(root) or not claude_host_ready(host) or not socket_alive(root / "claude.sock"):
+        return {"absent": True}
+    return host
+
+
+def claude_ensure(request):
+    """Start, or find, this Workspace/Agent's Claude host. A host whose earlier
+    turn still runs without a client is never attached to or replaced, unless
+    the request can resume it (`resume`, YN-279) and the host serves protocol
+    2: its client then names the session it takes over (remote-host.mjs)."""
+    root = claude_host_root(request)
     runtime = claude_runtime_dir(request)
     if runtime is None:
         raise ValueError("Claude Runtime 尚未安装到这台机器")
@@ -270,10 +293,7 @@ def claude_ensure(request):
     if not node:
         raise ValueError("远程机器找不到 Node.js；请先安装 Node 20 或更新版本")
     env = session_env(request)
-    base = data_root(request)
-    private_dir(base / "claude")
-    key = hashlib.sha256(json.dumps([workspace, agent]).encode()).hexdigest()[:24]
-    root = base / "claude" / key
+    private_dir(root.parent)
     private_dir(root)
     sock = root / "claude.sock"
     if len(os.fsencode(sock)) >= 104:
@@ -296,7 +316,8 @@ def claude_ensure(request):
         if previous and previous.get("root") == str(root) and claude_host_ready(previous):
             state_path = root / "state.json"
             state = json.loads(state_path.read_text()) if state_path.is_file() else {}
-            if state.get("busy") and not state.get("attached"):
+            resumable = request.get("resume") is True and state.get("protocol") == 2
+            if state.get("busy") and not state.get("attached") and not resumable:
                 raise ValueError("这个 Agent 上一轮仍在 {} 上运行（Yuzuno 断开时它正在执行）；它结束后会自行退出，届时再重连即可恢复同一 Session"
                                  .format(socket.gethostname()))
             if not state.get("stopping") and socket_alive(sock):
@@ -607,6 +628,8 @@ def main():
         response = {"installed": root is not None, "node": shutil.which("node"), "path": os.environ["PATH"]}
     elif action == "claude_ensure":
         response = claude_ensure(request)
+    elif action == "claude_find":
+        response = claude_find(request)
     elif action == "quota":
         response = {}
         if request.get("cswap") is True:
