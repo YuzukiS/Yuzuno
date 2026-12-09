@@ -83,6 +83,11 @@ pub struct MachineCheck {
     pub harnesses: Vec<HarnessCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_folder: Option<FolderCheck>,
+    /// An SSH machine's first-run items (YN-280): what a first Job or Agent
+    /// there needs, each with where it is fixed. Empty for the Core host and
+    /// for a check from before them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub first_run: Vec<crate::machine_first_run::FirstRunItem>,
 }
 
 /// What an SSH machine runs on, as Core last learnt it (YN-104): its newest
@@ -394,7 +399,7 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
     let clock = Instant::now();
     let mut result = MachineCheck {
         machine_id: machine_id.into(), started_at: stamp(started), checked_at: String::new(), duration_ms: 0,
-        reachable: false, error: None, host: None, harnesses: vec![], default_folder: None,
+        reachable: false, error: None, host: None, harnesses: vec![], default_folder: None, first_run: vec![],
     };
     // The SSH machine as this check found it stored; see record_ssh_machine_check.
     let mut probed = None;
@@ -416,6 +421,10 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
         match remote::probe(&machine).await {
             Ok(info) => {
                 result.reachable = true;
+                // What a first Job there would find (YN-280), read by the
+                // Jobs helper as a start would read it.
+                let preflight = crate::jobs::machine_preflight(&machine).await;
+                result.first_run = crate::machine_first_run::items(&machine, &info, &preflight);
                 result.harnesses = ssh_harnesses(&info);
                 result.default_folder = Some(FolderCheck {
                     path: machine.default_cwd.clone(), resolved: info.default_cwd, error: info.default_cwd_error });
@@ -423,6 +432,7 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
             }
             Err(error) => {
                 result.error = Some(error.to_string().chars().take(2000).collect());
+                result.first_run = crate::machine_first_run::unreachable(&format!("{error:#}"));
                 result.harnesses = vec![unsupported];
             }
         }
@@ -539,7 +549,7 @@ mod tests {
         let moved = RemoteMachine { target: "new-box".into(), ..machine.clone() };
         assert_eq!(known_platform(&moved, None, &attempts), None);
         let reached = MachineCheck { machine_id: "m1".into(), started_at: "s".into(), checked_at: "c".into(), duration_ms: 1,
-            reachable: true, error: None, harnesses: vec![], default_folder: None,
+            reachable: true, error: None, harnesses: vec![], default_folder: None, first_run: vec![],
             host: Some(HostFacts { hostname: "box".into(), platform: "Linux".into(), home: "/home/u".into() }) };
         assert_eq!(known_platform(&machine, Some(&reached), &attempts).as_deref(), Some("Linux"));
         let unreached = MachineCheck { reachable: false, host: None, error: Some("refused".into()), ..reached.clone() };
@@ -642,7 +652,7 @@ mod tests {
         store.add_machine(&probed).unwrap();
         let check = |started: &str| MachineCheck {
             machine_id: "m1".into(), started_at: started.into(), checked_at: started.into(), duration_ms: 1,
-            reachable: true, error: None, host: None, harnesses: vec![], default_folder: None,
+            reachable: true, error: None, host: None, harnesses: vec![], default_folder: None, first_run: vec![],
         };
         // The data root changes while the check runs: its result is refused.
         let moved = RemoteMachine { data_root: Some("/srv/synthetic/root-b".into()), ..probed.clone() };

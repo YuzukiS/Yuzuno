@@ -79,9 +79,14 @@ fn a_checkpoint_is_declared_for_this_host_only_and_its_protocol_is_checked() {
     let mut short = request("short");
     short["timeoutSeconds"] = json!(60);
     assert!(parse(short).unwrap().validate().unwrap_err().to_string().contains("shorter than timeoutSeconds"));
+    // With machineId it is a machine's to refuse (YN-280): an SSH Linux
+    // machine takes it, windows does not, and a Mac is refused at submit.
     let mut remote = request("remote");
     remote["machineId"] = json!("lab");
-    assert!(parse(remote).unwrap().validate().unwrap_err().to_string().contains("this Core's host only"));
+    parse(remote).unwrap().validate().unwrap();
+    let mut windows = request("windows");
+    windows["machineId"] = json!("windows");
+    assert!(parse(windows).unwrap().validate().unwrap_err().to_string().contains("not available on Windows"));
     let mut unknown = request("unknown");
     unknown["checkpoint"]["dir"] = json!("/elsewhere");
     assert!(parse(unknown).is_err());

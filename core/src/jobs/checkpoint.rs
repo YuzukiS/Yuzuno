@@ -26,6 +26,14 @@
 //! again before the command starts. For a run's stage that Job is the stage's
 //! next attempt, in its run (runs.rs `resume_stage`). Core never stops or
 //! resumes by itself.
+//!
+//! On an SSH Linux machine (YN-280) the attempt's supervisor there plays the
+//! wrapper's part (remote_job.py): the stop goes to it through the helper's
+//! `checkpoint` call, it sends the declared signal to the command, cancels it
+//! itself once the grace period has passed (whether Core can reach the
+//! machine then or not), checks the files there and records the check with
+//! the attempt's outcome. The checkpoint stays on that machine, under the
+//! job's cwd, and the resumed Job runs there too, on the same submission.
 use super::{
     changed, host,
     store::{get, notify_message, save},
@@ -62,9 +70,13 @@ pub(super) async fn stop(ws: &Arc<Workspace>, actor: Option<String>, id: String)
         return Ok(job);
     }
     changed(ws);
-    let answer = host::control(&ws.data_dir, &job, "checkpoint")
-        .await
-        .unwrap_or_else(|error| json!({"delivered":false,"reason":format!("The host helper did not confirm the stop: {error:#}")}));
+    let answer = if job["executor"]["kind"] == super::remote::SSH {
+        super::remote::checkpoint_stop(ws, &job).await
+    } else {
+        host::control(&ws.data_dir, &job, "checkpoint")
+            .await
+            .unwrap_or_else(|error| json!({"delivered":false,"reason":format!("The host helper did not confirm the stop: {error:#}")}))
+    };
     let attempt = job["attempt"].clone();
     let job = ws
         .stored(move |s| s.record_checkpoint_stop(&id, &attempt, &answer))
@@ -84,7 +96,9 @@ pub(super) async fn resume(ws: &Arc<Workspace>, actor: Option<String>, id: Strin
     let from = resumable(&job)?;
     // A run's stage resumes as its next attempt, in its run (YN-30).
     if job["run"].is_object() {
-        host::local_host(&ws.data_dir)?;
+        if job["executor"].is_null() {
+            host::local_host(&ws.data_dir)?;
+        }
         let next = ws.stored(move |s| s.resume_stage(&id, from)).await?;
         changed(ws);
         ws.jobs.wake.notify_one();
@@ -96,6 +110,9 @@ pub(super) async fn resume(ws: &Arc<Workspace>, actor: Option<String>, id: Strin
     let prior = input.clone();
     let job = match ws.stored(move |s| s.previous_job(None, &prior)).await? {
         Some(job) => job,
+        // On the SSH machine it stopped on, where its checkpoint is, through
+        // the path job_submit creates a remote Job by (YN-280).
+        None if input.machine_id.is_some() => super::create_remote(ws, None, input).await?,
         None => {
             let helper = host::helper(&ws.data_dir).await?;
             let capability = host::invoke(&helper, "capabilities", None, None).await?;
@@ -115,7 +132,10 @@ pub(super) async fn resume(ws: &Arc<Workspace>, actor: Option<String>, id: Strin
 /// it when the stopped attempt ended.
 pub(super) fn resumable(job: &Value) -> Result<Value> {
     ensure!(job["checkpoint"].is_object(), "This job declared no checkpoint");
-    ensure!(job["executor"].is_null(), "Only a job on this Core's host resumes from a checkpoint");
+    ensure!(
+        job["executor"].is_null() || job["executor"]["kind"] == super::remote::SSH,
+        "Only a job on this Core's host or an SSH machine resumes from a checkpoint"
+    );
     ensure!(
         job["reserved"] == false && job["finishedAt"].is_string(),
         "The job has not ended yet; it can be resumed once it has stopped at its checkpoint"
@@ -139,6 +159,10 @@ pub(super) fn submission(job: &Value) -> Result<Submit> {
         if !job[field].is_null() {
             input[field] = job[field].clone();
         }
+    }
+    // On the SSH machine it ran on, as resolved for it then (YN-280).
+    if job["executor"]["kind"] == super::remote::SSH {
+        input["machineId"] = job["executor"]["machineId"].clone();
     }
     serde_json::from_value(input).context("The stopped job's submission cannot be read again")
 }
@@ -181,6 +205,21 @@ fn tell(db: &Connection, job: &Value, event: &str, body: String) -> Result<()> {
     let name = job["name"].as_str().unwrap_or("");
     notify_message(db, &job["agent"], task, job, event, name, "", body)?;
     Ok(())
+}
+
+/// "local job NAME (ID)", or "job NAME (ID) on MACHINE" for one on an SSH
+/// machine (YN-280).
+fn named(job: &Value) -> String {
+    let (name, id) = (job["name"].as_str().unwrap_or(""), job["id"].as_str().unwrap_or(""));
+    match job["executor"]["machineName"].as_str() {
+        Some(machine) if job["executor"]["kind"] == super::remote::SSH => format!("job {name} ({id}) on {machine}"),
+        _ => format!("local job {name} ({id})"),
+    }
+}
+
+fn capitalized(text: String) -> String {
+    let mut chars = text.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
 fn task_ref(db: &Connection, job: &Value) -> Result<String> {
@@ -267,13 +306,12 @@ impl Store {
         job["checkpointStop"]["state"] = json!(state);
         job["checkpointStop"]["reason"] = json!(reason);
         job["checkpointStop"]["answeredAt"] = json!(now());
-        job["checkpointStop"]["evidence"] = json!({"thawed":answer["thawed"]});
+        job["checkpointStop"]["evidence"] = json!({"thawed":answer["thawed"],"forward":answer["forward"]});
         if first {
-            let name = job["name"].as_str().unwrap_or("");
             let id = job["id"].as_str().unwrap_or("");
-            let body = format!("Local job {name} ({id}) is being stopped at a checkpoint by the user: its command is sent {} and has {} s to save and exit {}. \
+            let body = format!("{} is being stopped at a checkpoint by the user: its command is sent {} and has {} s to save and exit {}. \
                 Only a checkpoint the wrapper verifies makes it resumable, and only the user resumes it. Do not resubmit it. Task {}. job_get(jobId={id}) shows the stop.",
-                job["checkpoint"]["signal"].as_str().unwrap_or("SIGTERM"), job["checkpointStop"]["graceSeconds"],
+                capitalized(named(&job)), job["checkpoint"]["signal"].as_str().unwrap_or("SIGTERM"), job["checkpointStop"]["graceSeconds"],
                 job["checkpoint"]["stoppedExitCode"], task_ref(&tx, &job)?);
             tell(&tx, &job, "checkpointStop", body)?;
         }
@@ -331,8 +369,8 @@ impl Store {
         if job["checkpointStop"]["resumedAs"].is_null() {
             job["checkpointStop"]["resumedAs"] = json!(next);
             job["checkpointStop"]["resumedAt"] = json!(now());
-            let body = format!("The user resumed local job {} ({}) from its checkpoint as a new job ({next}), queued like any other; its command gets YUZUNO_RESUME_FROM. Task {}. job_get(jobId={next}) follows it.",
-                job["name"].as_str().unwrap_or(""), job["id"].as_str().unwrap_or(""), task_ref(&tx, &job)?);
+            let body = format!("The user resumed {} from its checkpoint as a new job ({next}), queued like any other; its command gets YUZUNO_RESUME_FROM. Task {}. job_get(jobId={next}) follows it.",
+                named(&job), task_ref(&tx, &job)?);
             tell(&tx, &job, "checkpointResumed", body)?;
             save(&tx, &job)?;
         }

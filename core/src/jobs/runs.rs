@@ -271,12 +271,11 @@ impl RunSubmit {
                     "Stage {key}: reuse names the job ID of an earlier attempt"
                 );
             }
-            // A remote GPU Job is a job_submit's (YN-83 S2 PR6): its machine is
-            // checked against the others and this host before it is queued.
-            ensure!(
-                stage.gpu.is_none() || stage.machine_id.as_deref().is_none_or(|m| matches!(m, super::CORE_HOST | super::AGENT_MACHINE)),
-                "Stage {key}: GPU admission on a remote machine is for job_submit in this version; omit gpu or machineId"
-            );
+            // A GPU stage on an SSH machine (YN-280) is admitted there as a
+            // remote GPU Job is: its machine is checked against the others and
+            // this host when the run is submitted (job_run_submit), and each
+            // attempt is fitted to a current reading of that machine's GPUs
+            // when it takes its slot (remote.rs reserve).
             // The stage named with the reason: tool errors show one message.
             // A stage on a machine has a remote Job's rules too.
             let submit = self.submit(stage);
@@ -2063,6 +2062,13 @@ impl Store {
         // It continues the stopped attempt; it is not a retry of it.
         next["checkpointFrom"] = from;
         next["retryOf"] = Value::Null;
+        // A stage on an SSH machine (YN-280): its request now names the
+        // checkpoint it continues from, so it is bound again with it, by the
+        // user's resume, while nothing of this attempt has been sent.
+        if next["executor"]["kind"] == super::remote::SSH && next["remote"]["prebound"].is_object() {
+            next["remote"]["digest"] = json!(super::remote::digest(&super::remote::spec(&next)));
+            next["remote"]["prebound"]["resumedAt"] = json!(now());
+        }
         save(&tx, &next)?;
         let next_id = next["id"].as_str().context("Missing job identity")?.to_owned();
         stopped["checkpointStop"]["resumedAs"] = json!(next_id);

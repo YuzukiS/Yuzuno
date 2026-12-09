@@ -387,8 +387,22 @@ pub(crate) static STAND_INS: std::sync::Mutex<Vec<(String, StandIn)>> = std::syn
 fn stand_in(machine: &RemoteMachine) -> Option<(Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>, String)> {
     STAND_INS.lock().unwrap().iter().find(|(id, _)| *id == machine.id).map(|(_, s)| (s.answer.clone(), s.program.clone()))
 }
+/// A stand-in machine's answer, for a helper other than this one (the Jobs
+/// helper's preflight in a machine check).
+#[cfg(test)]
+pub(crate) fn stand_in_answer(machine: &RemoteMachine) -> Option<Arc<dyn Fn(&Value) -> Result<Value> + Send + Sync>> {
+    stand_in(machine).map(|(answer, _)| answer)
+}
 
 async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Result<Vec<u8>> {
+    helper_over(machine, request, maximum, true).await
+}
+
+/// `helper`; `shared`: whether it may go through this Core's shared
+/// connection to the machine. A machine check never does: it is to find
+/// whether a new connection signs in and finds the host key it expects,
+/// which a connection already made would not show.
+async fn helper_over(machine: &RemoteMachine, request: Value, maximum: usize, shared: bool) -> Result<Vec<u8>> {
     #[cfg(test)]
     if let Some((answer, _)) = stand_in(machine) {
         let answered = answer(&request)?;
@@ -400,7 +414,15 @@ async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Resu
     }
     validate_machine(machine)?;
     let operation = async {
-        let mut child = ssh()
+        // Through this Core's shared connection to the machine when one is
+        // ready (jobs::ssh_mux, YN-280), held until the call ends; otherwise
+        // its own connection, as before.
+        let lease = if shared { crate::jobs::shared_ssh_lease("ssh", machine).await } else { None };
+        let mut command = match &lease {
+            Some(lease) => ssh_with_control("ssh", Control::Client(&lease.path)),
+            None => ssh(),
+        };
+        let mut child = command
             .args(["-o", "ClearAllForwardings=yes"])
             .arg(&machine.target)
             // Only fixed repository helper code enters the shell command. All
@@ -439,6 +461,7 @@ async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Resu
             errors
         )?;
         let status = child.wait().await?;
+        drop(lease);
         if !status.success() {
             bail!("远程操作失败：{}", String::from_utf8_lossy(&errors).trim());
         }
@@ -452,15 +475,17 @@ async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Resu
         .context("SSH 操作超时；远程 Runtime 若已启动会继续保留")?
 }
 
+/// What the machine has, over a connection of its own (a machine check).
 pub async fn probe(machine: &RemoteMachine) -> Result<RemoteInfo> {
     Ok(serde_json::from_slice(
-        &helper(
+        &helper_over(
             machine,
             json!({
                 "action":"probe", "codex":machine.codex, "defaultCwd":machine.default_cwd,
                 "root":machine.root(), "contained":machine.contained
             }),
             16 * 1024,
+            false,
         )
         .await?,
     )
@@ -844,7 +869,11 @@ pub async fn connect(
             let _ = tunnel.wait().await;
             bail!("SSH 已启动但远程 Codex WebSocket 未就绪；请检查连接与 Runtime");
         }
-        sleep(Duration::from_millis(150)).await;
+        // Until ssh listens, a try is refused at once on this host; each
+        // wait is time the forward may already be ready (YN-280 bench: 20 ms
+        // took 48-103 ms off the 150 ms used before; ssh's own ready line
+        // came after its session opened, later at 10 and 50 ms round trips).
+        sleep(Duration::from_millis(20)).await;
     }
 }
 

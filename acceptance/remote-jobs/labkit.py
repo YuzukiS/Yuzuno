@@ -4,6 +4,7 @@ port, its HTTP and MCP clients, and the remote job helper as a module."""
 import importlib.util
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import time
@@ -12,6 +13,17 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 HELPER = ROOT / "core/src/jobs/remote_job.py"
+
+
+def helper_run(request):
+    """The Jobs helper's command and stdin for one request (JSON text) on a
+    machine over SSH. The helper no longer fits in one argument of
+    `python3 -c` (Linux takes at most 128 KiB in one; YN-280), and Core
+    installs it there by its digest: this script, which installs nothing,
+    sends it on stdin instead and the short request inside the command."""
+    loader = ("import io, sys\nsource = sys.stdin.read()\nsys.stdin = io.StringIO(%r)\n"
+              "exec(compile(source, '<yuzuno-jobs-helper>', 'exec'), {'__name__': '__main__'})\n" % request)
+    return "python3 -c " + shlex.quote(loader), HELPER.read_text()
 
 
 def load_helper():

@@ -55,6 +55,16 @@ const SOCKET_PATH_LIMIT: usize = 108 - 1 - 17;
 const CONNECT_WAIT: Duration = Duration::from_secs(12);
 /// Calls a master carries at once; within any sshd's `MaxSessions`.
 const SESSIONS: usize = 1;
+/// How long a master may go without a call. It outlasts the gap between
+/// checks of an attempt its machine's session covers (remote.rs
+/// COVERED_EVERY, then up to a pass of the remote loop): measured in YN-280
+/// (ssh_mux_tests measure_the_shared_connection_at_the_covered_cadence),
+/// at 60 s, as before, every such check found its master spent, connected
+/// itself and started another that ended unused.
+pub(super) const IDLE: Duration = Duration::from_secs(90);
+/// How long a master lives, so that a name whose address changes in DNS is
+/// followed.
+const AGE: Duration = Duration::from_secs(300);
 
 pub(crate) struct Mux {
     /// Where this process's sockets are made, chosen on first use; None when
@@ -95,8 +105,25 @@ pub(crate) struct Lease {
 
 impl Default for Mux {
     fn default() -> Self {
-        Self::new(None, Duration::from_secs(60), Duration::from_secs(300), Duration::from_secs(60))
+        Self::new(None, IDLE, AGE, Duration::from_secs(60))
     }
+}
+
+/// This Core process's one Mux (YN-280): remote Job calls and a remote
+/// Agent's helper calls (remote.rs `helper`) share its masters, one per
+/// machine and where its target leads. Long sessions (a Claude attach, a
+/// Codex `-L` tunnel, a download) never use it, so they never hold the one
+/// session a master carries.
+pub(crate) fn shared() -> &'static Mux {
+    static SHARED: OnceLock<Mux> = OnceLock::new();
+    SHARED.get_or_init(Mux::default)
+}
+
+/// The shared master's socket for one short call to `machine` through
+/// `program`, when one is ready (`Mux::client`).
+pub(crate) async fn lease(program: &str, machine: &RemoteMachine) -> Option<Lease> {
+    let destination = destination(program, &machine.target).await?;
+    shared().client(program, machine, &destination)
 }
 
 fn key(machine: &RemoteMachine, destination: &str) -> String {

@@ -294,21 +294,61 @@ def member(info, group):
             and info["starttime"] >= group["starttime"])
 
 
+def scope_pids(cgroup):
+    """The PIDs in an attempt's own scope, cgroups below it included; [] once
+    it is gone. Raises Unclear when it is there but cannot be read: that is
+    not an empty scope."""
+    found, pending = [], ["/sys/fs/cgroup" + cgroup]
+    while pending:
+        top = pending.pop()
+        try:
+            with os.scandir(top) as entries:
+                below = [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+            text = read_text(top + "/cgroup.procs")
+        except FileNotFoundError:
+            # Gone (the scope itself once its last process has ended).
+            continue
+        except OSError as error:
+            raise Unclear("its scope's processes could not be read (%s)" % (error.strerror or error))
+        found += [int(word) for word in text.split() if word.isdigit()]
+        pending += below
+    return found
+
+
+def in_scope(pid, group):
+    """Whether the process is in the attempt's own scope (or a cgroup below
+    it) and is not its keeper: only when `group` names that scope."""
+    scope = group.get("scope")
+    if not scope or pid in (group.get("keep") or ()):
+        return False
+    now = cgroup_of(pid)
+    return now is not None and (now == scope or now.startswith(scope + "/"))
+
+
 def members(group):
-    """The live processes of the attempt's process group, on its boot only."""
+    """The live processes of the attempt's process group, on its boot only;
+    with group["scope"], also every live process in the attempt's own scope
+    but its keeper (group["keep"]), one that left the group included. A
+    zombie is not a member: only reaping ends it, and no signal does."""
     if group.get("bootId") != boot_id():
         return []
+    found = []
     leader = proc(group["sid"])
-    if leader is not None and leader["starttime"] != group["starttime"]:
-        # The number belongs to another process: Linux reuses it only once
-        # nothing of the attempt's session is left.
-        return []
-    return [pid for pid in all_pids() if member(proc(pid), group)]
+    # Unless the number belongs to another process: Linux reuses it only once
+    # nothing of the attempt's session is left.
+    if leader is None or leader["starttime"] == group["starttime"]:
+        found = [pid for pid in all_pids() if member(proc(pid), group)]
+    if group.get("scope"):
+        keep = group.get("keep") or ()
+        found += [pid for pid in scope_pids(group["scope"])
+                  if pid not in keep and pid not in found and proc(pid) is not None]
+    return found
 
 
 def send(pid, signum, group):
     """Signal one process, only after checking that it is still a member of
-    the attempt's group; through a pidfd, opened before the check, where the
+    the attempt's group, or in the attempt's own scope when `group` names one
+    (never its keeper); through a pidfd, opened before the check, where the
     system has one, so the PID cannot change hands in between."""
     handle = None
     try:
@@ -318,7 +358,7 @@ def send(pid, signum, group):
     except OSError:
         handle = None
     try:
-        if not member(proc(pid), group):
+        if not (member(proc(pid), group) or in_scope(pid, group)):
             return
         if handle is None:
             os.kill(pid, signum)
@@ -925,13 +965,11 @@ def wait_freezer(cgroup, frozen, seconds):
         time.sleep(0.02)
 
 
-def own_scope(root, intent):
-    """The attempt's own transient scope, proven before anything is frozen or
-    thawed: the unit named for this attempt, recorded by its supervisor
-    (limits.json) with its cgroup, which this account's systemd still
-    describes as this attempt's with that cgroup, in the boot its processes
-    started in. Nothing named by a request is ever used. (scope, None), or
-    (None, why) when there is none: then nothing may be frozen."""
+def recorded_scope(root, intent):
+    """The scope the attempt's supervisor recorded for it (limits.json): the
+    unit named for this attempt, with a cgroup of that name, in the boot its
+    processes started in. Nothing named by a request is ever used.
+    (unit, cgroup), or (None, why)."""
     unit = "yuzuno-remote-job-%s.scope" % intent["attempt"]
     held = read_json(Path(root) / "limits.json")
     if not held:
@@ -944,6 +982,18 @@ def own_scope(root, intent):
     started = read_json(Path(root) / "started.json")
     if not started or started.get("bootId") != boot_id():
         return None, "its processes are not from this boot of the machine"
+    return (unit, group), None
+
+
+def own_scope(root, intent):
+    """The attempt's own transient scope, proven before anything is frozen or
+    thawed: the scope it recorded (recorded_scope), which this account's
+    systemd still describes as this attempt's with that cgroup. (scope,
+    None), or (None, why) when there is none: then nothing may be frozen."""
+    recorded, why = recorded_scope(root, intent)
+    if recorded is None:
+        return None, why
+    unit, group = recorded
     try:
         shown = subprocess.run(["systemctl", "--user", "show", "-p", "Description", "-p", "ControlGroup",
                                 "-p", "ActiveState", "--", unit],
@@ -983,6 +1033,140 @@ def thaw_for_stop(root, intent):
     code, error = scope_control(scope, "thaw")
     return {"wasFrozen": True, "thawReturnCode": code, "thawError": error,
             "freezer": wait_freezer(scope["cgroup"], False, 3)}
+
+
+# What an outcome says a stop reached, without and with a scope of its own.
+STOPPED_WHAT = ("its process group was stopped", "its process group and its own scope were stopped")
+
+
+# Stop at a checkpoint (YN-280), as on Core's own host (host.py, T-109): the
+# command saves under <cwd>/.yuzuno-checkpoints/<attempt>/, created fresh for
+# the attempt, and lists the files last in manifest.json. Fewer files than
+# there (1000), with shorter names, so that Core's record of them always fits
+# in one reply.
+CHECKPOINTS = ".yuzuno-checkpoints"
+CHECKPOINT_SIGNALS = {"SIGTERM": signal.SIGTERM, "SIGINT": signal.SIGINT, "SIGUSR1": signal.SIGUSR1}
+CHECKPOINT_FILES = 100
+CHECKPOINT_NAME = 256
+MANIFEST_LIMIT = 1024 * 1024
+
+
+def checkpoint_dir(spec, attempt):
+    return Path(spec["cwd"]) / CHECKPOINTS / attempt
+
+
+def checkpoint_files(base, manifest):
+    """The files a manifest lists, each a regular file inside `base` reached
+    without a link, with this helper's own full digest; or why not."""
+    listed = manifest.get("files")
+    if not isinstance(listed, list) or not listed:
+        return None, "the manifest lists no files"
+    if len(listed) > CHECKPOINT_FILES:
+        return None, "the manifest lists more than %d files (on a remote machine)" % CHECKPOINT_FILES
+    real = base.resolve()
+    files = []
+    for entry in listed:
+        name = entry.get("path") if isinstance(entry, dict) else None
+        if (not isinstance(name, str) or not name or len(name.encode("utf-8", "replace")) > CHECKPOINT_NAME
+                or name.startswith("/") or ".." in Path(name).parts or Path(name) == Path("manifest.json")):
+            return None, "the manifest lists an invalid path: %s" % str(name)[:200]
+        path = base / name
+        try:
+            before = path.lstat()
+            if not stat.S_ISREG(before.st_mode):
+                return None, "%s is not a regular file" % name
+            if path.resolve() != real / name:
+                return None, "%s is reached through a link" % name
+            hashed = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    hashed.update(chunk)
+            after = path.lstat()
+        except FileNotFoundError:
+            return None, "%s is missing" % name
+        except OSError as error:
+            return None, "%s cannot be read: %s" % (name, error.strerror or error)
+        if (after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns):
+            return None, "%s changed while it was being checked" % name
+        sha = hashed.hexdigest()
+        if entry.get("sha256") not in (None, sha):
+            return None, "%s does not match the digest the manifest records" % name
+        files.append({"path": name, "bytes": after.st_size, "sha256": sha})
+    return files, None
+
+
+def verify_checkpoint(spec, root, attempt, code):
+    """After the command exited: whether this attempt left a checkpoint made
+    for this stop request. None when no stop was requested."""
+    request = read_json(Path(root) / "checkpoint-stop.json")
+    if not request:
+        return None
+    declared = spec["checkpoint"]
+    base = checkpoint_dir(spec, attempt)
+    checked = {"ok": False, "requestedAt": request.get("requestedAt"), "nonce": request.get("nonce"),
+               "dir": str(base), "exitCode": code, "forward": read_json(Path(root) / "checkpoint-forward.json")}
+
+    def no(reason):
+        checked.update(reason=reason, checkedAt=time.time())
+        return checked
+    if code != declared["stoppedExitCode"]:
+        return no("the command exited %s, not the declared stopped code %s" % (code, declared["stoppedExitCode"]))
+    manifest_path = base / "manifest.json"
+    try:
+        info = manifest_path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return no("manifest.json is not a regular file")
+        if info.st_size > MANIFEST_LIMIT:
+            return no("manifest.json is larger than 1 MiB")
+        with manifest_path.open("rb") as stream:
+            raw = stream.read(MANIFEST_LIMIT + 1)
+        manifest = json.loads(raw.decode("utf-8"))
+    except FileNotFoundError:
+        return no("no manifest.json was written")
+    except (ValueError, UnicodeDecodeError, RecursionError, OSError) as error:
+        return no("manifest.json is not readable JSON: %s" % str(error)[:200])
+    if not isinstance(manifest, dict):
+        return no("manifest.json is not a JSON object")
+    if manifest.get("attempt") != attempt:
+        return no("the manifest names another attempt")
+    if manifest.get("nonce") != request.get("nonce"):
+        return no("the manifest does not name this stop request")
+    files, problem = checkpoint_files(base, manifest)
+    if problem:
+        return no(problem)
+    progress = manifest.get("progress")
+    checked.update(ok=True, reason=None, manifestSha256=hashlib.sha256(raw).hexdigest(), files=files,
+                   progress=progress if len(json.dumps(progress)) <= 4096 else None, checkedAt=time.time())
+    return checked
+
+
+def checkpoint_source_problem(spec):
+    """Before a resumed attempt starts: the checkpoint it resumes from is in
+    its own folder under this cwd, and still exactly what was verified when
+    its attempt stopped. None when nothing changed."""
+    source = spec["checkpointFrom"]
+    base = Path(source["dir"])
+    if base != checkpoint_dir(spec, source["attempt"]):
+        return "the checkpoint it resumes from is not its attempt's folder under this working directory"
+    try:
+        with (base / "manifest.json").open("rb") as stream:
+            raw = stream.read(MANIFEST_LIMIT + 1)
+    except OSError:
+        return "the checkpoint it resumes from has no manifest at %s" % base
+    if hashlib.sha256(raw).hexdigest() != source["manifestSha256"]:
+        return "the checkpoint manifest it resumes from has changed since it was verified"
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return "the checkpoint manifest it resumes from is not JSON"
+    if not isinstance(manifest, dict):
+        return "the checkpoint manifest it resumes from is not a JSON object"
+    files, problem = checkpoint_files(base, manifest)
+    if problem:
+        return "the checkpoint it resumes from: %s" % problem
+    if [(f["path"], f["sha256"]) for f in files] != [(f["path"], f["sha256"]) for f in source["files"]]:
+        return "a checkpoint file it resumes from has changed since it was verified"
+    return None
 '''
 
 exec(COMMON)
@@ -1202,6 +1386,16 @@ if pid == 0:
         # The GPUs reserved for this attempt, and only those (as host.py).
         reserved = (spec.get("gpu") or {}).get("reserved") or []
         env = dict(spec["env"], CUDA_VISIBLE_DEVICES=",".join(reserved), YUZUNO_JOB_GPUS=",".join(reserved)) if reserved else spec["env"]
+        if spec.get("checkpoint") or spec.get("checkpointFrom"):
+            # As on Core's own host (host.py attempt_env): which attempt this
+            # is, where it saves, the file its stop request appears in, and
+            # the manifest a resumed attempt continues from (YN-280).
+            env = dict(env, YUZUNO_JOB_ID=intent["jobId"], YUZUNO_JOB_ATTEMPT=intent["attempt"])
+            if spec.get("checkpoint"):
+                env.update(YUZUNO_CHECKPOINT_DIR=str(checkpoint_dir(spec, intent["attempt"])),
+                           YUZUNO_CHECKPOINT_REQUEST=str(root / "checkpoint-stop.json"))
+            if spec.get("checkpointFrom"):
+                env["YUZUNO_RESUME_FROM"] = str(Path(spec["checkpointFrom"]["dir"]) / "manifest.json")
         os.execvpe(spec["argv"][0], spec["argv"], env)
     except BaseException as error:
         try:
@@ -1258,6 +1452,25 @@ if child and not refused and "needs" in spec:
         refused = upstream_problem(spec)
     except Exception as error:
         refused = "Not started on this machine: its upstream artifacts could not be checked (%s)" % error
+if child and not refused and spec.get("checkpointFrom"):
+    # A resumed attempt (YN-280): the checkpoint it continues from is still
+    # exactly what was verified when its attempt stopped, as host.py checks it.
+    try:
+        problem = checkpoint_source_problem(spec)
+    except Exception as error:
+        problem = "the checkpoint it resumes from could not be checked (%s)" % error
+    if problem:
+        refused = "Not started on this machine: %s" % problem
+if child and not refused and spec.get("checkpoint"):
+    # Where this attempt saves: a folder of its own, made fresh now.
+    base = checkpoint_dir(spec, intent["attempt"])
+    try:
+        base.parent.mkdir(exist_ok=True)
+        base.mkdir()
+    except FileExistsError:
+        refused = "Not started on this machine: %s already exists; each attempt saves into a new one" % base
+    except OSError as error:
+        refused = "Not started on this machine: %s cannot be created for checkpoints: %s" % (base, error.strerror or error)
 if refused:
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
@@ -1309,6 +1522,11 @@ try:
                                     "clock": BOOT_CLOCK})
 except OSError:
     pass
+# What cancel, a timeout and the command's end stop: its process group and,
+# where the attempt has a scope of its own, every process in that scope but
+# its keeper, one that left the group included (YN-280). Each is checked again
+# before every signal: a member of the group, or in this scope's cgroup.
+reach = dict(group, scope=held["cgroup"], keep=[kept[0]]) if held else group
 why = None
 # Whether the stop this supervisor asked for was confirmed; nothing to stop
 # yet counts as settled.
@@ -1316,6 +1534,38 @@ stopped = True
 seen = {}
 sampled = 0.0
 thawed = None
+# A stop at a checkpoint (YN-280): the declared signal, sent once to the
+# command itself, and the end of its grace period on boot_clock, from the
+# request's own time on this boot (or from when it is first seen here).
+forward = grace_end = None
+
+
+def forward_checkpoint():
+    global forward, grace_end
+    try:
+        asked = read_json(root / "checkpoint-stop.json")
+    except Unclear:
+        return
+    if not (isinstance(asked, dict) and asked.get("attempt") == intent["attempt"]):
+        return
+    name = spec["checkpoint"]["signal"]
+    forward = {"signal": name, "pid": pid, "at": time.time()}
+    try:
+        # The command is this supervisor's own child, not yet reaped: its
+        # PID cannot have changed hands.
+        os.kill(pid, CHECKPOINT_SIGNALS[name])
+    except ProcessLookupError:
+        forward["problem"] = "the command had already exited"
+    try:
+        atomic(root / "checkpoint-forward.json", forward)
+    except OSError:
+        pass
+    at = asked.get("monotonic")
+    since = at if (isinstance(at, (int, float)) and not isinstance(at, bool) and asked.get("bootId") == boot_id()
+                   and on_boot_clock(asked) and at <= boot_clock()) else boot_clock()
+    grace_end = since + spec["checkpoint"]["graceSeconds"]
+
+
 while True:
     if held and time.monotonic() - sampled >= 1:
         sample(held, seen)
@@ -1323,31 +1573,41 @@ while True:
     done, status = os.waitpid(pid, os.WNOHANG)
     if done:
         break
+    if why is None and forward is None and spec.get("checkpoint") and (root / "checkpoint-stop.json").exists():
+        forward_checkpoint()
     if why is None:
         if (root / "cancel.json").exists():
             why = "cancel"
         elif boot_clock() > deadline:
             # The timeout counts while the job is paused, as for local jobs.
             why = "timeout"
+        elif grace_end is not None and boot_clock() > grace_end:
+            # Still running past its stop's grace period: stopped as the
+            # user's cancel would stop it, and not resumable.
+            why = "checkpoint"
         if why:
             # A paused job is thawed first, so its processes can act on TERM.
             thawed = thaw_for_stop(root, intent) if held else None
-            # Until nothing of the group is left; the leader is then a zombie.
-            stopped = stop(group)
+            # Until nothing of the group (and scope) is left; the leader is
+            # then a zombie.
+            stopped = stop(reach)
     elif not stopped:
         # Last time this machine could not be asked, so nothing was
         # signalled. A group that was never reached is not a stopped one:
         # keep trying while the command is still being waited on.
-        stopped = stop(group)
+        stopped = stop(reach)
     time.sleep(0.2)
-# The command has exited; nothing of its group may outlive it, and the
+# The command has exited; nothing of its group, nor of its own scope, may
+# outlive it (as systemd stops what is left of a local job's unit), and the
 # outcome is written only once nothing is left.
 # None when this machine could not be asked: not reported as none left.
-remaining = live(group)
+remaining = live(reach)
 leftovers = None if remaining is None else len(remaining)
+# Of those, the ones only its scope reached: they had left the group.
+escaped = None if remaining is None else len([p for p in remaining if not member(proc(p), group)])
 if held and leftovers != 0:
     thawed = thaw_for_stop(root, intent) or thawed
-settled = stop(group)
+settled = stop(reach)
 reader.join(5)
 if held:
     # Its keeper still holds the scope: the final accounting, then let it go.
@@ -1363,14 +1623,37 @@ if kept:
         pass
 code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
 signum = -code if code < 0 else None
+# What a stop at a checkpoint left (YN-280): checked once nothing of the
+# attempt is left to write into it, before the outcome, which releases the slot.
+checkpointed = None
+if spec.get("checkpoint") and settled and (root / "checkpoint-stop.json").exists():
+    try:
+        atomic(root / "checkpoint-exit.json", {"attempt": intent["attempt"], "exitCode": code, "at": time.time()})
+    except OSError:
+        pass
+    if why == "checkpoint":
+        checkpointed = {"ok": False, "dir": str(checkpoint_dir(spec, intent["attempt"])), "exitCode": code,
+                        "forward": forward, "checkedAt": time.time(),
+                        "reason": "still running %d s after the stop" % spec["checkpoint"]["graceSeconds"]}
+    else:
+        try:
+            checkpointed = verify_checkpoint(spec, root, intent["attempt"], code)
+        except Exception as error:
+            checkpointed = {"ok": False, "reason": ("the checkpoint could not be checked: %s" % error)[:300]}
+    if checkpointed is not None:
+        try:
+            atomic(root / "checkpoint.json", checkpointed)
+        except OSError:
+            pass
+where = "its process group or its own scope" if held else "its process group"
 if why is not None:
     note = ""
 elif leftovers is None:
     # Said rather than counted as none: the outcome never claims a group was
     # empty on a machine that could not be asked.
-    note = "; whether any process was left in its process group could not be checked on this machine"
+    note = "; whether any process was left in %s could not be checked on this machine" % where
 elif leftovers:
-    note = "; %d process(es) left in its process group were stopped" % leftovers
+    note = "; %d process(es) left in %s were stopped" % (leftovers, where)
 else:
     note = ""
 extra = None
@@ -1387,6 +1670,13 @@ if plan:
     extra = {"limits": used}
 if thawed:
     extra = dict(extra or {}, thawedToStop=thawed)
+if checkpointed is not None:
+    extra = dict(extra or {}, checkpoint=checkpointed)
+if held:
+    # What a stop reached: the scope by its unit, and how many processes
+    # left at the end had left the group and were reached only in it.
+    extra = dict(extra or {}, stopReach={"processGroup": group["pgid"], "scope": held["unit"],
+                                         "outsideGroupAtEnd": escaped})
 if checked_guard:
     extra = dict(extra or {}, guard=checked_guard)
 # The Git guard again, now that the command exited by itself (YN-194, as
@@ -1409,10 +1699,17 @@ if not settled:
     # it. Before this, an unbounded stop() could only return once the group
     # was empty, so the outcome below was safe to write unconditionally.
     pass
+elif checkpointed and checkpointed.get("ok") is True:
+    # Stopped at a verified checkpoint: an end the user asked for (host.py).
+    outcome(root, intent, "cancelled", "Stopped at the user's request at a verified checkpoint; only the user resumes it",
+            code, signum, extra)
+elif why == "checkpoint":
+    outcome(root, intent, "cancelled", "Not stopped at a checkpoint within %d s of the user's stop; %s" % (
+        spec["checkpoint"]["graceSeconds"], STOPPED_WHAT[bool(held)]), code, signum, extra)
 elif why == "cancel" or (root / "cancel.json").exists():
-    outcome(root, intent, "cancelled", "Cancelled; its process group was stopped", code, signum, extra)
+    outcome(root, intent, "cancelled", "Cancelled; %s" % STOPPED_WHAT[bool(held)], code, signum, extra)
 elif why == "timeout":
-    outcome(root, intent, "failed", "timeout after %d s; its process group was stopped" % spec["timeoutSeconds"],
+    outcome(root, intent, "failed", "timeout after %d s; %s" % (spec["timeoutSeconds"], STOPPED_WHAT[bool(held)]),
             code, signum, extra)
 elif code == 0 and spec.get("artifacts"):
     # As for local jobs, after a clean exit only: each declared artifact on
@@ -1496,9 +1793,10 @@ def digest(spec):
     """What the attempt runs, encoded without ambiguity; Core computes the same.
     A start that carries limits is v2 and binds them too; one that carries
     frozen inputs or declared artifacts is v3 and binds those as well; one
-    with git, outputs, needs or gpu is v4: v3's fields and those. An attempt
-    recorded with an earlier version keeps the digest it was recorded with:
-    v1 to v3 are unchanged."""
+    with git, outputs, needs or gpu is v4: v3's fields and those; one with a
+    checkpoint or resuming from one is v5: v4's fields and those (YN-280). An
+    attempt recorded with an earlier version keeps the digest it was recorded
+    with: v1 to v4 are unchanged."""
     hasher = hashlib.sha256()
 
     def put(text):
@@ -1507,11 +1805,12 @@ def digest(spec):
         hasher.update(data)
         hasher.update(b",")
     limits = spec.get("limits")
-    v4 = any(spec.get(key) is not None for key in ("git", "outputs", "needs", "gpu"))
+    v5 = any(spec.get(key) is not None for key in ("checkpoint", "checkpointFrom"))
+    v4 = v5 or any(spec.get(key) is not None for key in ("git", "outputs", "needs", "gpu"))
     # None or empty: no inputs or artifacts, so v1 or v2 exactly as before.
     v3 = v4 or bool(spec.get("inputs") or spec.get("artifacts"))
-    put("yuzuno-remote-job-v4" if v4 else "yuzuno-remote-job-v3" if v3 else "yuzuno-remote-job-v2"
-        if limits is not None else "yuzuno-remote-job-v1")
+    put("yuzuno-remote-job-v5" if v5 else "yuzuno-remote-job-v4" if v4 else "yuzuno-remote-job-v3" if v3
+        else "yuzuno-remote-job-v2" if limits is not None else "yuzuno-remote-job-v1")
     put(str(len(spec["argv"])))
     for item in spec["argv"]:
         put(item)
@@ -1576,6 +1875,26 @@ def digest(spec):
             put("none" if items is None else str(len(items)))
             for item in items or []:
                 put(item)
+    if v5:
+        # The declared checkpoint, then the one it resumes from, or "none".
+        checkpoint, source = spec.get("checkpoint"), spec.get("checkpointFrom")
+        put("checkpoint")
+        if checkpoint is None:
+            put("none")
+        else:
+            put(checkpoint["signal"])
+            put(str(checkpoint["graceSeconds"]))
+            put(str(checkpoint["stoppedExitCode"]))
+        put("checkpointFrom")
+        if source is None:
+            put("none")
+        else:
+            for key in ("jobId", "attempt", "dir", "manifestSha256"):
+                put(source[key])
+            put(str(len(source["files"])))
+            for item in source["files"]:
+                put(item["path"])
+                put(item["sha256"])
     return hasher.hexdigest()
 
 
@@ -1819,6 +2138,78 @@ def hello(request, host):
     return reply
 
 
+def logind_kills_user_processes():
+    """logind's KillUserProcesses as logind answers it here: True, False, or
+    None when it could not be read (no busctl, no system bus, no answer)."""
+    try:
+        out = subprocess.run(["busctl", "--system", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1",
+                              "org.freedesktop.login1.Manager", "KillUserProcesses"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             universal_newlines=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    answer = out.stdout.split()
+    return {("b", "true"): True, ("b", "false"): False}.get(tuple(answer)) if out.returncode == 0 else None
+
+
+def tool_version(argv):
+    """The first line `argv` prints, as found on this account's PATH over SSH,
+    or None when it is not there or does not answer."""
+    if shutil.which(argv[0]) is None:
+        return None
+    try:
+        out = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             universal_newlines=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = out.stdout.strip().splitlines()
+    return lines[0][:120] if out.returncode == 0 and lines else None
+
+
+def gpus_here():
+    """The NVIDIA GPUs nvidia-smi lists for this account over SSH, as the
+    machine session reads them: names and memory only, at most 16."""
+    program = shutil.which("nvidia-smi")
+    if program is None:
+        return {"found": False}
+    try:
+        out = subprocess.run([program, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             universal_newlines=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return {"found": True, "error": "nvidia-smi did not answer within 15 s"}
+    except OSError as error:
+        return {"found": True, "error": str(error)[:300]}
+    if out.returncode != 0:
+        return {"found": True, "error": ((out.stderr or out.stdout).strip() or "exit %d" % out.returncode)[:300]}
+    devices = []
+    for line in out.stdout.splitlines()[:16]:
+        name, _, memory = line.rpartition(",")
+        if name.strip():
+            devices.append({"name": name.strip()[:120], "memoryMiB": int(memory) if memory.strip().isdigit() else None})
+    return {"found": True, "devices": devices}
+
+
+def preflight(request, host):
+    """What a first run here needs, read as a start and the machine session
+    would read it (YN-280 first-run check): this account's systemd, cgroup
+    delegation and linger, logind's KillUserProcesses, nvidia-smi and git on
+    the PATH SSH gives, and whether the machine has a machine-id (answered
+    even without one, unlike every other action). Nothing is started,
+    created or changed."""
+    override = os.environ.get("YUZUNO_JOBS_PREFLIGHT_FILE")
+    found = json.loads(read_text(override)) if override else {}
+    reply = {"status": "preflight", "platform": platform.system(), "python": platform.python_version(),
+             "machineId": host is not None, "resources": capabilities(),
+             "killUserProcesses": found["killUserProcesses"] if "killUserProcesses" in found
+             else None if DARWIN else logind_kills_user_processes(),
+             "git": found["git"] if "git" in found else tool_version(["git", "--version"]),
+             "gpus": found["gpus"] if "gpus" in found else {"found": False} if DARWIN else gpus_here()}
+    if "root" in request:
+        reply["root"] = str(data_root(request))
+    return reply
+
+
 def inspect(request, host):
     """A job's inputs as they are on this machine, for Core to freeze at
     submit: what each path leads to, its SHA-256 and identity, or why it
@@ -1949,6 +2340,33 @@ def start(request, host):
                 for c in checks)):
             raise Refused("needs must name stages, with upstream and guardChecks as the artifacts their attempts succeeded with")
         spec.update(needs=needs, upstream=checks[0], guardChecks=checks[1])
+    if "checkpoint" in request:
+        # Stop at a checkpoint (YN-280): the signal its command saves on, how
+        # long it may take, and the exit code that says it stopped.
+        checkpoint = request["checkpoint"]
+        if not (isinstance(checkpoint, dict) and checkpoint.get("signal") in CHECKPOINT_SIGNALS
+                and type(checkpoint.get("graceSeconds")) is int and 10 <= checkpoint["graceSeconds"] <= 900
+                and checkpoint["graceSeconds"] < timeout_seconds
+                and type(checkpoint.get("stoppedExitCode")) is int and 1 <= checkpoint["stoppedExitCode"] <= 125):
+            raise Refused("checkpoint must be signal (SIGTERM, SIGINT or SIGUSR1), graceSeconds (10-900, shorter than "
+                          "timeoutSeconds) and stoppedExitCode (1-125)")
+        spec["checkpoint"] = {k: checkpoint[k] for k in ("signal", "graceSeconds", "stoppedExitCode")}
+    if "checkpointFrom" in request:
+        # The verified checkpoint a resumed attempt continues from.
+        source = request["checkpointFrom"]
+        if not (isinstance(source, dict) and all(isinstance(source.get(k), str) and ID.fullmatch(source[k])
+                                                 for k in ("jobId", "attempt"))
+                and isinstance(source.get("dir"), str) and os.path.isabs(source["dir"])
+                and isinstance(source.get("manifestSha256"), str) and HEX64.fullmatch(source["manifestSha256"])
+                and isinstance(source.get("files"), list) and 1 <= len(source["files"]) <= CHECKPOINT_FILES
+                and all(isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("sha256"), str)
+                        and HEX64.fullmatch(f["sha256"]) for f in source["files"])):
+            raise Refused("checkpointFrom must be the verified checkpoint: jobId, attempt, dir, manifestSha256 and files")
+        spec["checkpointFrom"] = {"jobId": source["jobId"], "attempt": source["attempt"], "dir": source["dir"],
+                                  "manifestSha256": source["manifestSha256"],
+                                  "files": [{"path": f["path"], "sha256": f["sha256"]} for f in source["files"]]}
+    if DARWIN and ("checkpoint" in spec or "checkpointFrom" in spec):
+        raise Refused("Stop at a checkpoint is not available on a Mac in this version; nothing was started")
     if digest(spec) != bound["digest"]:
         raise Refused("The digest does not match the command sent with it; nothing was started")
     if host != bound["expectHost"]:
@@ -2083,22 +2501,33 @@ def timing_out(root, intent, started):
     return first_term(root, intent, started) is not None and past_deadline(root, started)
 
 
+def lost_reach(root, intent, started):
+    """What a stop from this helper reaches of a lost attempt: its group and,
+    where its supervisor recorded a scope of its own for it in this boot
+    (recorded_scope), every process in that scope. Its keeper left with its
+    supervisor. Each process is checked again before every signal, as the
+    supervisor checks it, so no answer from systemd is needed for this."""
+    recorded, _ = recorded_scope(root, intent)
+    return dict(started, scope=recorded[1]) if recorded else started
+
+
 def stop_lost(root, intent, started):
-    """Stop what is left of a lost attempt's group from this helper, for at
-    most 4 s of this call: TERM, and KILL once 5 s have passed since the first
-    TERM any call sent it. That time is kept in stopping.json, for this
-    attempt, boot and recorded process, under the attempt's lock, and is never
-    moved later. A record that cannot be read, is another's or is not on this
-    clock counts as none: it never brings a KILL forward, and this call's own
-    first TERM replaces it. (whether nothing is left, why the time could not be
-    recorded or None.)"""
+    """Stop what is left of a lost attempt's group (and its own scope, see
+    lost_reach) from this helper, for at most 4 s of this call: TERM, and KILL
+    once 5 s have passed since the first TERM any call sent it. That time is
+    kept in stopping.json, for this attempt, boot and recorded process, under
+    the attempt's lock, and is never moved later. A record that cannot be
+    read, is another's or is not on this clock counts as none: it never brings
+    a KILL forward, and this call's own first TERM replaces it. (whether
+    nothing is left, why the time could not be recorded or None.)"""
+    reach = lost_reach(root, intent, started)
     at = first_term(root, intent, started)
     if at is not None:
-        return stop(started, limit=4, since=at), None
+        return stop(reach, limit=4, since=at), None
     first = boot_clock()
-    left = members(started)
+    left = members(reach)
     for pid in left:
-        send(pid, signal.SIGTERM, started)
+        send(pid, signal.SIGTERM, reach)
     since, problem = None, None
     if left:
         try:
@@ -2108,7 +2537,7 @@ def stop_lost(root, intent, started):
         except OSError as error:
             problem = "the time of its first TERM could not be recorded (%s), so no later call KILLs it" % (
                 error.strerror or error)
-    return stop(started, limit=4, since=since), problem
+    return stop(reach, limit=4, since=since), problem
 
 
 def time_out(root, intent, reply):
@@ -2120,8 +2549,10 @@ def time_out(root, intent, reply):
     thawed = thaw_for_stop(root, intent)
     stopped, problem = stop_lost(root, intent, reply["started"])
     if stopped:
-        outcome(root, intent, "failed", "timeout after %d s; its supervisor was gone, so its process group was stopped here"
-                % read_json(root / "spec.json")["timeoutSeconds"], extra={"thawedToStop": thawed} if thawed else None)
+        scoped = lost_reach(root, intent, reply["started"]) is not reply["started"]
+        outcome(root, intent, "failed", "timeout after %d s; its supervisor was gone, so %s here"
+                % (read_json(root / "spec.json")["timeoutSeconds"], STOPPED_WHAT[scoped]),
+                extra={"thawedToStop": thawed} if thawed else None)
     reply = state(root, intent)
     if problem and reply["status"] != "terminal":
         reply["stopRecord"] = problem
@@ -2241,12 +2672,61 @@ def cancel(request, host):
             thaw_for_stop(root, intent)
             stopped, problem = stop_lost(root, intent, reply["started"])
             if stopped:
-                outcome(root, intent, "cancelled",
-                        "Cancelled; its supervisor was gone, so what was left of its process group was stopped here")
+                scoped = lost_reach(root, intent, reply["started"]) is not reply["started"]
+                outcome(root, intent, "cancelled", "Cancelled; its supervisor was gone, so what was left of %s here" % (
+                    "its process group and its own scope was stopped" if scoped else "its process group was stopped"))
                 return state(root, intent)
             if problem:
                 reply["stopRecord"] = problem
         return reply
+
+
+def checkpoint(request, host):
+    """The user's stop at a checkpoint (YN-280). The request is written once,
+    under the attempt's lock (a repeat keeps the first); the attempt's own
+    supervisor sends the declared signal to the command, once, and applies
+    the grace period itself. Nothing is released here: the attempt ends when
+    its processes do."""
+    root, bound, reply = find(request, host, False)
+    if reply:
+        return reply
+    with locked(root):
+        intent, reply = checked(root, bound, False)
+        if reply:
+            return reply
+
+        def answer(delivered, reason, **more):
+            return dict({"status": "checkpoint", "delivered": delivered, "reason": reason}, **more)
+        spec = read_json(root / "spec.json")
+        if not (spec or {}).get("checkpoint"):
+            return answer(False, "This Job declared no checkpoint; nothing was changed")
+        if read_json(root / "result.json"):
+            return answer(False, "The job has already finished; nothing was changed")
+        if (root / "cancel.json").exists():
+            return answer(False, "Cancellation was requested; nothing was changed")
+        now = state(root, intent)
+        if now["status"] not in ("starting", "running"):
+            return answer(False, "The job is not running here (%s); nothing was signalled" % now["status"])
+        stop_request = read_json(root / "checkpoint-stop.json")
+        if not stop_request:
+            stop_request = {"attempt": intent["attempt"], "nonce": os.urandom(16).hex(), "requestedAt": time.time(),
+                            "bootId": boot_id(), "monotonic": boot_clock(), "clock": BOOT_CLOCK}
+            atomic(root / "checkpoint-stop.json", stop_request)
+        if now["status"] == "starting":
+            return answer(False, "the command has not started yet; its supervisor sends the stop when it starts",
+                          request=stop_request)
+        # Its supervisor looks for the request every 0.2 s.
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            forward = read_json(root / "checkpoint-forward.json")
+            if forward:
+                return answer(forward.get("problem") is None, forward.get("problem"), request=stop_request,
+                              forward=forward)
+            if read_json(root / "result.json"):
+                break
+            time.sleep(0.05)
+        return answer(False, "its supervisor did not confirm sending the signal within 3 s; it sends it while the "
+                             "command runs", request=stop_request)
 
 
 def logs(request, host):
@@ -2362,7 +2842,8 @@ def fetch(request, host):
     return None
 
 ACTIONS = {"hello": hello, "inspect": inspect, "start": start, "status": status, "cancel": cancel, "logs": logs,
-           "pause": pause, "resume": resume, "fetch": fetch, "verify": verify}
+           "pause": pause, "resume": resume, "fetch": fetch, "verify": verify, "checkpoint": checkpoint,
+           "preflight": preflight}
 
 # Core reads at most 256 KiB of a call's output (remote.rs REPLY_LIMIT), what
 # the account's login scripts print before the reply included; more is no
@@ -2428,7 +2909,8 @@ def main():
         if platform.system() not in ("Linux", "Darwin"):
             raise Refused(f"This executor runs jobs on Linux and macOS machines; this one is {platform.system()}")
         host = host_id()
-        if host is None:
+        # A first-run check asks whether it has one; nothing else runs without.
+        if host is None and request.get("action") != "preflight":
             raise Refused("This machine has no machine-id, so Core cannot tell it apart from another machine "
                           "reached by the same name")
         action = ACTIONS.get(request.get("action"))

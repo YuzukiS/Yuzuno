@@ -82,7 +82,6 @@ def main():
             raise Stop("the machine did not answer over SSH: " + out.stderr.strip()[-300:])
         return out
 
-    helper = labkit.HELPER.read_text()
     mark = labkit.load_helper().MARK
 
     def hello(local):
@@ -90,9 +89,11 @@ def main():
         prefix = f"{mark}{nonce} "
         request = json.dumps({"action": "hello", "replyNonce": nonce, "root": args.remote_root})
         if local:
-            out = subprocess.run([sys.executable, "-c", helper], input=request, capture_output=True, text=True, timeout=60)
+            out = subprocess.run([sys.executable, str(labkit.HELPER)], input=request, capture_output=True, text=True,
+                                 timeout=60)
         else:
-            out = remote("python3 -c " + shlex.quote(helper), stdin=request)
+            command, source = labkit.helper_run(request)
+            out = remote(command, stdin=source)
         lines = [line[len(prefix):] for line in out.stdout.splitlines() if line.startswith(prefix)]
         if out.returncode != 0 or len(lines) != 1:
             raise Stop(f"the Jobs helper did not answer hello there (exit {out.returncode}): {out.stderr.strip()[-300:]}")

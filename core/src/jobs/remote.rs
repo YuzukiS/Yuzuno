@@ -64,6 +64,45 @@ use std::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const HELPER: &str = include_str!("remote_job.py");
+/// What an SSH machine is sent for each helper call in the helper's place
+/// (YN-280): it runs the copy installed there by its digest, or answers
+/// `need_helper`, and installs the helper when asked (jobs_boot.py).
+const BOOT: &str = include_str!("jobs_boot.py");
+
+/// The helper's SHA-256: the name of its installed copy on each machine.
+pub(super) fn helper_sha256() -> &'static str {
+    static SHA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SHA.get_or_init(|| format!("{:x}", Sha256::digest(HELPER.as_bytes())))
+}
+
+/// The boot for this helper: its digest in place, its module docstring
+/// (which only explains it) left out of what is sent.
+fn boot_source() -> &'static str {
+    static SOURCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SOURCE.get_or_init(|| {
+        let body = BOOT.strip_prefix("\"\"\"").and_then(|rest| rest.split_once("\"\"\"\n")).map_or(BOOT, |(_, code)| code);
+        body.replace("@SHA256@", helper_sha256())
+    })
+}
+
+/// The boot as the one command an SSH machine runs.
+pub(super) fn boot_command() -> &'static str {
+    static COMMAND: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COMMAND.get_or_init(|| format!("python3 -c {}", crate::remote::shell_quote(boot_source())))
+}
+
+/// The helper as an install carries it: zlib-compressed, then base64, so the
+/// whole install is one JSON line (about 54 KB for 140 KB).
+fn packed_helper() -> &'static str {
+    static PACKED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PACKED.get_or_init(|| {
+        use base64::Engine;
+        use std::io::Write;
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        encoder.write_all(HELPER.as_bytes()).expect("compressing into memory");
+        base64::engine::general_purpose::STANDARD.encode(encoder.finish().expect("compressing into memory"))
+    })
+}
 /// Attempts running at once on one remote machine.
 pub(super) const SLOTS: i64 = 2;
 /// The ceiling a user may set for a machine's attempts at once: an SSH
@@ -84,7 +123,7 @@ const OBSERVE_EVERY: Duration = Duration::from_secs(10);
 /// How often an attempt its machine's session covers is checked (YN-83 S2
 /// PR4): the longest wait between asks about an unchanged local attempt
 /// (watch.rs RETRY_MAX). A change the session reports is checked at once.
-const COVERED_EVERY: Duration = Duration::from_secs(60);
+pub(super) const COVERED_EVERY: Duration = Duration::from_secs(60);
 const REPLY_LIMIT: u64 = 256 * 1024;
 /// The OpenSSH program; tests substitute a stand-in with its conventions.
 pub(super) const SSH: &str = "ssh";
@@ -347,8 +386,33 @@ pub(super) async fn invoke(program: &str, machine: &RemoteMachine, request: Valu
     call(&Programs { ssh: program, windows: None, mux: None, mac: MAC_TOOLS }, &Machine::Ssh(machine.clone()), request).await
 }
 
-/// One helper call on the machine, through its own transport.
-pub(super) async fn call(programs: &Programs<'_>, machine: &Machine, mut request: Value) -> Reply {
+/// One helper call on the machine, through its own transport. An SSH
+/// machine or This Mac runs the boot (jobs_boot.py), which runs the helper
+/// installed under the request's data root by its digest (YN-280). Where it
+/// is not installed yet nothing ran: it is installed and the call is made
+/// once more.
+pub(super) async fn call(programs: &Programs<'_>, machine: &Machine, request: Value) -> Reply {
+    let reply = call_once(programs, machine, request.clone()).await;
+    if !matches!(&reply, Reply::Answer(answer) if answer["status"] == "need_helper") {
+        return reply;
+    }
+    match install_helper(programs, machine, &request["root"]).await {
+        Reply::Answer(done) if done["status"] == "installed" && done["sha256"] == helper_sha256() => {
+            call_once(programs, machine, request).await
+        }
+        Reply::Answer(other) => Reply::Broken(format!("the Jobs helper could not be installed there (it answered {other})")),
+        other => other,
+    }
+}
+
+/// Install this helper under the data root `root` there, written only with
+/// this digest: one JSON line, as every call is.
+async fn install_helper(programs: &Programs<'_>, machine: &Machine, root: &Value) -> Reply {
+    call_once(programs, machine, json!({"installHelper": helper_sha256(), "root": root, "helper": packed_helper()})).await
+}
+
+/// One call as sent: the request, one JSON line, on stdin.
+async fn call_once(programs: &Programs<'_>, machine: &Machine, mut request: Value) -> Reply {
     if let Machine::Ssh(machine) = machine {
         if let Err(error) = crate::remote::validate_machine(machine) {
             return Reply::Refused(format!("{error:#}"));
@@ -379,7 +443,7 @@ pub(super) async fn call(programs: &Programs<'_>, machine: &Machine, mut request
             command
                 .args(["-o", "ClearAllForwardings=yes"])
                 .arg(&machine.target)
-                .arg(format!("python3 -c {}", crate::remote::shell_quote(HELPER)));
+                .arg(boot_command());
             command
         }
         // The native helper itself, run by WSL interop as a Windows program
@@ -570,6 +634,22 @@ pub(super) fn spec(job: &Value) -> Value {
                 "devices": gpu.get("devices").cloned().unwrap_or(json!([])), "reserved": reserved});
         }
     }
+    // Stop at a checkpoint on an SSH machine (v5, YN-280): how its command
+    // saves and exits, and the verified checkpoint a resumed attempt
+    // continues from, which its supervisor checks again before it runs.
+    if kind == Some(SSH) {
+        if let Some(checkpoint) = job["checkpoint"].as_object() {
+            spec["checkpoint"] = json!({"signal": checkpoint.get("signal").cloned().unwrap_or(json!("SIGTERM")),
+                "graceSeconds": checkpoint.get("graceSeconds"), "stoppedExitCode": checkpoint.get("stoppedExitCode")});
+        }
+        if let Some(from) = job["checkpointFrom"].as_object() {
+            let files: Vec<Value> = from.get("files").and_then(Value::as_array).into_iter().flatten()
+                .map(|file| json!({"path": file["path"], "sha256": file["sha256"]}))
+                .collect();
+            spec["checkpointFrom"] = json!({"jobId": from.get("jobId"), "attempt": from.get("attempt"), "dir": from.get("dir"),
+                "manifestSha256": from.get("manifestSha256"), "files": files});
+        }
+    }
     spec
 }
 
@@ -598,7 +678,8 @@ fn git_guarded(job: &Value) -> bool {
 pub(super) fn prebind(job: &mut Value, mode: Option<String>) {
     let nonempty = |value: &Value| value.as_array().is_some_and(|items| !items.is_empty());
     let kind = job["executor"]["kind"].as_str();
-    let v4 = git_guarded(job) || remote_stage(job) || matches!(kind, Some(SSH | MAC)) && nonempty(&job["outputs"])
+    let v5 = kind == Some(SSH) && (job["checkpoint"].is_object() || job["checkpointFrom"].is_object());
+    let v4 = v5 || git_guarded(job) || remote_stage(job) || matches!(kind, Some(SSH | MAC)) && nonempty(&job["outputs"])
         || kind == Some(SSH) && job["gpu"].is_object();
     if !matches!(kind, Some(SSH | WINDOWS | MAC)) || !(v4 || nonempty(&job["snapshot"]["files"]) || nonempty(&job["artifacts"])) {
         return;
@@ -606,7 +687,8 @@ pub(super) fn prebind(job: &mut Value, mode: Option<String>) {
     if kind == Some(SSH) {
         job["executor"]["limitMode"] = json!(mode.unwrap_or_else(|| LEGACY.to_owned()));
     }
-    job["remote"] = json!({"digest": digest(&spec(job)), "prebound": {"at": now(), "request": if v4 { "v4" } else { "v3" }}});
+    let request = if v5 { "v5" } else if v4 { "v4" } else { "v3" };
+    job["remote"] = json!({"digest": digest(&spec(job)), "prebound": {"at": now(), "request": request}});
 }
 
 /// An SSH attempt whose machine named macOS at its hello runs in the limited
@@ -633,8 +715,9 @@ fn run_limited_on_a_mac(job: &mut Value) {
 /// with limits is v2 and binds them too; one with frozen inputs or declared
 /// artifacts is v3 and binds those as well; one with git, outputs, needs or
 /// gpu (YN-83 S2) is v4: v3's fields and those four, each named and "none"
-/// when absent. An attempt recorded with an earlier version keeps the digest
-/// it was recorded with: v1 to v3 are unchanged.
+/// when absent; one with a checkpoint or resuming from one (YN-280) is v5:
+/// v4's fields and those two. An attempt recorded with an earlier version
+/// keeps the digest it was recorded with: v1 to v4 are unchanged.
 pub(super) fn digest(spec: &Value) -> String {
     fn put(hash: &mut Sha256, text: &str) {
         hash.update(format!("{}:", text.len()).as_bytes());
@@ -643,12 +726,14 @@ pub(super) fn digest(spec: &Value) -> String {
     }
     let limits = spec.get("limits").filter(|limits| !limits.is_null());
     let present = |key: &str| spec.get(key).is_some_and(|value| !value.is_null());
-    let v4 = V4_FIELDS.iter().any(|key| present(key));
+    let v5 = present("checkpoint") || present("checkpointFrom");
+    let v4 = v5 || V4_FIELDS.iter().any(|key| present(key));
     // None or empty: no inputs or artifacts, so v1 or v2 exactly as before.
     let nonempty = |key: &str| spec[key].as_array().is_some_and(|items| !items.is_empty());
     let v3 = v4 || nonempty("inputs") || nonempty("artifacts");
     let mut hash = Sha256::new();
     put(&mut hash, match (v4, v3, limits.is_some()) {
+        (true, _, _) if v5 => "yuzuno-remote-job-v5",
         (true, _, _) => "yuzuno-remote-job-v4",
         (false, true, _) => "yuzuno-remote-job-v3",
         (false, false, true) => "yuzuno-remote-job-v2",
@@ -763,6 +848,33 @@ pub(super) fn digest(spec: &Value) -> String {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    if v5 {
+        // The declared checkpoint, then the one it resumes from, or "none".
+        put(&mut hash, "checkpoint");
+        match spec.get("checkpoint").filter(|checkpoint| checkpoint.is_object()) {
+            None => put(&mut hash, "none"),
+            Some(checkpoint) => {
+                put(&mut hash, checkpoint["signal"].as_str().unwrap_or_default());
+                put(&mut hash, &checkpoint["graceSeconds"].as_i64().unwrap_or_default().to_string());
+                put(&mut hash, &checkpoint["stoppedExitCode"].as_i64().unwrap_or_default().to_string());
+            }
+        }
+        put(&mut hash, "checkpointFrom");
+        match spec.get("checkpointFrom").filter(|from| from.is_object()) {
+            None => put(&mut hash, "none"),
+            Some(from) => {
+                for key in ["jobId", "attempt", "dir", "manifestSha256"] {
+                    put(&mut hash, from[key].as_str().unwrap_or_default());
+                }
+                let files = from["files"].as_array().map(Vec::as_slice).unwrap_or_default();
+                put(&mut hash, &files.len().to_string());
+                for file in files {
+                    put(&mut hash, file["path"].as_str().unwrap_or_default());
+                    put(&mut hash, file["sha256"].as_str().unwrap_or_default());
                 }
             }
         }
@@ -934,6 +1046,14 @@ pub(super) fn evidence(job: &Value, reply: &Value) -> Option<Value> {
             // local jobs carry it (YN-194): mail, list and provenance read it.
             if let Some(exit) = result.get("guardAtExit").filter(|exit| exit.is_object()) {
                 value["guardAtExit"] = exit.clone();
+            }
+            // A stop at a checkpoint, as its supervisor checked what the
+            // command left (YN-280): read by checkpoint.rs settle and resume,
+            // as a local job's wrapper's check is.
+            if let Some(checkpoint) = result.get("checkpoint").filter(|checkpoint| checkpoint.is_object()) {
+                value["checkpoint"] = checkpoint.clone();
+                value["checkpointOn"] = json!({"machineId": job["executor"]["machineId"], "name": name,
+                    "hostId": job["remote"]["hostId"]});
             }
             // Checked on that machine after a clean exit, as for local jobs;
             // absent when they were not checked (a failure, a cancel).
@@ -1261,15 +1381,17 @@ pub(super) fn start(ws: &Arc<Workspace>) {
     ws.machine_live.wake_jobs_with(wake.clone());
     tokio::spawn(run(weak.clone(), wake, busy, |ws| async move {
         let helper = windows_helper();
-        let programs = Programs { ssh: SSH, windows: helper.as_ref(), mux: Some(&ws.jobs.ssh_mux), mac: MAC_TOOLS };
+        let programs = Programs { ssh: SSH, windows: helper.as_ref(), mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS };
         pass(&ws, &programs, true).await
     }));
     // Ends the shared connections that are no longer used (ssh_mux).
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(20)).await;
-            let Some(ws) = weak.upgrade() else { break };
-            ws.jobs.ssh_mux.sweep();
+            if weak.strong_count() == 0 {
+                break;
+            }
+            super::ssh_mux::shared().sweep();
         }
     });
 }
@@ -1623,7 +1745,7 @@ pub(super) fn pause_refusal(job: &Value) -> Option<String> {
 /// {state, reason, evidence}, as host::control answers for local jobs. A lost
 /// reply is unknown, settled later by what the machine reports (answered).
 pub(super) async fn control(ws: &Arc<Workspace>, job: &Value, mode: &str) -> Value {
-    control_with(ws, job, mode, &Programs { ssh: SSH, windows: None, mux: Some(&ws.jobs.ssh_mux), mac: MAC_TOOLS }).await
+    control_with(ws, job, mode, &Programs { ssh: SSH, windows: None, mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS }).await
 }
 
 pub(super) async fn control_with(ws: &Arc<Workspace>, job: &Value, mode: &str, programs: &Programs<'_>) -> Value {
@@ -1656,6 +1778,51 @@ pub(super) async fn control_with(ws: &Arc<Workspace>, job: &Value, mode: &str, p
         // Refused before anything was done.
         Reply::Refused(message) => json!({"state": not_done, "reason": format!("{name} refused the {mode}: {message}")}),
         Reply::NoAnswer(error) | Reply::Broken(error) | Reply::Unusable(error) => unknown(error),
+    }
+}
+
+/// The user's stop at a checkpoint of an attempt on an SSH machine (YN-280),
+/// in the answer host.py's `checkpoint` gives for a local one: delivered once
+/// its supervisor there has sent the declared signal; with `request` when the
+/// stop is saved there for the supervisor to send; neither when nothing was
+/// saved or what happened is not known.
+pub(super) async fn checkpoint_stop(ws: &Arc<Workspace>, job: &Value) -> Value {
+    let programs = Programs { ssh: SSH, windows: None, mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS };
+    checkpoint_stop_with(ws, job, &programs).await
+}
+
+pub(super) async fn checkpoint_stop_with(ws: &Arc<Workspace>, job: &Value, programs: &Programs<'_>) -> Value {
+    let name = machine_name(job);
+    let not = |reason: String| json!({"delivered": false, "reason": reason});
+    let machine = match machine_of(ws, job).await {
+        Ok(machine) => machine,
+        Err(error) => return not(format!("{name} is not registered now ({error:#}); nothing was sent there")),
+    };
+    let workspace = match workspace_key(ws).await {
+        Ok(key) => key,
+        Err(error) => return not(format!("{error:#}; nothing was sent to {name}")),
+    };
+    match call(programs, &machine, bound(job, &workspace, "checkpoint")).await {
+        Reply::Answer(reply) => {
+            let reply = from_pinned(job, reply);
+            match reply["status"].as_str().unwrap_or_default() {
+                "checkpoint" => {
+                    let mut answer = json!({"delivered": reply["delivered"] == true, "reason": reply["reason"],
+                        "forward": reply["forward"]});
+                    if reply["request"].is_object() {
+                        answer["request"] = reply["request"].clone();
+                    }
+                    answer
+                }
+                "other_host" => not(format!("{name} now reaches a different machine; nothing was sent there")),
+                "absent" | "conflict" => not(format!("{name} has no record of this attempt ({}); nothing was sent there",
+                    reply["reason"].as_str().unwrap_or("absent"))),
+                status => not(format!("{name} answered {status}; whether the stop reached it is known from its next status")),
+            }
+        }
+        Reply::Refused(message) => not(format!("{name} refused the stop: {message}")),
+        Reply::NoAnswer(error) | Reply::Broken(error) | Reply::Unusable(error) => not(format!(
+            "{name} did not confirm the stop ({error}); if it arrived there, its supervisor sends the signal and applies the grace period itself")),
     }
 }
 
@@ -1820,7 +1987,7 @@ async fn launch(ws: &Arc<Workspace>, job: Value, programs: &Programs<'_>) -> Res
 
 pub(super) async fn logs(ws: &Arc<Workspace>, job: &Value, offset: Option<u64>) -> Result<Value> {
     let helper = windows_helper();
-    logs_with(ws, job, offset, &Programs { ssh: SSH, windows: helper.as_ref(), mux: Some(&ws.jobs.ssh_mux), mac: MAC_TOOLS }).await
+    logs_with(ws, job, offset, &Programs { ssh: SSH, windows: helper.as_ref(), mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS }).await
 }
 
 pub(super) async fn logs_with(ws: &Arc<Workspace>, job: &Value, offset: Option<u64>, programs: &Programs<'_>) -> Result<Value> {
@@ -1864,7 +2031,12 @@ pub(super) async fn logs_with(ws: &Arc<Workspace>, job: &Value, offset: Option<u
 pub(super) async fn verify(ws: &Arc<Workspace>, programs: &Programs<'_>, job: &Value, artifacts: &[Value]) -> Result<Value> {
     let machine = machine_of(ws, job).await?;
     let name = machine.name().to_owned();
-    match call(programs, &machine, json!({"action": "verify", "cwd": job["cwd"], "artifacts": artifacts})).await {
+    let mut request = json!({"action": "verify", "cwd": job["cwd"], "artifacts": artifacts});
+    if !matches!(machine, Machine::Windows) {
+        // Where the machine keeps the installed helper (jobs_boot.py).
+        request["root"] = attempt_root(job);
+    }
+    match call(programs, &machine, request).await {
         Reply::Answer(reply) if reply["status"] == "verified" && reply["hostId"] == job["remote"]["hostId"] => {
             Ok(reply["artifacts"].clone())
         }
@@ -1911,11 +2083,11 @@ pub(super) struct Download {
     pub body: axum::body::Body,
 }
 
-/// The helper run on This Mac by its own python3, with only what it needs
-/// of Core's environment.
+/// The helper run on This Mac by its own python3, through the boot as on an
+/// SSH machine (YN-280), with only what it needs of Core's environment.
 fn mac_helper(programs: &Programs<'_>) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(programs.mac.python);
-    command.arg("-c").arg(HELPER).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+    command.arg("-c").arg(boot_source()).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
     }
@@ -1953,78 +2125,25 @@ pub(super) async fn fetch(ws: &Arc<Workspace>, job: &Value, artifact: bool, inde
     let busy = || Busy(format!("Another download from {name} is still running, and a machine serves one at a time; try again when it ends"));
     let permit = tokio::time::timeout(FETCH_WAIT, gate.acquire_owned()).await.map_err(|_| busy())?.map_err(|_| busy())?;
     let workspace = workspace_key(ws).await.map_err(|error| Refused(format!("{error:#}")))?;
-    let nonce = uuid::Uuid::new_v4().simple().to_string();
     let mut request = bound(job, &workspace, "fetch");
     request["kind"] = json!(if artifact { "artifact" } else { "output" });
     request["index"] = json!(index);
-    request["replyNonce"] = json!(nonce);
-    let mut command = match &machine {
-        Machine::Ssh(registered) => {
-            crate::remote::validate_machine(registered).map_err(|error| Refused(format!("{error:#}")))?;
-            let mut command = crate::remote::ssh_with_control(programs.ssh, crate::remote::Control::Off);
-            command.args(["-o", "ClearAllForwardings=yes"]).arg(&registered.target)
-                .arg(format!("python3 -c {}", crate::remote::shell_quote(HELPER)));
-            command
-        }
-        Machine::Local { .. } if !mac_tools_installed(programs.mac.xcode_select).await => return Err(Refused(NO_MAC_TOOLS.into())),
-        Machine::Local { .. } => mac_helper(programs),
-        Machine::Windows => return Err(Refused(WINDOWS_DOWNLOAD.into())),
-    };
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()
-        .map_err(|error| Refused(format!("The download from {name} could not start: {error}")))?;
-    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
-    // What it says on stderr, kept for a refusal; the rest is drained.
-    let mut stderr = child.stderr.take().unwrap();
-    let said = tokio::spawn(async move {
-        let mut kept = Vec::new();
-        let mut chunk = [0u8; 4096];
-        while let Ok(n) = stderr.read(&mut chunk).await {
-            if n == 0 {
-                break;
-            }
-            kept.extend_from_slice(&chunk[..n.min(2048usize.saturating_sub(kept.len()))]);
-        }
-        String::from_utf8_lossy(&kept).trim().to_owned()
-    });
-    let payload = serde_json::to_vec(&request).unwrap_or_default();
-    let _ = async { stdin.write_all(&payload).await?; stdin.shutdown().await }.await;
-    drop(stdin);
-    // Its first line, after whatever the account's login scripts print: one
-    // complete line with this call's mark, within REPLY_LIMIT and FETCH_WAIT.
-    let prefix = format!("{REPLY_MARK}{nonce} ");
-    let mut buffer = Vec::new();
-    let head = tokio::time::timeout(FETCH_WAIT, async {
-        let mut skipped = 0usize;
-        loop {
-            while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = buffer.drain(..=end).collect();
-                if let Some(rest) = line.strip_prefix(prefix.as_bytes()) {
-                    return Ok(serde_json::from_slice::<Value>(&rest[..rest.len() - 1]).ok().filter(Value::is_object));
-                }
-                skipped += line.len();
-            }
-            if (skipped + buffer.len()) as u64 > REPLY_LIMIT {
-                return Err(format!("more than {} KiB came before its first line", REPLY_LIMIT / 1024));
-            }
-            let mut chunk = vec![0u8; 65536];
-            match stdout.read(&mut chunk).await {
-                Ok(0) => return Ok(None),
-                Ok(n) => buffer.extend_from_slice(&chunk[..n]),
-                Err(error) => return Err(error.to_string()),
+    let mut opened = open_download(programs, &machine, &mut request, &name).await?;
+    // Not installed there yet (YN-280): nothing ran; the helper is installed
+    // and the download asked once more.
+    if opened.head["status"] == "need_helper" {
+        let _ = opened.child.start_kill();
+        match install_helper(programs, &machine, &request["root"]).await {
+            Reply::Answer(done) if done["status"] == "installed" && done["sha256"] == helper_sha256() => {}
+            Reply::Answer(other) => return Err(Refused(format!("The download from {name} could not start: the Jobs helper could not be installed there (it answered {other})"))),
+            Reply::Refused(why) | Reply::NoAnswer(why) | Reply::Broken(why) | Reply::Unusable(why) => {
+                return Err(Refused(format!("The download from {name} could not start: {why}")))
             }
         }
-    }).await;
+        opened = open_download(programs, &machine, &mut request, &name).await?;
+    }
+    let Opened { child, stdout, head, buffer, prefix } = opened;
     let refused = |why: String| Refused(format!("{name} did not send it: {why}"));
-    let head = match head {
-        Err(_) => return Err(refused("no answer within 30 seconds".into())),
-        Ok(Err(why)) => return Err(refused(why)),
-        Ok(Ok(None)) => {
-            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-            let stderr = tokio::time::timeout(Duration::from_secs(1), said).await.ok().and_then(Result::ok).unwrap_or_default();
-            return Err(refused(format!("no reply from its Jobs helper ({stderr})")));
-        }
-        Ok(Ok(Some(head))) => head,
-    };
     if let Some(error) = head["error"].as_str() {
         return Err(Refused(error.to_owned()));
     }
@@ -2062,6 +2181,92 @@ pub(super) async fn fetch(ws: &Arc<Workspace>, job: &Value, artifact: bool, inde
         }
     });
     Ok(Download { bytes, body: axum::body::Body::from_stream(body) })
+}
+
+/// A download's process once its first line came: the line, what came after
+/// it, and the mark its last line carries.
+struct Opened {
+    child: tokio::process::Child,
+    stdout: tokio::process::ChildStdout,
+    head: Value,
+    buffer: Vec<u8>,
+    prefix: String,
+}
+
+/// Start a download (a new nonce each time) and read its first line, after
+/// whatever the account's login scripts print: one complete line with this
+/// call's mark, within REPLY_LIMIT and FETCH_WAIT. Its own connection, so the
+/// one session other calls share is never held by it.
+async fn open_download(programs: &Programs<'_>, machine: &Machine, request: &mut Value, name: &str)
+    -> std::result::Result<Opened, FetchRefusal> {
+    use FetchRefusal::*;
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    request["replyNonce"] = json!(nonce);
+    let mut command = match machine {
+        Machine::Ssh(registered) => {
+            crate::remote::validate_machine(registered).map_err(|error| Refused(format!("{error:#}")))?;
+            let mut command = crate::remote::ssh_with_control(programs.ssh, crate::remote::Control::Off);
+            command.args(["-o", "ClearAllForwardings=yes"]).arg(&registered.target).arg(boot_command());
+            command
+        }
+        Machine::Local { .. } if !mac_tools_installed(programs.mac.xcode_select).await => return Err(Refused(NO_MAC_TOOLS.into())),
+        Machine::Local { .. } => mac_helper(programs),
+        Machine::Windows => return Err(Refused(WINDOWS_DOWNLOAD.into())),
+    };
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()
+        .map_err(|error| Refused(format!("The download from {name} could not start: {error}")))?;
+    let (mut stdin, mut stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+    // What it says on stderr, kept for a refusal; the rest is drained.
+    let mut stderr = child.stderr.take().unwrap();
+    let said = tokio::spawn(async move {
+        let mut kept = Vec::new();
+        let mut chunk = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut chunk).await {
+            if n == 0 {
+                break;
+            }
+            kept.extend_from_slice(&chunk[..n.min(2048usize.saturating_sub(kept.len()))]);
+        }
+        String::from_utf8_lossy(&kept).trim().to_owned()
+    });
+    let payload = serde_json::to_vec(&*request).unwrap_or_default();
+    let _ = async { stdin.write_all(&payload).await?; stdin.shutdown().await }.await;
+    drop(stdin);
+    let prefix = format!("{REPLY_MARK}{nonce} ");
+    let mut buffer = Vec::new();
+    let head = tokio::time::timeout(FETCH_WAIT, async {
+        let mut skipped = 0usize;
+        loop {
+            while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = buffer.drain(..=end).collect();
+                if let Some(rest) = line.strip_prefix(prefix.as_bytes()) {
+                    return Ok(serde_json::from_slice::<Value>(&rest[..rest.len() - 1]).ok().filter(Value::is_object));
+                }
+                skipped += line.len();
+            }
+            if (skipped + buffer.len()) as u64 > REPLY_LIMIT {
+                return Err(format!("more than {} KiB came before its first line", REPLY_LIMIT / 1024));
+            }
+            let mut chunk = vec![0u8; 65536];
+            match stdout.read(&mut chunk).await {
+                Ok(0) => return Ok(None),
+                Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }).await;
+    let refused = |why: String| Refused(format!("{name} did not send it: {why}"));
+    let head = match head {
+        Err(_) => return Err(refused("no answer within 30 seconds".into())),
+        Ok(Err(why)) => return Err(refused(why)),
+        Ok(Ok(None)) => {
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            let stderr = tokio::time::timeout(Duration::from_secs(1), said).await.ok().and_then(Result::ok).unwrap_or_default();
+            return Err(refused(format!("no reply from its Jobs helper ({stderr})")));
+        }
+        Ok(Ok(Some(head))) => head,
+    };
+    Ok(Opened { child, stdout, head, buffer, prefix })
 }
 
 /// A download in flight: what is left to come, the last bytes held back
@@ -2174,6 +2379,10 @@ pub(super) async fn remote_snapshot_with(ws: &Arc<Workspace>, programs: &Program
     // inserted after, only with the machine still registered as it was here
     // (store.rs create_job).
     let mut request = json!({"action": "inspect", "cwd": cwd, "inputs": inputs});
+    if !matches!(machine, Machine::Windows) {
+        // Where the machine keeps the installed helper (jobs_boot.py).
+        request["root"] = json!(new_root(&machine));
+    }
     if let Some((paths, exclude)) = git {
         request["git"] = json!({"guardPaths": paths, "guardExclude": exclude});
     }
@@ -2387,6 +2596,31 @@ pub(super) fn registered_machine(tx: &rusqlite::Connection, id: &str) -> Result<
     Ok(machine_snapshot(&machine))
 }
 
+/// An SSH machine's first-run facts (YN-280), from its Jobs helper's
+/// preflight, run as a start there runs (through the boot, which installs the
+/// helper first if it is not there): see machine_first_run.rs.
+pub(crate) async fn machine_preflight(machine: &crate::remote::RemoteMachine) -> crate::machine_first_run::Preflight {
+    use crate::machine_first_run::Preflight;
+    let request = json!({"action": "preflight", "root": machine.root()});
+    // Library tests: a machine that stands in for SSH answers it itself.
+    #[cfg(test)]
+    if let Some(answer) = crate::remote::stand_in_answer(machine) {
+        return match answer(&request) {
+            Ok(reply) if reply["status"] == "preflight" => Preflight::Answered(reply),
+            Ok(reply) => Preflight::Failed(format!("it answered {reply}")),
+            Err(error) => Preflight::Failed(format!("{error:#}")),
+        };
+    }
+    let machine = Machine::Ssh(machine.clone());
+    let programs = Programs { ssh: SSH, windows: None, mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS };
+    match call(&programs, &machine, request).await {
+        Reply::Answer(reply) if reply["status"] == "preflight" => Preflight::Answered(reply),
+        Reply::Answer(reply) => Preflight::Failed(format!("the Jobs helper answered {}", reply["status"])),
+        Reply::Unusable(why) => Preflight::Unusable(why),
+        Reply::Refused(why) | Reply::NoAnswer(why) | Reply::Broken(why) => Preflight::Failed(why),
+    }
+}
+
 /// The python3 a registered machine runs its helper with, from one hello:
 /// for a command Core builds itself to run there (the cleanup inventory,
 /// YN-74 ④a). Err says why none can run, in the machine's own words.
@@ -2406,7 +2640,7 @@ pub(crate) async fn python_there(ws: &Workspace, ssh: &str, machine_id: &str) ->
     let machine = Machine::Ssh(machine);
     let name = machine.name().to_owned();
     // A stand-in program (tests) shares no connection, as tick's does not.
-    let programs = Programs { ssh, windows: None, mux: (ssh == SSH).then_some(&ws.jobs.ssh_mux), mac: MAC_TOOLS };
+    let programs = Programs { ssh, windows: None, mux: (ssh == SSH).then_some(super::ssh_mux::shared()), mac: MAC_TOOLS };
     let reply = match call(&programs, &machine, json!({"action": "hello", "root": new_root(&machine)})).await {
         Reply::Answer(reply) if reply["status"] == "hello" => reply,
         Reply::Answer(_) => return Err(format!("{name} did not answer as the Jobs helper does")),
