@@ -34,6 +34,11 @@
 //! machine then or not), checks the files there and records the check with
 //! the attempt's outcome. The checkpoint stays on that machine, under the
 //! job's cwd, and the resumed Job runs there too, on the same submission.
+//! That supervisor counts the grace from when the stop reached it, later
+//! than Core's deadline, which is counted from before the stop was sent; so
+//! Core's deadline cancels such an attempt only once a reading says its
+//! supervisor is gone (`lost`). A stop Core could not confirm there is left
+//! to that supervisor, if it got the stop, or to the user (review R1).
 use super::{
     changed, host,
     store::{get, notify_message, save},
@@ -172,10 +177,18 @@ pub(super) fn stopping(job: &Value) -> bool {
     matches!(job["checkpointStop"]["state"].as_str(), Some("requested" | "signalled" | "pending" | "failed"))
 }
 
-/// Past its stop's grace period, not yet cancelled.
+/// On an SSH machine: the attempt's supervisor there is gone, as its last
+/// reading said (remote.rs `evidence`, status `lost`).
+fn supervisor_lost(job: &Value) -> bool {
+    job["result"]["evidence"]["status"] == "lost"
+}
+
+/// Past its stop's grace period, not yet cancelled. On an SSH machine only
+/// once its supervisor is gone: until then the supervisor keeps the grace.
 fn expires(job: &Value) -> bool {
     stopping(job)
         && job["cancelRequestedAt"].is_null()
+        && (job["executor"]["kind"] != super::remote::SSH || supervisor_lost(job))
         && job["checkpointStop"]["deadline"]
             .as_str()
             .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
@@ -184,11 +197,12 @@ fn expires(job: &Value) -> bool {
 
 /// Cancel each attempt still running past its stop's grace period. One whose
 /// command has exited is left alone: its wrapper is checking the checkpoint,
-/// which counts against the Job's timeout, not against the grace period.
+/// which counts against the Job's timeout, not against the grace period. On
+/// an SSH machine nothing is checking it once its supervisor is gone.
 pub(super) async fn expire(ws: &Arc<Workspace>) -> Result<bool> {
     let mut changed = false;
     for job in ws.stored(|s| s.due_checkpoint_stops()).await? {
-        if host::command_exited(&ws.data_dir, &job).await {
+        if job["executor"]["kind"] != super::remote::SSH && host::command_exited(&ws.data_dir, &job).await {
             continue;
         }
         let id = job["id"].as_str().context("Missing job identity")?.to_owned();
@@ -299,6 +313,10 @@ impl Store {
         } else if answer["request"].is_object() {
             ("pending", format!("The stop is saved for the command's wrapper, which sends it when the command starts: {}",
                 answer["reason"].as_str().unwrap_or("the command is not running yet")))
+        } else if job["executor"]["kind"] == super::remote::SSH {
+            ("failed", format!("Not confirmed: {}. If the stop reached the machine, its supervisor there stops the command \
+                when the grace period ends; otherwise stop it again or cancel it",
+                answer["reason"].as_str().unwrap_or("the machine gave no reason")))
         } else {
             ("failed", format!("Not delivered: {}. It is cancelled when its grace period ends; stop it again or cancel it",
                 answer["reason"].as_str().unwrap_or("the host gave no reason")))
@@ -321,8 +339,9 @@ impl Store {
     }
 
     /// Jobs whose stop's grace period has passed while they still hold
-    /// their reservation. Whether their command is still running is the
-    /// host's to say (host.rs `command_exited`).
+    /// their reservation; on an SSH machine, only those whose supervisor is
+    /// gone. Whether a local command is still running is the host's to say
+    /// (host.rs `command_exited`).
     pub(super) fn due_checkpoint_stops(&self) -> Result<Vec<Value>> {
         let db = self.db.read()?;
         let ids = db
