@@ -228,7 +228,7 @@ The Jobs helper outgrew one argument of `python3 -c` (Linux takes at most 128 Ki
 
 ### First-run check
 
-Testing an SSH machine in Settings → Machines (YN-280) also asks its Jobs helper what a first Job or Agent there would find (`preflight`, which starts and changes nothing), and keeps each finding with the check. The Machines page lists what is left, grouped by where it is fixed, with the command that fixes or reads it; Home's machine card says in one line per machine how many are left where, and opens that machine's page.
+Testing an SSH machine in Settings → Machines (YN-280) also asks its Jobs helper what a first Job or Agent there would find (`preflight`, which starts and changes nothing), over the check's own connection, and keeps each finding with the check. Like a first Job, it installs the Jobs helper by its digest if it is not there yet, creating the data root and its `helpers` folder owner-only; a data root that cannot be created shows as the Jobs helper not confirmed, with the machine's words. GPUs are not read by the check: the GPU item is the machine session's newest kept reading (T-58). The Machines page lists what is left, grouped by where it is fixed, with the command that fixes or reads it; Home's machine card says in one line per machine how many are left where, and opens that machine's page.
 
 | Item | Read by | Fixed | Needed for |
 |---|---|---|---|

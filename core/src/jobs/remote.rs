@@ -2598,7 +2598,10 @@ pub(super) fn registered_machine(tx: &rusqlite::Connection, id: &str) -> Result<
 
 /// An SSH machine's first-run facts (YN-280), from its Jobs helper's
 /// preflight, run as a start there runs (through the boot, which installs the
-/// helper first if it is not there): see machine_first_run.rs.
+/// helper first if it is not there, creating the data root and its helpers
+/// folder owner-only as a first Job would): see machine_first_run.rs. Over a
+/// connection of its own, as the check's probe: a machine check shows that a
+/// new connection signs in, never this Core's shared one (review R1).
 pub(crate) async fn machine_preflight(machine: &crate::remote::RemoteMachine) -> crate::machine_first_run::Preflight {
     use crate::machine_first_run::Preflight;
     let request = json!({"action": "preflight", "root": machine.root()});
@@ -2612,7 +2615,7 @@ pub(crate) async fn machine_preflight(machine: &crate::remote::RemoteMachine) ->
         };
     }
     let machine = Machine::Ssh(machine.clone());
-    let programs = Programs { ssh: SSH, windows: None, mux: Some(super::ssh_mux::shared()), mac: MAC_TOOLS };
+    let programs = Programs { ssh: SSH, windows: None, mux: None, mac: MAC_TOOLS };
     match call(&programs, &machine, request).await {
         Reply::Answer(reply) if reply["status"] == "preflight" => Preflight::Answered(reply),
         Reply::Answer(reply) => Preflight::Failed(format!("the Jobs helper answered {}", reply["status"])),
