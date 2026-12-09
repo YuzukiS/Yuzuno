@@ -791,7 +791,8 @@ impl Workspace {
         if agent.status != "waiting" || !activity.pending {
             return Keep::Waits("codexRunning");
         }
-        let Ok(detail) = self.store.detail(&agent.id) else {
+        // What a send checks: its pending requests and its open Turns, not the whole record (T-140).
+        let Ok(detail) = self.store.view(&agent.id, crate::store::Sel::Open) else {
             return Keep::Waits("notReady");
         };
         if codex_waits_for_approval_only(&detail) {
