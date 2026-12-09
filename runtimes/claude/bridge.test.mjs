@@ -1720,6 +1720,19 @@ test('saved history is read only for the resumed session, in its directory, thro
   f.bridge.close(); await f.bridge.reader;
 });
 
+test('a runtime that started its own session reads that session once its events name it, and no other (YN-279)', async () => {
+  const calls = [];
+  const f = await fixture({ history: historyApi(calls) });
+  await feed(f, { ...init('init'), session_id: RESUMED });
+  await f.bridge.handle({ id: 'other', op: 'history_read', sessionId: '00000000-0000-4000-8000-000000000000' });
+  assert.match(f.response('other').error, /session this runtime resumed or started/);
+  assert.deepEqual(calls, [], 'another session is never read');
+  await f.bridge.handle({ id: 'own', op: 'history_read', sessionId: RESUMED });
+  assert.equal(f.response('own').result.total, 8);
+  assert.deepEqual(calls[0], ['main', RESUMED, { dir: process.cwd(), includeSystemMessages: true }]);
+  f.bridge.close(); await f.bridge.reader;
+});
+
 test('saved history refuses another session, a new session and a catalog query, and a large page stops at its size', async () => {
   const calls = [];
   const fresh = await fixture({ history: historyApi(calls) });

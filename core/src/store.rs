@@ -1229,7 +1229,14 @@ pub(crate) fn mark_restarted(d: &mut AgentDetail, newest_in_progress: bool) {
     // An unknown RPC outcome stays unknown across service restarts.
     if d.agent.status != "uncertain" { d.agent.status = "offline".into(); }
     for r in &mut d.pending { r.stale = true; }
-    if newest_in_progress {
+    // A Claude Agent whose machine's host keeps its Turn (YN-279): taken up
+    // again by itself (`start_remote_recovery`).
+    let held = d.agent.remote.as_ref().filter(|r| r.host_resumable).map(|r| r.machine.name.clone())
+        .filter(|_| d.agent.harness == "claude" && (newest_in_progress || !d.pending.is_empty()));
+    if let Some(machine) = held {
+        d.agent.status = "uncertain".into();
+        d.agent.error = Some(format!("Workspace 服务已重启；{machine} 上仍在执行或等待批准的这一轮会自动接回，等待中的批准不会被代为批准或拒绝。"));
+    } else if newest_in_progress {
         d.agent.error = Some("Workspace 服务已重启；上次执行是否完成尚未确认。发送新消息时将恢复原会话。".into());
     }
 }

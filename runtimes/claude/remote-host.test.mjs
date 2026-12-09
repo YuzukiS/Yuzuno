@@ -9,11 +9,13 @@ import { join } from 'node:path';
 process.env.YUZUNO_HOST_POLL_MS = '50';
 process.env.YUZUNO_HOST_EXIT_MS = '300';
 process.env.YUZUNO_HOST_KILL_MS = '300';
-const { RemoteHost, DENY_MESSAGE, busy, idle } = await import('./remote-host.mjs');
+const { RemoteHost, DENY_MESSAGE, busy, idle, numbered } = await import('./remote-host.mjs');
 
 // A scripted bridge, run as a real child process: it accepts one start, a
-// send opens a turn that asks for approval (or works for `ms` without one),
-// and it records every command it gets.
+// send opens a turn that asks for approval (or works for `ms` without one,
+// or writes `stream` output frames `every` ms apart), and it records every
+// command it gets. An allowed approval runs its tool once (`tool_ran`); an
+// answer to one not waiting is refused, as bridge.mjs refuses it.
 const FAKE_BRIDGE = `
 import { appendFileSync } from 'node:fs';
 import readline from 'node:readline';
@@ -36,11 +38,20 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       // hidden: an approval the bridge counts but has not announced.
       if (c.hidden) pending.add('unannounced');
       else if (c.ask) { asks = c.ask === true ? 1 : c.ask; ask(); }
+      else if (c.stream) {
+        let n = 0;
+        const tick = setInterval(() => {
+          out({ type: 'event', turnId: 't1', event: { type: 'text', n: ++n, pad: c.pad ? 'x'.repeat(c.pad) : undefined } });
+          if (n === c.stream) { clearInterval(tick); end({}); }
+        }, c.every || 20);
+      }
       else setTimeout(() => { turn = null; out({ type: 'event', event: { type: 'result' } }); }, c.ms || 0);
       return;
     case 'respond':
+      if (!pending.has(c.requestId)) return reply(null, 'Permission request is stale or already answered');
       pending.delete(c.requestId);
       reply({ answered: true });
+      if (c.decision === 'allow') out({ type: 'event', turnId: 't1', event: { type: 'tool_ran', requestId: c.requestId } });
       if (asked < asks) setTimeout(ask, 30); else end({ decision: c.decision });
       return;
     case 'interrupt':
@@ -50,7 +61,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return;
     case 'status':
       if (process.env.FAKE_STATUS === 'silent') return;
-      return reply({ ready: started, turnId: turn, pendingCount: pending.size, configuring: false, interrupting: false });
+      return reply({ ready: started, sessionId: started ? (process.env.FAKE_SESSION || 'session-1') : null, turnId: turn, pendingCount: pending.size, configuring: false, interrupting: false });
     default: return reply({});
   }
 });
@@ -61,7 +72,7 @@ if (process.env.FAKE_STUBBORN) setInterval(() => {}, 1000);
 else process.stdin.on('end', () => process.exit(0));
 `;
 
-function setup(t) {
+function setup(t, options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'yuzuno-host-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const bridge = join(root, 'fake-bridge.mjs');
@@ -71,7 +82,7 @@ function setup(t) {
   process.env.FAKE_LOG = commands;
   let exited;
   const stopped = new Promise(resolve => { exited = resolve; });
-  const host = new RemoteHost({ root, bridge, exit: code => exited(code) });
+  const host = new RemoteHost({ root, bridge, exit: code => exited(code), ...options });
   t.after(() => host.shutdown('test over'));
   const received = () => readFileSync(commands, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
   const log = () => readFileSync(join(root, 'host.log'), 'utf8').trim().split('\n').map(JSON.parse);
@@ -361,4 +372,259 @@ test('a bridge that only ends after SIGTERM, or not at all, is an unconfirmed st
     assert.equal(await stopped, 0);
     delete process.env.FAKE_STUBBORN;
   }
+});
+
+// Protocol 2 (YN-279): a client that says so comes back to the same bridge.
+
+/** A protocol 2 client on a fresh host: attached, a fresh bridge started and
+ * its session started. Returns the client and the bridge's id. */
+async function resumable(host, id = 1) {
+  const c = await client(host.socketPath);
+  c.send({ op: 'host_attach', protocol: 2, id: String(id), sessionId: null });
+  const attached = await c.next(f => f.id === String(id));
+  assert.equal(attached.result.protocol, 2);
+  assert.equal(attached.result.bridge, null, 'nothing runs yet');
+  c.send({ op: 'host_fresh', id: String(id + 1) });
+  const fresh = await c.next(f => f.id === String(id + 1));
+  c.send({ op: 'start', id: String(id + 2), cwd: '/tmp' });
+  await c.next(f => f.id === String(id + 2));
+  return { c, bridgeId: fresh.result.bridgeId };
+}
+
+/** The highest frame number a client has read. */
+const lastSeq = c => Math.max(0, ...c.frames.map(f => f.hostSeq ?? 0));
+
+async function until(check, ms = 5000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error('condition not met');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
+test('numbered() adds the frame number to a JSON object line, and leaves anything else as it is', () => {
+  assert.equal(numbered('{"type":"event"}', { type: 'event' }, 7), '{"type":"event","hostSeq":7}');
+  assert.equal(numbered('{}', {}, 1), '{}');
+  assert.equal(numbered('[1]', [1], 1), '[1]');
+  assert.equal(numbered('not json', null, 1), 'not json');
+});
+
+test('a protocol 2 client that drops mid-turn comes back to the same bridge and turn and reads every frame it missed, once and in order', async t => {
+  const { host, received } = setup(t);
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', stream: 8, every: 60 });
+  await c.next(f => f.event?.n === 2);
+  const after = lastSeq(c);
+  c.socket.destroy();
+  await c.closed;
+  await until(() => host.frames.some(f => f.line.includes('"n":5')));
+  assert.equal(host.holding, true, 'the turn is held, not ended or answered for');
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after } });
+  const attached = (await back.next(f => f.id === '10')).result;
+  assert.equal(attached.bridge.state, 'running');
+  assert.equal(attached.bridge.id, bridgeId);
+  assert.equal(attached.bridge.turnId, 't1');
+  assert.equal(attached.replay.after, after);
+  assert.ok(attached.nextId > 4, 'its next command ids stay above every id sent before');
+  // Nothing is read before the client asks for it.
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.ok(back.frames.every(f => f.id === '10'));
+  back.send({ op: 'host_replay', id: '11' });
+  assert.equal((await back.next(f => f.id === '11')).result.reading, true);
+  await back.next(f => f.event?.type === 'result');
+  const texts = [...c.frames, ...back.frames].filter(f => f.event?.type === 'text').map(f => f.event.n);
+  assert.deepEqual(texts, [1, 2, 3, 4, 5, 6, 7, 8], 'every output frame once, in order');
+  const seqs = back.frames.filter(f => f.hostSeq).map(f => f.hostSeq);
+  assert.deepEqual(seqs, seqs.map((_, i) => after + 1 + i), 'numbered on from where it stopped');
+  assert.equal(received().filter(command => command.op === 'start').length, 1, 'the same bridge: no second start');
+});
+
+for (const decision of ['allow', 'deny']) {
+  test(`an approval asked before the drop waits, neither allowed nor denied; back, the client's ${decision} reaches Claude once`, async t => {
+    const { host, root, received } = setup(t);
+    await host.listen();
+    const { c, bridgeId } = await resumable(host);
+    c.send({ op: 'send', id: '4', ask: true });
+    await c.next(f => f.type === 'permission');
+    const after = lastSeq(c);
+    c.socket.destroy();
+    await c.closed;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.ok(!received().some(command => command.op === 'respond'), 'no one answered for the client');
+    const state = JSON.parse(readFileSync(join(root, 'state.json'), 'utf8'));
+    assert.equal(state.holding, true);
+    assert.equal(state.protocol, 2);
+    const back = await client(host.socketPath);
+    back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after } });
+    const attached = (await back.next(f => f.id === '10')).result;
+    assert.deepEqual(attached.pending, ['r1'], 'the same question still waits');
+    back.send({ op: 'host_replay', id: '11' });
+    assert.equal((await back.next(f => f.id === '11')).result.replayed, 0, 'it had read everything');
+    back.send({ op: 'respond', id: '12', requestId: 'r1', decision });
+    assert.deepEqual((await back.next(f => f.id === '12')).result, { answered: true });
+    back.send({ op: 'respond', id: '13', requestId: 'r1', decision });
+    assert.match((await back.next(f => f.id === '13')).error, /stale or already answered/);
+    await back.next(f => f.event?.type === 'result');
+    assert.deepEqual(received().filter(command => command.op === 'respond').map(command => command.decision), [decision, decision]);
+    const ran = back.frames.filter(f => f.event?.type === 'tool_ran');
+    assert.equal(ran.length, decision === 'allow' ? 1 : 0);
+    assert.equal(host.pending.size, 0);
+    assert.deepEqual([...host.answered], ['r1']);
+  });
+}
+
+test('without the number of its last frame (its Core restarted), a returning client reads only the approvals still waiting', async t => {
+  const { host, received } = setup(t);
+  await host.listen();
+  const { c } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  const asked = await c.next(f => f.type === 'permission');
+  c.socket.destroy();
+  await c.closed;
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '1', sessionId: 'session-1' });
+  const attached = (await back.next(f => f.id === '1')).result;
+  assert.deepEqual(attached.replay, { gap: true });
+  assert.ok(attached.nextId > 4);
+  back.send({ op: 'host_replay', id: String(attached.nextId) });
+  await back.next(f => f.id === String(attached.nextId));
+  const permission = await back.next(f => f.type === 'permission');
+  assert.equal(permission.requestId, 'r1');
+  assert.equal(permission.hostSeq, asked.hostSeq, 'the same frame, asked once');
+  assert.equal(back.frames.filter(f => f.type !== 'response').length, 1, 'nothing else from before');
+  back.send({ op: 'respond', id: String(attached.nextId + 1), requestId: 'r1', decision: 'allow' });
+  await back.next(f => f.event?.type === 'result');
+  assert.deepEqual(received().filter(command => command.op === 'respond').map(command => command.decision), ['allow']);
+});
+
+test('a returning client naming another session is refused; the turn and its approval stay as they were', async t => {
+  const { host, received } = setup(t);
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  await c.next(f => f.type === 'permission');
+  c.socket.destroy();
+  await c.closed;
+  for (const [sessionId, reason] of [['another-session', 'Claude on this machine is running another session'],
+    [null, 'Claude on this machine is working, and no session was named']]) {
+    const wrong = await client(host.socketPath);
+    wrong.send({ op: 'host_attach', protocol: 2, id: '1', sessionId, resume: { bridgeId, after: 0 } });
+    const answer = (await wrong.next(f => f.id === '1')).result;
+    assert.equal(answer.refused, reason);
+    await wrong.closed;
+  }
+  assert.equal(host.client, null);
+  assert.equal(host.holding, true);
+  assert.deepEqual([...host.pending.keys()], ['r1']);
+  assert.ok(!received().some(command => command.op === 'respond'));
+  const right = await client(host.socketPath);
+  right.send({ op: 'host_attach', protocol: 2, id: '1', sessionId: 'session-1', resume: { bridgeId, after: 0 } });
+  assert.equal((await right.next(f => f.id === '1')).result.bridge.state, 'running');
+});
+
+test('a goodbye (host_detach) makes the host do what it does for protocol 1: the approval is denied, never allowed, and the host stops', async t => {
+  const { host, stopped, received } = setup(t);
+  await host.listen();
+  const { c } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  await c.next(f => f.type === 'permission');
+  c.send({ op: 'host_detach', id: '5' });
+  assert.deepEqual((await c.next(f => f.id === '5')).result, { detached: true });
+  assert.ok(!received().some(command => command.op === 'host_detach'), 'the host answers it; the bridge never sees it');
+  c.socket.destroy();
+  assert.equal(await stopped, 0);
+  const responds = received().filter(command => command.op === 'respond');
+  assert.deepEqual(responds.map(command => [command.decision, command.message]), [['deny', DENY_MESSAGE]]);
+});
+
+test('a turn that ends while the client is away: the bridge is closed once idle, its frames kept; back, the client reads them and starts a fresh bridge', async t => {
+  const { host, received, log } = setup(t);
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', stream: 3, every: 40 });
+  await c.next(f => f.event?.n === 1);
+  const after = lastSeq(c);
+  c.socket.destroy();
+  await c.closed;
+  await until(() => log().some(entry => entry.event === 'bridgeEnded'));
+  assert.equal(host.bridge, null, 'its Claude is not kept running');
+  assert.equal(host.stopping, false, 'the host waits for its client');
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after } });
+  const attached = (await back.next(f => f.id === '10')).result;
+  assert.deepEqual(attached.bridge, { id: bridgeId, state: 'ended' });
+  back.send({ op: 'host_replay', id: '11' });
+  assert.equal((await back.next(f => f.id === '11')).result.reading, false);
+  await back.next(f => f.event?.type === 'result');
+  assert.deepEqual(back.frames.filter(f => f.event?.type === 'text').map(f => f.event.n), [2, 3]);
+  back.send({ op: 'send', id: '12', ms: 10 });
+  assert.match((await back.next(f => f.id === '12')).error, /host_replay or host_fresh/, 'no bridge to send to before a fresh one');
+  back.send({ op: 'host_fresh', id: '13' });
+  const fresh = (await back.next(f => f.id === '13')).result;
+  assert.notEqual(fresh.bridgeId, bridgeId);
+  back.send({ op: 'start', id: '14', cwd: '/tmp', sessionId: 'session-1' });
+  assert.ok((await back.next(f => f.id === '14')).result.started);
+  assert.equal(received().filter(command => command.op === 'start').length, 2);
+});
+
+test('frames no longer kept are a gap, never a partial replay', async t => {
+  const { host } = setup(t, { retainBytes: 2048 });
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', stream: 40, every: 5, pad: 200 });
+  await c.next(f => f.event?.n === 1);
+  const after = lastSeq(c);
+  c.socket.destroy();
+  await c.closed;
+  await until(() => host.frames.some(f => f.line.includes('"type":"result"')));
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after } });
+  const attached = (await back.next(f => f.id === '10')).result;
+  assert.deepEqual(attached.replay, { gap: true });
+});
+
+test('after the hold time with no client, the host does what it does for protocol 1', async t => {
+  const { host, stopped, received, log } = setup(t, { holdMs: 300 });
+  await host.listen();
+  const { c } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  await c.next(f => f.type === 'permission');
+  c.socket.destroy();
+  assert.equal(await stopped, 0);
+  assert.ok(log().some(entry => entry.event === 'holdExpired'));
+  assert.deepEqual(received().filter(command => command.op === 'respond').map(command => [command.decision, command.message]), [['deny', DENY_MESSAGE]]);
+});
+
+test('a returning client takes over from one still attached: only the newest reads and writes', async t => {
+  const { host, received } = setup(t);
+  await host.listen();
+  const { c, bridgeId } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  await c.next(f => f.type === 'permission');
+  const back = await client(host.socketPath);
+  back.send({ op: 'host_attach', protocol: 2, id: '10', sessionId: 'session-1', resume: { bridgeId, after: lastSeq(c) } });
+  await back.next(f => f.id === '10');
+  await c.closed;
+  c.send({ op: 'respond', id: '5', requestId: 'r1', decision: 'allow' });
+  back.send({ op: 'host_replay', id: '11' });
+  await back.next(f => f.id === '11');
+  back.send({ op: 'respond', id: '12', requestId: 'r1', decision: 'deny' });
+  await back.next(f => f.event?.type === 'result');
+  assert.deepEqual(received().filter(command => command.op === 'respond').map(command => command.decision), ['deny']);
+});
+
+test('a protocol 1 client finds a host holding for protocol 2 as before: refused while the turn runs', async t => {
+  const { host } = setup(t);
+  await host.listen();
+  const { c } = await resumable(host);
+  c.send({ op: 'send', id: '4', ask: true });
+  await c.next(f => f.type === 'permission');
+  c.socket.destroy();
+  await c.closed;
+  const old = await client(host.socketPath);
+  old.send({ op: 'start', id: '1', cwd: '/tmp', sessionId: 'session-1' });
+  assert.equal((await old.next(f => f.type === 'disconnected')).hostBusy, true);
+  assert.deepEqual([...host.pending.keys()], ['r1'], 'still waiting, not denied');
 });

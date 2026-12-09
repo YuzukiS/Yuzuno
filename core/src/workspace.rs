@@ -129,6 +129,9 @@ pub struct Workspace {
     pub(crate) reads: crate::reads::Reads,
     pub(crate) rpcs: std::sync::Mutex<HashMap<String, Connection>>,
     pub(crate) claudes: std::sync::Mutex<HashMap<String, crate::claude::Connection>>,
+    /// Each Claude Agent's connection to its machine's host, and where a
+    /// dropped one may be taken up again (YN-279, `claude_remote`).
+    pub(crate) claude_hosts: crate::claude_remote::State,
     /// Claude sessions kept running through a Core update: parked here, or
     /// being taken over from the Core this one replaced (YN-266).
     pub(crate) handoff: crate::updates::handoff::State,
@@ -257,6 +260,7 @@ impl Workspace {
             runtime: Mutex::new(json!({"connected":false})),
             rpcs: std::sync::Mutex::new(HashMap::new()),
             claudes: std::sync::Mutex::new(HashMap::new()),
+            claude_hosts: Default::default(),
             handoff: Default::default(),
             deferred_permissions: std::sync::Mutex::new(HashSet::new()),
             opencodes: std::sync::Mutex::new(HashMap::new()),
@@ -1647,7 +1651,16 @@ impl Workspace {
                 let agents = ws.stored(|store| store.listed_agents()).await.unwrap_or_default();
                 for agent in agents {
                     let Ok(_permit) = ws.admission.enter_work() else { break; };
-                    if agent.closed_at.is_some() || agent.disconnected_at.is_some() || agent.remote.is_none() || agent.thread_id.is_none() { continue; }
+                    if agent.closed_at.is_some() || agent.disconnected_at.is_some() || agent.remote.is_none() { continue; }
+                    let recoverable = match agent.harness.as_str() {
+                        // A Turn or approval a dropped connection left open,
+                        // kept by a host that serves the next connection
+                        // (YN-279); any other Claude Agent connects on use.
+                        "claude" => agent.claude_session_id.is_some() && agent.status == "uncertain"
+                            && agent.remote.as_ref().is_some_and(|r| r.host_resumable),
+                        _ => agent.thread_id.is_some(),
+                    };
+                    if !recoverable { continue; }
                     if agent.connection_state == "connecting" { continue; }
                     let now = std::time::Instant::now();
                     if retry.get(&agent.id).is_some_and(|(next, _)| *next > now) { continue; }
@@ -3008,7 +3021,13 @@ fn record_failure(store: &Store, id: &str, error: &anyhow::Error) -> bool {
     // An executor waiting for its slot was refused before anything started.
     if error.downcast_ref::<crate::executor_slots::WaitsForSlot>().is_some() { return false; }
     let unknown = error.downcast_ref::<OutcomeUnknown>().is_some() || agent.status == "uncertain";
-    let message = error.to_string();
+    // A remote Claude Agent whose machine's host holds its Turn (YN-279):
+    // what still holds is said with the failed attempt, not replaced by it.
+    let message = match agent.remote.as_ref() {
+        Some(remote) if agent.harness == "claude" && agent.status == "uncertain" && remote.host_resumable =>
+            crate::claude_remote::held_retry_failed(&remote.machine.name, &error.to_string()),
+        _ => error.to_string(),
+    };
     if agent.error.as_deref() == Some(&message)
         && matches!(agent.status.as_str(), "error" | "uncertain") { return false; }
     let _ = store.update_meta(

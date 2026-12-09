@@ -23,13 +23,18 @@ pub struct RemoteAgent {
     /// with, as `runtime` is Codex's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_instance: Option<String>,
+    /// Claude Code: the host its last connection reached keeps a dropped
+    /// connection's Turn for the next one (host protocol 2, YN-279), which
+    /// Core then connects by itself (`Workspace::start_remote_recovery`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub host_resumable: bool,
 }
 
 impl RemoteAgent {
     /// A new Agent on `machine`, fixed to the data root the machine names now.
     pub fn new(mut machine: RemoteMachine) -> Self {
         machine.data_root = Some(machine.root().to_owned());
-        Self { machine, runtime: None, launch_requested: false, host_instance: None }
+        Self { machine, runtime: None, launch_requested: false, host_instance: None, host_resumable: false }
     }
 }
 
