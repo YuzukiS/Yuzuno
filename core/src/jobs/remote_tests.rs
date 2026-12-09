@@ -4078,9 +4078,10 @@ os.execv("@SSH@", ["@SSH@"] + args)
         report.insert("olderHelper".into(), json!("not run: YUZUNO_OLD_JOBS_HELPER is not set"));
     }
     // Whether the calls above could share a connection here at all: its
-    // sockets need a short private directory ($XDG_RUNTIME_DIR).
+    // sockets need a short private directory ($XDG_RUNTIME_DIR). The cut
+    // pointed the name at another port for a while: a destination of its own.
     report.insert("sharedConnection".into(), json!({"socketDir": super::ssh_mux::shared().socket_dir(),
-        "mastersStartedForReal": super::ssh_mux::shared().starts(&ws.store.machine("real").unwrap())}));
+        "mastersStartedForReal": super::ssh_mux::shared().starts_anywhere(&ws.store.machine("real").unwrap())}));
     ws.close_remote_sessions().await;
     println!("YN280-LOOPBACK {}", Value::Object(report));
 }

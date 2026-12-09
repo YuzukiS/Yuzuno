@@ -247,6 +247,15 @@ impl Mux {
         self.slot(machine).map_or(0, |slot| slot.lock().unwrap().starts)
     }
 
+    /// How many masters were started for `machine` wherever its target has
+    /// led (one slot per destination), for tests.
+    #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+    pub(crate) fn starts_anywhere(&self, machine: &RemoteMachine) -> usize {
+        let prefix = format!("{}\n{}\n", machine.id, machine.target);
+        let slots = self.slots.lock().unwrap();
+        slots.iter().filter(|(key, _)| key.starts_with(&prefix)).map(|(_, slot)| slot.lock().unwrap().starts).sum()
+    }
+
     /// Whether a master for `machine` is ready, and whether one is being
     /// started, for tests.
     #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
