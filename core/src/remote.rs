@@ -1259,6 +1259,9 @@ with tempfile.TemporaryDirectory() as directory:
         let python = String::from_utf8(python.stdout).unwrap().trim().to_owned();
         let bare = temp.path().join("bare");
         std::fs::create_dir(&bare).unwrap();
+        // The helper also looks in Homebrew's and /usr/local's bin (tool_path):
+        // with Node there, as on CI runners, no PATH takes Node away from it.
+        let node_fixed = ["/opt/homebrew/bin", "/usr/local/bin"].iter().any(|dir| std::path::Path::new(dir).join("node").exists());
         let ask_with = |attempt: Option<&str>, node: bool| {
             let mut command = std::process::Command::new(&python);
             if !node {
@@ -1286,7 +1289,8 @@ with tempfile.TemporaryDirectory() as directory:
         };
         let hosts = home.join(".yuzuno/claude");
         assert_eq!(answer(ask(Some("attempt-1"))), json!({"notStarted":true,"attempt":"attempt-1","runtimeMissing":true,"nodeMissing":false}));
-        assert_eq!(answer(ask_with(Some("attempt-1b"), false)), json!({"notStarted":true,"attempt":"attempt-1b","runtimeMissing":true,"nodeMissing":true}));
+        assert_eq!(answer(ask_with(Some("attempt-1b"), false)),
+            json!({"notStarted":true,"attempt":"attempt-1b","runtimeMissing":true,"nodeMissing":!node_fixed}));
         assert!(!hosts.exists(), "no host's folder was made");
         let unnamed = ask(None);
         assert!(!unnamed.status.success());
@@ -1294,10 +1298,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert!(!hosts.exists(), "no host's folder was made");
         assert!(run_install(&home, &digest, &archive).status.success());
         // Installed, and Node gone from PATH: still before any host.
-        assert_eq!(answer(ask_with(Some("attempt-1c"), false)), json!({"notStarted":true,"attempt":"attempt-1c","runtimeMissing":false,"nodeMissing":true}));
-        let unnamed = ask_with(None, false);
-        assert!(String::from_utf8_lossy(&unnamed.stderr).contains("Node.js"), "{}", String::from_utf8_lossy(&unnamed.stderr));
-        assert!(!hosts.exists(), "no host's folder was made");
+        if !node_fixed {
+            assert_eq!(answer(ask_with(Some("attempt-1c"), false)), json!({"notStarted":true,"attempt":"attempt-1c","runtimeMissing":false,"nodeMissing":true}));
+            let unnamed = ask_with(None, false);
+            assert!(String::from_utf8_lossy(&unnamed.stderr).contains("Node.js"), "{}", String::from_utf8_lossy(&unnamed.stderr));
+            assert!(!hosts.exists(), "no host's folder was made");
+        }
         let started = ask(Some("attempt-2"));
         assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
         let host: ClaudeHost = serde_json::from_slice(&started.stdout).unwrap();

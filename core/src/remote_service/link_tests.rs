@@ -924,6 +924,8 @@ async fn over_a_real_sshd_one_gpu_child_runs_while_on_and_none_after() {
 /// R-93: the real boot step and program behind a stand-in OpenSSH whose
 /// connection is lost while the session is online: it kills the program
 /// (the remote side of a dropped connection) and exits 255 as OpenSSH does.
+/// Its stdin goes to the program through fd 3: dash gives a background
+/// command /dev/null for stdin, even with an explicit `<&0`.
 /// The hello said the lock was held, so the end backs off as `link_lost`;
 /// a second session started while the first holds the lock is refused as
 /// this Core's (`session_running`) or another Core's (`root_in_use`), and
@@ -935,7 +937,7 @@ async fn a_lost_connection_to_a_session_holding_the_lock_backs_off() {
     let drop_after = lab.ssh(
         "ssh-drop",
         &format!(
-            "/bin/sh -c \"exec $1\" <&0 &\nchild=$!\nwhile [ ! -e '{at}/drop' ]; do\n  if ! kill -0 $child 2>/dev/null; then wait $child; exit $?; fi\n  sleep 0.05\ndone\n\
+            "exec 3<&0\n/bin/sh -c \"exec $1\" <&3 3<&- &\nchild=$!\nexec 3<&-\nwhile [ ! -e '{at}/drop' ]; do\n  if ! kill -0 $child 2>/dev/null; then wait $child; exit $?; fi\n  sleep 0.05\ndone\n\
              kill -9 $child\nwait $child 2>/dev/null\necho 'client_loop: send disconnect: Broken pipe' >&2\nexit 255"
         ),
     );
