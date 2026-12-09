@@ -27,9 +27,9 @@ pub struct Blocker {
     /// for it (handoff.rs, YN-266): it does not hold the seal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handoff: bool,
-    /// Kept as a remote Claude session that rides the update on its
-    /// machine's host (handoff.rs `Keep::Rides`, YN-280): not parked, its
-    /// connection closed at Detach as a dropped one.
+    /// Kept as a remote session that rides the update on its machine (a
+    /// Claude host, a Codex app-server; handoff.rs `Keep::Rides`, YN-280):
+    /// not parked, its connection closed at Detach as a dropped one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rides: bool,
     /// Why it is waited for although the update keeps busy sessions: a code
@@ -70,9 +70,9 @@ pub trait Runtime: Send + Sync {
     /// The update whose busy sessions may be kept running (handoff.rs), or
     /// none; set at Apply, cleared when it ends.
     fn plan_handoff(&self, _operation: Option<&str>) {}
-    /// Whether the planned update's candidate takes back remote Claude
-    /// sessions their machines' hosts hold (handoff.rs `Keep::Rides`).
-    fn plan_remote_rides(&self, _allowed: bool) {}
+    /// What the planned update's candidate takes back of the remote
+    /// sessions left on their machines (handoff.rs `Keep::Rides`).
+    fn plan_remote_rides(&self, _adopts: super::handoff::Adopts) {}
     fn handoff_planned(&self) -> Option<String> {
         None
     }
@@ -501,7 +501,7 @@ impl Controller {
         match handoff {
             Ok(adopts) => {
                 self.runtime.plan_handoff(Some(&id));
-                self.runtime.plan_remote_rides(adopts.remote_claude);
+                self.runtime.plan_remote_rides(adopts);
             }
             Err(refusal) => {
                 self.runtime.plan_handoff(None);

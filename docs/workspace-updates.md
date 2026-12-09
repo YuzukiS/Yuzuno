@@ -56,9 +56,10 @@ the same Claude bridge (`core/src/updates/handoff.rs`). Such an Agent is listed
 with the other busy ones, marked as kept (`handoff: true`), and is not asked to
 pause. Everything else waits as before, each busy Agent with a code saying why
 (`waits`): dsh (`dsh`: it takes its Workspace credential only when a session
-starts, and the new Core revokes the old one), OpenCode and Codex (`harness`),
-Claude Agents on another machine that cannot ride the update (`remote`, see
-below), a message still being sent
+starts, and the new Core revokes the old one), OpenCode and local Codex
+(`harness`), Agents on another machine that cannot ride the update (`remote`,
+see below), a Codex Agent on another machine whose Turn does more than wait
+for a command's approval (`codexRunning`), a message still being sent
 (`sending`), a connection still starting (`notReady`), an uncertain result
 (`uncertain`), an approval held in this Core only (`heldApproval`), known
 background shells (`backgroundShells`), and a session this Core took over in an
@@ -115,9 +116,38 @@ said between the switch and the takeover is read from its saved session once
 the Turn ends, and an approval answered after the switch reaches Claude at most
 once. It is not on the list of sessions the new Core restores as idle. Should
 the update stop after Detach, this Core takes it back the same way once
-admission reopens. A Codex Agent on another machine is still waited for. A
-riding Agent whose Turn ends between the list of sessions and Detach is closed
-as an idle one and connects again on its next message.
+admission reopens. A riding Agent whose Turn ends between the list of sessions
+and Detach is closed as an idle one and connects again on its next message.
+
+#### A Codex Agent on another machine
+
+With the same setting on, a Codex Agent on an SSH machine rides the update
+too, but only in the state YN-280 showed survives a Core stop
+(`acceptance/yn280-update-remote/codex_restart.py`, Codex 0.169 over real
+OpenSSH): its Turn waits for a command's approval and nothing else of it runs.
+All of these must hold:
+
+- the new release says it takes such a session back (`remoteCodex` in its
+  `handoff-capabilities`; releases before YN-280 don't);
+- its app-server is the one its machine's helper started and recorded (never
+  on a contained machine, where Codex is not run), and this Core is connected
+  to it;
+- its Turn waits for one or more command approvals, and no item of it runs but
+  the commands asked about; nothing is being sent, its result is not
+  uncertain, and it has no known background shells.
+
+That app-server runs in a session of its own on the machine. At Detach this
+Core's tunnel to it closes, as a dropped one does; the app-server is not
+stopped and the approval is neither accepted nor declined, and the record says
+the new version takes the Turn back. The new Core's remote recovery connects to
+the same app-server and resumes the same thread and Turn; the app-server asks
+for the approval again, so it is shown once and, answered, runs its command
+once. Checked again under the Agent's gate at Detach: a Turn that no longer
+only waits stops the Detach, and the update waits for it as before. A remote
+Codex Turn that is working (a model reply, a command running) or waits for a
+file change's approval or a question is waited for (`codexRunning`): that
+these carry over through this Core was not shown. A Claude Agent on another
+machine rides as described above.
 
 Settings shows the switch only where this Core can keep sessions, with when it
 applies and why dsh is still waited for. While an update runs, the update card

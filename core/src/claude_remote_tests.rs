@@ -496,7 +496,7 @@ async fn an_update_leaves_a_remote_turn_on_its_host_and_the_next_core_takes_it_b
     assert_eq!(keep(&ws), Keep::Unplanned, "no update planned");
     ws.handoff_plan(Some("op"));
     assert_eq!(keep(&ws), Keep::Waits("remote"), "a candidate that doesn't say it takes such a session back");
-    ws.handoff_plan_remote(true);
+    ws.handoff_plan_remote(crate::updates::handoff::Adopts { remote_claude: true, ..Default::default() });
     assert_eq!(keep(&ws), Keep::Rides);
     {
         let runtime = WorkspaceRuntime(ws.clone());

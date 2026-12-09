@@ -1776,6 +1776,7 @@ test("an update keeping sessions lists those it keeps apart from those it waits 
       { agentId: "r", name: "Remy", reason: "Turn is still running", handoff: true, rides: true },
       { agentId: "d", name: "Dash", reason: "Turn is still running", waits: "dsh" },
       { agentId: "o", name: "Olive", reason: "Turn is still running", waits: "harness" },
+      { agentId: "c", name: "Cody", reason: "Turn is still running", waits: "codexRunning" },
     ],
   });
   try {
@@ -1787,14 +1788,16 @@ test("an update keeping sessions lists those it keeps apart from those it waits 
     ]);
     assert.deepEqual(listed(f.w, "What the update is waiting for"), [
       "DashTurn is still running · Waited for: dsh takes its Workspace credential only when a session starts, so it cannot switch to the new version's",
-      "OliveTurn is still running · Waited for: only local Claude sessions keep running through an update",
+      "OliveTurn is still running · Waited for: only Claude sessions, and Codex sessions on another machine waiting for a command's approval, keep running through an update",
+      "CodyTurn is still running · Waited for: a Codex session on another machine keeps running through an update only while it waits for a command's approval",
     ]);
     changeLanguage(f.w, "zh-Hans");
     assert.ok(await until(() => listed(f.w, "更新期间继续运行的会话").length === 2), "in Chinese");
     assert.deepEqual(listed(f.w, "更新期间继续运行的会话")[1], "RemyTurn is still running · 在它的机器上继续运行；新版本会自动接回这一轮");
     assert.deepEqual(listed(f.w, "更新正在等待的内容"), [
       "DashTurn is still running · 需要等待：dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证",
-      "OliveTurn is still running · 需要等待：只有本机 Claude 会话能在更新中继续运行",
+      "OliveTurn is still running · 需要等待：只有 Claude 会话，以及在另一台机器上等待命令批准的 Codex 会话，能在更新中继续运行",
+      "CodyTurn is still running · 需要等待：另一台机器上的 Codex 会话只有在等待命令批准时才能在更新中继续运行",
     ], "Core's reason as it came, this window's words in Chinese");
     await polls(f);
     assert.deepEqual(sent(f), [], "reading it sends nothing");

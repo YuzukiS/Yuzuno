@@ -178,8 +178,8 @@ impl Runtime for WorkspaceRuntime {
     fn plan_handoff(&self, operation: Option<&str>) {
         self.0.handoff_plan(operation);
     }
-    fn plan_remote_rides(&self, allowed: bool) {
-        self.0.handoff_plan_remote(allowed);
+    fn plan_remote_rides(&self, adopts: super::handoff::Adopts) {
+        self.0.handoff_plan_remote(adopts);
     }
     fn handoff_planned(&self) -> Option<String> {
         self.0.handoff_planned()
@@ -305,8 +305,8 @@ impl Workspace {
             "Native detach requires sealed admission"
         );
         // Parked sessions are not listed: what is still busy here must be a
-        // remote Claude session that rides the update (handoff.rs
-        // `Keep::Rides`), checked again now.
+        // remote session that rides the update (handoff.rs `Keep::Rides`),
+        // checked again now.
         let runtime = WorkspaceRuntime(self.clone());
         let riding = crate::db::blocking(move || {
             let blockers = runtime.blockers()?;
@@ -335,7 +335,11 @@ impl Workspace {
         for (id, connection) in codex {
             let gate = self.gate(&id).await;
             let _held = gate.lock().await;
-            self.detach_idle_codex(&id, &connection).await?;
+            if riding.contains(&id) {
+                self.detach_riding_codex(&id, &connection).await?;
+            } else {
+                self.detach_idle_codex(&id, &connection).await?;
+            }
         }
         let claude = self
             .claudes
@@ -484,6 +488,57 @@ impl Workspace {
             detail.agent.connection_state == "disconnected",
             "Claude's connection to its machine's host did not end as a drop"
         );
+        Ok(())
+    }
+
+    /// A remote Codex session that rides the update (handoff.rs
+    /// `Keep::Rides`), under the Agent's gate the caller holds, checked again
+    /// under it: its Turn still waits for a command's approval alone. This
+    /// Core's tunnel to the app-server closes as a dropped one would, and
+    /// the app-server, which runs in a session of its own on the machine
+    /// (remote_helper.py `ensure_runtime`), is left as it is: never stopped,
+    /// its approval neither accepted nor declined. Its record says so; the
+    /// next Core's recovery reconnects to the same app-server
+    /// (`start_remote_recovery`), which asks for the approval again (YN-280,
+    /// acceptance/yn280-update-remote/codex_restart.py).
+    pub(crate) async fn detach_riding_codex(self: &Arc<Self>, id: &str, connection: &crate::workspace::Connection) -> Result<()> {
+        let runtime = WorkspaceRuntime(self.clone());
+        let agent = id.to_owned();
+        let keep = crate::db::blocking(move || {
+            let (agent, activity) = runtime.0.store.update_readiness(&agent)?;
+            Ok(runtime.0.handoff_keep(&agent, activity))
+        })
+        .await?;
+        ensure!(keep == super::handoff::Keep::Rides, "Active native work prevents update detach");
+        if let Some(events) = &connection.events {
+            events.drain().await?;
+        }
+        // Not marked closing: no goodbye, no stop; only the transport ends.
+        connection.rpc.close_and_wait().await?;
+        if let Some(events) = &connection.events {
+            events.drain().await?;
+        }
+        {
+            let _owned = self.owner(id).await;
+            let mut connections = self.rpcs.lock().unwrap();
+            if connections.get(id).is_some_and(|c| c.generation == connection.generation) {
+                connections.remove(id);
+            }
+        }
+        let machine = self.listed(id).await?.remote.map(|r| r.machine.name).unwrap_or_default();
+        self.store.update_meta(id, "update/remoteCodexRides", &serde_json::json!({}), |m| {
+            m.agent.connection_state = "disconnected".into();
+            if m.agent.status != "uncertain" {
+                m.agent.status = "offline".into();
+            }
+            m.agent.error = Some(format!(
+                "Workspace 正在更新；{machine} 上等待批准的这一轮留在它的 Codex 中，新版本会自动接回，等待中的批准不会被代为批准或拒绝。"
+            ));
+            for request in m.pending.iter_mut() {
+                request.stale = true;
+            }
+        })?;
+        self.changed(id);
         Ok(())
     }
 
@@ -867,3 +922,7 @@ mod tests {
             .starts_with("workspace_updating:"));
     }
 }
+
+#[cfg(test)]
+#[path = "codex_rides_tests.rs"]
+mod codex_rides_tests;
