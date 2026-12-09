@@ -53,12 +53,15 @@ export type UpdateResumeRow = {
 
 /** Something an update would wait for. `handoff`: busy, but the update
  * keeps its session running instead (YN-266, core/src/updates/handoff.rs);
- * `waits`: why it is waited for although the update keeps sessions. */
+ * `rides`: kept as a remote Claude session whose machine's host holds its
+ * Turn for the new version (YN-280, `Keep::Rides`); `waits`: why it is
+ * waited for although the update keeps sessions. */
 export type UpdateBlocker = {
   agentId?: string;
   name: string;
   reason: string;
   handoff?: boolean;
+  rides?: boolean;
   waits?: string;
 };
 
@@ -126,7 +129,8 @@ export function updateWaitRows(status: UpdateStatus | null, language: Language =
     name: b.name,
     idle: false,
     kept: !!b.handoff,
-    reason: b.waits && !b.handoff ? `${b.reason} · ${w.waits[b.waits] ?? w.waitsOther}` : b.reason,
+    reason: b.rides ? `${b.reason} · ${w.rides}`
+      : b.waits && !b.handoff ? `${b.reason} · ${w.waits[b.waits] ?? w.waitsOther}` : b.reason,
   }));
   for (const notice of status?.waitNotices || []) {
     const existing = rows.find((row) => row.agentId === notice.agentId);
@@ -209,6 +213,7 @@ const words = strings({
     takenOver: "Waited for: it was taken over in an earlier update and is not handed over again",
   } as Record<string, string>,
   waitsOther: "Waited for",
+  rides: "Keeps running on its machine; the new version takes this turn back by itself",
   stops: {
     off: "Updates are off for this Core.",
     another: "Another update is already in progress.",
@@ -246,6 +251,7 @@ const words = strings({
   },
   idle: "空闲",
   stillWaiting: "仍在等待",
+  rides: "在它的机器上继续运行；新版本会自动接回这一轮",
   waits: {
     dsh: "需要等待：dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证",
     harness: "需要等待：只有本机 Claude 会话能在更新中继续运行",

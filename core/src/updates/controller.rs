@@ -27,6 +27,11 @@ pub struct Blocker {
     /// for it (handoff.rs, YN-266): it does not hold the seal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub handoff: bool,
+    /// Kept as a remote Claude session that rides the update on its
+    /// machine's host (handoff.rs `Keep::Rides`, YN-280): not parked, its
+    /// connection closed at Detach as a dropped one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rides: bool,
     /// Why it is waited for although the update keeps busy sessions: a code
     /// the UI words (handoff.rs `Keep::Waits`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -65,6 +70,9 @@ pub trait Runtime: Send + Sync {
     /// The update whose busy sessions may be kept running (handoff.rs), or
     /// none; set at Apply, cleared when it ends.
     fn plan_handoff(&self, _operation: Option<&str>) {}
+    /// Whether the planned update's candidate takes back remote Claude
+    /// sessions their machines' hosts hold (handoff.rs `Keep::Rides`).
+    fn plan_remote_rides(&self, _allowed: bool) {}
     fn handoff_planned(&self) -> Option<String> {
         None
     }
@@ -188,6 +196,7 @@ impl Controller {
                 name: "Accepted requests".into(),
                 reason: format!("{in_flight} request(s) finishing"),
                 handoff: false,
+                rides: false,
                 waits: None,
             });
         }
@@ -490,7 +499,10 @@ impl Controller {
             .await?;
         let id = op.id.clone();
         match handoff {
-            Ok(()) => self.runtime.plan_handoff(Some(&id)),
+            Ok(adopts) => {
+                self.runtime.plan_handoff(Some(&id));
+                self.runtime.plan_remote_rides(adopts.remote_claude);
+            }
             Err(refusal) => {
                 self.runtime.plan_handoff(None);
                 eprintln!("Update {id}: busy sessions are waited for ({}): {}", refusal.0, refusal.1);
@@ -531,7 +543,7 @@ impl Controller {
 
     /// Whether this update may keep busy sessions running (handoff.rs): the
     /// user turned it on, and the candidate can take them over.
-    async fn handoff_allowed(&self, candidate: &Bundle) -> Result<(), Refusal> {
+    async fn handoff_allowed(&self, candidate: &Bundle) -> Result<super::handoff::Adopts, Refusal> {
         let (layout, running) = self.managed().map_err(|error| ("unavailable", format!("{error:#}")))?;
         if !super::handoff::settings(layout).enabled {
             return Err(("off", "keeping sessions through updates is off".into()));

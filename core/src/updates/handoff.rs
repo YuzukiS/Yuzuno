@@ -19,6 +19,17 @@
 //! Neither a failed update nor a rollback hands a session over again: one
 //! parked when the update does not reach Stop is resumed here (`unpark`);
 //! one handed to a candidate that fails ends with that candidate.
+//!
+//! A remote Claude Agent rides the update instead (YN-280, `Keep::Rides`),
+//! when the candidate says it takes such a session back (`remoteClaude` in
+//! its capabilities) and the Agent's host on its machine has shown it keeps
+//! a Turn across a dropped connection (`RemoteAgent::host_resumable`, a host
+//! of protocol 2, YN-279). Nothing of it is parked or handed over: at Detach
+//! its connection to that host closes without a goodbye, as a dropped one,
+//! so the host keeps the Turn running and its approvals waiting, and the
+//! record says it holds them (claude_remote.rs `dropped`). The next Core
+//! takes it back as after any restart (store.rs `mark_restarted`,
+//! `start_remote_recovery`). Any other remote Agent is waited for.
 use super::{
     controller::Refusal,
     package::{self, Bundle, Manifest as Release},
@@ -97,22 +108,33 @@ pub fn save_settings(layout: &Layout, settings: &Settings) -> Result<()> {
 }
 
 /// What this release's helper answers to `handoff-capabilities`.
+/// `remoteClaude`: after it starts, it takes back a remote Claude Agent
+/// whose host of this protocol holds its Turn (YN-279), so an update to it
+/// may leave such sessions running (YN-280).
 pub fn capabilities() -> Value {
-    json!({"format":FORMAT,"harnesses":["claude"],"supported":SUPPORTED,"platform":package::platform()})
+    json!({"format":FORMAT,"harnesses":["claude"],"supported":SUPPORTED,"platform":package::platform(),
+        "remoteClaude":{"hostProtocol":crate::claude_remote::PROTOCOL}})
 }
 
 /// Why `candidate` cannot take over what this release hands over, if it
 /// cannot: it must say it can (its helper's `handoff-capabilities`, which no
 /// release before YN-266 has), on this platform, and run the same Claude
 /// bridge as this one, since it talks to bridges this release started.
-pub fn candidate_adopts(running: &Bundle, candidate: &Bundle) -> std::result::Result<(), Refusal> {
+pub fn candidate_adopts(running: &Bundle, candidate: &Bundle) -> std::result::Result<Adopts, Refusal> {
     if !SUPPORTED {
         return Err(("platform", "keeping sessions through an update is available on Linux and WSL only".into()));
     }
     same_bridge(&running.manifest, &candidate.manifest).map_err(|error| ("bridge", format!("{error:#}")))?;
     let mut command = std::process::Command::new(candidate.path.join("bin/yuzuno-update-helper"));
     command.arg("handoff-capabilities");
-    capable(command).map_err(|error| ("release", format!("{error:#}")))
+    let said = capable(command).map_err(|error| ("release", format!("{error:#}")))?;
+    Ok(adopts(&said))
+}
+
+/// What a candidate that can take sessions over says it takes back: a
+/// remote Claude session only by the host protocol this release speaks.
+fn adopts(said: &Value) -> Adopts {
+    Adopts { remote_claude: said["remoteClaude"]["hostProtocol"].as_u64() == Some(crate::claude_remote::PROTOCOL) }
 }
 
 fn same_bridge(running: &Release, candidate: &Release) -> Result<()> {
@@ -125,7 +147,7 @@ fn same_bridge(running: &Release, candidate: &Release) -> Result<()> {
 }
 
 /// What a candidate's helper answers to `handoff-capabilities` says it can.
-fn capable(command: std::process::Command) -> Result<()> {
+fn capable(command: std::process::Command) -> Result<Value> {
     let said = super::helper::run_verifier(command, Duration::from_secs(10))
         .context("the new release cannot take sessions over")?;
     ensure!(
@@ -134,7 +156,7 @@ fn capable(command: std::process::Command) -> Result<()> {
             && said["harnesses"].as_array().is_some_and(|names| names.iter().any(|name| name == "claude")),
         "the new release cannot take Claude sessions over"
     );
-    Ok(())
+    Ok(said)
 }
 
 /// The Claude bridge's own modules, by their digests.
@@ -215,8 +237,19 @@ pub(crate) enum Keep {
     /// The update keeps no session: all are waited for, as before.
     Unplanned,
     Kept,
+    /// A remote Claude session left running on its machine's host, which
+    /// holds its Turn for the next Core (YN-280): not waited for, not parked.
+    Rides,
     /// Waited for, and why, in a code the UI words.
     Waits(&'static str),
+}
+
+/// What a candidate release takes over (`candidate_adopts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Adopts {
+    /// It takes back a remote Claude session whose host holds its Turn,
+    /// by the host protocol this release speaks (YN-280, `Keep::Rides`).
+    pub remote_claude: bool,
 }
 
 /// A session parked for the update, in this Core.
@@ -235,6 +268,9 @@ struct Kept {
 struct Inner {
     /// The update whose busy Claude sessions may be kept, when Apply allowed it.
     plan: Option<String>,
+    /// That update's candidate takes back remote Claude sessions their hosts
+    /// hold (`Keep::Rides`).
+    remote_rides: bool,
     parked: Vec<Kept>,
     /// Handed to the helper at Stop: in the moments before this Core exits,
     /// not its own to wait for, reconnect or start another bridge for.
@@ -510,6 +546,9 @@ impl Workspace {
     pub(crate) fn handoff_plan(&self, operation: Option<&str>) {
         let mut inner = self.handoff.inner.lock().unwrap();
         inner.plan = operation.map(str::to_owned);
+        if operation.is_none() {
+            inner.remote_rides = false;
+        }
         // Any update planned or ended here comes after the one it took
         // sessions over in.
         inner.adopted_in = None;
@@ -562,6 +601,12 @@ impl Workspace {
         self.handoff.inner.lock().unwrap().plan.clone()
     }
 
+    /// Whether the planned update's candidate takes back remote Claude
+    /// sessions their hosts hold (`Adopts::remote_claude`).
+    pub(crate) fn handoff_plan_remote(&self, allowed: bool) {
+        self.handoff.inner.lock().unwrap().remote_rides = allowed;
+    }
+
     /// Whether this Agent's bridge is parked, handed over or being taken
     /// over: no other bridge may start for it meanwhile.
     pub(crate) fn handoff_holds(&self, id: &str) -> bool {
@@ -582,7 +627,7 @@ impl Workspace {
     /// connected, with nothing being sent or uncertain, and no approval
     /// request held in this Core only. Background shells are the caller's.
     pub(crate) fn handoff_keep(&self, agent: &Agent, activity: Activity) -> Keep {
-        {
+        let remote_rides = {
             let inner = self.handoff.inner.lock().unwrap();
             let taken = inner.adopted.contains(&agent.id) || inner.adopting.contains(&agent.id);
             if taken && inner.adopted_in.is_some() {
@@ -595,7 +640,8 @@ impl Workspace {
             if taken {
                 return Keep::Waits("takenOver");
             }
-        }
+            inner.remote_rides
+        };
         if agent.harness == "dsh" {
             // dsh takes its Workspace credential only when a session starts.
             return Keep::Waits("dsh");
@@ -603,8 +649,8 @@ impl Workspace {
         if agent.harness != "claude" {
             return Keep::Waits("harness");
         }
-        if agent.remote.is_some() {
-            return Keep::Waits("remote");
+        if let Some(remote) = &agent.remote {
+            return self.remote_keep(agent, remote, activity, remote_rides);
         }
         if agent.status == "uncertain" || activity.uncertain {
             return Keep::Waits("uncertain");
@@ -638,6 +684,42 @@ impl Workspace {
         }
     }
 
+    /// A remote Claude session rides the update (`Keep::Rides`) only when
+    /// the candidate takes it back (`allowed`), its host has shown it keeps a
+    /// Turn across a dropped connection (`host_resumable`), and this Core's
+    /// connection to that host now numbers its frames (a protocol 2 bridge,
+    /// `HostLink::resume`): exactly what makes a drop leave the host holding
+    /// the Turn and approvals. Anything else is waited for, as before.
+    fn remote_keep(&self, agent: &Agent, remote: &crate::model::RemoteAgent, activity: Activity, allowed: bool) -> Keep {
+        if !allowed || !remote.host_resumable {
+            return Keep::Waits("remote");
+        }
+        if agent.status == "uncertain" || activity.uncertain {
+            return Keep::Waits("uncertain");
+        }
+        if activity.sending {
+            return Keep::Waits("sending");
+        }
+        if agent.closed_at.is_some() || agent.connection_state != "connected" || agent.claude_session_id.is_none() {
+            return Keep::Waits("notReady");
+        }
+        let generation = self
+            .claudes
+            .lock()
+            .unwrap()
+            .get(&agent.id)
+            .filter(|c| c.remote_instance.is_some() && c.events.is_some())
+            .map(|c| c.generation);
+        let holds_on_drop = generation
+            .and_then(|generation| self.claude_hosts.link(&agent.id, generation))
+            .is_some_and(|link| link.resume().is_some());
+        if holds_on_drop {
+            Keep::Rides
+        } else {
+            Keep::Waits("remote")
+        }
+    }
+
     pub(crate) fn handoff_eligible(&self, agent: &Agent, activity: Activity) -> bool {
         matches!(self.handoff_keep(agent, activity), Keep::Kept)
     }
@@ -651,7 +733,8 @@ impl Workspace {
         let ids = crate::db::blocking(move || super::controller::Runtime::blockers(&runtime))
             .await?
             .into_iter()
-            .filter(|blocker| blocker.handoff)
+            // One that rides the update on its machine's host has nothing here to park.
+            .filter(|blocker| blocker.handoff && !blocker.rides)
             .filter_map(|blocker| blocker.agent_id)
             .collect::<Vec<_>>();
         ensure!(ids.len() <= MAX_SESSIONS, "More than {MAX_SESSIONS} busy sessions to keep");
@@ -1247,6 +1330,30 @@ mod tests {
         let mut older = std::process::Command::new("python3");
         older.args(["-I", "-c", "raise SystemExit('unrecognized subcommand')"]);
         assert!(format!("{:#}", capable(older).unwrap_err()).contains("cannot take sessions over"));
+    }
+
+    /// A candidate takes back a remote Claude session its machine's host
+    /// holds only when it says so for the host protocol this release speaks
+    /// (YN-280); a candidate that says nothing of it takes local sessions
+    /// over as before. This release says so.
+    #[test]
+    fn a_candidate_takes_remote_claude_sessions_back_only_by_this_host_protocol() {
+        let ours = crate::claude_remote::PROTOCOL;
+        assert!(adopts(&json!({"remoteClaude":{"hostProtocol":ours}})).remote_claude);
+        for said in [
+            json!({}),
+            json!({"remoteClaude":true}),
+            json!({"remoteClaude":{"hostProtocol":ours + 1}}),
+            json!({"remoteClaude":{"hostProtocol":ours.to_string()}}),
+        ] {
+            assert!(!adopts(&said).remote_claude, "{said}");
+        }
+        let said = capable(says(r#"{"format":1,"supported":true,"harnesses":["claude"]}"#)).unwrap();
+        assert_eq!(adopts(&said), Adopts::default(), "an earlier release: local sessions only");
+        assert!(adopts(&capabilities()).remote_claude);
+        if SUPPORTED {
+            assert!(adopts(&capable(says(&capabilities().to_string())).unwrap()).remote_claude);
+        }
     }
 
     /// Handoff directories of other updates go; this update's, and what is

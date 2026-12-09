@@ -57,7 +57,8 @@ with the other busy ones, marked as kept (`handoff: true`), and is not asked to
 pause. Everything else waits as before, each busy Agent with a code saying why
 (`waits`): dsh (`dsh`: it takes its Workspace credential only when a session
 starts, and the new Core revokes the old one), OpenCode and Codex (`harness`),
-Claude Agents on another machine (`remote`), a message still being sent
+Claude Agents on another machine that cannot ride the update (`remote`, see
+below), a message still being sent
 (`sending`), a connection still starting (`notReady`), an uncertain result
 (`uncertain`), an approval held in this Core only (`heldApproval`), known
 background shells (`backgroundShells`), and a session this Core took over in an
@@ -88,6 +89,35 @@ the old Core's process group. Sub-agent file previews held in memory are not
 carried over. `/api/updates` reports `handoff` (`supported`, `enabled`,
 `planned` for the current update, `reason` when it keeps none, and the new
 Core's `outcome` per session).
+
+#### A Claude Agent on another machine
+
+With the same setting on, a Claude Agent on an SSH machine rides the update
+instead of being waited for (YN-280, `Keep::Rides` in `handoff.rs`) when all of
+these hold:
+
+- the new release says it takes such a session back (`remoteClaude` with this
+  release's host protocol in its `handoff-capabilities`; releases before
+  YN-280 don't, and every remote Agent is then waited for);
+- its host on that machine has shown it keeps a Turn across a dropped
+  connection (`host_resumable`: a host of protocol 2, YN-279), and this Core's
+  connection to it is one whose frames it numbers;
+- nothing is still being sent to it, its result is not uncertain, and it has
+  no known background shells.
+
+It is listed as kept, with `rides: true`, and is not asked to pause. Nothing of
+it is parked or handed over: at Detach its SSH connection to the host closes
+without a goodbye, as a dropped one does, so the host keeps the Turn running and
+its approvals waiting, neither allowed nor denied, and the record says the host
+holds them. The new Core takes the same Turn and approvals back by itself, as
+after any Core restart ([YN-279](../runtimes/claude/README.md#on-another-machine-ssh)): what Claude
+said between the switch and the takeover is read from its saved session once
+the Turn ends, and an approval answered after the switch reaches Claude at most
+once. It is not on the list of sessions the new Core restores as idle. Should
+the update stop after Detach, this Core takes it back the same way once
+admission reopens. A Codex Agent on another machine is still waited for. A
+riding Agent whose Turn ends between the list of sessions and Detach is closed
+as an idle one and connects again on its next message.
 
 Settings shows the switch only where this Core can keep sessions, with when it
 applies and why dsh is still waited for. While an update runs, the update card

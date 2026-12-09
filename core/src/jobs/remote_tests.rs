@@ -4015,7 +4015,12 @@ async fn yn280_loopback_gpu_jobs_a_cut_network_and_an_older_helper() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     let waiting_gpu = waiting_gpu.unwrap();
-    assert!(reasons.iter().all(|r| r.starts_with("Waiting for a current GPU sample from real sshd")), "{reasons:?}");
+    // What a remote Job says from its submit until admission first reads it
+    // (store.rs), then why admission holds it: no current reading.
+    let submitted = "Waiting for a slot on real sshd";
+    let stale = "Waiting for a current GPU sample from real sshd";
+    assert!(reasons.iter().all(|r| r == submitted || r.starts_with(stale)), "{reasons:?}");
+    assert!(reasons.iter().any(|r| r.starts_with(stale)), "{reasons:?}");
     assert_eq!(attempts_on(&root, &waiting_gpu), 0, "nothing of it reached the machine");
     sshd.point_box_a(port);
     let restored = Instant::now();

@@ -112,18 +112,22 @@ impl Runtime for WorkspaceRuntime {
             let (agent, activity) = self.0.store.update_readiness(&agent.id)?;
             if agent.closed_at.is_some() { continue; }
             let shells = || background_blocker(crate::background_shells::shells(&self.0, &agent.id));
-            let (reason, handoff, waits) = match blocked_activity(&agent, activity) {
+            let (reason, handoff, rides, waits) = match blocked_activity(&agent, activity) {
                 Some(reason) => {
-                    let (handoff, waits) = match self.0.handoff_keep(&agent, activity) {
+                    let (handoff, rides, waits) = match self.0.handoff_keep(&agent, activity) {
                         // A background shell's state lives in this Core only.
-                        super::handoff::Keep::Kept if shells().is_some() => (false, Some("backgroundShells")),
-                        super::handoff::Keep::Kept => (true, None),
-                        super::handoff::Keep::Waits(code) => (false, Some(code)),
-                        super::handoff::Keep::Unplanned => (false, None),
+                        super::handoff::Keep::Kept if shells().is_some() => (false, false, Some("backgroundShells")),
+                        super::handoff::Keep::Kept => (true, false, None),
+                        // Its background shells run on its machine's bridge, as its Turn does,
+                        // but this Core's record of them would not carry over: waited for.
+                        super::handoff::Keep::Rides if shells().is_some() => (false, false, Some("backgroundShells")),
+                        super::handoff::Keep::Rides => (true, true, None),
+                        super::handoff::Keep::Waits(code) => (false, false, Some(code)),
+                        super::handoff::Keep::Unplanned => (false, false, None),
                     };
-                    (Some(reason), handoff, waits)
+                    (Some(reason), handoff, rides, waits)
                 }
-                None => (shells(), false, None),
+                None => (shells(), false, false, None),
             };
             if let Some(reason) = reason {
                 result.push(Blocker {
@@ -131,6 +135,7 @@ impl Runtime for WorkspaceRuntime {
                     name: agent.name,
                     reason,
                     handoff,
+                    rides,
                     waits: waits.map(str::to_owned),
                 });
             }
@@ -148,6 +153,15 @@ impl Runtime for WorkspaceRuntime {
             if self.0.handoff_parked(&agent.id) {
                 continue;
             }
+            // Rides the update on its machine's host (handoff.rs
+            // `Keep::Rides`): its Turn is taken back by the next Core's
+            // remote recovery, not restored as an idle session would be.
+            if agent.remote.is_some() {
+                let (ready, activity) = self.0.store.update_readiness(&agent.id)?;
+                if self.0.handoff_keep(&ready, activity) == super::handoff::Keep::Rides {
+                    continue;
+                }
+            }
             if let Some(id) = agent_native_id(&agent).map(str::to_owned) {
                 sessions.push(SessionRef {
                     agent_id: agent.id,
@@ -163,6 +177,9 @@ impl Runtime for WorkspaceRuntime {
     }
     fn plan_handoff(&self, operation: Option<&str>) {
         self.0.handoff_plan(operation);
+    }
+    fn plan_remote_rides(&self, allowed: bool) {
+        self.0.handoff_plan_remote(allowed);
     }
     fn handoff_planned(&self) -> Option<String> {
         self.0.handoff_planned()
@@ -287,15 +304,27 @@ impl Workspace {
             self.admission.snapshot().sealed,
             "Native detach requires sealed admission"
         );
-        ensure!(
-            {
-                let runtime = WorkspaceRuntime(self.clone());
-                crate::db::blocking(move || runtime.blockers())
-                    .await?
-                    .is_empty()
-            },
-            "Active native work prevents update detach"
-        );
+        // Parked sessions are not listed: what is still busy here must be a
+        // remote Claude session that rides the update (handoff.rs
+        // `Keep::Rides`), checked again now.
+        let runtime = WorkspaceRuntime(self.clone());
+        let riding = crate::db::blocking(move || {
+            let blockers = runtime.blockers()?;
+            ensure!(blockers.iter().all(|b| b.rides), "Active native work prevents update detach");
+            blockers
+                .into_iter()
+                .filter_map(|b| b.agent_id)
+                .map(|id| {
+                    let (agent, activity) = runtime.0.store.update_readiness(&id)?;
+                    ensure!(
+                        runtime.0.handoff_keep(&agent, activity) == super::handoff::Keep::Rides,
+                        "Active native work prevents update detach"
+                    );
+                    Ok(id)
+                })
+                .collect::<Result<std::collections::HashSet<_>>>()
+        })
+        .await?;
         let codex = self
             .rpcs
             .lock()
@@ -318,7 +347,11 @@ impl Workspace {
         for (id, connection) in claude {
             let gate = self.gate(&id).await;
             let _held = gate.lock().await;
-            self.detach_idle_claude(&id, &connection).await?;
+            if riding.contains(&id) {
+                self.detach_riding_claude(&id, &connection).await?;
+            } else {
+                self.detach_idle_claude(&id, &connection).await?;
+            }
         }
         // Each SSH machine's remote session closes too, within 14 s for all
         // (YN-83 S1). Sealed admission starts none again; one not reaped by
@@ -425,6 +458,32 @@ impl Workspace {
         {
             connections.remove(id);
         }
+        Ok(())
+    }
+
+    /// A remote Claude session that rides the update (handoff.rs
+    /// `Keep::Rides`), under the Agent's gate the caller holds: its connection
+    /// to the machine's host closed without a goodbye, as a dropped one, so
+    /// the host keeps its Turn running and its approvals waiting (YN-279).
+    /// Not marked closing: its end is read as any drop is (claude.rs
+    /// `claude/hostDropped`, claude_remote.rs `dropped`), so the record says
+    /// the host holds the Turn and the next Core takes it back as after a
+    /// restart (store.rs `mark_restarted`, `start_remote_recovery`). Its
+    /// events are drained before and after, so it produces nothing once
+    /// detach is done.
+    pub(crate) async fn detach_riding_claude(self: &Arc<Self>, id: &str, connection: &crate::claude::Connection) -> Result<()> {
+        let events = connection
+            .events
+            .as_ref()
+            .context("Native event barrier is missing")?;
+        events.drain().await?;
+        connection.bridge.close_and_wait().await?;
+        events.drain().await?;
+        let detail = self.send_view(id).await?;
+        ensure!(
+            detail.agent.connection_state == "disconnected",
+            "Claude's connection to its machine's host did not end as a drop"
+        );
         Ok(())
     }
 

@@ -61,6 +61,7 @@ impl Runtime for FakeRuntime {
                 name: "Mori".into(),
                 reason: "Turn is running".into(),
                 handoff: self.keep.load(Ordering::SeqCst),
+                rides: false,
                 waits: None,
             });
         }
@@ -70,6 +71,7 @@ impl Runtime for FakeRuntime {
                 name: "Kai".into(),
                 reason: "Turn is running".into(),
                 handoff: false,
+                rides: false,
                 waits: Some("dsh".into()),
             });
         }
