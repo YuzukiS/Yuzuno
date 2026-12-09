@@ -18,7 +18,11 @@ a separate physical host; this is the same host over loopback.
 
 The check, with "Keep busy Claude sessions running through updates" on:
 - before: the Agent's Turn is running and its approval waits in A; a Job
-  runs on the machine.
+  runs on the machine. A Codex Agent on a second machine entry for the
+  same sshd (not contained: Codex is refused on a contained one) has a Turn
+  waiting for a command's approval too, its app-server (the installed
+  Codex) started there by Core's helper; its model is a local Responses
+  API stand-in (codex_restart.py's).
 - Apply: the update does not wait for that Turn (its approval is never
   answered before the switch, so a wait could not end); A closes its SSH
   session to the host without a goodbye; the host keeps the Turn and the
@@ -26,8 +30,11 @@ The check, with "Keep busy Claude sessions running through updates" on:
 - after: B, started by the update, takes the same Turn and the approval
   back by itself (nobody presses Reconnect or sends a message), the
   approval shown once; allowed, the call runs once and a second answer
-  reaches nothing; the model got the task once. The Job is the same
-  attempt, started once, and ends as it would have.
+  reaches nothing; the model got the task once. The Codex Turn likewise:
+  B takes the same thread and Turn back from the same app-server, the
+  approval shown once; accepted, the command runs once, a second answer is
+  refused and the model got the task once. The Job is the same attempt,
+  started once, and ends as it would have.
 
 Usage: check.py <report.json> <target-dir>, with <target-dir> holding debug
 builds of yuzuno-workspace and yuzuno-update-helper. Also needs
@@ -73,6 +80,10 @@ lab = load("yn279_lab", ROOT / "acceptance/yn279-remote-claude/check.py")
 lab.SCENARIOS = ("update",)
 lab.MODEL = lab.Model()
 LAB = lab.LAB
+# codex_restart.py's Responses API stand-in (its own copy of the YN-279 lab
+# module names the same folders, so its marks are the lab's).
+codex = load("yn280_codex", ROOT / "acceptance/yn280-update-remote/codex_restart.py")
+CODEX_ROOT = LAB / "dc"
 REPORT = {"fixture": "Isolated managed Core (lab release bundles A and B of this checkout) and a user-level sshd on "
                      "127.0.0.1 (the same physical host), real update helper, remote helper, Claude host, bridge.mjs, "
                      "Agent SDK and Claude Code CLI; the model is YN-279's local Messages API stand-in; the machine's "
@@ -253,18 +264,43 @@ class ManagedCore(lab.Core):
 
 # --- The check -------------------------------------------------------------
 
-def job(core, task, machine):
-    """A Job on the machine that runs through the switch: it notes each
-    start, waits, then notes its end."""
+def job(core, task, machine, agent):
+    """A Job on the machine, owned by `agent`, that runs through the
+    switch: it notes each start, waits, then notes its end."""
     folder = lab.WORK / "job"
     folder.mkdir()
-    submitted = core.request("/jobs", {"requestId": "yn280-update-job", "taskId": task, "name": "Runs through the update",
+    submitted = core.request("/jobs", {"requestId": "yn280-update-job", "taskId": task, "agentId": agent, "name": "Runs through the update",
                                        "machineId": machine, "cwd": str(folder), "guardGit": False,
-                                       "argv": ["/bin/sh", "-c", "echo started >> starts.txt; sleep 60; echo finished >> ends.txt"],
+                                       "argv": ["/bin/sh", "-c", "echo started >> starts.txt; sleep 120; echo finished >> ends.txt"],
                                        "resources": {"cpuMillis": 200, "memoryMiB": 64}, "timeoutSeconds": 600})
     job_id = submitted.get("jobId") or submitted.get("id") or submitted["job"]["id"]
     running = until("the Job to run on the machine", lambda: (lambda j: j if j["status"] == "running" else None)(core.request(f"/jobs/{job_id}")), 120)
     return job_id, folder, running
+
+
+def codex_runtime():
+    """The app-server the helper started for the Codex Agent (its runtime.json)."""
+    found = list((CODEX_ROOT / "runtimes").glob("*/runtime.json"))
+    return json.loads(found[0].read_text()) if len(found) == 1 else {}
+
+
+def codex_setup(provider_port):
+    """The installed Codex for the machine's helper, and its config: the
+    stand-in model, no account."""
+    (CODEX_ROOT / "bin").mkdir(parents=True)
+    os.symlink(codex.CODEX, CODEX_ROOT / "bin" / "codex")
+    home = lab.REMOTE_HOME / ".codex"
+    home.mkdir(parents=True, mode=0o700)
+    (home / "config.toml").write_text(f'''cli_auth_credentials_store = "file"
+model_provider = "fixture"
+model = "gpt-5.1-codex"
+[model_providers.fixture]
+name = "YN-280 lab fixture"
+base_url = "http://127.0.0.1:{provider_port}/v1"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+''')
 
 
 def update(core, bundle_b, managed):
@@ -272,8 +308,6 @@ def update(core, bundle_b, managed):
                                          "dataRoot": str(lab.DATA_ROOT), "contained": True, "limitMode": "limited"})["id"]
     task = core.request("/collaboration/task_create", {"requestId": "yn280-update", "title": "YN-280 update lab", "status": "doing"})
     task_id = task.get("id") or task.get("taskId") or task["task"]["id"]
-    job_id, job_folder, job_before = job(core, task_id, machine)
-    step("jobRunning", job=job_id, attempt=job_before.get("attempt"))
 
     agent = lab.agent_on(machine, "yn280-update")
     turn_id, folder = lab.send(agent, "update")
@@ -286,6 +320,23 @@ def update(core, bundle_b, managed):
     assert len(attach_a) == 1, attach_a
     step("approvalShownInA", turn=turn_id, approval=lab.answerable(shown)[0]["id"], hostPid=host_pid,
          remote={k: shown["agent"].get("remote", {}).get(k) for k in ("hostResumable", "hostHolds")})
+
+    codex_machine = core.request("/machines", {"name": "lab-codex", "target": "yuzuno-lab", "codex": "codex", "defaultCwd": str(lab.WORK),
+                                               "dataRoot": str(CODEX_ROOT)})["id"]
+    codex_agent = core.request("/agents", {"name": "yn280-codex", "harness": "codex", "cwd": str(lab.WORK), "model": "gpt-5.1-codex",
+                                           "machineId": codex_machine, "permissionPreset": "ask"})["id"]
+    until("the Codex Agent to connect", lambda: core.detail(codex_agent)["agent"]["connectionState"] == "connected", 180)
+    receipt = core.request(f"/agents/{codex_agent}/messages", {"clientMessageId": str(uuid.uuid4()), "text": "YN280-codex: run the check."})
+    assert receipt.get("status") == "accepted", receipt
+    codex_turn = receipt["turnId"]
+    codex_shown = until("the Codex approval in A", lambda: (lambda d: d if lab.answerable(d) else None)(core.detail(codex_agent)), 180)
+    app_server = codex_runtime()
+    step("codexApprovalShownInA", turn=codex_turn, thread=codex_shown["agent"].get("threadId"),
+         approval=lab.answerable(codex_shown)[0]["id"], method=lab.answerable(codex_shown)[0].get("method"),
+         status=codex_shown["agent"].get("status"), appServer={k: app_server.get(k) for k in ("instanceId", "pid")})
+
+    job_id, job_folder, job_before = job(core, task_id, machine, agent)
+    step("jobRunning", job=job_id, attempt=job_before.get("attempt"))
 
     handoff = core.request("/updates/handoff", {"enabled": True})
     prepared_id = core.request("/updates/prepare", {"releaseId": bundle_b})["operationId"]
@@ -344,6 +395,32 @@ def update(core, bundle_b, managed):
     step("answeredOnce", ran=ran, secondAnswer=second, modelTasks=tasks, turnStatus=lab.turn(done, turn_id)["status"],
          turns=turns_after, final=[i.get("text") for i in lab.turn(done, turn_id).get("items", []) if i.get("text")][-2:])
 
+    codex_taken = until("B to take the Codex Turn and its approval back by itself",
+                        lambda: (lambda d: d if lab.answerable(d) and d["agent"]["connectionState"] == "connected" else None)(core.detail(codex_agent)), 240)
+    after = codex_runtime()
+    assert codex_taken["agent"].get("threadId") == codex_shown["agent"].get("threadId"), "the same thread"
+    assert lab.turn(codex_taken, codex_turn)["status"] == "inProgress", "the same Turn"
+    assert after.get("instanceId") == app_server.get("instanceId") and after.get("pid") == app_server.get("pid"), (app_server, after)
+    codex_waiting = lab.answerable(codex_taken)
+    assert len(codex_waiting) == 1 and len(codex_taken["pending"]) == 1, codex_taken["pending"]
+    assert not lab.marks("codex"), "nothing ran before the answer"
+    step("codexTakenBackByB", thread=codex_taken["agent"].get("threadId"), turn=codex_turn, approval=codex_waiting[0]["id"],
+         appServer={k: after.get(k) for k in ("instanceId", "pid")}, agentError=codex_taken["agent"].get("error"))
+    core.request(f"/requests/{codex_waiting[0]['id']}/respond", {"response": {"decision": "accept"}})
+    codex_done = until("the Codex Turn to end", lambda: (lambda d: d if lab.turn(d, codex_turn)["status"] == "completed" else None)(core.detail(codex_agent)), 180)
+    try:
+        core.request(f"/requests/{codex_waiting[0]['id']}/respond", {"response": {"decision": "accept"}})
+        codex_second = "accepted, reached nothing"
+    except urllib.error.HTTPError as error:
+        codex_second = f"refused: HTTP {error.code}"
+    time.sleep(2)
+    codex_ran = lab.marks("codex")
+    assert codex_ran == ["ran"], codex_ran
+    codex_tasks = sum(1 for r in codex.REPORT["providerRequests"] if r["kind"] == "task")
+    assert codex_tasks == 1, f"the Codex model got the task {codex_tasks} times"
+    step("codexAnsweredOnce", ran=codex_ran, secondAnswer=codex_second, modelTasks=codex_tasks,
+         turnStatus=lab.turn(codex_done, codex_turn)["status"], turns=[t["id"] for t in codex_done["turns"]])
+
     ended = until("the Job to end", lambda: (lambda j: j if j["status"] not in ("queued", "running", "unknown") else None)(core.request(f"/jobs/{job_id}")), 240)
     starts = (job_folder / "starts.txt").read_text().splitlines()
     ends = (job_folder / "ends.txt").read_text().splitlines() if (job_folder / "ends.txt").exists() else []
@@ -361,7 +438,7 @@ def main():
     managed = DISK / "m"
     assert len(os.fsencode(managed / "updates/control.sock")) < 104, "YN280_UPDATE_DIR is too long for the control socket"
     assert len(os.fsencode(lab.DATA_ROOT / "claude" / ("0" * 24) / "claude.sock")) < 104, "TMPDIR is too long for the host's socket"
-    for name, args in {"ssh": ["ssh", "-V"], "node": [lab.NODE, "--version"], "claude": [lab.CLAUDE, "--version"]}.items():
+    for name, args in {"ssh": ["ssh", "-V"], "node": [lab.NODE, "--version"], "claude": [lab.CLAUDE, "--version"], "codex": [codex.CODEX, "--version"]}.items():
         out = subprocess.run(args, capture_output=True, text=True)
         REPORT["versions"][name] = (out.stdout or out.stderr).strip()
     REPORT["versions"]["agentSdk"] = json.loads((ROOT / "runtimes/claude/node_modules/@anthropic-ai/claude-agent-sdk/package.json").read_text())["version"]
@@ -378,6 +455,9 @@ def main():
     server = ThreadingHTTPServer(("127.0.0.1", 0), lab.ModelHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     setup_ssh(server.server_address[1])
+    provider = ThreadingHTTPServer(("127.0.0.1", 0), codex.Provider)
+    threading.Thread(target=provider.serve_forever, daemon=True).start()
+    codex_setup(provider.server_address[1])
     core = ManagedCore(managed, made[0]["releaseId"])
     lab.CORE = core
     ok = False
@@ -404,6 +484,12 @@ def main():
                     os.kill(pid, signal.SIGTERM)
             except (OSError, ValueError, KeyError):
                 pass
+        # The Codex app-server the helper started, by its record and arguments.
+        record = codex_runtime()
+        if record and lab.alive(record.get("pid", 0)):
+            args = Path(f"/proc/{record['pid']}/cmdline").read_bytes().decode(errors="replace")
+            if "app-server" in args:
+                os.kill(record["pid"], signal.SIGTERM)
         if "process" in lab.SSHD:
             lab.stop_sshd()
         # ssh clients the Cores left (a shared connection's master), by
@@ -413,6 +499,8 @@ def main():
                 with contextlib.suppress(OSError):
                     os.kill(pid, signal.SIGTERM)
         server.shutdown()
+        provider.shutdown()
+        REPORT["codexModelRequests"] = codex.REPORT["providerRequests"]
         REPORT["ok"] = ok
         REPORT["modelRequests"] = lab.MODEL.requests
         for name in ("core-a.log",):
