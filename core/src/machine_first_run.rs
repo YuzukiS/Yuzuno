@@ -8,8 +8,10 @@
 //! The facts come from the check's own probe (remote_helper.py: SSH, Node,
 //! the data root) and from the Jobs helper's `preflight` (remote_job.py), run
 //! as a start there would run: this account's systemd user manager, its
-//! delegated controllers and linger, logind's KillUserProcesses, nvidia-smi
-//! and git on the PATH SSH gives, python3 and the machine-id.
+//! delegated controllers and linger, logind's KillUserProcesses, git on the
+//! PATH SSH gives, python3 and the machine-id. GPUs come from the machine
+//! session's newest kept reading: its one GPU reader there is the only thing
+//! that talks to the NVIDIA tools (T-58), so the check itself reads none.
 use crate::remote::{RemoteInfo, RemoteMachine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -96,14 +98,15 @@ fn version_major(text: &str) -> Option<u64> {
     text.trim().trim_start_matches('v').split('.').next()?.parse().ok()
 }
 
-/// The items of a check that reached the machine.
-pub fn items(machine: &RemoteMachine, info: &RemoteInfo, preflight: &Preflight) -> Vec<FirstRunItem> {
+/// The items of a check that reached the machine. `gpu`: the machine
+/// session's newest GPU reading Core kept (Store::remote_gpu_sample), if any.
+pub fn items(machine: &RemoteMachine, info: &RemoteInfo, preflight: &Preflight, gpu: Option<&Value>) -> Vec<FirstRunItem> {
     let darwin = info.platform == "Darwin";
     let mut items = vec![item("ssh", "ok", "thisHost", "all", json!({"batchMode": true}), None)];
     match preflight {
         Preflight::Unusable(why) => items.push(item("python", "problem", "machine", "jobs", Value::Null, Some(why.clone()))),
         Preflight::Failed(why) => items.push(item("jobsHelper", "unconfirmed", "machine", "jobs", Value::Null, Some(why.clone()))),
-        Preflight::Answered(reply) => helper_items(&mut items, machine, reply, darwin),
+        Preflight::Answered(reply) => helper_items(&mut items, machine, reply, darwin, gpu),
     }
     // Claude's bridge there.
     items.push(match info.node_version.as_deref().map(|version| (version, version_major(version))) {
@@ -122,7 +125,7 @@ pub fn items(machine: &RemoteMachine, info: &RemoteInfo, preflight: &Preflight) 
     items
 }
 
-fn helper_items(items: &mut Vec<FirstRunItem>, machine: &RemoteMachine, reply: &Value, darwin: bool) {
+fn helper_items(items: &mut Vec<FirstRunItem>, machine: &RemoteMachine, reply: &Value, darwin: bool, gpu: Option<&Value>) {
     items.push(item("python", "ok", "machine", "jobs", json!({"version": reply["python"]}), None));
     items.push(if reply["machineId"] == true {
         item("machineId", "ok", "machine", "jobs", Value::Null, None)
@@ -158,22 +161,36 @@ fn helper_items(items: &mut Vec<FirstRunItem>, machine: &RemoteMachine, reply: &
         (false, Some(mode)) => item("limits", "notice", "machine", "jobs", json!({"mode": mode, "holds": false, "lingers": linger}), None),
     });
     if !darwin {
-        let gpus = &reply["gpus"];
-        let devices = gpus["devices"].as_array().cloned().unwrap_or_default();
-        items.push(if let Some(error) = gpus["error"].as_str() {
-            item("gpu", "problem", "machine", "gpu", json!({"found": true}), Some(error.to_owned()))
-        } else if gpus["found"] != true {
-            item("gpu", "notice", "machine", "gpu", json!({"found": false}), None)
-        } else if devices.is_empty() {
-            item("gpu", "notice", "machine", "gpu", json!({"found": true, "devices": []}), None)
-        } else {
-            item("gpu", "ok", "machine", "gpu", json!({"found": true, "devices": devices}), None)
-        });
+        items.push(gpu_item(gpu));
     }
     items.push(match reply["git"].as_str() {
         Some(version) => item("git", "ok", "machine", "guardGit", json!({"version": version}), None),
         None => item("git", "notice", "machine", "guardGit", Value::Null, None),
     });
+}
+
+/// GPUs as the machine session last read them (jobs::remote's gpu_sample):
+/// it reads them while a GPU Job there waits or runs, and such a Job starts
+/// only on a fresh reading. Before any reading, nothing is claimed but that.
+fn gpu_item(reading: Option<&Value>) -> FirstRunItem {
+    let Some(reading) = reading else {
+        return item("gpu", "notice", "machine", "gpu", json!({"read": false}), None);
+    };
+    let at = &reading["observedAt"];
+    let devices: Vec<Value> = reading["devices"].as_array().into_iter().flatten()
+        .map(|device| json!({"name": device["name"], "memoryMiB": device["memoryTotalMiB"]}))
+        .collect();
+    match reading["why"].as_str() {
+        _ if !devices.is_empty() =>
+            item("gpu", "ok", "machine", "gpu", json!({"read": true, "found": true, "devices": devices, "observedAt": at}), None),
+        None if reading["devices"].is_array() =>
+            item("gpu", "notice", "machine", "gpu", json!({"read": true, "found": true, "devices": [], "observedAt": at}), None),
+        Some("no_tool") => item("gpu", "notice", "machine", "gpu", json!({"read": true, "found": false, "observedAt": at}), None),
+        Some(why @ ("failed" | "unavailable")) =>
+            item("gpu", "problem", "machine", "gpu", json!({"read": true, "found": true, "why": why, "observedAt": at}), None),
+        // Starting, or a reading with neither devices nor why.
+        _ => item("gpu", "notice", "machine", "gpu", json!({"read": false}), None),
+    }
 }
 
 #[cfg(test)]
@@ -191,8 +208,22 @@ mod tests {
 
     fn ready() -> Value {
         json!({"status": "preflight", "python": "3.12.3", "machineId": true, "killUserProcesses": false, "git": "git version 2.43.0",
-            "resources": {"manager": true, "busctl": true, "delegated": ["cpu", "memory", "pids"], "linger": true},
-            "gpus": {"found": true, "devices": [{"name": "Synthetic GPU", "memoryMiB": 24576}]}})
+            "resources": {"manager": true, "busctl": true, "delegated": ["cpu", "memory", "pids"], "linger": true}})
+    }
+
+    /// The machine session's GPU reading as jobs::remote keeps it.
+    fn reading(devices: Value, why: Value) -> Value {
+        json!({"observedAt": "2026-12-09T10:00:00+00:00", "devices": devices, "why": why, "source": "remote session"})
+    }
+
+    fn synthetic_gpu() -> Value {
+        reading(json!([{"index": 0, "uuid": "GPU-00000000-0000-0000-0000-000000000001", "name": "Synthetic GPU",
+            "memoryTotalMiB": 24576, "memoryFreeMiB": 24000, "memoryUsedMiB": 576, "utilizationPercent": 0}]), Value::Null)
+    }
+
+    /// The items with a kept reading of one synthetic GPU.
+    fn items(machine: &RemoteMachine, info: &RemoteInfo, preflight: &Preflight) -> Vec<FirstRunItem> {
+        super::items(machine, info, preflight, Some(&synthetic_gpu()))
     }
 
     fn state<'a>(items: &'a [FirstRunItem], key: &str) -> (&'a str, &'a str, &'a str) {
@@ -220,8 +251,8 @@ mod tests {
         reply["killUserProcesses"] = Value::Null;
         reply["machineId"] = json!(false);
         reply["git"] = Value::Null;
-        reply["gpus"] = json!({"found": true, "error": "NVIDIA-SMI has failed"});
-        let strict = items(&machine(Some("strict")), &info("Linux"), &Preflight::Answered(reply.clone()));
+        let failed = reading(Value::Null, json!("failed"));
+        let strict = super::items(&machine(Some("strict")), &info("Linux"), &Preflight::Answered(reply.clone()), Some(&failed));
         assert_eq!(state(&strict, "linger"), ("problem", "machine", "strict"));
         assert_eq!(state(&strict, "controllers"), ("problem", "machine", "strict"));
         assert_eq!(strict.iter().find(|i| i.key == "controllers").unwrap().found["missing"], json!(["cpu", "memory"]));
@@ -234,10 +265,31 @@ mod tests {
         assert_eq!(state(&limited, "limits"), ("notice", "machine", "jobs"));
         let legacy = items(&machine(None), &info("Linux"), &Preflight::Answered(reply));
         assert_eq!(state(&legacy, "limits"), ("notice", "settings", "jobs"));
-        // No nvidia-smi on SSH's PATH is said, not taken for a failure.
-        let mut quiet = ready();
-        quiet["gpus"] = json!({"found": false});
-        assert_eq!(state(&items(&machine(Some("strict")), &info("Linux"), &Preflight::Answered(quiet)), "gpu"), ("notice", "machine", "gpu"));
+    }
+
+    /// GPUs are the machine session's kept reading, never read by the check:
+    /// none kept yet, or no NVIDIA tool there, is said, not taken for a failure.
+    #[test]
+    fn gpus_come_from_the_machine_sessions_reading() {
+        let gpu = |reading: Option<&Value>| {
+            let found = super::items(&machine(Some("strict")), &info("Linux"), &Preflight::Answered(ready()), reading);
+            found.into_iter().find(|item| item.key == "gpu").unwrap()
+        };
+        let ok = gpu(Some(&synthetic_gpu()));
+        assert_eq!((ok.state.as_str(), ok.place.as_str(), ok.needed_for.as_str()), ("ok", "machine", "gpu"));
+        assert_eq!(ok.found, json!({"read": true, "found": true, "devices": [{"name": "Synthetic GPU", "memoryMiB": 24576}],
+            "observedAt": "2026-12-09T10:00:00+00:00"}));
+        let unread = gpu(None);
+        assert_eq!((unread.state.as_str(), &unread.found), ("notice", &json!({"read": false})));
+        assert_eq!(gpu(Some(&reading(Value::Null, json!("starting")))).found, json!({"read": false}));
+        let absent = gpu(Some(&reading(Value::Null, json!("no_tool"))));
+        assert_eq!((absent.state.as_str(), &absent.found["found"]), ("notice", &json!(false)));
+        let none = gpu(Some(&reading(json!([]), Value::Null)));
+        assert_eq!((none.state.as_str(), &none.found["devices"]), ("notice", &json!([])));
+        for why in ["failed", "unavailable"] {
+            let broken = gpu(Some(&reading(Value::Null, json!(why))));
+            assert_eq!((broken.state.as_str(), &broken.found["why"]), ("problem", &json!(why)));
+        }
     }
 
     /// The socket length counts the whole path under the data root, not the

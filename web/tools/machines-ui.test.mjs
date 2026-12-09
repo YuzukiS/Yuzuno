@@ -690,7 +690,8 @@ const firstRunCheck = {
     { key: "controllers", state: "problem", place: "machine", neededFor: "strict",
       found: { manager: true, busctl: true, delegated: ["pids"], missing: ["cpu", "memory"] } },
     { key: "limits", state: "problem", place: "machine", neededFor: "jobs", found: { mode: "strict", holds: false } },
-    { key: "gpu", state: "ok", place: "machine", neededFor: "gpu", found: { found: true, devices: [{ name: "Synthetic GPU", memoryMiB: 24576 }] } },
+    { key: "gpu", state: "ok", place: "machine", neededFor: "gpu",
+      found: { read: true, found: true, devices: [{ name: "Synthetic GPU", memoryMiB: 24576 }], observedAt: iso(120e3) } },
     { key: "git", state: "notice", place: "machine", neededFor: "guardGit" },
     { key: "socketPath", state: "problem", place: "settings", neededFor: "agents",
       found: { root: "/srv/a-very-long-synthetic-data-root", length: 110, limit: 104 } },
@@ -718,8 +719,13 @@ test("a check's first-run items say what is left to fix on this host, on the mac
     const ready = list.querySelector("[data-ready]").textContent;
     assert.match(ready, /SSH from this host works without a prompt/);
     assert.match(ready, /Python 3\.12\.3/);
-    assert.match(ready, /nvidia-smi lists Synthetic GPU \(24 GiB\)/);
+    assert.match(ready, /remote session last read Synthetic GPU \(24 GiB\)/);
     assert.match(list.textContent, /Not checked here: a Job that runs on across a dropped connection/);
+    // GPUs not read yet: the check reads none itself, so it says when they are.
+    const unread = firstRunCheck.firstRun.map((one) => (one.key === "gpu" ? { ...one, state: "notice", found: { read: false } } : one));
+    page.window.renderCheck({ check: { ...firstRunCheck, firstRun: unread }, target: "lab-a" });
+    await tick();
+    assert.match(page.document.querySelector('[data-item="gpu"]').textContent, /^Note.*Not read by this check.*while a GPU Job waits there/);
     page.window.renderCheck({ check: firstRunCheck, compact: true });
     await tick();
     assert.equal(page.document.querySelector("[data-first-run]"), null, "New agent's compact check");

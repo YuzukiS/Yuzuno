@@ -424,7 +424,10 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
                 // What a first Job there would find (YN-280), read by the
                 // Jobs helper as a start would read it.
                 let preflight = crate::jobs::machine_preflight(&machine).await;
-                result.first_run = crate::machine_first_run::items(&machine, &info, &preflight);
+                // GPUs as the machine session last read them; the check reads none (T-58).
+                let id = machine.id.clone();
+                let gpu = ws.stored(move |store| store.remote_gpu_sample(&id)).await.ok().flatten();
+                result.first_run = crate::machine_first_run::items(&machine, &info, &preflight, gpu.as_ref());
                 result.harnesses = ssh_harnesses(&info);
                 result.default_folder = Some(FolderCheck {
                     path: machine.default_cwd.clone(), resolved: info.default_cwd, error: info.default_cwd_error });

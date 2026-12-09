@@ -2166,45 +2166,21 @@ def tool_version(argv):
     return lines[0][:120] if out.returncode == 0 and lines else None
 
 
-def gpus_here():
-    """The NVIDIA GPUs nvidia-smi lists for this account over SSH, as the
-    machine session reads them: names and memory only, at most 16."""
-    program = shutil.which("nvidia-smi")
-    if program is None:
-        return {"found": False}
-    try:
-        out = subprocess.run([program, "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                             universal_newlines=True, timeout=15)
-    except subprocess.TimeoutExpired:
-        return {"found": True, "error": "nvidia-smi did not answer within 15 s"}
-    except OSError as error:
-        return {"found": True, "error": str(error)[:300]}
-    if out.returncode != 0:
-        return {"found": True, "error": ((out.stderr or out.stdout).strip() or "exit %d" % out.returncode)[:300]}
-    devices = []
-    for line in out.stdout.splitlines()[:16]:
-        name, _, memory = line.rpartition(",")
-        if name.strip():
-            devices.append({"name": name.strip()[:120], "memoryMiB": int(memory) if memory.strip().isdigit() else None})
-    return {"found": True, "devices": devices}
-
-
 def preflight(request, host):
-    """What a first run here needs, read as a start and the machine session
-    would read it (YN-280 first-run check): this account's systemd, cgroup
-    delegation and linger, logind's KillUserProcesses, nvidia-smi and git on
-    the PATH SSH gives, and whether the machine has a machine-id (answered
-    even without one, unlike every other action). Nothing is started,
-    created or changed."""
+    """What a first run here needs, read as a start would read it (YN-280
+    first-run check): this account's systemd, cgroup delegation and linger,
+    logind's KillUserProcesses, git on the PATH SSH gives, and whether the
+    machine has a machine-id (answered even without one, unlike every other
+    action). GPUs are not read here: the machine session's one GPU reader
+    does that (T-58), and Core takes them from its kept reading. Nothing is
+    started, created or changed."""
     override = os.environ.get("YUZUNO_JOBS_PREFLIGHT_FILE")
     found = json.loads(read_text(override)) if override else {}
     reply = {"status": "preflight", "platform": platform.system(), "python": platform.python_version(),
              "machineId": host is not None, "resources": capabilities(),
              "killUserProcesses": found["killUserProcesses"] if "killUserProcesses" in found
              else None if DARWIN else logind_kills_user_processes(),
-             "git": found["git"] if "git" in found else tool_version(["git", "--version"]),
-             "gpus": found["gpus"] if "gpus" in found else {"found": False} if DARWIN else gpus_here()}
+             "git": found["git"] if "git" in found else tool_version(["git", "--version"])}
     if "root" in request:
         reply["root"] = str(data_root(request))
     return reply

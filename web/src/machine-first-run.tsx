@@ -103,10 +103,11 @@ const text = strings({
     mac: "A Mac: every Job runs limited, its limits recorded only (macOS has no cgroup).",
   },
   gpu: {
-    ok: (names: string) => `nvidia-smi lists ${names}, read at this check. GPU Jobs start on the remote session’s own reading.`,
-    none: "nvidia-smi answered but lists no GPU.",
-    absent: "nvidia-smi is not on the PATH SSH gives, so GPU Jobs there would wait. If the machine has NVIDIA GPUs, put nvidia-smi on that PATH.",
-    problem: "nvidia-smi failed there:",
+    ok: (names: string) => `The machine’s remote session last read ${names}. GPU Jobs start only on a fresh reading.`,
+    none: "The machine’s remote session ran nvidia-smi there, but it lists no GPU.",
+    absent: "The machine’s remote session found no nvidia-smi on the PATH SSH gives, so GPU Jobs there would wait. If the machine has NVIDIA GPUs, put nvidia-smi on that PATH.",
+    problem: "The machine’s remote session could not read GPUs there: nvidia-smi failed or the driver is unavailable.",
+    unread: "Not read by this check. The machine’s remote session reads GPUs while a GPU Job waits there, and the Job starts only on a fresh reading.",
   },
   git: {
     ok: (version: string) => `${version}.`,
@@ -183,10 +184,11 @@ const text = strings({
     mac: "Mac：每个 Job 都以有限模式运行，限额只做记录（macOS 没有 cgroup）。",
   },
   gpu: {
-    ok: (names) => `nvidia-smi 列出 ${names}（本次检查时读取）。GPU Job 依据远端会话自己的读数启动。`,
-    none: "nvidia-smi 有回应，但没有列出 GPU。",
-    absent: "SSH 给出的 PATH 中没有 nvidia-smi，那里的 GPU Job 会一直等待。如果这台机器有 NVIDIA GPU，请把 nvidia-smi 加入这个 PATH。",
-    problem: "那里的 nvidia-smi 运行失败：",
+    ok: (names) => `这台机器的远端会话上次读到 ${names}。GPU Job 只依据新的读数启动。`,
+    none: "这台机器的远端会话运行了 nvidia-smi，但它没有列出 GPU。",
+    absent: "这台机器的远端会话在 SSH 给出的 PATH 中没有找到 nvidia-smi，那里的 GPU Job 会一直等待。如果这台机器有 NVIDIA GPU，请把 nvidia-smi 加入这个 PATH。",
+    problem: "这台机器的远端会话无法读取那里的 GPU：nvidia-smi 运行失败，或驱动不可用。",
+    unread: "本次检查不读取 GPU。那里有 GPU Job 等待时，远端会话才会读取 GPU，Job 只依据新的读数启动。",
   },
   git: {
     ok: (version) => `${version}。`,
@@ -249,6 +251,7 @@ export function describe(item: FirstRunItem, t: Words, target: string): { text: 
       return { text: ok ? t.limits.limitedOk : t.limits.limitedNo(f?.lingers === true) };
     }
     case "gpu": {
+      if (f?.read !== true) return { text: t.gpu.unread };
       if (ok) return { text: t.gpu.ok(gpus(f).join(", ")) };
       if (item.state === "problem") return { text: t.gpu.problem };
       return { text: f?.found === true ? t.gpu.none : t.gpu.absent };
