@@ -620,6 +620,13 @@ impl Store {
     pub(super) fn gpu_devices(&self) -> Result<Value> {
         devices_value(&*self.db.read()?)
     }
+    /// An SSH machine's newest GPU reading from its remote session, as
+    /// record_remote_gpu_sample kept it; None before its session read any.
+    /// For the machine's first-run check (YN-280), which reads no GPU itself.
+    pub(crate) fn remote_gpu_sample(&self, machine: &str) -> Result<Option<Value>> {
+        let raw = sample_of(&*self.db.read()?, Some(machine))?;
+        Ok(raw.and_then(|raw| serde_json::from_str(&raw).ok()))
+    }
 }
 
 /// What the Jobs panel, job_budget and the GPU API show.

@@ -79,9 +79,14 @@ fn a_checkpoint_is_declared_for_this_host_only_and_its_protocol_is_checked() {
     let mut short = request("short");
     short["timeoutSeconds"] = json!(60);
     assert!(parse(short).unwrap().validate().unwrap_err().to_string().contains("shorter than timeoutSeconds"));
+    // With machineId it is a machine's to refuse (YN-280): an SSH Linux
+    // machine takes it, windows does not, and a Mac is refused at submit.
     let mut remote = request("remote");
     remote["machineId"] = json!("lab");
-    assert!(parse(remote).unwrap().validate().unwrap_err().to_string().contains("this Core's host only"));
+    parse(remote).unwrap().validate().unwrap();
+    let mut windows = request("windows");
+    windows["machineId"] = json!("windows");
+    assert!(parse(windows).unwrap().validate().unwrap_err().to_string().contains("not available on Windows"));
     let mut unknown = request("unknown");
     unknown["checkpoint"]["dir"] = json!("/elsewhere");
     assert!(parse(unknown).is_err());
@@ -165,6 +170,51 @@ fn only_a_running_unpaused_job_that_declared_a_checkpoint_is_stopped_at_one() {
     s.request_job_pause(id, false).unwrap();
     assert!(s.request_checkpoint_stop(id).unwrap_err().to_string().contains("Resume the job first"));
     assert!(s.job(id).unwrap()["checkpointStop"].is_null());
+}
+
+/// The same running Job, on an SSH machine.
+fn on_machine(s: &Store, id: &str) {
+    let db = s.db.write().unwrap();
+    let mut saved = store::get(&db, id).unwrap();
+    saved["executor"] = json!({"kind":"ssh","machineId":"lab","machineName":"Lab"});
+    store::save(&db, &saved).unwrap();
+}
+
+/// On an SSH machine the attempt's supervisor counts the grace from when the
+/// stop reached it, after Core's deadline; Core's deadline cancels the
+/// attempt only once a reading says that supervisor is gone (YN-280, R1).
+#[test]
+fn on_a_machine_cores_deadline_cancels_a_stop_only_once_its_supervisor_is_gone() {
+    let (_dir, s) = setup();
+    // Unconfirmed there: left to its supervisor, if it got the stop, or to the user.
+    let first = running(&s, "first");
+    let first_id = first["id"].as_str().unwrap();
+    on_machine(&s, first_id);
+    s.request_checkpoint_stop(first_id).unwrap();
+    let failed = s.record_checkpoint_stop(first_id, &first["attempt"], &json!({"delivered":false,"reason":"Lab did not confirm the stop"})).unwrap();
+    assert_eq!(failed["checkpointStop"]["state"], "failed");
+    assert!(failed["checkpointStop"]["reason"].as_str().unwrap().contains("its supervisor there stops the command"), "{}", failed["checkpointStop"]["reason"]);
+    past_deadline(&s, first_id);
+    assert!(s.due_checkpoint_stops().unwrap().is_empty() && !s.expire_checkpoint_stop(first_id, &first["attempt"]).unwrap());
+    s.update_job_evidence(first_id, ended(&first, "cancelled", "Cancelled by the user", Value::Null)).unwrap();
+    // Delivered there: its supervisor keeps the grace.
+    let job = running(&s, "train");
+    let id = job["id"].as_str().unwrap();
+    on_machine(&s, id);
+    s.request_checkpoint_stop(id).unwrap();
+    s.record_checkpoint_stop(id, &job["attempt"], &json!({"delivered":true})).unwrap();
+    past_deadline(&s, id);
+    assert!(s.due_checkpoint_stops().unwrap().is_empty(), "its supervisor has the stop and keeps the grace");
+    assert!(!s.expire_checkpoint_stop(id, &job["attempt"]).unwrap());
+    // Its supervisor gone: nothing there keeps the grace, so Core's deadline stops what is left.
+    s.update_job_evidence(id, json!({"jobId":job["id"],"attempt":job["attempt"],"status":"unknown",
+        "reason":"The supervisor of this attempt on Lab is gone without an outcome","evidence":{"status":"lost","leaderAlive":true}}))
+        .unwrap();
+    let due = s.due_checkpoint_stops().unwrap();
+    assert_eq!(due.iter().map(|j| j["id"].clone()).collect::<Vec<_>>(), [job["id"].clone()]);
+    assert!(s.expire_checkpoint_stop(id, &job["attempt"]).unwrap());
+    let expired = s.job(id).unwrap();
+    assert_eq!((expired["checkpointStop"]["state"].clone(), expired["status"].clone()), (json!("expired"), json!("cancelling")));
 }
 
 #[test]

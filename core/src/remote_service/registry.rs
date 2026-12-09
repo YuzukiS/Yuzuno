@@ -22,16 +22,26 @@
 //!
 //! After a session ends (the transport's `After`):
 //! - `Clean`: the next interest may start one.
-//! - `Backoff`: only OpenSSH's own connect or DNS failure. Retried after
-//!   1 s, doubling to 60 s, while something wants a session there; once
-//!   nothing does, the machine is idle and nothing starts until the next
-//!   interest or Jobs held there. The count goes back to zero only on a
-//!   session that said hello, a changed target or root, or a qualifying
-//!   manual check; a new interest keeps it.
+//! - `Backoff`: OpenSSH's own connect or DNS failure; the data root's
+//!   session lock held by an earlier session (this Core's, or another
+//!   Core's); or, R-93, the connection lost to a program that held that
+//!   lock, so none can run beside it. Retried after 1 s, doubling to 60 s,
+//!   while something wants a session there; once nothing does, the machine
+//!   is idle and nothing starts until the next interest or Jobs held there.
+//!   The count goes back to zero only on a session that said hello, a
+//!   changed target or root, or a qualifying manual check; a new interest
+//!   keeps it.
 //! - `Stop`: nothing starts there until its target or data root changes, a
 //!   manual check that started after the stop reaches the machine as it is
 //!   now, or Core restarts. A GET, an interest, Jobs held there, a backoff
 //!   ending or an older session's late news never clears it.
+//!
+//! A session that says hello on a target and data root where an earlier
+//! session of this Core said hello names the same host and account key, or
+//! it is closed and the machine stops as `host_changed` (R-93): a session
+//! started again by itself after a drop must not read another machine's
+//! GPUs for this one. Only a changed target or root, or a qualifying manual
+//! check, lets the next hello name another.
 //!
 //! A session asked to scan Jobs' records says only which attempts changed
 //! (`jobs_views`): the Jobs side then asks the attempt's helper sooner, and
@@ -68,7 +78,7 @@ use tokio::sync::{watch, Notify};
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Timing {
-    /// How long one GET's interest lasts (design v4 A8: ssh_mux's idle 60 s).
+    /// How long one GET's interest lasts (design v4 A8: ssh_mux's idle then, 60 s).
     pub interest: Duration,
     /// The first backoff, doubled after each failure up to `backoff_max`
     /// (v4 A8: gpu_sampler's backoff, ssh_mux's retry after 60 s).
@@ -163,6 +173,8 @@ struct Inner {
     shutdown: std::sync::OnceLock<watch::Receiver<bool>>,
     /// The Jobs loop's wake-up, once `wake_jobs_with` was given it.
     jobs_wake: std::sync::OnceLock<Arc<Notify>>,
+    /// Who this Core is to a data root's session lock (`Options::owner`).
+    owner: std::sync::OnceLock<String>,
 }
 
 impl Drop for Inner {
@@ -309,6 +321,11 @@ struct Entry {
     blocked: u64,
     /// Children of earlier sessions here, until their gates open.
     gates: Vec<super::link::ReapGate>,
+    /// The host id and account key the first hello on this target and data
+    /// root named (R-93): a later session's hello must name the same.
+    identity: Option<(Option<String>, Option<String>)>,
+    /// Why the current backoff began (a transport code), for the answer.
+    backoff: Option<&'static str>,
 }
 
 struct Run {
@@ -323,7 +340,19 @@ fn fingerprint(machine: &RemoteMachine) -> (&str, &str) {
 
 impl Entry {
     fn new(machine: RemoteMachine, now: Instant) -> Entry {
-        Entry { machine, deleted: false, run: None, since: now, stop: None, retry_at: None, failures: 0, blocked: 0, gates: vec![] }
+        Entry {
+            machine,
+            deleted: false,
+            run: None,
+            since: now,
+            stop: None,
+            retry_at: None,
+            failures: 0,
+            blocked: 0,
+            gates: vec![],
+            identity: None,
+            backoff: None,
+        }
     }
 
     /// Closes the current session, if any, keeping its gate.
@@ -346,6 +375,7 @@ impl Entry {
             self.stop = None;
             self.retry_at = None;
             self.failures = 0;
+            self.identity = None;
             self.since = now;
         }
     }
@@ -368,6 +398,18 @@ impl Entry {
         if let Some(hello) = &snapshot.hello {
             if !run.hello {
                 run.hello = true;
+                let named = (hello.value.host_id.clone(), hello.value.account_key.clone());
+                if self.identity.as_ref().is_some_and(|before| *before != named) {
+                    // Another machine or account behind this target and data
+                    // root: closed before anything it says is used.
+                    self.retire();
+                    self.since = now;
+                    self.retry_at = None;
+                    self.stop = Some(super::protocol::Code::HostChanged.as_str());
+                    self.blocked = checks;
+                    return None;
+                }
+                self.identity = Some(named);
                 self.failures = 0;
                 self.since = hello.received;
             }
@@ -381,6 +423,7 @@ impl Entry {
             After::Backoff => {
                 self.failures = self.failures.saturating_add(1);
                 self.retry_at = Some(now + timing.backoff(self.failures));
+                self.backoff = terminal.code.map(|code| code.as_str());
                 self.blocked = checks;
             }
             After::Stop => {
@@ -410,7 +453,7 @@ impl Entry {
             },
             None => match (self.stop, self.retry_at) {
                 (Some(code), _) => Live::Unavailable { code },
-                (None, Some(retry_at)) => Live::Offline { retry_at },
+                (None, Some(retry_at)) => Live::Offline { retry_at, code: self.backoff.unwrap_or("ssh_unreachable") },
                 (None, None) => Live::Idle,
             },
         };
@@ -562,6 +605,7 @@ impl Registry {
                 steps: Default::default(),
                 shutdown: std::sync::OnceLock::new(),
                 jobs_wake: std::sync::OnceLock::new(),
+                owner: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -585,8 +629,23 @@ impl Registry {
             ssh: state.ssh.clone(),
             limits: state.timing.limits,
             jobs_wake: self.inner.jobs_wake.get().cloned(),
+            owner: self.inner.owner.get().cloned().unwrap_or_default(),
             ..Default::default()
         }
+    }
+
+    /// Names this Core to the data roots' session locks, from its Workspace
+    /// id: 32 hex characters of a SHA-256, never the id itself. Once; later
+    /// calls change nothing.
+    pub(crate) fn name_owner(&self, workspace_id: &str) {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(format!("yuzuno-remote-owner-v1:{workspace_id}").as_bytes());
+        let _ = self.inner.owner.set(format!("{digest:x}")[..32].to_owned());
+    }
+
+    /// Whether this Core has been named to the session locks.
+    pub(crate) fn owner_named(&self) -> bool {
+        self.inner.owner.get().is_some()
     }
 
     /// The Jobs loop's wake-up (jobs::remote), notified when a session says
@@ -689,6 +748,9 @@ impl Registry {
         entry.stop = None;
         entry.retry_at = None;
         entry.failures = 0;
+        // The user's check reached the machine as it is now: the next hello
+        // may name another host or account (R-93 `host_changed`).
+        entry.identity = None;
     }
 
     /// Asks every session to close and waits, all together, for their ends
@@ -752,6 +814,7 @@ impl Registry {
             cpu: None,
             memory: None,
             why: vec![],
+            lock: true,
         };
         fake.state.send_modify(|snapshot| {
             snapshot.phase = super::link::Phase::Online;

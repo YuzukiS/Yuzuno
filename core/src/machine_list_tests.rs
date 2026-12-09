@@ -66,6 +66,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Workspace>) {
         harnesses: vec![HarnessCheck { harness: "codex".into(), supported: true, found: true,
             executable: Some("/opt/synthetic/bin/codex".into()), ..Default::default() }],
         default_folder: Some(FolderCheck { path: "/srv/mini/work".into(), resolved: None, error: None }),
+        first_run: vec![],
     };
     ws.store.record_machine_check(&check, 1).unwrap();
     (dir, ws)

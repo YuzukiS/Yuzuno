@@ -81,13 +81,13 @@ const home = () => ({
   ],
 });
 
-async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok", chosen = true } = {}) {
+async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok", chosen = true, checks = [] } = {}) {
   const calls = [];
   const errors = [];
   const logged = [];
   const pending = [];
   let aborts = 0;
-  const state = { mode, rows, loadMode };
+  const state = { mode, rows, loadMode, checks };
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
   vc.on("error", (...args) => logged.push(args.map(String).join(" ")));
@@ -149,7 +149,10 @@ async function mount({ preview = false, rows = [], loadMode = "ok", mode = "ok",
       if (state.mode === "hold-ignore-abort") return hold(init, false);
       return respond({ machines: state.rows });
     }
-    if (url.endsWith("/api/machines")) return respond({ machines: [] });
+    if (url.endsWith("/api/machines")) {
+      if (state.checks === "fail") return respond({ error: "connection lost" }, 503);
+      return respond({ machines: state.checks });
+    }
     if (url.endsWith("/api/updates")) return respond(unmanagedUpdates);
     if (url.endsWith("/api/jobs/budget")) return respond(idleJobsBudget);
     if (url.endsWith("/api/jobs")) return respond(noJobs);
@@ -247,6 +250,40 @@ test("each live state and reading is drawn from /api/machine-live: platform, CPU
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
+  }
+});
+
+test("each machine's first-run line comes from its last stored check: what is left to fix where, ready, or not checked; a failed read claims nothing (YN-280)", async () => {
+  const item = (key, state, place) => ({ key, state, place, neededFor: "jobs" });
+  const checks = [
+    { id: "m1", lastCheck: { firstRun: [item("ssh", "ok", "thisHost"), item("linger", "problem", "machine"), item("controllers", "problem", "machine"),
+      item("socketPath", "problem", "settings"), item("killUserProcesses", "unconfirmed", "machine")] } },
+    { id: "m2", lastCheck: { firstRun: [item("ssh", "ok", "thisHost"), item("gpu", "notice", "machine")] } },
+    { id: "m3", lastCheck: { firstRun: [item("ssh", "problem", "thisHost")] } },
+    { id: "m4", lastCheck: null },
+  ];
+  const rows = ["m1", "m2", "m3", "m4"].map((id) => machine({ id, name: id, load: load() }));
+  const p = await mount({ rows, checks });
+  try {
+    await waitFor(() => p.doc.querySelectorAll("[data-first-run-summary]").length === 4, "a first-run line under each machine");
+    const line = (id) => p.doc.querySelector(`[data-machine-id="${id}"] [data-first-run-summary]`);
+    assert.equal(line("m1").textContent, "First run: 2 to fix on the machine, 1 to fix in its settings, 1 not confirmed");
+    assert.equal(line("m2").textContent, "First run: ready", "a notice is no problem");
+    assert.equal(line("m3").textContent, "First run: 1 to fix on this host");
+    assert.equal(line("m4").textContent, "First run: not checked yet");
+    assert.equal(line("m1").querySelector("button")?.textContent, line("m1").textContent, "it opens the machine's page");
+    assert.equal(p.calls.filter((c) => c.url.endsWith("/api/machines")).length, 1, "read once, not with each live poll");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+  const failed = await mount({ rows, checks: "fail" });
+  try {
+    await waitFor(() => failed.rows().length === 4, "the rows");
+    await pause(200);
+    assert.equal(failed.doc.querySelectorAll("[data-first-run-summary]").length, 0, "no line without the checks");
+  } finally {
+    failed.close();
   }
 });
 

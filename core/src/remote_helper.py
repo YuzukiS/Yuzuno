@@ -287,9 +287,15 @@ def claude_ensure(request):
     2: its client then names the session it takes over (remote-host.mjs)."""
     root = claude_host_root(request)
     runtime = claude_runtime_dir(request)
+    node = shutil.which("node")
+    attempt = request.get("attempt")
+    if (runtime is None or not node) and isinstance(attempt, str) and attempt:
+        # A start that checks the runtime and Node in this call (YN-280):
+        # told, by name, that it ended before any host was looked for,
+        # reused or started, so Core may take back the launch mark it set.
+        return {"notStarted": True, "attempt": attempt, "runtimeMissing": runtime is None, "nodeMissing": not node}
     if runtime is None:
         raise ValueError("Claude Runtime 尚未安装到这台机器")
-    node = shutil.which("node")
     if not node:
         raise ValueError("远程机器找不到 Node.js；请先安装 Node 20 或更新版本")
     env = session_env(request)

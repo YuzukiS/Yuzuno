@@ -9,6 +9,7 @@ import type { HomeData, MachineLive, MachineLoad, NeedsYouItem, RefreshCadence, 
 import { COMPACT_HOME_HEADERS, indexRows } from "./history-bodies";
 import type { HomeFile } from "./home-files";
 import { randomId } from "../random-id";
+import type { FirstRunItem } from "../machine-first-run";
 
 const project = (id: string) => `/projects/${encodeURIComponent(id)}/brief`;
 
@@ -133,6 +134,11 @@ export const readMachineLoad = (signal?: AbortSignal) =>
  */
 export const readMachineLive = (signal?: AbortSignal) =>
   api<MachineLive>("/machine-live", { signal });
+
+/** Each machine's last stored check, as the Machines page lists it: for the
+ * first-run line under each machine (YN-280). A read only; it runs no check. */
+export const readMachineChecks = (signal?: AbortSignal) =>
+  api<{ machines: { id: string; lastCheck?: { firstRun?: FirstRunItem[] } | null }[] }>("/machines", { signal });
 
 /** The repositories linked to a Project (a list read; it starts no GitHub sync). */
 export const readLinkedRepositories = (projectId: string, signal?: AbortSignal) =>

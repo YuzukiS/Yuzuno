@@ -9,7 +9,7 @@ use crate::{
     store::Sel,
     workspace::Workspace,
 };
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use std::{
@@ -1057,15 +1057,56 @@ impl Workspace {
                 return self.claude_stand_in_bridge(id, argv, events).await;
             }
         }
-        let (digest, _tools) = claude_remote_install(machine).await?;
-        let workspace = self.stored(|store| store.workspace_id()).await?;
-        // Committed before the machine is asked to start Claude's host (T-35
-        // S3b, Lead 2 mail 5898): a failure before it launched nothing there.
-        self.launch_requested(id, "claude/hostEnsuring").await?;
-        let host = crate::remote::claude_ensure(machine, &workspace, id, &digest).await?;
-        self.claude_host_located(id, &host.instance_id).await?;
+        // A release without the SDK uploads its prepared copy (T-159).
+        let root = crate::claude_sdk::runtime_root(std::env::var_os("YUZUNO_CLAUDE_BRIDGE")).await?;
+        let (digest, archive) = tokio::task::spawn_blocking(move || crate::remote::claude_runtime_cached(&root)).await??;
+        let host = self.claude_remote_host(machine, id, &digest, &archive).await?;
         let bridge = Bridge::spawn_command(events, crate::remote::claude_attach_command(machine, &host)?)?;
         Ok((bridge, Some(host.instance_id)))
+    }
+
+    /// The Agent's Claude host on its machine, found or started there with
+    /// this Core's runtime `digest` (YN-280). Where that runtime and Node.js
+    /// are there, one call checks them and finds or starts the host; where
+    /// the runtime is not, the machine says so before it looks for any
+    /// host, the runtime is uploaded and the host started in a second call;
+    /// where Node.js is not, nothing is uploaded. Every call that may start
+    /// a host goes only after its launch mark is committed (T-35 S3b, Lead 2
+    /// mail 5898). A mark is taken back only on the machine's structured
+    /// answer to the attempt that set it alone (Lead 67de711a seq 14642):
+    /// no reply, a timeout, a broken connection, an error or an answer
+    /// naming another attempt leave it, so a failed start stays unknown.
+    pub(crate) async fn claude_remote_host(&self, machine: &RemoteMachine, id: &str, digest: &str, archive: &[u8]) -> Result<crate::remote::ClaudeHost> {
+        let workspace = self.stored(|store| store.workspace_id()).await?;
+        let host = match self.claude_host_attempt(machine, &workspace, id, digest).await? {
+            Some(host) => host,
+            None => {
+                crate::remote::claude_upload(machine, digest, archive).await?;
+                self.claude_host_attempt(machine, &workspace, id, digest).await?
+                    .with_context(|| format!("Claude Runtime 上传后，{} 仍说它没有安装；没有启动 Claude", machine.name))?
+            }
+        };
+        self.claude_host_located(id, &host.instance_id).await?;
+        Ok(host)
+    }
+
+    /// One `claude_ensure`, its launch mark committed first: the host, or
+    /// None when the runtime is missing there (the mark taken back if this
+    /// attempt set it alone). Missing Node.js is an error, after the same.
+    async fn claude_host_attempt(&self, machine: &RemoteMachine, workspace: &str, id: &str, digest: &str) -> Result<Option<crate::remote::ClaudeHost>> {
+        use crate::remote::Ensured;
+        let attempt = uuid::Uuid::new_v4().to_string();
+        let alone = self.launch_requested_by(id, "claude/hostEnsuring", &attempt).await?;
+        match crate::remote::claude_ensure(machine, workspace, id, digest, &attempt).await? {
+            Ensured::Host(host) => Ok(Some(host)),
+            Ensured::NotStarted { node_missing, .. } => {
+                if alone {
+                    self.launch_not_requested(id, "claude/hostNotLaunched", &attempt).await?;
+                }
+                ensure!(!node_missing, "{}", crate::remote::NODE_MISSING);
+                Ok(None)
+            }
+        }
     }
 
     /// The host instance that answered, recorded as Codex's runtime is
@@ -1075,6 +1116,7 @@ impl Workspace {
         self.record_meta(id, "claude/hostLocated", json!({"instanceId":instance}), move |m| {
             if let Some(remote) = &mut m.agent.remote {
                 remote.host_instance = Some(located);
+                remote.launch_attempt = None;
             }
         }).await
     }
@@ -6662,3 +6704,7 @@ mod tests {
 #[cfg(test)]
 #[path = "claude_meta_tests.rs"]
 mod claude_meta_tests;
+
+#[cfg(test)]
+#[path = "claude_remote_start_tests.rs"]
+mod claude_remote_start_tests;

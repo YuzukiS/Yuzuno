@@ -447,7 +447,8 @@ export type LiveMachine = {
   id: string;
   name: string;
   state: MachineLiveState;
-  /** Offline: ssh_unreachable or silent. Unavailable: a transport code. */
+  /** Offline: ssh_unreachable, link_lost, session_running, root_in_use or
+   * silent. Unavailable: a transport code (host_changed among them). */
   code: string | null;
   since: string;
   /** Only during an offline backoff: when a session may start again. */

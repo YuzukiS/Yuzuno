@@ -14,8 +14,6 @@ use crate::model::AgentDetail;
 use sha2::Digest;
 use std::path::PathBuf;
 
-const HELPER: &str = include_str!("remote_job.py");
-
 struct Lab {
     dir: tempfile::TempDir,
     ws: Arc<Workspace>,
@@ -300,9 +298,9 @@ async fn the_helper_takes_a_data_root_with_spaces_inside_a_name_but_not_at_eithe
     use std::io::Write;
     let lab = lab();
     let hello = |root: &str| {
+        // The helper as a file: it no longer fits in one argument (YN-280).
         let mut child = std::process::Command::new(&lab.python)
-            .arg("-c")
-            .arg(HELPER)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/src/jobs/remote_job.py"))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .spawn()

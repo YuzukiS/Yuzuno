@@ -200,7 +200,7 @@ fn a_check_that_ends_after_its_machine_changed_or_went_is_not_kept() {
     store.add_machine(&before).unwrap();
     let check = MachineCheck { machine_id: "mini".into(), started_at: "2026-10-18T00:00:00.000Z".into(),
         checked_at: "2026-10-18T00:00:09.000Z".into(), duration_ms: 9000, reachable: true, error: None, host: None,
-        harnesses: vec![], default_folder: None };
+        harnesses: vec![], default_folder: None, first_run: vec![] };
     // The destination changed while the check of the old one ran.
     let after = RemoteMachine { target: "new@host".into(), ..before.clone() };
     store.update_machine(&after).unwrap();
@@ -244,7 +244,7 @@ fn a_slow_earlier_check_cannot_replace_a_newer_result() {
     let store = yuzuno_workspace::store::Store::open(&tmp.path().join("workspace.sqlite")).unwrap();
     let check = |at: &str, reachable: bool| MachineCheck {
         machine_id: "local".into(), started_at: at.into(), checked_at: at.into(), duration_ms: 1,
-        reachable, error: None, host: None, harnesses: vec![], default_folder: None,
+        reachable, error: None, host: None, harnesses: vec![], default_folder: None, first_run: vec![],
     };
     store.record_machine_check(&check("2026-10-13T00:00:02.000Z", true), 2_000).unwrap();
     let kept = store.record_machine_check(&check("2026-10-13T00:00:01.000Z", false), 1_000).unwrap();

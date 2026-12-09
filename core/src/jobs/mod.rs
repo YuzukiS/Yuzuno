@@ -40,7 +40,8 @@ mod ssh_mux;
 #[path = "ssh_mux_tests.rs"]
 pub(crate) mod ssh_mux_tests;
 pub(crate) use remote::WINDOWS_LEGACY_ROOT;
-pub(crate) use remote::{python_there, PythonThere};
+pub(crate) use ssh_mux::lease as shared_ssh_lease;
+pub(crate) use remote::{machine_preflight, python_there, PythonThere};
 pub(crate) use remote::{unusable_python, UnusablePython};
 /// Tests outside jobs drive remote Jobs themselves: no loop of Core's own
 /// runs them, and each tick checks every Job now with a stand-in OpenSSH.
@@ -148,8 +149,6 @@ pub(crate) struct State {
     /// What each local attempt's files said when the host helper was last
     /// asked about it (T-59): the tick asks only when they call for it.
     watch: watch::Watch,
-    /// The SSH connections remote Job calls share (T-163).
-    ssh_mux: ssh_mux::Mux,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -612,10 +611,13 @@ impl Submit {
                 self.machine_id.as_deref() != Some(remote::MAC),
                 "Stop at a checkpoint is not available on a macOS Core in this version: it needs Linux with a systemd user manager; omit checkpoint"
             );
-            // An alias is checked again once resolved (job_submit).
+            // On an SSH machine its supervisor there sends the signal, applies
+            // the grace period and checks the files (YN-280); an alias is
+            // checked again once resolved (job_submit), and a machine that
+            // named macOS refuses it at submit (create_remote) or its start.
             ensure!(
-                self.machine_id.is_none() || self.alias(),
-                "Stop at a checkpoint is available for Jobs on this Core's host only; omit checkpoint with machineId"
+                self.machine_id.as_deref() != Some(remote::WINDOWS),
+                "Stop at a checkpoint is not available on Windows on this PC in this version; omit checkpoint"
             );
             ensure!(
                 matches!(checkpoint.signal.as_str(), "SIGTERM" | "SIGINT" | "SIGUSR1"),
@@ -1187,6 +1189,78 @@ async fn remote_download(ws: &Arc<Workspace>, job: &Value, artifact: bool, index
 /// platform as last seen), or one machine-live names the same as this
 /// Core's own host or as another registered machine while its session is
 /// online. None of these is admitted a second time under another name.
+/// A Job on a registered machine (an SSH machine, Windows on this PC or
+/// This Mac), created as job_submit creates one: its inputs frozen there, the
+/// machine read in the Job's own insert transaction. A resume from a
+/// checkpoint on an SSH machine is created the same way (checkpoint.rs).
+pub(super) async fn create_remote(ws: &Arc<Workspace>, actor: Option<String>, input: Submit) -> Result<Value> {
+    let windows = input.machine_id.as_deref() == Some(remote::WINDOWS);
+    let mac = input.machine_id.as_deref() == Some(remote::MAC);
+    // A GPU Job on an SSH machine (YN-83 S2 PR6): not on a Mac, and
+    // not on a machine that is the same as another record or as this
+    // Core's own host, so one card is never admitted twice.
+    if let (Some(id), Some(_)) = (input.machine_id.clone().filter(|_| !windows && !mac), &input.gpu) {
+        gpu_machine_refusal(ws, &id).await?;
+    }
+    if let (Some(id), Some(_)) = (input.machine_id.clone().filter(|_| !windows && !mac), &input.checkpoint) {
+        checkpoint_machine_refusal(ws, &id).await?;
+    }
+    if windows || mac {
+        // Windows on this PC and This Mac hold this host's
+        // budget: make sure there is one, as a first local job would.
+        let host = host::machine_info().await?;
+        ws.stored(move |s| s.init_job_budget(&host["suggestedBudget"])).await?;
+    }
+    // Inputs are files on that machine, frozen there now; nothing of
+    // this host is read for them (on Windows, nothing through /mnt).
+    let machine_id = input.machine_id.clone().unwrap_or_default();
+    let helper = if windows { remote::windows_helper() } else { None };
+    let programs = remote::Programs { ssh: remote::SSH, windows: helper.as_ref(), mux: Some(ssh_mux::shared()), mac: remote::MAC_TOOLS };
+    // With guardGit (SSH machines and This Mac), its Git work tree there too.
+    let none: &[String] = &[];
+    let git = (input.guard_git && !windows).then_some((input.guard_paths.as_slice(), none));
+    let snapshot = remote::remote_snapshot_with(ws, &programs, &machine_id, &input.cwd, &input.inputs, git).await?;
+    let author = actor;
+    let capabilities = if windows {
+        remote::windows_capabilities()
+    } else if mac {
+        remote::mac_capabilities()
+    } else {
+        // As the machine last answered; corrected at its hello (T-186).
+        let id = machine_id.clone();
+        remote::capabilities_for(ws.stored(move |s| s.machine_platform(&id)).await?.as_deref())
+    };
+    // The machine is read in the Job's own insert transaction.
+    let job = ws
+        .stored(move |s| {
+            // Until it ends, a Core before data roots would start it in its own
+            // folder, without this Core's limits (older_cores.rs). None
+            // ran on macOS (YN-108 2.2), so none is kept out for This Mac.
+            let _kept_out = if mac {
+                None
+            } else {
+                Some(s.keep_older_cores_out(if windows { "a Job is queued for Windows" } else { "a Job is queued for a remote machine" })?)
+            };
+            s.create_job(author.as_deref(), input, snapshot, Value::Null, capabilities)
+        })
+        .await?;
+    changed(ws);
+    ws.jobs.remote_wake.notify_one();
+    Ok(job)
+}
+
+/// A checkpoint on an SSH machine (YN-280): not on one that named macOS,
+/// whose helper has no stop at a checkpoint in this version.
+async fn checkpoint_machine_refusal(ws: &Arc<Workspace>, id: &str) -> Result<()> {
+    let key = id.to_owned();
+    let machine = ws.stored(move |s| s.machine(&key)).await?;
+    let key = id.to_owned();
+    if ws.stored(move |s| s.machine_platform(&key)).await?.as_deref() == Some("Darwin") {
+        bail!("Stop at a checkpoint is not available on {}, a Mac, in this version; omit checkpoint", machine.name);
+    }
+    Ok(())
+}
+
 async fn gpu_machine_refusal(ws: &Arc<Workspace>, id: &str) -> Result<()> {
     let key = id.to_owned();
     let machine = ws.stored(move |s| s.machine(&key)).await?;
@@ -1460,56 +1534,8 @@ pub async fn call(
                 input = ws.stored(move |s| s.resolve_machine(author.as_deref(), input, mac_core)).await?;
                 input.validate()?;
             }
-            let windows = input.machine_id.as_deref() == Some(remote::WINDOWS);
-            let mac = input.machine_id.as_deref() == Some(remote::MAC);
-            // A GPU Job on an SSH machine (YN-83 S2 PR6): not on a Mac, and
-            // not on a machine that is the same as another record or as this
-            // Core's own host, so one card is never admitted twice.
-            if let (Some(id), Some(_)) = (input.machine_id.clone().filter(|_| !windows && !mac), &input.gpu) {
-                gpu_machine_refusal(&ws, &id).await?;
-            }
             if input.machine_id.is_some() {
-                if windows || mac {
-                    // Windows on this PC and This Mac hold this host's
-                    // budget: make sure there is one, as a first local job would.
-                    let host = host::machine_info().await?;
-                    ws.stored(move |s| s.init_job_budget(&host["suggestedBudget"])).await?;
-                }
-                // Inputs are files on that machine, frozen there now; nothing of
-                // this host is read for them (on Windows, nothing through /mnt).
-                let machine_id = input.machine_id.clone().unwrap_or_default();
-                let helper = if windows { remote::windows_helper() } else { None };
-                let programs = remote::Programs { ssh: remote::SSH, windows: helper.as_ref(), mux: Some(&ws.jobs.ssh_mux), mac: remote::MAC_TOOLS };
-                // With guardGit (SSH machines and This Mac), its Git work tree there too.
-                let none: &[String] = &[];
-                let git = (input.guard_git && !windows).then_some((input.guard_paths.as_slice(), none));
-                let snapshot = remote::remote_snapshot_with(&ws, &programs, &machine_id, &input.cwd, &input.inputs, git).await?;
-                let author = actor.clone();
-                let capabilities = if windows {
-                    remote::windows_capabilities()
-                } else if mac {
-                    remote::mac_capabilities()
-                } else {
-                    // As the machine last answered; corrected at its hello (T-186).
-                    let id = machine_id.clone();
-                    remote::capabilities_for(ws.stored(move |s| s.machine_platform(&id)).await?.as_deref())
-                };
-                // The machine is read in the Job's own insert transaction.
-                let job = ws
-                    .stored(move |s| {
-                        // Until it ends, a Core before data roots would start it in its own
-                        // folder, without this Core's limits (older_cores.rs). None
-                        // ran on macOS (YN-108 2.2), so none is kept out for This Mac.
-                        let _kept_out = if mac {
-                            None
-                        } else {
-                            Some(s.keep_older_cores_out(if windows { "a Job is queued for Windows" } else { "a Job is queued for a remote machine" })?)
-                        };
-                        s.create_job(author.as_deref(), input, snapshot, Value::Null, capabilities)
-                    })
-                    .await?;
-                changed(&ws);
-                ws.jobs.remote_wake.notify_one();
+                let job = create_remote(&ws, actor.clone(), input).await?;
                 // This Mac is this host: its files are Core's to look at.
                 let notice = command_notice(&job);
                 return Ok(with_notice(suggestion::beside(&ws, job, query).await, notice));
@@ -1718,8 +1744,20 @@ pub async fn call(
                 ws.stored(move |s| s.resolve_stage_machines(author.as_deref(), input)).await?
             };
             input.validate()?;
+            // A GPU stage on an SSH machine (YN-280), checked as a GPU Job's
+            // machine is: not a Mac, nor the same as another record or as
+            // this Core's own host, so one card is never admitted twice.
+            for stage in &input.stages {
+                let submit = input.submit(stage);
+                if let (Some(id), Some(_)) = (submit.machine_id.as_deref().filter(|m| !matches!(*m, remote::WINDOWS | remote::MAC)), &submit.gpu) {
+                    gpu_machine_refusal(&ws, id).await.map_err(|error| anyhow::anyhow!("Stage {}: {error:#}", stage.key()))?;
+                }
+                if let (Some(id), Some(_)) = (submit.machine_id.as_deref().filter(|m| !matches!(*m, remote::WINDOWS | remote::MAC)), &submit.checkpoint) {
+                    checkpoint_machine_refusal(&ws, id).await.map_err(|error| anyhow::anyhow!("Stage {}: {error:#}", stage.key()))?;
+                }
+            }
             let remote_stages = input.stages.iter().any(|stage| input.submit(stage).machine_id.is_some());
-            let programs = remote::Programs { ssh: remote::SSH, windows: None, mux: Some(&ws.jobs.ssh_mux), mac: remote::MAC_TOOLS };
+            let programs = remote::Programs { ssh: remote::SSH, windows: None, mux: Some(ssh_mux::shared()), mac: remote::MAC_TOOLS };
             let helper = host::helper(&ws.data_dir).await?;
             let capability = host::invoke(&helper, "capabilities", None, None).await?;
             let machine = host::machine_info().await?;
@@ -2217,7 +2255,7 @@ const MACHINE: &str = "Run on a registered machine from the Machines list instea
     environment the command needs in env. That machine's own admission (its maxJobs and budget) decides when it starts, and its limit \
     mode whether the declared CPU, RAM and swap are held there or only recorded. Not available with machineId: exclusive, service; gpu only on an \
     SSH Linux machine, never on windows or a Mac; guardGit reads the Git there and outputs download from there (on windows set guardGit \
-    to false and declare artifacts), and a run's stages may name one too (job_run_submit); pause only where the job's capabilities.pause allows it, never on windows. Cancel and timeouts stop the attempt's process group (on windows its Job Object), not processes that leave it. A lost \
+    to false and declare artifacts), and a run's stages may name one too (job_run_submit); pause only where the job's capabilities.pause allows it, never on windows. Cancel and timeouts stop the attempt's process group (on windows its Job Object) and, where its limits are held in a systemd scope of its own there, every process in that scope; without such a scope, not processes that leave it. A lost \
     connection leaves the job unknown with its slot held: Core checks the same attempt again and never starts it twice, so do not \
     resubmit it. On a macOS Core this host is \"mac\", This Mac: without machineId, with local, or agent for an Agent here, a job runs \
     there in the limited mode (limits declared only, within this Core's Jobs budget and maxActive), and what is not available with \
@@ -2237,8 +2275,8 @@ const SERVICE: &str = "The web service this command serves on this Core's host, 
 
 /// checkpoint in short; the guide's jobs topic has the whole protocol.
 const CHECKPOINT: &str = "For a command that can save and exit at a safe point when the user asks (Stop at checkpoint), on this \
-    Core's host only: not with machineId. On the user's stop the attempt's wrapper sends signal to the command \
-    itself (not through a shell around it). It saves into $YUZUNO_CHECKPOINT_DIR (new for each attempt), writes manifest.json there \
+    Core's host or, with machineId, an SSH Linux machine (not windows or a Mac). On the user's stop the attempt's wrapper (on a machine, \
+    its supervisor there) sends signal to the command itself (not through a shell around it). It saves into $YUZUNO_CHECKPOINT_DIR (new for each attempt), writes manifest.json there \
     last ({\"attempt\": $YUZUNO_JOB_ATTEMPT, \"nonce\": the nonce in the JSON file at $YUZUNO_CHECKPOINT_REQUEST, \"files\": [{\"path\"}]}) \
     and exits stoppedExitCode within graceSeconds. Only then, with Core's own SHA-256 of every file, is it resumable; otherwise it is \
     stopped like a cancel and is not. Resuming is the user's choice: a new attempt of the same command with $YUZUNO_RESUME_FROM set to \
@@ -2254,8 +2292,8 @@ const AFTER_RUNS: &str = "Earlier runs of your own (whole ID or unique prefix) t
 const STAGE_MACHINE: &str = "A registered SSH machine to run this stage on, or \"agent\" or \"local\" as for job_submit; never \
     windows. A stage reads the files of the stages it needs where they ran, so stages that depend on each other, and a first stage \
     and the runs it waits for, run on one machine. There job_submit's machineId rules hold: cwd, inputs, guardGit and artifacts are \
-    that machine's, its supervisor checks the upstream artifacts again before the command runs, and gpu, exclusive, a CPU range and \
-    checkpoint are refused. A macOS Core runs no runs of stages.";
+    that machine's, its supervisor checks the upstream artifacts again before the command runs, gpu is that machine's GPUs and \
+    checkpoint saves there (on an SSH Linux machine), and exclusive and a CPU range are refused. A macOS Core runs no runs of stages.";
 /// What a stage's checkpoint adds: the resume is the stage's next attempt.
 const STAGE_CHECKPOINT: &str = "For a stage, the stop and resume are of its running attempt; the resume is the stage's next \
     attempt (same frozen inputs, counted in its attempts), and stages that need it wait until it succeeds. An Agent's job_run_retry \

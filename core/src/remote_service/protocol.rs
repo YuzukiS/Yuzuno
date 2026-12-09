@@ -40,8 +40,10 @@ pub(crate) const MAX_GPU_DEVICES: usize = 64;
 /// A device's UUID and name: NVML's 96-byte buffers (gpu_sampler.rs).
 const MAX_GPU_TEXT: usize = 96;
 
-/// Why a session cannot go on, as a stable code. Only `ssh_unreachable`
-/// lets a caller back off and start again by itself (see `After`).
+/// Why a session cannot go on, as a stable code. `ssh_unreachable`, and a
+/// lost connection to a program that held the data root's session lock
+/// (`link_lost`, `session_running`, `root_in_use`), let a caller back off and
+/// start again by itself (see `After`); every other code stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Code {
     SshAuth,
@@ -63,6 +65,20 @@ pub(crate) enum Code {
     Version,
     Protocol,
     UncleanExit,
+    /// The connection to a program that held the data root's session lock
+    /// ended without its bye (R-93): a network drop, OpenSSH's or Core's
+    /// silence limit, or the program's own. The lock keeps a new session
+    /// from running beside it, so one may start again after a backoff.
+    LinkLost,
+    /// The boot step found the session lock held by an earlier session of
+    /// this Core, which ends by itself (its silence limit is 30 s).
+    SessionRunning,
+    /// The boot step found the session lock held by another Core's session
+    /// with the same data root.
+    RootInUse,
+    /// A new session reached another machine or account than the one
+    /// before it on this target and data root (the registry's own check).
+    HostChanged,
 }
 
 impl Code {
@@ -86,14 +102,17 @@ impl Code {
             Code::Version => "version",
             Code::Protocol => "protocol",
             Code::UncleanExit => "unclean_exit",
+            Code::LinkLost => "link_lost",
+            Code::SessionRunning => "session_running",
+            Code::RootInUse => "root_in_use",
+            Code::HostChanged => "host_changed",
         }
     }
 
     fn after(self) -> After {
-        if self == Code::SshUnreachable {
-            After::Backoff
-        } else {
-            After::Stop
+        match self {
+            Code::SshUnreachable | Code::LinkLost | Code::SessionRunning | Code::RootInUse => After::Backoff,
+            _ => After::Stop,
         }
     }
 }
@@ -105,7 +124,9 @@ pub(crate) enum After {
     /// The exit was proven clean: a later interest may start a new session.
     Clean,
     /// OpenSSH said only that it could not connect or resolve the host, and
-    /// nothing ran there: a caller may try again after a backoff.
+    /// nothing ran there; or the session lock was held, or the connection to
+    /// a program holding it was lost: a caller may try again after a
+    /// backoff.
     Backoff,
     /// No new session without someone's action (a check, a changed record).
     Stop,
@@ -121,6 +142,8 @@ fn boot_code(given: &str) -> Code {
         "upload_mismatch" => Code::UploadMismatch,
         "timeout" => Code::BootTimeout,
         "internal" => Code::BootInternal,
+        "session_running" => Code::SessionRunning,
+        "root_in_use" => Code::RootInUse,
         _ => Code::BootError,
     }
 }
@@ -189,6 +212,9 @@ pub(crate) struct Hello {
     pub cpu: Option<CpuSource>,
     pub memory: Option<MemorySource>,
     pub why: Vec<String>,
+    /// The program holds the data root's session lock, which boot.py took
+    /// (R-93): no other session of this account and data root runs beside it.
+    pub lock: bool,
 }
 
 /// The first frame after `ready`. `version` when it is not this Core's
@@ -235,6 +261,11 @@ pub(crate) fn hello(line: &[u8], digest: &str) -> Result<Hello, Code> {
         cpu,
         memory,
         why: tokens(load.get("why"))?,
+        lock: match data.get("lock") {
+            None | Some(Value::Bool(false)) => false,
+            Some(Value::Bool(true)) => true,
+            Some(_) => return Err(Code::Protocol),
+        },
     })
 }
 
@@ -659,15 +690,24 @@ pub(crate) struct Facts<'a> {
     pub refused: Option<Code>,
     /// A bye with `clean: true` arrived.
     pub bye_clean: bool,
+    /// A bye with `clean: false` arrived: the program said part of it is
+    /// stuck (a read, a child), which a new session could add to.
+    pub bye_unclean: bool,
+    /// The hello said the program holds the data root's session lock.
+    pub locked: bool,
     /// stdout was read to its end.
     pub eof: bool,
     pub stderr: &'a Stderr,
 }
 
 /// Design v4 A2's table, in its order. Clean only when all three hold: a
-/// clean bye, stdout read to its end, and OpenSSH's exit 0. Only a 255 with
+/// clean bye, stdout read to its end, and OpenSSH's exit 0. A 255 with
 /// nothing on stdout and a complete stderr whose every line is a connect or
-/// DNS failure may back off; everything else stops.
+/// DNS failure may back off, as may the boot step's refusal for a held
+/// session lock. A session whose hello said it held that lock may back off
+/// too when its connection is lost (R-93: `link_lost`), unless the cause
+/// is an authentication, host key or protocol problem, or the program said
+/// part of it was stuck. Everything else stops.
 pub(crate) fn classify(facts: &Facts<'_>) -> (After, Option<Code>) {
     if let Some(code) = facts.detected {
         return (After::Stop, Some(code));
@@ -676,6 +716,24 @@ pub(crate) fn classify(facts: &Facts<'_>) -> (After, Option<Code>) {
         return (After::Clean, None);
     }
     let text = String::from_utf8_lossy(&facts.stderr.head);
+    if facts.locked && !facts.bye_unclean {
+        let auth = text.contains("Permission denied") || text.contains("Too many authentication failures");
+        let host_key = text.contains("Host key verification failed") || text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED");
+        let code = match facts.exit {
+            Exit::Code(255) if auth => Code::SshAuth,
+            Exit::Code(255) if host_key => Code::SshHostKey,
+            // OpenSSH lost the connection (reset, closed, its alive limit),
+            // or Core ended it after 30 s without a frame or a stalled write.
+            Exit::Code(255) | Exit::Signal => Code::LinkLost,
+            // The program's own end: its input ended (exit 0, its bye not
+            // read), its write stalled (5) or Core went silent (6).
+            Exit::Code(0) | Exit::Code(5) | Exit::Code(6) => Code::LinkLost,
+            // 4 is a frame the program could not read.
+            Exit::Code(4) => Code::Protocol,
+            _ => Code::UncleanExit,
+        };
+        return (code.after(), Some(code));
+    }
     let code = match facts.exit {
         Exit::Code(255) => {
             if text.contains("Permission denied") || text.contains("Too many authentication failures") {

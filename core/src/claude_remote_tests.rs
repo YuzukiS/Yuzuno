@@ -469,3 +469,69 @@ async fn a_host_from_before_yn279_is_used_as_before() {
     assert_eq!(ws.store.detail("a").unwrap().agent.connection_state, "disconnected");
     assert_eq!(ops(dir, "start").len(), 1);
 }
+
+/// A Core update with a remote Claude Turn waiting for an approval
+/// (YN-280): the update leaves it running on its machine's host instead of
+/// waiting for it (`Keep::Rides`), and only once the candidate says it
+/// takes such a session back. Nothing of it is parked or restored as idle.
+/// Detach closes its connection without a goodbye, as a dropped one, so the
+/// host holds the Turn and the approval and the record says so. The next
+/// Core takes the same Turn and approval back by itself; answered once, the
+/// approval runs its call once.
+#[tokio::test]
+async fn an_update_leaves_a_remote_turn_on_its_host_and_the_next_core_takes_it_back() {
+    use crate::updates::{controller::Runtime, handoff::Keep, lifecycle::WorkspaceRuntime};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let Some(host) = Host::start(dir) else { return };
+    let ws = agent(dir, "yn280-update", host.attach()).await;
+    let id = send(&ws, "Look around").await;
+    step(dir, 1, json!({"ask":"u1"})).await;
+    until("Claude to ask", || answerable(&ws).len() == 1).await;
+
+    let keep = |ws: &Arc<Workspace>| {
+        let (agent, activity) = ws.store.update_readiness("a").unwrap();
+        ws.handoff_keep(&agent, activity)
+    };
+    assert_eq!(keep(&ws), Keep::Unplanned, "no update planned");
+    ws.handoff_plan(Some("op"));
+    assert_eq!(keep(&ws), Keep::Waits("remote"), "a candidate that doesn't say it takes such a session back");
+    ws.handoff_plan_remote(crate::updates::handoff::Adopts { remote_claude: true, ..Default::default() });
+    assert_eq!(keep(&ws), Keep::Rides);
+    {
+        let runtime = WorkspaceRuntime(ws.clone());
+        let blockers = runtime.blockers().unwrap();
+        assert!(blockers.len() == 1 && blockers[0].handoff && blockers[0].rides, "{blockers:?}");
+        assert!(runtime.sessions().unwrap().is_empty(), "taken back by recovery, not restored as an idle session");
+    }
+    assert_eq!(ws.park_for_update().await.unwrap(), 0, "nothing of it is parked");
+
+    ws.admission.begin_drain("op").unwrap();
+    assert!(ws.admission.try_seal("op").unwrap());
+    ws.detach_for_update().await.unwrap();
+    let d = ws.store.detail("a").unwrap();
+    assert_eq!((d.agent.connection_state.as_str(), d.agent.status.as_str()), ("disconnected", "uncertain"));
+    assert!(d.agent.remote.as_ref().unwrap().host_holds, "the host holds the Turn");
+    assert_eq!(turn(&d, &id)["status"], "inProgress", "not marked unknown");
+    assert!(!host.log().contains(r#""event":"goodbye""#), "no goodbye: {}", host.log());
+    assert!(ws.claudes.lock().unwrap().is_empty(), "nothing of it produces after detach");
+
+    // The next Core, on the same data.
+    until("the old Workspace to be let go", || Arc::strong_count(&ws) == 1 && Arc::strong_count(&ws.store) == 1).await;
+    drop(ws);
+    let ws = Workspace::new(dir.join("data"), dir.to_string_lossy().into(), "unused".into()).unwrap();
+    assert!(ws.store.detail("a").unwrap().agent.remote.as_ref().unwrap().host_holds);
+    ws.start_remote_recovery();
+    until("the approval to be read again", || answerable(&ws).len() == 1).await;
+    let d = ws.store.detail("a").unwrap();
+    assert_eq!(d.agent.connection_state, "connected");
+    assert_eq!(turn(&d, &id)["status"], "inProgress", "the same Turn");
+    assert_eq!(d.pending.len(), 1, "read again, not twice: {:?}", d.pending);
+    assert_eq!(ops(dir, "start").len(), 1, "no second start, no new query");
+    let waiting = answerable(&ws);
+    ws.respond(&waiting[0].id, json!({"decision":"allow"})).await.unwrap();
+    until("the Turn to end", || turn(&ws.store.detail("a").unwrap(), &id)["status"] == "completed").await;
+    assert_eq!(ran(dir), ["u1"], "allowed once: run once");
+    assert_eq!(ops(dir, "respond").len(), 1, "one answer reached Claude");
+    drop(host);
+}

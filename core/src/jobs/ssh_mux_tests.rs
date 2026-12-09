@@ -82,8 +82,69 @@ impl Sshd {
 
     /// The client configuration, with `box-a` leading to `port`; `box-b`
     /// leads to this sshd and `box-down` to a closed port.
-    fn point_box_a(&self, port: u16) {
+    pub(crate) fn point_box_a(&self, port: u16) {
         std::fs::write(self.dir.path().join("ssh_config"), self.config(port)).unwrap();
+    }
+
+    /// This sshd's port, and a port where nothing listens.
+    pub(crate) fn ports(&self) -> (u16, u16) {
+        (self.port, self.closed)
+    }
+
+    /// Cuts every connection this sshd holds, as a network that drops does:
+    /// every process of this sshd's program below it is killed, at any depth;
+    /// it goes on listening. OpenSSH 9.8+ runs a connection as two
+    /// sshd-session processes: the listener's child (the monitor, which this
+    /// once killed alone) and the monitor's child, which holds the connection
+    /// after sign-in. Killing only the first left the connection, a shared
+    /// master's included, working (YN-280). The commands they ran are left to
+    /// their own end, as on a machine whose network went.
+    pub(crate) fn drop_connections(&self) -> usize {
+        let listener = self.child.id() as i32;
+        let program = std::fs::read_link(format!("/proc/{listener}/exe")).ok();
+        let parents: std::collections::HashMap<i32, i32> = std::fs::read_dir("/proc").into_iter().flatten().flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+            .filter_map(|pid| {
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+                let parent = status.lines().find_map(|line| line.strip_prefix("PPid:")?.trim().parse::<i32>().ok())?;
+                Some((pid, parent))
+            })
+            .collect();
+        let below = |mut pid: i32| {
+            while let Some(&parent) = parents.get(&pid) {
+                if parent == listener {
+                    return true;
+                }
+                if parent <= 1 {
+                    return false;
+                }
+                pid = parent;
+            }
+            false
+        };
+        // A process is named by its PID and its start time (stat field 22),
+        // read again just before the signal: a PID that changed hands since
+        // is left alone.
+        let started = |pid: i32| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            stat.rsplit_once(") ")?.1.split_whitespace().nth(19)?.parse::<u64>().ok()
+        };
+        let sessions: Vec<(i32, u64)> = parents.keys().copied()
+            .filter(|&pid| below(pid))
+            .filter(|pid| {
+                let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+                exe == program || exe.as_ref().is_some_and(|exe| exe.ends_with("sshd-session"))
+            })
+            .filter_map(|pid| Some((pid, started(pid)?)))
+            .collect();
+        let mut killed = 0;
+        for (pid, at) in &sessions {
+            if started(*pid) == Some(*at) {
+                unsafe { libc::kill(*pid, libc::SIGKILL) };
+                killed += 1;
+            }
+        }
+        killed
     }
 
     /// Another `ssh`, named `name`, with a configuration file of its own
@@ -107,6 +168,24 @@ impl Sshd {
                 path("client"), path("known_hosts"));
         }
         config
+    }
+
+    /// A data root of this test's own, the Jobs helper installed in it as
+    /// the boot installs it (jobs_boot.py): this sshd runs as this account,
+    /// so a root under its home would be the account's own.
+    pub(crate) fn jobs_root(&self) -> String {
+        let root = self.dir.path().join("jobs-root");
+        let helpers = root.join("helpers");
+        let installed = helpers.join(format!("jobs-{}.py", super::remote::helper_sha256()));
+        if !installed.exists() {
+            std::fs::create_dir_all(&helpers).unwrap();
+            for dir in [&root, &helpers] {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            std::fs::write(&installed, include_str!("remote_job.py")).unwrap();
+            std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        root.to_string_lossy().into_owned()
     }
 
     /// Connections sshd has accepted so far.
@@ -139,11 +218,15 @@ fn short_base() -> tempfile::TempDir {
 }
 
 async fn hello(sshd: &Sshd, mux: Option<&Mux>, machine: &RemoteMachine) -> Reply {
-    hello_through(&sshd.wrapper, mux, machine).await
+    hello_through(&sshd.wrapper, mux, machine, &sshd.jobs_root()).await
 }
 
-async fn hello_through(ssh: &str, mux: Option<&Mux>, machine: &RemoteMachine) -> Reply {
-    call(&Programs { ssh, windows: None, mux, mac: MAC_TOOLS }, &Machine::Ssh(machine.clone()), json!({"action": "hello"})).await
+/// A hello names a data root, where the boot finds the helper (YN-280): one
+/// of this test's own, never the account's home, with the helper already
+/// installed so that each hello is one session, as these tests count them.
+async fn hello_through(ssh: &str, mux: Option<&Mux>, machine: &RemoteMachine, root: &str) -> Reply {
+    call(&Programs { ssh, windows: None, mux, mac: MAC_TOOLS }, &Machine::Ssh(machine.clone()),
+        json!({"action": "hello", "root": root})).await
 }
 
 /// Until the master started for `machine` is ready (or none is starting).
@@ -347,7 +430,7 @@ async fn a_target_pointed_elsewhere_never_uses_its_old_connection() {
     // reached sshd, a third connection (YN-98).
     let back = sshd.wrapper_with_box_a("back", sshd.port);
     assert_eq!(destination(&back, "box-a").await.unwrap(), here);
-    assert!(answered(&hello_through(&back, Some(&mux), &box_a).await));
+    assert!(answered(&hello_through(&back, Some(&mux), &box_a, &sshd.jobs_root()).await));
     assert_eq!(sshd.connections(), 2, "the old connection, never one made through the other configuration");
 }
 
@@ -455,12 +538,13 @@ async fn directories_of_ended_cores_are_removed_and_none_is_reused() {
 #[test]
 #[ignore = "run by a_killed_core_takes_its_master_with_it"]
 fn killed_core_stand_in() {
-    let (Ok(ssh), Ok(base)) = (std::env::var("YUZUNO_T163_SSH"), std::env::var("YUZUNO_T163_BASE")) else { return };
+    let (Ok(ssh), Ok(base), Ok(root)) =
+        (std::env::var("YUZUNO_T163_SSH"), std::env::var("YUZUNO_T163_BASE"), std::env::var("YUZUNO_T163_ROOT")) else { return };
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async {
         let mux = Mux::new(Some(PathBuf::from(base)), Duration::from_secs(60), Duration::from_secs(600), Duration::from_secs(60));
         let box_a = machine("m1", "box-a");
-        assert!(answered(&hello_through(&ssh, Some(&mux), &box_a).await));
+        assert!(answered(&hello_through(&ssh, Some(&mux), &box_a, &root).await));
         assert!(settled(&mux, &box_a).await);
         println!("MASTER {} ", mux.master_pid(&box_a).unwrap());
         tokio::time::sleep(Duration::from_secs(120)).await;
@@ -476,6 +560,7 @@ async fn a_killed_core_takes_its_master_with_it() {
         .args(["--ignored", "--exact", "jobs::ssh_mux_tests::killed_core_stand_in", "--nocapture", "--test-threads=1"])
         .env("YUZUNO_T163_SSH", &sshd.wrapper)
         .env("YUZUNO_T163_BASE", base.path().join("mux"))
+        .env("YUZUNO_T163_ROOT", sshd.jobs_root())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -524,6 +609,86 @@ async fn measure_calls_with_and_without_a_shared_connection() {
             "medianMs": (times[14] + times[15]) / 2.0, "p90Ms": times[26], "minMs": times[0], "maxMs": times[29]}));
     }
     println!("T163-MEASURE {}", serde_json::Value::Array(report));
+}
+
+/// A master outlives the gap between checks of an attempt its machine's
+/// session covers: a check is due COVERED_EVERY after the last, at the first
+/// pass of the remote loop after that (one every 3 s), with room left for a
+/// pass that slow machines hold up.
+#[test]
+fn a_master_outlives_the_gap_between_covered_checks() {
+    assert!(super::ssh_mux::IDLE >= super::remote::COVERED_EVERY + Duration::from_secs(30));
+}
+
+/// YN-280: whether a shared connection lives from one check of an attempt
+/// its machine's session covers to the next. The calls follow Core's own
+/// schedule in real time: the remote loop passes every 3 s (remote::run),
+/// an attempt is checked when remote::check_now says a covered one is due
+/// (COVERED_EVERY), and masters are swept every 20 s (remote::start). For
+/// the idle period before YN-280 (60 s) and ssh_mux::IDLE, each on an sshd
+/// of its own and at the same time: per check, its time, whether it went
+/// through a master, and the connections sshd accepted for it (its own and
+/// a new master's); and the master's resident memory. Asserts only that
+/// every call answered. About 8 minutes.
+/// `cargo test --lib measure_the_shared_connection_at_the_covered_cadence -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "an opt-in measurement of about 8 minutes"]
+async fn measure_the_shared_connection_at_the_covered_cadence() {
+    let (before, after) = tokio::join!(covered_checks(Duration::from_secs(60), 8), covered_checks(super::ssh_mux::IDLE, 8));
+    println!("YN280-COVERED {}", json!({"coveredEverySeconds": super::remote::COVERED_EVERY.as_secs(),
+        "passSeconds": 3, "sweepSeconds": 20, "ageSeconds": 300, "before": before, "after": after}));
+}
+
+async fn covered_checks(idle: Duration, rounds: usize) -> serde_json::Value {
+    use std::time::Instant;
+    let sshd = Sshd::start();
+    // Under $XDG_RUNTIME_DIR (else $TMPDIR), which must be short enough for
+    // the sockets: no master is made otherwise, and the report says so.
+    let short = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let base = tempfile::Builder::new().prefix("m").tempdir_in(short).unwrap();
+    let mux = Mux::new(Some(base.path().join("mux")), idle, Duration::from_secs(300), Duration::from_secs(60));
+    let box_a = machine("m1", "box-a");
+    let covered = crate::remote_service::Notice { covered: true, changed: None };
+    let start = Instant::now();
+    let (mut last, mut sweep) = (None, start + Duration::from_secs(20));
+    let (mut rows, mut rss_kib) = (Vec::new(), None);
+    let (mut through_ms, mut own_ms) = (Vec::new(), Vec::new());
+    while rows.len() < rounds {
+        let now = Instant::now();
+        if now >= sweep {
+            mux.sweep();
+            sweep += Duration::from_secs(20);
+        }
+        if super::remote::check_now(now, last, false, covered) {
+            last = Some(now);
+            let (accepted_before, starts_before) = (sshd.connections(), mux.starts(&box_a));
+            let at = Instant::now();
+            let reply = hello(&sshd, Some(&mux), &box_a).await;
+            let ms = (at.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+            assert!(answered(&reply), "{}", kind(&reply));
+            let ready = settled(&mux, &box_a).await;
+            let started = mux.starts(&box_a) - starts_before;
+            let accepted = sshd.connections().saturating_sub(accepted_before);
+            let through = accepted.saturating_sub(if ready { started } else { 0 }) == 0;
+            if through { through_ms.push(ms) } else { own_ms.push(ms) }
+            if rss_kib.is_none() {
+                rss_kib = mux.master_pid(&box_a).and_then(|pid| {
+                    std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?.lines()
+                        .find_map(|line| line.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?.trim().parse::<u64>().ok())
+                });
+            }
+            rows.push(json!({"atSeconds": (now - start).as_secs(), "ms": ms, "throughMaster": through,
+                "accepted": accepted, "masterStarted": started}));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        (!v.is_empty()).then(|| (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0)
+    };
+    json!({"idleSeconds": idle.as_secs(), "checks": rounds, "throughMaster": through_ms.len(),
+        "connectionsAccepted": sshd.connections(), "mastersStarted": mux.starts(&box_a),
+        "medianThroughMs": median(through_ms), "medianOwnMs": median(own_ms), "masterRssKiB": rss_kib, "rows": rows})
 }
 
 /// Every other SSH invocation (`remote::ssh_with`: remote Agents, image

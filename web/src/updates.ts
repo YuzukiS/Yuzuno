@@ -53,12 +53,16 @@ export type UpdateResumeRow = {
 
 /** Something an update would wait for. `handoff`: busy, but the update
  * keeps its session running instead (YN-266, core/src/updates/handoff.rs);
- * `waits`: why it is waited for although the update keeps sessions. */
+ * `rides`: kept as a remote session whose machine holds its Turn for the
+ * new version (a Claude host, or a Codex app-server while the Turn waits
+ * for a command's approval; YN-280, `Keep::Rides`); `waits`: why it is
+ * waited for although the update keeps sessions. */
 export type UpdateBlocker = {
   agentId?: string;
   name: string;
   reason: string;
   handoff?: boolean;
+  rides?: boolean;
   waits?: string;
 };
 
@@ -126,7 +130,8 @@ export function updateWaitRows(status: UpdateStatus | null, language: Language =
     name: b.name,
     idle: false,
     kept: !!b.handoff,
-    reason: b.waits && !b.handoff ? `${b.reason} · ${w.waits[b.waits] ?? w.waitsOther}` : b.reason,
+    reason: b.rides ? `${b.reason} · ${w.rides}`
+      : b.waits && !b.handoff ? `${b.reason} · ${w.waits[b.waits] ?? w.waitsOther}` : b.reason,
   }));
   for (const notice of status?.waitNotices || []) {
     const existing = rows.find((row) => row.agentId === notice.agentId);
@@ -199,8 +204,9 @@ const words = strings({
   // (core/src/updates/handoff.rs `Keep::Waits`).
   waits: {
     dsh: "Waited for: dsh takes its Workspace credential only when a session starts, so it cannot switch to the new version's",
-    harness: "Waited for: only local Claude sessions keep running through an update",
+    harness: "Waited for: only Claude sessions, and Codex sessions on another machine waiting for a command's approval, keep running through an update",
     remote: "Waited for: it runs on another machine",
+    codexRunning: "Waited for: a Codex session on another machine keeps running through an update only while it waits for a command's approval",
     sending: "Waited for: a message to it is still being sent",
     notReady: "Waited for: its session cannot be handed over yet",
     uncertain: "Waited for: whether its last step finished is unconfirmed",
@@ -209,6 +215,7 @@ const words = strings({
     takenOver: "Waited for: it was taken over in an earlier update and is not handed over again",
   } as Record<string, string>,
   waitsOther: "Waited for",
+  rides: "Keeps running on its machine; the new version takes this turn back by itself",
   stops: {
     off: "Updates are off for this Core.",
     another: "Another update is already in progress.",
@@ -246,10 +253,12 @@ const words = strings({
   },
   idle: "空闲",
   stillWaiting: "仍在等待",
+  rides: "在它的机器上继续运行；新版本会自动接回这一轮",
   waits: {
     dsh: "需要等待：dsh 只在会话开始时接收 Workspace 凭证，无法换用新版本的凭证",
-    harness: "需要等待：只有本机 Claude 会话能在更新中继续运行",
+    harness: "需要等待：只有 Claude 会话，以及在另一台机器上等待命令批准的 Codex 会话，能在更新中继续运行",
     remote: "需要等待：它运行在另一台机器上",
+    codexRunning: "需要等待：另一台机器上的 Codex 会话只有在等待命令批准时才能在更新中继续运行",
     sending: "需要等待：还有消息正在发给它",
     notReady: "需要等待：它的会话暂时不能交接",
     uncertain: "需要等待：上一步是否完成尚未确认",

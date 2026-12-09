@@ -1,6 +1,7 @@
 import { post } from "./api";
 import { DSH_NAME } from "./dsh";
 import { strings, type Language } from "./i18n";
+import type { FirstRunItem } from "./machine-first-run";
 
 /** Whether a Harness CLI answered `--version`, and for Claude Code what its
  * sign-in check said (`signIn`). */
@@ -55,6 +56,9 @@ export interface MachineCheck {
   host?: { hostname: string; platform: string; home: string };
   harnesses: HarnessCheck[];
   defaultFolder?: { path: string; resolved?: string; error?: string };
+  /** An SSH machine's first-run items (YN-280); absent for the Core host and
+   * for a check from before them. */
+  firstRun?: FirstRunItem[];
 }
 
 /** Older results are labelled; age alone never means a machine is offline. */

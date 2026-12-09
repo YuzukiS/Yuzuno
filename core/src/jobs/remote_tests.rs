@@ -380,9 +380,10 @@ async fn an_attempt_sent_before_roots_were_recorded_is_still_found_in_the_legacy
     let pinned = submit(&lab, "pinned", "true");
     let id = pinned["id"].as_str().unwrap();
     let reserved = lab.ws.store.reserve_remote(id).unwrap().unwrap();
-    let hello = remote::invoke(&lab.ssh, &machine, json!({"action": "hello"})).await;
+    // Each call to an SSH machine names a root, where its helper is
+    // installed (YN-280); this one names the machine's.
+    let hello = remote::invoke(&lab.ssh, &machine, json!({"action": "hello", "root": crate::remote::DEFAULT_ROOT})).await;
     let remote::Reply::Answer(hello) = hello else { panic!("{hello:?}") };
-    assert!(hello.get("root").is_none(), "no root asked, none reported");
     lab.ws.store.remote_note(id, &reserved["attempt"], json!({"hostId": hello["hostId"], "digest": remote::digest(&remote::spec(&reserved))}), None).unwrap();
     let done = until(&lab, &lab.ssh, &pinned, |j| j["reserved"] == false).await;
     assert_eq!((done["status"].as_str(), done["remote"]["root"].as_str()), (Some("succeeded"), Some(crate::remote::DEFAULT_ROOT)), "{done}");
@@ -502,7 +503,8 @@ async fn a_core_that_stopped_between_steps_resumes_without_starting_twice_or_gue
     let id = pinned["id"].as_str().unwrap();
     // The reserved job: its slot fixed the machine's mode, which its spec carries.
     let reserved = lab.ws.store.reserve_remote(id).unwrap().unwrap();
-    let host = match remote::invoke(&lab.ssh, &lab.ws.store.machine("m1").unwrap(), json!({"action":"hello"})).await {
+    let hello = json!({"action":"hello","root":crate::remote::DEFAULT_ROOT});
+    let host = match remote::invoke(&lab.ssh, &lab.ws.store.machine("m1").unwrap(), hello).await {
         remote::Reply::Answer(reply) => reply["hostId"].clone(),
         other => panic!("{other:?}"),
     };
@@ -829,10 +831,15 @@ async fn remote_requests_are_checked_and_pause_and_stages_are_unavailable() {
         (json!({"machineId":"windows","cwd":"C:\\work","artifacts":[{"path":"C:\\a.json"}]}), "artifacts on Windows are paths relative to cwd"),
         (json!({"machineId":"windows","cwd":"C:\\work","artifacts":[{"path":"out\\..\\..\\a.json"}]}), "artifacts on Windows are paths relative to cwd"),
         (json!({"machineId":"windows","cwd":"C:\\work","artifacts":[{"path":"a.json:stream"}]}), "artifacts on Windows are paths relative to cwd"),
+        (json!({"machineId":"windows","cwd":"C:\\work","checkpoint":{"graceSeconds":10,"stoppedExitCode":75}}),
+            "Stop at a checkpoint is not available on Windows on this PC"),
+        (json!({"machineId":"mac","checkpoint":{"graceSeconds":10,"stoppedExitCode":75}}), "Stop at a checkpoint is not available on a macOS Core"),
     ] {
         let error = input(&lab, "bad", "true", extra).validate().unwrap_err().to_string();
         assert!(error.contains(message), "{error}");
     }
+    // On an SSH machine a checkpoint is saved there (YN-280).
+    input(&lab, "ok", "true", json!({"checkpoint":{"graceSeconds":10,"stoppedExitCode":75}})).validate().unwrap();
     // On an SSH machine inputs and artifacts are files there (T-108), and
     // its helper reads Git there (YN-83 S2).
     input(&lab, "ok", "true", json!({"inputs":["a.txt"],"artifacts":[{"path":"a.json","format":"json"}]})).validate().unwrap();
@@ -856,16 +863,18 @@ async fn remote_requests_are_checked_and_pause_and_stages_are_unavailable() {
         stage
     };
     run(json!([stage("a", json!({"machineId":"m1"})), stage("b", json!({"machineId":"m1","needs":["a"]}))])).unwrap();
+    // A GPU stage and a stage with a checkpoint run there too (YN-280).
+    run(json!([stage("a", json!({"machineId":"m1","gpu":{"memoryMiB":1000}}))])).unwrap();
+    run(json!([stage("a", json!({"machineId":"m1","checkpoint":{"graceSeconds":10,"stoppedExitCode":75},"timeoutSeconds":60}))])).unwrap();
     // An alias is resolved before the one-machine rule is applied for good.
     run(json!([stage("a", json!({"machineId":"agent"})), stage("b", json!({"machineId":"m1","needs":["a"]}))])).unwrap();
     for (stages, message) in [
         (json!([stage("a", json!({"machineId":"windows"}))]), "Stage a: stages do not run on Windows on this PC"),
         (json!([stage("a", json!({"machineId":"m1"})), stage("b", json!({"needs":["a"]}))]),
             "Stage b: its upstream stage a runs on another machine; a stage reads its upstream files where they are"),
-        (json!([stage("a", json!({"machineId":"m1","gpu":{"memoryMiB":1000}}))]), "Stage a: GPU admission on a remote machine is for job_submit"),
         (json!([stage("a", json!({"machineId":"m1","exclusive":true}))]), "Stage a: exclusive applies to this host's jobs only"),
-        (json!([stage("a", json!({"machineId":"m1","checkpoint":{"graceSeconds":10,"stoppedExitCode":75}}))]),
-            "Stage a: Stop at a checkpoint is available for Jobs on this Core's host only"),
+        (json!([stage("a", json!({"machineId":"windows","checkpoint":{"graceSeconds":10,"stoppedExitCode":75}}))]),
+            "Stage a: stages do not run on Windows on this PC"),
     ] {
         let error = run(stages).unwrap_err().to_string();
         assert!(error.starts_with(message), "{error}");
@@ -2728,17 +2737,89 @@ fn a_check_is_due_by_the_cancel_the_change_or_the_cadence_and_roots_match_by_the
     }
 }
 
-/// The helper goes to an SSH machine as one argument of `python3 -c`, and
-/// Linux takes at most MAX_ARG_STRLEN in one argument: 32 pages, 131,072
-/// bytes with 4 KiB pages (include/uapi/linux/binfmts.h). 120 KiB leaves 8 KiB
-/// (YN-83 S2 design §3.8); past it the helper has to travel another way.
-/// YN-207's shared guard rules travel inside it too, so this guards their size.
+/// What goes to an SSH machine as one argument of `python3 -c` is the boot
+/// (jobs_boot.py), not the helper, which outgrew Linux's MAX_ARG_STRLEN (32
+/// pages, 131,072 bytes with 4 KiB pages, include/uapi/linux/binfmts.h; YN-83
+/// S2 design §3.8) and is installed there by its digest instead (YN-280). The
+/// boot names that digest, leaves its docstring here, and takes a helper of
+/// at most 1 MiB; This Mac still runs the helper itself, as one argument.
 #[test]
-fn the_jobs_helper_command_fits_one_argument() {
+fn the_jobs_boot_command_fits_one_argument_and_names_the_helper() {
+    use sha2::Digest;
     let helper = include_str!("remote_job.py");
-    let command = format!("python3 -c {}", crate::remote::shell_quote(helper));
-    assert!(command.len() <= 120 * 1024, "the helper's command is {} bytes", command.len());
-    assert!(helper.len() < command.len(), "the quotes alone add bytes");
+    let command = remote::boot_command();
+    assert!(command.len() <= 8 * 1024, "the boot's command is {} bytes", command.len());
+    let sha = format!("{:x}", sha2::Sha256::digest(helper.as_bytes()));
+    assert_eq!(remote::helper_sha256(), sha);
+    assert!(command.contains(&format!("SHA = \"{sha}\"")), "{command}");
+    assert!(!command.contains("@SHA256@") && !command.contains("What Core runs"), "{command}");
+    assert!(helper.len() <= 1024 * 1024, "the boot takes a helper of at most 1 MiB: {}", helper.len());
+}
+
+/// The helper is installed on an SSH machine once, by its digest, under the
+/// data root a call names (jobs_boot.py), and checked at each call: the first
+/// call is answered need_helper, installs it and is made again (three SSH
+/// runs); the next runs it as installed (one). A copy changed there, or a
+/// link in its place, is not run: it is installed again, and the link's
+/// target is left as it was. A copy of another digest unused for more than
+/// 7 days is removed with an install; a newer one stays.
+#[tokio::test]
+async fn the_jobs_helper_is_installed_once_by_its_digest_and_checked_at_each_call() {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let lab = lab();
+    let runs = lab.dir.path().join("runs.txt");
+    let counting = script(lab.dir.path().join("ssh-counting"),
+        format!("#!/bin/sh
+echo run >> {}
+exec {} \"$@\"
+", runs.display(), lab.ssh));
+    let count = || std::fs::read_to_string(&runs).map_or(0, |text| text.lines().count());
+    let machine = lab.ws.store.machine("m1").unwrap();
+    let hello = || json!({"action": "hello", "root": "~/.yuzuno-boot"});
+    let helpers = in_home(&lab, "~/.yuzuno-boot").join("helpers");
+    std::fs::create_dir_all(&helpers).unwrap();
+    std::fs::set_permissions(in_home(&lab, "~/.yuzuno-boot"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&helpers, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (stale, recent) = (helpers.join(format!("jobs-{}.py", "a".repeat(64))), helpers.join(format!("jobs-{}.py", "b".repeat(64))));
+    std::fs::write(&stale, "old").unwrap();
+    std::fs::write(&recent, "newer").unwrap();
+    let eight_days = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 3600);
+    std::fs::File::options().write(true).open(&stale).unwrap().set_modified(eight_days).unwrap();
+    let installed = helpers.join(format!("jobs-{}.py", remote::helper_sha256()));
+    let answered = |reply: remote::Reply| match reply {
+        remote::Reply::Answer(reply) => assert_eq!(reply["status"], "hello", "{reply}"),
+        other => panic!("{other:?}"),
+    };
+
+    answered(remote::invoke(&counting, &machine, hello()).await);
+    assert_eq!(count(), 3, "need_helper, the install, the call again");
+    let meta = std::fs::symlink_metadata(&installed).unwrap();
+    assert_eq!((meta.is_file(), meta.mode() & 0o777, meta.len()), (true, 0o600, include_str!("remote_job.py").len() as u64));
+    assert!(!stale.exists() && recent.exists(), "only the copy unused for 7 days is removed");
+    answered(remote::invoke(&counting, &machine, hello()).await);
+    assert_eq!(count(), 4, "installed: one run");
+    assert_eq!(std::fs::symlink_metadata(&installed).unwrap().ino(), meta.ino(), "not installed again");
+
+    // Changed there: not run, installed again.
+    std::fs::OpenOptions::new().append(true).open(&installed).unwrap().write_all(b"\nraise SystemExit(9)\n").unwrap();
+    answered(remote::invoke(&counting, &machine, hello()).await);
+    assert_eq!(count(), 7);
+    assert_eq!(std::fs::read(&installed).unwrap(), include_str!("remote_job.py").as_bytes());
+    // A link in its place, to a file with the right bytes: not followed.
+    let elsewhere = lab.dir.path().join("elsewhere.py");
+    std::fs::write(&elsewhere, include_str!("remote_job.py")).unwrap();
+    std::fs::remove_file(&installed).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &installed).unwrap();
+    answered(remote::invoke(&counting, &machine, hello()).await);
+    assert_eq!(count(), 10);
+    assert!(std::fs::symlink_metadata(&installed).unwrap().is_file(), "the link was replaced, not written through");
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), include_str!("remote_job.py").as_bytes());
+    // A root the helper would refuse installs nothing and is refused.
+    match remote::invoke(&counting, &machine, json!({"action": "hello", "root": "~/../x"})).await {
+        remote::Reply::Refused(why) => assert!(why.contains("root must"), "{why}"),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// v4 (YN-83 S2) binds the Git state guardGit froze there and its
@@ -3595,4 +3676,456 @@ async fn a_gpu_job_is_refused_where_its_cards_would_be_admitted_twice_or_are_non
     assert_eq!(ended["status"], "rejected", "{ended}");
     assert!(ended["reason"].as_str().unwrap().contains("it is this Core's own host"), "{ended}");
     assert!(!here.work.join("ran").exists());
+}
+
+
+/// v5 binds a checkpoint and the checkpoint a resumed attempt continues
+/// from (YN-280); every earlier shape keeps its digest. The same vectors as
+/// helper_test.py.
+#[test]
+fn the_digest_v5_binds_a_checkpoint_and_the_one_it_resumes_from() {
+    let base = json!({"argv":["true"],"cwd":"/w","env":{},"timeoutSeconds":60});
+    assert_eq!(remote::digest(&base), "58ef9e68061c38c94195aed4c9bbc35d279242c5d5232805bf9c5a70bc1a3425");
+    let mut saved = base.clone();
+    saved["checkpoint"] = json!({"signal":"SIGTERM","graceSeconds":30,"stoppedExitCode":75});
+    assert_eq!(remote::digest(&saved), "57611ce9ad84ab33438d883b5c8e4bd28f4bc53d46f84c0da42d0ac891445a5b");
+    let from = json!({"jobId":"11111111-2222-3333-4444-555555555555","attempt":"66666666-7777-8888-9999-000000000000",
+        "dir":"/w/.yuzuno-checkpoints/66666666-7777-8888-9999-000000000000","manifestSha256":"a".repeat(64),
+        "files":[{"path":"state.bin","sha256":"b".repeat(64)}]});
+    let mut resumed = saved.clone();
+    resumed["checkpointFrom"] = from.clone();
+    assert_eq!(remote::digest(&resumed), "16f439c22d9c7a6b443d5501730d9fe0207a8ad9996b1541aa797b484be74fe4");
+    let mut only_from = base.clone();
+    only_from["checkpointFrom"] = from;
+    assert_eq!(remote::digest(&only_from), "a35b25bf445e8a90b9803d765bbd3e03c8fcd6654148b85ad2dbe23a4e0f88a0");
+    let mut gpu = saved.clone();
+    gpu["gpu"] = json!({"count":1,"memoryMiB":4096,"mode":"exclusive","devices":[],"reserved":null});
+    assert_eq!(remote::digest(&gpu), "f783d82617f34c7634e5d95efa227b218199dfa1ab68b217742ac44b8b90d33f");
+}
+
+/// A command that saves on SIGTERM: the files, then manifest.json last with
+/// this attempt and the stop request's nonce, then exit 75. A resumed attempt
+/// copies the manifest it continues from and ends.
+const SAVER: &str = concat!(
+    "if [ -n \"$YUZUNO_RESUME_FROM\" ]; then cp \"$YUZUNO_RESUME_FROM\" resumed.json; ",
+    "cp \"$(dirname \"$YUZUNO_RESUME_FROM\")/state.bin\" resumed.bin; exit 0; fi; ",
+    "trap 'printf saved-state > \"$YUZUNO_CHECKPOINT_DIR/state.bin\"; ",
+    "nonce=$(sed \"s/.*\\\"nonce\\\": *\\\"\\([0-9a-f]*\\)\\\".*/\\1/\" \"$YUZUNO_CHECKPOINT_REQUEST\"); ",
+    "printf \"{\\\"attempt\\\": \\\"%s\\\", \\\"nonce\\\": \\\"%s\\\", \\\"files\\\": [{\\\"path\\\": \\\"state.bin\\\"}]}\" ",
+    "\"$YUZUNO_JOB_ATTEMPT\" \"$nonce\" > \"$YUZUNO_CHECKPOINT_DIR/manifest.json\"; exit 75' TERM; ",
+    "touch saving-ready; while :; do sleep 0.1; done");
+
+/// Stop at a checkpoint on an SSH machine (YN-280), through the helper there:
+/// the stop reaches the attempt's supervisor, which sends SIGTERM to the
+/// command; the files the command left are checked there and the job ends
+/// resumable. The resume is a new Job of the same submission on the same
+/// machine, bound (v5) with the verified checkpoint, which its supervisor
+/// checks again before the command runs; a file changed since is refused,
+/// and the command never runs.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_checkpoint_on_a_machine_is_saved_there_and_resumed_there_once() {
+    let lab = lab();
+    let checkpoint = json!({"checkpoint":{"graceSeconds":20,"stoppedExitCode":75}});
+    let first = create(&lab, input(&lab, "saver", SAVER, checkpoint.clone()));
+    assert_eq!(first["remote"]["prebound"]["request"], "v5", "bound at submit with its checkpoint: {first}");
+    let running = until(&lab, &lab.ssh, &first, |j| j["status"] == "running").await;
+    for _ in 0..50 {
+        if lab.work.join("saving-ready").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let id = first["id"].as_str().unwrap();
+    // The machine is not reached: not delivered, and nothing was saved there.
+    let (asked, act) = lab.ws.store.request_checkpoint_stop(id).unwrap();
+    assert!(act);
+    let lost = remote::checkpoint_stop_with(&lab.ws, &asked, &over(&lab.down)).await;
+    assert_eq!(lost["delivered"], false, "{lost}");
+    assert!(lost["request"].is_null(), "{lost}");
+    let failed = lab.ws.store.record_checkpoint_stop(id, &running["attempt"], &lost).unwrap();
+    assert_eq!(failed["checkpointStop"]["state"], "failed", "{failed}");
+    // Asked again, it reaches the supervisor, which sends the signal.
+    let (asked, act) = lab.ws.store.request_checkpoint_stop(id).unwrap();
+    assert!(act);
+    let answer = remote::checkpoint_stop_with(&lab.ws, &asked, &over(&lab.ssh)).await;
+    assert_eq!((answer["delivered"].as_bool(), answer["forward"]["signal"].as_str()), (Some(true), Some("SIGTERM")), "{answer}");
+    let signalled = lab.ws.store.record_checkpoint_stop(id, &running["attempt"], &answer).unwrap();
+    assert_eq!(signalled["checkpointStop"]["state"], "signalled", "{signalled}");
+    let mail = lab.ws.store.collaboration_call(Some("a"), "peer_read", json!({})).unwrap()["messages"].clone();
+    assert!(mail.as_array().unwrap().iter().any(|m| m["body"].as_str().unwrap_or_default()
+        .starts_with(&format!("Job saver ({id}) on lab box is being stopped at a checkpoint by the user"))), "{mail}");
+    // A repeated stop does nothing more.
+    assert!(!lab.ws.store.request_checkpoint_stop(id).unwrap().1);
+    let stopped = until(&lab, &lab.ssh, &first, |j| j["reserved"] == false).await;
+    assert_eq!((stopped["status"].as_str(), stopped["checkpointStop"]["state"].as_str()), (Some("cancelled"), Some("checkpointed")), "{stopped}");
+    let checked = &stopped["result"]["checkpoint"];
+    assert_eq!((checked["ok"].as_bool(), checked["files"][0]["path"].as_str()), (Some(true), Some("state.bin")), "{checked}");
+    assert_eq!(checked["dir"], json!(format!("{}/.yuzuno-checkpoints/{}", lab.work.display(), running["attempt"].as_str().unwrap())));
+    assert_eq!(stopped["result"]["checkpointOn"]["machineId"], "m1");
+    assert_eq!(stopped["reason"], "Stopped at the user's request at a verified checkpoint; only the user resumes it");
+    // The resume: the same submission, on the same machine, with the checkpoint.
+    let from = checkpoint::resumable(&stopped).unwrap();
+    let mut again = checkpoint::submission(&stopped).unwrap();
+    assert_eq!(again.machine_id.as_deref(), Some("m1"));
+    again.checkpoint_from = Some(from.clone());
+    let next = create(&lab, again.clone());
+    assert_eq!(next["remote"]["prebound"]["request"], "v5", "{next}");
+    assert_eq!(remote::spec(&next)["checkpointFrom"]["manifestSha256"], from["manifestSha256"]);
+    let linked = lab.ws.store.link_resumed(id, next["id"].as_str().unwrap()).unwrap();
+    assert_eq!(linked["id"], next["id"]);
+    // A repeated resume finds the same Job (its request id is the stopped job's).
+    assert_eq!(lab.ws.store.previous_job(Some("a"), &again).unwrap().unwrap()["id"], next["id"]);
+    let done = until(&lab, &lab.ssh, &next, |j| j["reserved"] == false && j["status"] != "queued").await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(std::fs::read_to_string(lab.work.join("resumed.bin")).unwrap(), "saved-state");
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(lab.work.join("resumed.json")).unwrap()).unwrap();
+    assert_eq!(manifest["attempt"], running["attempt"]);
+    // A file changed since it was verified: the resumed attempt never runs.
+    std::fs::write(PathBuf::from(from["dir"].as_str().unwrap()).join("state.bin"), "tampered").unwrap();
+    std::fs::remove_file(lab.work.join("resumed.bin")).unwrap();
+    let mut changed = checkpoint::submission(&stopped).unwrap();
+    changed.request_id = "tampered".into();
+    changed.checkpoint_from = Some(from);
+    let refused = create(&lab, changed);
+    let ended = until(&lab, &lab.ssh, &refused, |j| j["reserved"] == false && j["status"] != "queued").await;
+    assert_eq!(ended["status"], "rejected", "{ended}");
+    assert!(ended["reason"].as_str().unwrap().contains("a checkpoint file it resumes from has changed since it was verified"), "{ended}");
+    assert!(!lab.work.join("resumed.bin").exists(), "the command never ran");
+}
+
+/// A GPU stage on an SSH machine (YN-280): each attempt waits for a current
+/// reading of that machine's GPUs and is fitted there as a GPU Job is, with
+/// its device in its request and its command's CUDA_VISIBLE_DEVICES. A GPU
+/// Job holding the card keeps the stage waiting, with why; the stage after it
+/// starts only once it succeeded.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_gpu_stage_on_a_machine_is_admitted_on_a_current_reading_there() {
+    let lab = lab();
+    let holder = create(&lab, input(&lab, "holder", "sleep 2", json!({"gpu":{"memoryMiB":4096}})));
+    let run = remote_run(&lab, &lab.ssh, "m1", "gpu-run", json!([
+        {"key":"train","argv":["/bin/sh","-c","printf %s \"$CUDA_VISIBLE_DEVICES\" > stage-gpus.txt"],"gpu":{"memoryMiB":4096},
+         "artifacts":[{"path":"stage-gpus.txt"}]},
+        {"key":"eval","needs":["train"],"argv":["/bin/sh","-c","cat stage-gpus.txt > eval.txt"]},
+    ])).await.unwrap();
+    lab.ws.store.advance_runs().unwrap();
+    tick(&lab, &lab.ssh).await;
+    let waiting = stage_job(&lab, &run, "train");
+    assert_eq!(waiting["status"], "queued", "{waiting}");
+    assert!(waiting["reason"].as_str().unwrap().starts_with("Waiting for a current GPU sample from lab box"), "{waiting}");
+    gpu_reading(&lab, 20000, 0);
+    until(&lab, &lab.ssh, &holder, |j| j["status"] == "running").await;
+    lab.ws.store.advance_runs().unwrap();
+    tick(&lab, &lab.ssh).await;
+    let held = stage_job(&lab, &run, "train");
+    assert!(held["reason"].as_str().unwrap().contains("is in use by managed job"), "{held}");
+    let train = until_stage(&lab, &lab.ssh, &run, "train").await;
+    assert_eq!(train["status"], "succeeded", "{train}");
+    assert_eq!(train["gpuReservation"][0]["uuid"], GPU_A, "{train}");
+    assert_eq!(std::fs::read_to_string(lab.work.join("stage-gpus.txt")).unwrap(), GPU_A);
+    let eval = until_stage(&lab, &lab.ssh, &run, "eval").await;
+    assert_eq!(eval["status"], "succeeded", "{eval}");
+    assert_eq!(std::fs::read_to_string(lab.work.join("eval.txt")).unwrap(), GPU_A);
+}
+
+// ---- YN-280: acceptance over a real sshd on 127.0.0.1 -------------------
+//
+// The machine is this account behind a real sshd (ssh_mux_tests' Sshd, with
+// its own keys and configuration), reached as `box-a` so that the network
+// can be cut and restored. It is made another machine by what sshd sets for
+// its sessions: a synthetic machine-id, a capabilities file (no systemd user
+// manager: the limited mode records limits only) and a stand-in nvidia-smi
+// for its machine session (one synthetic card). Its data root is in the
+// lab's home, so that the lab's Drop ends what a failed test leaves. No GPU
+// of this host is read or used: the card is the stand-in's.
+
+/// The stand-in's card, as link_tests' stand-in tool reports it.
+const LOOPBACK_GPU: &str = "GPU-0f8fad5b-d9cb-469f-a165-70867728950e";
+const LOOPBACK_TOOL: &str = "#!/usr/bin/python3 -I\nimport sys, time\nwhile True:\n    sys.stdout.write('1, 0, GPU-0f8fad5b-d9cb-469f-a165-70867728950e, Stub GPU, 24576, 20000, 4576, 7\\n')\n    sys.stdout.flush()\n    time.sleep(0.2)\n";
+
+/// The machine `real` behind a real sshd, its sessions started as Core's
+/// own are (machine_live) with a backoff of at most 4 s (60 s in
+/// production) so that a restored network is found within the test.
+#[cfg(target_os = "linux")]
+fn loopback(lab: &Lab) -> (super::ssh_mux_tests::Sshd, PathBuf) {
+    let dir = lab.dir.path();
+    let tool = script(dir.join("nvidia-smi-stand-in"), LOOPBACK_TOOL.into());
+    std::fs::write(dir.join("machine-r"), "5ca1ab1e5ca1ab1e5ca1ab1e5ca1ab1e\n").unwrap();
+    let sshd = super::ssh_mux_tests::Sshd::start_with(&format!(
+        "SetEnv YUZUNO_NVIDIA_SMI={tool} YUZUNO_JOBS_MACHINE_ID_FILE={} YUZUNO_JOBS_CAPABILITIES_FILE={} GIT_CEILING_DIRECTORIES={}\n",
+        dir.join("machine-r").display(), dir.join("capabilities.json").display(), dir.display()));
+    let seen = std::process::Command::new(&sshd.wrapper).args(["box-a", "printenv", "YUZUNO_JOBS_MACHINE_ID_FILE"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&seen.stdout).trim(), dir.join("machine-r").to_string_lossy(),
+        "sshd did not pass the synthetic identity; nothing was started");
+    let root = dir.join("home").join("real-root");
+    lab.ws.store.add_machine(&RemoteMachine { id: "real".into(), name: "real sshd".into(), target: "box-a".into(),
+        codex: "codex".into(), default_cwd: lab.work.to_string_lossy().into_owned(), limit_mode: Some("limited".into()),
+        data_root: Some(root.to_string_lossy().into_owned()), ..Default::default() }).unwrap();
+    lab.ws.machine_live.configure(&sshd.wrapper, loopback_timing());
+    (sshd, root)
+}
+
+fn loopback_timing() -> crate::remote_service::Timing {
+    crate::remote_service::Timing { backoff_max: Duration::from_secs(4), ..crate::remote_service::Timing::PRODUCTION }
+}
+
+fn create_on(ws: &Workspace, machine: &str, input: Submit) -> Value {
+    input.validate().unwrap();
+    let machine = ws.store.machine(machine).unwrap();
+    let cwd = input.cwd.clone();
+    ws.store.create_job(Some("a"), input, json!({"cwd":cwd,"remote":true}), remote::machine_snapshot(&machine), remote::capabilities())
+        .unwrap()
+}
+
+/// One of Core's own passes: the machine sessions held for the attempts
+/// and the GPU Jobs waiting there, their readings, and the calls through
+/// the shared connection; every attempt checked now.
+async fn loop_pass(ws: &Arc<Workspace>, ssh: &str) {
+    ws.jobs.remote_seen.lock().unwrap().clear();
+    ws.store.advance_runs().unwrap();
+    let programs = remote::Programs { ssh, windows: None, mux: Some(super::ssh_mux::shared()), mac: remote::MAC_TOOLS };
+    remote::pass(ws, &programs, true).await.unwrap();
+}
+
+async fn loop_until(ws: &Arc<Workspace>, ssh: &str, of: &Value, within: Duration, done: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + within;
+    loop {
+        loop_pass(ws, ssh).await;
+        let now = ws.store.job(of["id"].as_str().unwrap()).unwrap();
+        if done(&now) {
+            return now;
+        }
+        assert!(Instant::now() < end, "no settled state within {within:?}: {now}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+fn ended(job: &Value) -> bool {
+    job["reserved"] == false && !matches!(job["status"].as_str(), Some("queued" | "waiting" | "starting" | "running" | "unknown"))
+}
+
+/// The attempts of `job` the machine has: each start makes one folder.
+fn attempts_on(root: &std::path::Path, job: &Value) -> usize {
+    std::fs::read_dir(root.join("jobs").join(job["id"].as_str().unwrap()))
+        .map(|entries| entries.flatten().filter(|entry| entry.path().is_dir()).count())
+        .unwrap_or(0)
+}
+
+fn stage_now(ws: &Workspace, run: &Value, key: &str) -> Option<Value> {
+    let id: String = ws.store.db.read().unwrap().query_row(
+        "SELECT job_id FROM local_job_run_attempts WHERE run_id=?1 AND stage=?2 ORDER BY attempt DESC LIMIT 1",
+        rusqlite::params![run["id"].as_str().unwrap(), key], |r| r.get(0)).ok()?;
+    ws.store.job(&id).ok()
+}
+
+async fn loop_stage(ws: &Arc<Workspace>, ssh: &str, run: &Value, key: &str, within: Duration) -> Value {
+    let end = Instant::now() + within;
+    loop {
+        loop_pass(ws, ssh).await;
+        if let Some(now) = stage_now(ws, run, key).filter(ended) {
+            return now;
+        }
+        assert!(Instant::now() < end, "stage {key} did not end within {within:?}: {:?}", stage_now(ws, run, key));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// YN-280 over a real sshd: a GPU Job and a run whose second stage needs a
+/// GPU wait for a current reading from the machine's own session and start
+/// on its card; a network cut while an attempt runs leaves it that attempt,
+/// never ended, failed or started again here, while a GPU Job submitted once
+/// the last reading is older than 60 s waits; restored, the same attempt is
+/// found ended there and the waiting GPU Job starts on a new reading. With
+/// YUZUNO_OLD_JOBS_HELPER (the Jobs helper of a Core before YN-280, sent
+/// whole as that Core sent it), an attempt it started is read and another
+/// cancelled through the new boot, and one the new helper started is read
+/// by it. Prints `YN280-LOOPBACK` with what each part saw.
+#[cfg(target_os = "linux")]
+#[ignore = "a managed Job's: a real sshd on 127.0.0.1, about 3 minutes"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn yn280_loopback_gpu_jobs_a_cut_network_and_an_older_helper() {
+    let lab = lab();
+    let (sshd, root) = loopback(&lab);
+    let ssh = sshd.wrapper.clone();
+    let ws = lab.ws.clone();
+    let mut report = serde_json::Map::new();
+    let on_real = |id: &str, command: &str, extra: Value| {
+        let mut extra = extra;
+        extra["machineId"] = json!("real");
+        create_on(&ws, "real", input(&lab, id, command, extra))
+    };
+    let read = |name: &str| std::fs::read_to_string(lab.work.join(name)).unwrap_or_default();
+
+    // A GPU Job: it waits for its machine's session to read the card there.
+    let started = Instant::now();
+    let gpu = on_real("gpu", "printf %s \"$CUDA_VISIBLE_DEVICES\" > gpu.txt", json!({"gpu":{"memoryMiB":4096}}));
+    loop_pass(&ws, &ssh).await;
+    let first = job(&lab, &gpu);
+    assert_eq!(first["status"], "queued", "{first}");
+    let running = loop_until(&ws, &ssh, &gpu, Duration::from_secs(90), |j| j["status"] == "running" || ended(j)).await;
+    let done = loop_until(&ws, &ssh, &gpu, Duration::from_secs(60), ended).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(read("gpu.txt"), LOOPBACK_GPU);
+    assert_eq!(attempts_on(&root, &gpu), 1);
+    let sample = ws.store.gpu_devices().unwrap();
+    report.insert("gpuJob".into(), json!({"firstReason": first["reason"], "reservation": running["gpuReservation"],
+        "cudaVisibleDevices": read("gpu.txt"), "secondsToEnd": started.elapsed().as_secs_f64(), "devicesSeen": sample["devices"]}));
+
+    // A run of two stages through the normal entry: the second needs a GPU.
+    let run = remote_run(&lab, &ssh, "real", "loopback-run", json!([
+        {"key":"prepare","argv":["/bin/sh","-c","echo prepared > prepared.txt"],"artifacts":[{"path":"prepared.txt"}]},
+        {"key":"train","needs":["prepare"],"gpu":{"memoryMiB":4096},
+         "argv":["/bin/sh","-c","cat prepared.txt > trained.txt; printf %s \"$CUDA_VISIBLE_DEVICES\" >> trained.txt"]},
+    ])).await.unwrap();
+    let prepare = loop_stage(&ws, &ssh, &run, "prepare", Duration::from_secs(60)).await;
+    assert_eq!(prepare["status"], "succeeded", "{prepare}");
+    let train = loop_stage(&ws, &ssh, &run, "train", Duration::from_secs(60)).await;
+    assert_eq!(train["status"], "succeeded", "{train}");
+    assert_eq!(read("trained.txt"), format!("prepared\n{LOOPBACK_GPU}"));
+    report.insert("run".into(), json!({"prepare": prepare["status"], "train": train["status"], "trained": read("trained.txt")}));
+
+    // The network is cut while an attempt runs.
+    let long = on_real("through-cut", "sleep 25; echo finished > through-cut.txt", json!({}));
+    let running = loop_until(&ws, &ssh, &long, Duration::from_secs(30), |j| j["status"] == "running").await;
+    let attempt = running["attempt"].clone();
+    let (port, closed) = sshd.ports();
+    sshd.point_box_a(closed);
+    let cut = sshd.drop_connections();
+    assert!(cut >= 1, "nothing to cut");
+    let cut_at = Instant::now();
+    let mut statuses = std::collections::BTreeSet::new();
+    let mut waiting_gpu: Option<Value> = None;
+    let mut reasons = std::collections::BTreeSet::new();
+    while cut_at.elapsed() < Duration::from_secs(75) {
+        loop_pass(&ws, &ssh).await;
+        let now = job(&lab, &long);
+        assert_eq!(now["attempt"], attempt, "{now}");
+        assert!(!ended(&now), "ended while the machine could not be reached: {now}");
+        statuses.insert(now["status"].as_str().unwrap_or_default().to_owned());
+        // Once the last reading is older than 60 s, a new GPU Job waits.
+        if waiting_gpu.is_none() && cut_at.elapsed() >= Duration::from_secs(62) {
+            waiting_gpu = Some(on_real("gpu-after-cut", "printf %s \"$CUDA_VISIBLE_DEVICES\" > gpu-after-cut.txt", json!({"gpu":{"memoryMiB":4096}})));
+        }
+        if let Some(waiting) = &waiting_gpu {
+            let now = job(&lab, waiting);
+            assert_eq!(now["status"], "queued", "a GPU Job started without a current reading: {now}");
+            reasons.insert(now["reason"].as_str().unwrap_or_default().to_owned());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let waiting_gpu = waiting_gpu.unwrap();
+    // What a remote Job says from its submit until admission first reads it
+    // (store.rs), then why admission holds it: no current reading.
+    let submitted = "Waiting for a slot on real sshd";
+    let stale = "Waiting for a current GPU sample from real sshd";
+    assert!(reasons.iter().all(|r| r == submitted || r.starts_with(stale)), "{reasons:?}");
+    assert!(reasons.iter().any(|r| r.starts_with(stale)), "{reasons:?}");
+    assert_eq!(attempts_on(&root, &waiting_gpu), 0, "nothing of it reached the machine");
+    sshd.point_box_a(port);
+    let restored = Instant::now();
+    let after = loop_until(&ws, &ssh, &long, Duration::from_secs(60), ended).await;
+    let found_in = restored.elapsed().as_secs_f64();
+    assert_eq!((after["status"].as_str(), &after["attempt"]), (Some("succeeded"), &attempt), "{after}");
+    assert_eq!(read("through-cut.txt"), "finished\n");
+    assert_eq!(attempts_on(&root, &long), 1, "started once");
+    let gpu_after = loop_until(&ws, &ssh, &waiting_gpu, Duration::from_secs(90), ended).await;
+    assert_eq!(gpu_after["status"], "succeeded", "{gpu_after}");
+    assert_eq!(read("gpu-after-cut.txt"), LOOPBACK_GPU);
+    report.insert("networkCut".into(), json!({"connectionsCut": cut, "statusesWhileCut": statuses,
+        "gpuJobReasonsWhileCut": reasons, "secondsToFindTheAttemptAfterRestore": found_in,
+        "gpuJobAfterRestore": gpu_after["status"], "startsOfTheAttempt": attempts_on(&root, &long)}));
+
+    // An older Core's helper, sent whole in the boot's place.
+    if let Ok(old) = std::env::var("YUZUNO_OLD_JOBS_HELPER") {
+        let older = script(lab.dir.path().join("ssh-older"), r#"#!/usr/bin/python3 -I
+# The ssh of a Core before YN-280: its Jobs helper sent whole in the boot's place.
+import os, sys
+args = sys.argv[1:]
+if args and args[-1].startswith("python3 -c "):
+    with open("@OLD@") as f:
+        old = f.read()
+    args[-1] = "python3 -c '" + old.replace("'", "'\"'\"'") + "'"
+os.execv("@SSH@", ["@SSH@"] + args)
+"#.replace("@OLD@", &old).replace("@SSH@", &ssh));
+        let o1 = on_real("older-started", "sleep 4; echo done > older-started.txt", json!({}));
+        let by_older = until(&lab, &older, &o1, |j| j["status"] == "running" || ended(j)).await;
+        let read_new = until(&lab, &ssh, &o1, ended).await;
+        assert_eq!((read_new["status"].as_str(), &read_new["attempt"]), (Some("succeeded"), &by_older["attempt"]), "{read_new}");
+        assert_eq!(attempts_on(&root, &o1), 1);
+        let o2 = on_real("older-cancelled", "echo $$ > older-cancelled.pid; exec sleep 120", json!({}));
+        until(&lab, &older, &o2, |j| j["status"] == "running").await;
+        let pid = pid_in(&lab, "older-cancelled.pid").await;
+        cancel(&lab, &o2);
+        let cancelled = until(&lab, &ssh, &o2, ended).await;
+        assert_eq!(cancelled["status"], "cancelled", "{cancelled}");
+        let mut gone = false;
+        for _ in 0..50 {
+            if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(gone, "the older attempt's command outlived its cancel");
+        let n1 = on_real("newer-started", "sleep 4; echo done > newer-started.txt", json!({}));
+        until(&lab, &ssh, &n1, |j| j["status"] == "running").await;
+        let read_old = until(&lab, &older, &n1, ended).await;
+        report.insert("olderHelper".into(), json!({"startedByOlderReadByNew": read_new["status"], "cancelledByNew": cancelled["status"],
+            "startedByNewReadByOlder": read_old["status"], "readByOlderReason": read_old["reason"]}));
+        assert_eq!(read_old["status"], "succeeded", "{read_old}");
+    } else {
+        report.insert("olderHelper".into(), json!("not run: YUZUNO_OLD_JOBS_HELPER is not set"));
+    }
+    // Whether the calls above could share a connection here at all: its
+    // sockets need a short private directory ($XDG_RUNTIME_DIR). The cut
+    // pointed the name at another port for a while: a destination of its own.
+    report.insert("sharedConnection".into(), json!({"socketDir": super::ssh_mux::shared().socket_dir(),
+        "mastersStartedForReal": super::ssh_mux::shared().starts_anywhere(&ws.store.machine("real").unwrap())}));
+    ws.close_remote_sessions().await;
+    println!("YN280-LOOPBACK {}", Value::Object(report));
+}
+
+/// YN-280 over a real sshd: Core stops (its machine sessions closed, as at
+/// shutdown) while a GPU Job runs there, and a new Core on the same data
+/// finds the same attempt, its card still held, and sees it end: it is
+/// started there once. Prints `YN280-RESTART`.
+#[cfg(target_os = "linux")]
+#[ignore = "a managed Job's: a real sshd on 127.0.0.1, about a minute"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn yn280_loopback_a_core_restart_finds_the_same_attempt() {
+    let mut lab = lab();
+    let (sshd, root) = loopback(&lab);
+    let ssh = sshd.wrapper.clone();
+    let mut extra = json!({"gpu":{"memoryMiB":4096}});
+    extra["machineId"] = json!("real");
+    let k = create_on(&lab.ws, "real", input(&lab, "through-restart", "sleep 12; echo finished > through-restart.txt", extra));
+    let running = loop_until(&lab.ws, &ssh, &k, Duration::from_secs(90), |j| j["status"] == "running").await;
+    assert_eq!(running["gpuReservation"][0]["uuid"], LOOPBACK_GPU, "{running}");
+    // Core stops: its machine sessions closed, the Workspace gone and its
+    // exclusive lock with it (a stand-in on other data holds the field).
+    let data = lab.ws.data_dir.clone();
+    lab.ws.close_remote_sessions().await;
+    let standin = Workspace::new(lab.dir.path().join("between"), lab.work.to_string_lossy().into_owned(), "unused".into()).unwrap();
+    let gone = Arc::downgrade(&std::mem::replace(&mut lab.ws, standin));
+    let stopped = Instant::now();
+    while gone.strong_count() > 0 {
+        assert!(stopped.elapsed() < Duration::from_secs(30), "the stopped Workspace is still held");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let restarted = Workspace::new(data, lab.work.to_string_lossy().into_owned(), "unused".into()).unwrap();
+    restarted.machine_live.configure(&ssh, loopback_timing());
+    let first = restarted.store.job(k["id"].as_str().unwrap()).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert(first["status"].as_str().unwrap_or_default().to_owned());
+    let done = loop_until(&restarted, &ssh, &k, Duration::from_secs(60), |j| {
+        assert_eq!(j["attempt"], running["attempt"], "{j}");
+        ended(j)
+    }).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    assert_eq!(std::fs::read_to_string(lab.work.join("through-restart.txt")).unwrap(), "finished\n");
+    assert_eq!(attempts_on(&root, &k), 1, "started once");
+    restarted.close_remote_sessions().await;
+    println!("YN280-RESTART {}", json!({"statusAfterRestart": first["status"], "reasonAfterRestart": first["reason"],
+        "reservationAfterRestart": first["gpuReservation"], "ended": done["status"], "starts": attempts_on(&root, &k)}));
 }

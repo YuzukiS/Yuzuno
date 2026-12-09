@@ -44,10 +44,15 @@ struct FakeRuntime {
     /// By the time it is parked, the kept session has to be waited for
     /// (an approval held, say), so it is not parked.
     waits_once_parking: AtomicBool,
+    /// A remote session that rides the update on its machine (YN-280),
+    /// left there at Detach until the update ends.
+    rides: AtomicBool,
+    left: AtomicBool,
 }
 impl Runtime for FakeRuntime {
     fn update_ended(&self) {
         self.ended.fetch_add(1, Ordering::SeqCst);
+        self.left.store(false, Ordering::SeqCst);
     }
     fn workspace_id(&self) -> Result<String> {
         Ok("same-workspace".into())
@@ -61,6 +66,17 @@ impl Runtime for FakeRuntime {
                 name: "Mori".into(),
                 reason: "Turn is running".into(),
                 handoff: self.keep.load(Ordering::SeqCst),
+                rides: false,
+                waits: None,
+            });
+        }
+        if self.rides.load(Ordering::SeqCst) && !self.left.load(Ordering::SeqCst) {
+            blockers.push(Blocker {
+                agent_id: Some("remote".into()),
+                name: "Sora".into(),
+                reason: "Waiting for an approval or answer".into(),
+                handoff: true,
+                rides: true,
                 waits: None,
             });
         }
@@ -70,6 +86,7 @@ impl Runtime for FakeRuntime {
                 name: "Kai".into(),
                 reason: "Turn is running".into(),
                 handoff: false,
+                rides: false,
                 waits: Some("dsh".into()),
             });
         }
@@ -146,6 +163,9 @@ impl Runtime for FakeRuntime {
             );
             if self.busy_after_detach.load(Ordering::SeqCst) {
                 self.busy.store(true, Ordering::SeqCst);
+            }
+            if self.rides.load(Ordering::SeqCst) {
+                self.left.store(true, Ordering::SeqCst);
             }
             Ok(())
         }
@@ -1206,6 +1226,44 @@ async fn a_kept_busy_session_does_not_hold_the_seal_and_goes_with_stop() {
     assert_eq!(f.controller.handoff_fds.lock().unwrap().len(), 3);
     assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Stopping);
     assert_eq!(f.runtime.unparked.load(Ordering::SeqCst), 0);
+}
+
+/// A remote session that rides the update (YN-280) is not parked and does
+/// not hold the seal: Detach leaves it on its machine, so the settle after
+/// it and Stop find nothing busy, and Stop hands nothing over. Lab Job
+/// c6fab8cb found the seal held by it before this.
+#[tokio::test]
+async fn a_remote_session_that_rides_does_not_hold_the_seal_or_stop() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.rides.store(true, Ordering::SeqCst);
+    let sealed = send(&f, &op, Command::Seal).await.unwrap();
+    assert_eq!(sealed["sealed"], true, "{sealed}");
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 0, "nothing of it is parked");
+    assert!(f.runtime.left.load(Ordering::SeqCst), "left on its machine at Detach");
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Flushing);
+    assert_eq!(send(&f, &op, Command::Stop).await.unwrap(), json!({"stopping":true}));
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Stopping);
+}
+
+/// Beside a rider, a busy session the update does not keep still holds the
+/// seal, and nothing is detached.
+#[tokio::test]
+async fn a_rider_does_not_carry_a_session_that_must_be_waited_for() {
+    use super::control::Command;
+    let f = fixture();
+    let op = waiting(&f).await;
+    f.runtime.rides.store(true, Ordering::SeqCst);
+    f.runtime.busy.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap(), json!({"sealed":false}));
+    assert!(!f.runtime.left.load(Ordering::SeqCst));
+    assert_eq!(f.layout.journal().unwrap().operation.unwrap().phase, Phase::Waiting);
+    // Kept now (parked at Seal) beside the rider: both go.
+    f.runtime.keep.store(true, Ordering::SeqCst);
+    assert_eq!(send(&f, &op, Command::Seal).await.unwrap()["sealed"], true);
+    assert!(f.runtime.left.load(Ordering::SeqCst));
+    assert_eq!(f.runtime.parked.load(Ordering::SeqCst), 1);
 }
 
 /// The same busy session holds the seal as before when the update does

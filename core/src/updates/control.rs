@@ -225,9 +225,11 @@ async fn seal(this: &Controller, layout: &Layout, op: Operation) -> Result<Outco
     };
     // Checked whether or not any was parked: a kept session's Turn ran on
     // through the checks above, and one that has to be waited for by now
-    // (an approval held, say) was not parked and is still busy. Requests
-    // still finishing are `settle`'s, below.
-    if !this.runtime_read(|runtime| runtime.blockers()).await?.is_empty() {
+    // (an approval held, say) was not parked and is still busy. A remote
+    // session that rides the update (`rides`) is never parked: Detach leaves
+    // it on its machine, checked again there (YN-280). Requests still
+    // finishing are `settle`'s, below.
+    if !this.runtime_read(|runtime| runtime.blockers()).await?.iter().all(|blocker| blocker.rides) {
         if kept > 0 {
             this.runtime.unpark().await;
         }

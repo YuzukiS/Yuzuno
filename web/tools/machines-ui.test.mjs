@@ -677,6 +677,90 @@ test("a stored check shown where no language is passed (New agent) keeps English
 });
 
 
+// YN-280: an SSH machine's first-run items, as a check stores them.
+const firstRunCheck = {
+  machineId: "lab", startedAt: iso(60e3), checkedAt: iso(60e3), durationMs: 2400, reachable: true,
+  host: { hostname: "lab-a", platform: "Linux", home: "/home/me" },
+  harnesses: [{ harness: "codex", supported: true, found: true, version: "codex 1.0" }],
+  firstRun: [
+    { key: "ssh", state: "ok", place: "thisHost", neededFor: "all", found: { batchMode: true } },
+    { key: "python", state: "ok", place: "machine", neededFor: "jobs", found: { version: "3.12.3" } },
+    { key: "linger", state: "problem", place: "machine", neededFor: "strict", found: { linger: false } },
+    { key: "killUserProcesses", state: "unconfirmed", place: "machine", neededFor: "jobs" },
+    { key: "controllers", state: "problem", place: "machine", neededFor: "strict",
+      found: { manager: true, busctl: true, delegated: ["pids"], missing: ["cpu", "memory"] } },
+    { key: "limits", state: "problem", place: "machine", neededFor: "jobs", found: { mode: "strict", holds: false } },
+    { key: "gpu", state: "ok", place: "machine", neededFor: "gpu",
+      found: { read: true, found: true, devices: [{ name: "Synthetic GPU", memoryMiB: 24576 }], observedAt: iso(120e3) } },
+    { key: "git", state: "notice", place: "machine", neededFor: "guardGit" },
+    { key: "socketPath", state: "problem", place: "settings", neededFor: "agents",
+      found: { root: "/srv/a-very-long-synthetic-data-root", length: 110, limit: 104 } },
+  ],
+};
+
+test("a check's first-run items say what is left to fix on this host, on the machine or in its settings, and what is ready; New agent's compact check leaves them out (YN-280)", async () => {
+  const page = mount();
+  try {
+    page.window.renderCheck({ check: firstRunCheck, target: "lab-a" });
+    await tick();
+    const list = page.document.querySelector("[data-first-run]");
+    assert.ok(list, "the list is shown");
+    const places = [...list.querySelectorAll("[data-place]")].map((section) => section.dataset.place);
+    assert.deepEqual(places, ["machine", "settings"], "only places with something left; SSH from this host is ready");
+    const item = (key) => list.querySelector(`[data-item="${key}"]`);
+    assert.match(item("linger").textContent, /does not linger.*strict starts no Job/);
+    assert.equal(item("linger").querySelector("code").textContent, "loginctl enable-linger $USER");
+    assert.match(item("linger").textContent, /Strict limits$/);
+    assert.match(item("killUserProcesses").textContent, /^Not confirmed/);
+    assert.match(item("controllers").textContent, /not delegated cpu, memory/);
+    assert.match(item("limits").textContent, /Strict starts no Job there until the items above are fixed; or choose Limited/);
+    assert.match(item("git").textContent, /^Note.*guardGit set to false/);
+    assert.match(item("socketPath").textContent, /\/srv\/a-very-long-synthetic-data-root makes Agent sockets 110 bytes, and they must stay under 104/);
+    const ready = list.querySelector("[data-ready]").textContent;
+    assert.match(ready, /SSH from this host works without a prompt/);
+    assert.match(ready, /Python 3\.12\.3/);
+    assert.match(ready, /remote session last read Synthetic GPU \(24 GiB\)/);
+    assert.match(list.textContent, /Not checked here: a Job that runs on across a dropped connection/);
+    // GPUs not read yet: the check reads none itself, so it says when they are.
+    const unread = firstRunCheck.firstRun.map((one) => (one.key === "gpu" ? { ...one, state: "notice", found: { read: false } } : one));
+    page.window.renderCheck({ check: { ...firstRunCheck, firstRun: unread }, target: "lab-a" });
+    await tick();
+    assert.match(page.document.querySelector('[data-item="gpu"]').textContent, /^Note.*Not read by this check.*while a GPU Job waits there/);
+    page.window.renderCheck({ check: firstRunCheck, compact: true });
+    await tick();
+    assert.equal(page.document.querySelector("[data-first-run]"), null, "New agent's compact check");
+    // An unreached machine: where SSH failed, with OpenSSH's words.
+    page.window.renderCheck({ check: { ...firstRunCheck, reachable: false, error: "Host key verification failed.",
+      firstRun: [{ key: "ssh", state: "problem", place: "thisHost", neededFor: "all", found: { cause: "hostKey" }, detail: "Host key verification failed." }] }, target: "lab-a" });
+    await tick();
+    const unreached = page.document.querySelector('[data-place="thisHost"] [data-item="ssh"]');
+    assert.match(unreached.textContent, /host key is unknown or has changed.*ssh lab-a/);
+    assert.equal(unreached.querySelector("code").textContent, "ssh lab-a");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("the first-run items read in Chinese; commands, paths and GPU names stay as written (YN-280)", async () => {
+  const page = mount();
+  try {
+    chinese(page);
+    page.window.renderCheck({ check: firstRunCheck, target: "lab-a", language: "zh-Hans" });
+    await tick();
+    const list = page.document.querySelector("[data-first-run]");
+    assert.match(list.querySelector("h4").textContent, /在那台机器上修复/);
+    assert.match(list.querySelector('[data-item="linger"]').textContent, /没有开启 linger.*loginctl enable-linger \$USER/);
+    assert.match(list.querySelector('[data-item="socketPath"]').textContent, /\/srv\/a-very-long-synthetic-data-root/);
+    assert.match(list.querySelector("[data-ready]").textContent, /Synthetic GPU/);
+    assert.match(list.textContent, /待修复/);
+    assert.match(list.textContent, /未确认/);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
 // T-35 S3: a machine's own limit on executors at once, as GET /api/executor-slots lists it.
 const slotsView = (machines) => ({
   workspace: { version: 1, slots: 3, saved: false, default: 3, startLimitSeconds: 300 },

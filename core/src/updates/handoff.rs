@@ -19,6 +19,29 @@
 //! Neither a failed update nor a rollback hands a session over again: one
 //! parked when the update does not reach Stop is resumed here (`unpark`);
 //! one handed to a candidate that fails ends with that candidate.
+//!
+//! A remote Claude Agent rides the update instead (YN-280, `Keep::Rides`),
+//! when the candidate says it takes such a session back (`remoteClaude` in
+//! its capabilities) and the Agent's host on its machine has shown it keeps
+//! a Turn across a dropped connection (`RemoteAgent::host_resumable`, a host
+//! of protocol 2, YN-279). Nothing of it is parked or handed over: at Detach
+//! its connection to that host closes without a goodbye, as a dropped one,
+//! so the host keeps the Turn running and its approvals waiting, and the
+//! record says it holds them (claude_remote.rs `dropped`). The next Core
+//! takes it back as after any restart (store.rs `mark_restarted`,
+//! `start_remote_recovery`).
+//!
+//! A remote Codex Agent rides it too, but only in what YN-280 showed across
+//! a Core stop (acceptance/yn280-update-remote/codex_restart.py, Codex
+//! 0.169): a Turn waiting for a command's approval, nothing else of it
+//! running, on the app-server its machine's helper started (`runtime`).
+//! That app-server runs in a session of its own, so closing this Core's
+//! tunnel leaves the thread, the Turn and the approval with it, and the
+//! next Core's recovery reconnects to the same app-server, which asks for
+//! the approval again. The candidate must say it takes such a session back
+//! (`remoteCodex`). A remote Codex Turn doing anything else, or waiting for
+//! another kind of answer, is waited for (`codexRunning`), as is any other
+//! remote Agent.
 use super::{
     controller::Refusal,
     package::{self, Bundle, Manifest as Release},
@@ -96,23 +119,45 @@ pub fn save_settings(layout: &Layout, settings: &Settings) -> Result<()> {
     package::atomic_json(&settings_path(layout), settings)
 }
 
+/// The way this release takes a remote Codex session back after an update
+/// left it on its machine (YN-280): reconnect to the app-server recorded for
+/// the Agent and resume its thread, which asks again for what waits.
+pub(crate) const REMOTE_CODEX: u64 = 1;
+
 /// What this release's helper answers to `handoff-capabilities`.
+/// `remoteClaude`: after it starts, it takes back a remote Claude Agent
+/// whose host of this protocol holds its Turn (YN-279), so an update to it
+/// may leave such sessions running (YN-280). `remoteCodex`: likewise a
+/// remote Codex Agent whose app-server holds a Turn waiting for approval.
 pub fn capabilities() -> Value {
-    json!({"format":FORMAT,"harnesses":["claude"],"supported":SUPPORTED,"platform":package::platform()})
+    json!({"format":FORMAT,"harnesses":["claude"],"supported":SUPPORTED,"platform":package::platform(),
+        "remoteClaude":{"hostProtocol":crate::claude_remote::PROTOCOL},
+        "remoteCodex":{"appServer":REMOTE_CODEX}})
 }
 
 /// Why `candidate` cannot take over what this release hands over, if it
 /// cannot: it must say it can (its helper's `handoff-capabilities`, which no
 /// release before YN-266 has), on this platform, and run the same Claude
 /// bridge as this one, since it talks to bridges this release started.
-pub fn candidate_adopts(running: &Bundle, candidate: &Bundle) -> std::result::Result<(), Refusal> {
+pub fn candidate_adopts(running: &Bundle, candidate: &Bundle) -> std::result::Result<Adopts, Refusal> {
     if !SUPPORTED {
         return Err(("platform", "keeping sessions through an update is available on Linux and WSL only".into()));
     }
     same_bridge(&running.manifest, &candidate.manifest).map_err(|error| ("bridge", format!("{error:#}")))?;
     let mut command = std::process::Command::new(candidate.path.join("bin/yuzuno-update-helper"));
     command.arg("handoff-capabilities");
-    capable(command).map_err(|error| ("release", format!("{error:#}")))
+    let said = capable(command).map_err(|error| ("release", format!("{error:#}")))?;
+    Ok(adopts(&said))
+}
+
+/// What a candidate that can take sessions over says it takes back: a
+/// remote Claude session only by the host protocol this release speaks, a
+/// remote Codex one only the way this release leaves it.
+fn adopts(said: &Value) -> Adopts {
+    Adopts {
+        remote_claude: said["remoteClaude"]["hostProtocol"].as_u64() == Some(crate::claude_remote::PROTOCOL),
+        remote_codex: said["remoteCodex"]["appServer"].as_u64() == Some(REMOTE_CODEX),
+    }
 }
 
 fn same_bridge(running: &Release, candidate: &Release) -> Result<()> {
@@ -125,7 +170,7 @@ fn same_bridge(running: &Release, candidate: &Release) -> Result<()> {
 }
 
 /// What a candidate's helper answers to `handoff-capabilities` says it can.
-fn capable(command: std::process::Command) -> Result<()> {
+fn capable(command: std::process::Command) -> Result<Value> {
     let said = super::helper::run_verifier(command, Duration::from_secs(10))
         .context("the new release cannot take sessions over")?;
     ensure!(
@@ -134,7 +179,7 @@ fn capable(command: std::process::Command) -> Result<()> {
             && said["harnesses"].as_array().is_some_and(|names| names.iter().any(|name| name == "claude")),
         "the new release cannot take Claude sessions over"
     );
-    Ok(())
+    Ok(said)
 }
 
 /// The Claude bridge's own modules, by their digests.
@@ -215,8 +260,39 @@ pub(crate) enum Keep {
     /// The update keeps no session: all are waited for, as before.
     Unplanned,
     Kept,
+    /// A remote session left running on its machine (a Claude host, a
+    /// Codex app-server), which holds its Turn for the next Core (YN-280):
+    /// not waited for, not parked.
+    Rides,
     /// Waited for, and why, in a code the UI words.
     Waits(&'static str),
+}
+
+/// What a candidate release takes over (`candidate_adopts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Adopts {
+    /// It takes back a remote Claude session whose host holds its Turn,
+    /// by the host protocol this release speaks (YN-280, `Keep::Rides`).
+    pub remote_claude: bool,
+    /// It takes back a remote Codex session whose app-server holds a Turn
+    /// waiting for a command's approval (`REMOTE_CODEX`).
+    pub remote_codex: bool,
+}
+
+/// Whether a Codex Agent's open Turn waits for command approvals and does
+/// nothing else: each answer it waits for is a command's approval, and no
+/// item of an open Turn runs but the commands asked about (YN-280).
+pub(crate) fn codex_waits_for_approval_only(detail: &crate::model::AgentDetail) -> bool {
+    let open = detail.pending.iter().filter(|p| !p.stale).collect::<Vec<_>>();
+    if open.is_empty() || open.iter().any(|p| p.method != "item/commandExecution/requestApproval") {
+        return false;
+    }
+    let asked = open.iter().filter_map(|p| p.params["itemId"].as_str()).collect::<HashSet<_>>();
+    detail.turns.iter().filter(|turn| turn["status"] == "inProgress").all(|turn| {
+        turn["items"].as_array().is_none_or(|items| {
+            items.iter().all(|item| item["status"] != "inProgress" || item["id"].as_str().is_some_and(|id| asked.contains(id)))
+        })
+    })
 }
 
 /// A session parked for the update, in this Core.
@@ -235,10 +311,20 @@ struct Kept {
 struct Inner {
     /// The update whose busy Claude sessions may be kept, when Apply allowed it.
     plan: Option<String>,
+    /// What that update's candidate takes back of the remote sessions left
+    /// on their machines (`Keep::Rides`).
+    remote: Adopts,
     parked: Vec<Kept>,
     /// Handed to the helper at Stop: in the moments before this Core exits,
     /// not its own to wait for, reconnect or start another bridge for.
     handed: HashSet<String>,
+    /// Left on their machines at Detach (`Keep::Rides`): no longer waited
+    /// for here, the next Core's remote recovery takes them back. They stay
+    /// left while the update goes on, a seal that met new work and waits
+    /// again included (nothing of them is in this Core to restore); once it
+    /// ends here (`handoff_plan(None)`, admission reopened) they are this
+    /// Core's again, and its remote recovery takes their Turns back.
+    left: HashSet<String>,
     /// Taken over from the Core this one replaced: not handed over again.
     adopted: HashSet<String>,
     /// Being taken over now: no other bridge may start for them.
@@ -510,6 +596,10 @@ impl Workspace {
     pub(crate) fn handoff_plan(&self, operation: Option<&str>) {
         let mut inner = self.handoff.inner.lock().unwrap();
         inner.plan = operation.map(str::to_owned);
+        if operation.is_none() {
+            inner.remote = Adopts::default();
+            inner.left.clear();
+        }
         // Any update planned or ended here comes after the one it took
         // sessions over in.
         inner.adopted_in = None;
@@ -562,6 +652,12 @@ impl Workspace {
         self.handoff.inner.lock().unwrap().plan.clone()
     }
 
+    /// What the planned update's candidate takes back of the remote
+    /// sessions left on their machines (`Adopts`).
+    pub(crate) fn handoff_plan_remote(&self, adopts: Adopts) {
+        self.handoff.inner.lock().unwrap().remote = adopts;
+    }
+
     /// Whether this Agent's bridge is parked, handed over or being taken
     /// over: no other bridge may start for it meanwhile.
     pub(crate) fn handoff_holds(&self, id: &str) -> bool {
@@ -577,12 +673,24 @@ impl Workspace {
         inner.handed.contains(id) || inner.parked.iter().any(|kept| kept.agent_id == id)
     }
 
+    /// Whether Detach left `id` on its machine, riding the update
+    /// (`Keep::Rides`): its Turn goes on there, not waited for here.
+    pub(crate) fn handoff_left(&self, id: &str) -> bool {
+        self.handoff.inner.lock().unwrap().left.contains(id)
+    }
+
+    /// Detach left `id` on its machine (lifecycle.rs `detach_for_update`).
+    pub(crate) fn handoff_leave(&self, id: &str) {
+        self.handoff.inner.lock().unwrap().left.insert(id.to_owned());
+    }
+
+
     /// Whether a busy Agent's session is kept through the update planned now
     /// instead of waited for: a local Claude session of this Core's own,
     /// connected, with nothing being sent or uncertain, and no approval
     /// request held in this Core only. Background shells are the caller's.
     pub(crate) fn handoff_keep(&self, agent: &Agent, activity: Activity) -> Keep {
-        {
+        let adopts = {
             let inner = self.handoff.inner.lock().unwrap();
             let taken = inner.adopted.contains(&agent.id) || inner.adopting.contains(&agent.id);
             if taken && inner.adopted_in.is_some() {
@@ -595,16 +703,22 @@ impl Workspace {
             if taken {
                 return Keep::Waits("takenOver");
             }
-        }
+            inner.remote
+        };
         if agent.harness == "dsh" {
             // dsh takes its Workspace credential only when a session starts.
             return Keep::Waits("dsh");
         }
+        if agent.harness == "codex" {
+            if let Some(remote) = &agent.remote {
+                return self.remote_codex_keep(agent, remote, activity, adopts.remote_codex);
+            }
+        }
         if agent.harness != "claude" {
             return Keep::Waits("harness");
         }
-        if agent.remote.is_some() {
-            return Keep::Waits("remote");
+        if let Some(remote) = &agent.remote {
+            return self.remote_keep(agent, remote, activity, adopts.remote_claude);
         }
         if agent.status == "uncertain" || activity.uncertain {
             return Keep::Waits("uncertain");
@@ -638,6 +752,76 @@ impl Workspace {
         }
     }
 
+    /// A remote Claude session rides the update (`Keep::Rides`) only when
+    /// the candidate takes it back (`allowed`), its host has shown it keeps a
+    /// Turn across a dropped connection (`host_resumable`), and this Core's
+    /// connection to that host now numbers its frames (a protocol 2 bridge,
+    /// `HostLink::resume`): exactly what makes a drop leave the host holding
+    /// the Turn and approvals. Anything else is waited for, as before.
+    fn remote_keep(&self, agent: &Agent, remote: &crate::model::RemoteAgent, activity: Activity, allowed: bool) -> Keep {
+        if !allowed || !remote.host_resumable {
+            return Keep::Waits("remote");
+        }
+        if agent.status == "uncertain" || activity.uncertain {
+            return Keep::Waits("uncertain");
+        }
+        if activity.sending {
+            return Keep::Waits("sending");
+        }
+        if agent.closed_at.is_some() || agent.connection_state != "connected" || agent.claude_session_id.is_none() {
+            return Keep::Waits("notReady");
+        }
+        let generation = self
+            .claudes
+            .lock()
+            .unwrap()
+            .get(&agent.id)
+            .filter(|c| c.remote_instance.is_some() && c.events.is_some())
+            .map(|c| c.generation);
+        let holds_on_drop = generation
+            .and_then(|generation| self.claude_hosts.link(&agent.id, generation))
+            .is_some_and(|link| link.resume().is_some());
+        if holds_on_drop {
+            Keep::Rides
+        } else {
+            Keep::Waits("remote")
+        }
+    }
+
+    /// A remote Codex session rides the update (`Keep::Rides`) only as YN-280
+    /// showed one survives a Core stop: the candidate takes it back
+    /// (`allowed`); its app-server is the one its machine's helper started
+    /// and recorded (`runtime`, never on a contained machine); this Core is
+    /// connected to it; and its Turn waits for a command's approval with
+    /// nothing else of it running. Anything else is waited for.
+    fn remote_codex_keep(&self, agent: &Agent, remote: &crate::model::RemoteAgent, activity: Activity, allowed: bool) -> Keep {
+        if !allowed || remote.machine.contained || remote.runtime.is_none() {
+            return Keep::Waits("remote");
+        }
+        if agent.status == "uncertain" || activity.uncertain {
+            return Keep::Waits("uncertain");
+        }
+        if activity.sending {
+            return Keep::Waits("sending");
+        }
+        if agent.closed_at.is_some() || agent.connection_state != "connected" || agent.thread_id.is_none()
+            || !self.rpcs.lock().unwrap().get(&agent.id).is_some_and(|c| !c.closing) {
+            return Keep::Waits("notReady");
+        }
+        if agent.status != "waiting" || !activity.pending {
+            return Keep::Waits("codexRunning");
+        }
+        // What a send checks: its pending requests and its open Turns, not the whole record (T-140).
+        let Ok(detail) = self.store.view(&agent.id, crate::store::Sel::Open) else {
+            return Keep::Waits("notReady");
+        };
+        if codex_waits_for_approval_only(&detail) {
+            Keep::Rides
+        } else {
+            Keep::Waits("codexRunning")
+        }
+    }
+
     pub(crate) fn handoff_eligible(&self, agent: &Agent, activity: Activity) -> bool {
         matches!(self.handoff_keep(agent, activity), Keep::Kept)
     }
@@ -651,7 +835,8 @@ impl Workspace {
         let ids = crate::db::blocking(move || super::controller::Runtime::blockers(&runtime))
             .await?
             .into_iter()
-            .filter(|blocker| blocker.handoff)
+            // One that rides the update on its machine's host has nothing here to park.
+            .filter(|blocker| blocker.handoff && !blocker.rides)
             .filter_map(|blocker| blocker.agent_id)
             .collect::<Vec<_>>();
         ensure!(ids.len() <= MAX_SESSIONS, "More than {MAX_SESSIONS} busy sessions to keep");
@@ -1247,6 +1432,72 @@ mod tests {
         let mut older = std::process::Command::new("python3");
         older.args(["-I", "-c", "raise SystemExit('unrecognized subcommand')"]);
         assert!(format!("{:#}", capable(older).unwrap_err()).contains("cannot take sessions over"));
+    }
+
+    /// A candidate takes back a remote Claude session its machine's host
+    /// holds only when it says so for the host protocol this release speaks
+    /// (YN-280); a candidate that says nothing of it takes local sessions
+    /// over as before. This release says so.
+    #[test]
+    fn a_candidate_takes_remote_claude_sessions_back_only_by_this_host_protocol() {
+        let ours = crate::claude_remote::PROTOCOL;
+        assert!(adopts(&json!({"remoteClaude":{"hostProtocol":ours}})).remote_claude);
+        for said in [
+            json!({}),
+            json!({"remoteClaude":true}),
+            json!({"remoteClaude":{"hostProtocol":ours + 1}}),
+            json!({"remoteClaude":{"hostProtocol":ours.to_string()}}),
+        ] {
+            assert!(!adopts(&said).remote_claude, "{said}");
+        }
+        let said = capable(says(r#"{"format":1,"supported":true,"harnesses":["claude"]}"#)).unwrap();
+        assert_eq!(adopts(&said), Adopts::default(), "an earlier release: local sessions only");
+        assert!(adopts(&capabilities()).remote_claude);
+        if SUPPORTED {
+            assert!(adopts(&capable(says(&capabilities().to_string())).unwrap()).remote_claude);
+        }
+    }
+
+    /// Likewise a remote Codex session, only the way this release leaves it
+    /// (YN-280); this release says so, and says it apart from Claude's.
+    #[test]
+    fn a_candidate_takes_remote_codex_sessions_back_only_as_this_release_leaves_them() {
+        assert!(adopts(&json!({"remoteCodex":{"appServer":REMOTE_CODEX}})).remote_codex);
+        assert!(!adopts(&json!({"remoteCodex":{"appServer":REMOTE_CODEX}})).remote_claude);
+        for said in [json!({}), json!({"remoteCodex":true}), json!({"remoteCodex":{"appServer":REMOTE_CODEX + 1}}),
+                     json!({"remoteClaude":{"hostProtocol":crate::claude_remote::PROTOCOL}})] {
+            assert!(!adopts(&said).remote_codex, "{said}");
+        }
+        assert_eq!(adopts(&capabilities()), Adopts { remote_claude: true, remote_codex: true });
+    }
+
+    /// A Codex Turn waits for approval only, as YN-280 showed one survives a
+    /// Core stop: command approvals alone, and nothing of an open Turn
+    /// running but the commands asked about.
+    #[test]
+    fn a_codex_turn_rides_only_while_it_waits_for_command_approvals_alone() {
+        let detail = |pending: Vec<(&str, &str)>, items: Value| {
+            let mut d: crate::model::AgentDetail = serde_json::from_value(json!({"agent":{"id":"a","name":"a","cwd":"/w","model":"m",
+                "color":"sage","harness":"codex","threadId":"t","claudeSessionId":null,"status":"waiting","connectionState":"connected",
+                "createdAt":"","updatedAt":"","unreadCount":0,"pendingCount":0,"lastSeq":0,"reviewedSeq":0},
+                "turns":[{"id":"turn","status":"inProgress","items":items}],"pending":[],"artifacts":[]})).unwrap();
+            d.pending = pending.into_iter().map(|(method, item)| crate::model::PendingRequest {
+                id: format!("r-{item}"), agent_id: "a".into(), method: method.into(),
+                params: json!({"turnId":"turn","itemId":item}), created_at: String::new(), stale: false }).collect();
+            d
+        };
+        let command = "item/commandExecution/requestApproval";
+        let asked = json!([{"id":"m1","type":"agentMessage","text":"Running it."},{"id":"c1","type":"commandExecution","status":"inProgress"}]);
+        assert!(codex_waits_for_approval_only(&detail(vec![(command, "c1")], asked.clone())));
+        assert!(codex_waits_for_approval_only(&detail(vec![(command, "c1")], json!([]))), "asked before its item started");
+        assert!(!codex_waits_for_approval_only(&detail(vec![], asked.clone())), "nothing asked");
+        assert!(!codex_waits_for_approval_only(&detail(vec![("item/fileChange/requestApproval", "c1")], asked.clone())), "a file change");
+        assert!(!codex_waits_for_approval_only(&detail(vec![(command, "c1"), ("item/tool/requestUserInput", "q1")], asked)), "a question too");
+        let running = json!([{"id":"c1","type":"commandExecution","status":"inProgress"},{"id":"c2","type":"commandExecution","status":"inProgress"}]);
+        assert!(!codex_waits_for_approval_only(&detail(vec![(command, "c1")], running)), "another command runs");
+        let mut stale = detail(vec![(command, "c1")], json!([]));
+        stale.pending[0].stale = true;
+        assert!(!codex_waits_for_approval_only(&stale), "an approval from before a restart is no answer it waits for here");
     }
 
     /// Handoff directories of other updates go; this update's, and what is

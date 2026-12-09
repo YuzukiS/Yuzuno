@@ -181,6 +181,7 @@ fn hello(sessions: &Sessions, clock: &TestClock, id: &str, n: usize) {
             cpu: Some(CpuSource::ProcStat),
             memory: Some(MemorySource::Meminfo),
             why: vec![],
+            lock: true,
         };
         fake.state.send_modify(|state| {
             state.phase = Phase::Online;
@@ -877,4 +878,114 @@ async fn a_job_asking_for_a_gpu_keeps_a_session_reading_and_none_turns_it_off() 
     // A GPU Job alone starts a session, asked on at once; m2 has none.
     hold_jobs(&host, gpu(&[], true)).await;
     assert_eq!((starts(&sessions, "m1"), gpu_asked(&sessions, "m1", 1), starts(&sessions, "m2")), (2, Some(true), 0));
+}
+
+/// A hello naming `host` as its host id (and no account key).
+fn hello_from(sessions: &Sessions, clock: &TestClock, id: &str, n: usize, host: &str) {
+    let now = clock.now();
+    with(sessions, id, n, |fake| {
+        let value = Hello {
+            session_id: "ab".repeat(16),
+            host_id: Some(host.into()),
+            boot_id: None,
+            account_key: None,
+            platform: Platform::Linux,
+            python: "3.12.4".into(),
+            cpu: Some(CpuSource::ProcStat),
+            memory: Some(MemorySource::Meminfo),
+            why: vec![],
+            lock: true,
+        };
+        fake.state.send_modify(|state| {
+            state.phase = Phase::Online;
+            state.hello = Some(Arc::new(Stamped { value, received: now }));
+            state.last_frame = Some(now);
+        });
+    });
+}
+
+/// R-93: the connection to a session holding the data root's lock is lost
+/// while a GPU Job waits there. The machine is started again by itself
+/// after the backoff, with no check, and the new session is asked for the
+/// GPUs and the attempts held there at once; the answer says why it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_link_comes_back_by_itself_and_reads_the_gpus_again() {
+    let (host, clock, sessions) = lab(vec![machine("m1", "box-a", "/srv/a")]);
+    let held = || BTreeMap::from([("m1".to_owned(), Hold { attempts: vec![attempt(1)], gpu: true })]);
+    hold_jobs(&host, held()).await;
+    hello_from(&sessions, &clock, "m1", 0, &"a".repeat(32));
+    settle().await;
+    assert_eq!(gpu_asked(&sessions, "m1", 0), Some(true));
+    end(&sessions, "m1", 0, After::Backoff, Some(Code::LinkLost), true);
+    settle().await;
+    hold_jobs(&host, held()).await;
+    let rows = host.registry.peek()["machines"].as_array().unwrap().clone();
+    assert_eq!(state(&rows, "m1"), ("offline".into(), "link_lost".into()));
+    assert!(rows[0]["retryAt"].is_string(), "{rows:?}");
+    assert_eq!(starts(&sessions, "m1"), 1, "not before the backoff ends");
+    clock.advance(SECOND);
+    eventually("started again with no check", || starts(&sessions, "m1") == 2).await;
+    assert_eq!(gpu_asked(&sessions, "m1", 1), Some(true));
+    assert_eq!(asked(&sessions, "m1", 1).unwrap().1, vec![attempt(1)]);
+    hello_from(&sessions, &clock, "m1", 1, &"a".repeat(32));
+    settle().await;
+    assert_eq!(state(&host.registry.peek()["machines"].as_array().unwrap().clone(), "m1").0, "online");
+    // The lock held by this Core's earlier session, or another Core's: each
+    // backs off and says so.
+    for (code, word) in [(Code::SessionRunning, "session_running"), (Code::RootInUse, "root_in_use")] {
+        let n = starts(&sessions, "m1") - 1;
+        end(&sessions, "m1", n, After::Backoff, Some(code), true);
+        settle().await;
+        hold_jobs(&host, held()).await;
+        assert_eq!(state(&host.registry.peek()["machines"].as_array().unwrap().clone(), "m1"), ("offline".into(), word.into()));
+        clock.advance(60 * SECOND);
+        eventually("retried", || starts(&sessions, "m1") == n + 2).await;
+    }
+}
+
+/// R-93: a session started again by itself must not read another machine
+/// for this one. A hello naming another host than the one before on this
+/// target and data root is closed at once, and the machine stops as
+/// `host_changed` until a check reaches it; the next hello may then name it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_naming_another_host_stops_until_a_check() {
+    let m1 = machine("m1", "box-a", "/srv/a");
+    let (host, clock, sessions) = lab(vec![m1.clone()]);
+    get(&host).await;
+    hello_from(&sessions, &clock, "m1", 0, &"a".repeat(32));
+    settle().await;
+    end(&sessions, "m1", 0, After::Backoff, Some(Code::LinkLost), true);
+    settle().await;
+    clock.advance(SECOND);
+    eventually("started again", || starts(&sessions, "m1") == 2).await;
+    hello_from(&sessions, &clock, "m1", 1, &"b".repeat(32));
+    eventually("closed", || closed(&sessions, "m1", 1)).await;
+    // Its child ends and is reaped, as a closed session's does; no session
+    // starts again while it was not.
+    end(&sessions, "m1", 1, After::Clean, None, true);
+    let rows = get(&host).await;
+    assert_eq!(state(&rows, "m1"), ("unavailable".into(), "host_changed".into()));
+    assert_eq!(host.registry.jobs_views().len(), 0, "nothing it said is read");
+    clock.advance(120 * SECOND);
+    get(&host).await;
+    assert_eq!(starts(&sessions, "m1"), 2, "a GET or time never clears it");
+    let ticket = host.registry.check_started(&m1);
+    host.registry.check_reached(&host.registry.hold().await, &ticket);
+    get(&host).await;
+    assert_eq!(starts(&sessions, "m1"), 3);
+    hello_from(&sessions, &clock, "m1", 2, &"b".repeat(32));
+    settle().await;
+    assert_eq!(state(&get(&host).await, "m1").0, "online");
+    // A changed data root is another machine: no comparison with before.
+    let mut moved = m1.clone();
+    moved.data_root = Some("/srv/other".into());
+    *host.machines.lock().unwrap() = Some(vec![moved]);
+    get(&host).await;
+    eventually("the old session closed", || closed(&sessions, "m1", 2)).await;
+    end(&sessions, "m1", 2, After::Clean, None, true);
+    get(&host).await;
+    let n = starts(&sessions, "m1") - 1;
+    hello_from(&sessions, &clock, "m1", n, &"c".repeat(32));
+    settle().await;
+    assert_eq!(state(&get(&host).await, "m1").0, "online");
 }

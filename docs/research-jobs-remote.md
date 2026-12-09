@@ -14,7 +14,7 @@ round: each path decides by its own check. This page is about the Jobs path.
 
 ## How it works
 
-- **Identity.** Core reaches the machine as the Machines feature does: OpenSSH with that machine's own configuration and keys, in batch mode and with strict host keys. It sends a fixed helper (`core/src/jobs/remote_job.py`) as `python3 -c`, and passes the request as JSON on stdin. Core never reads or copies credentials, and installs nothing resident on the machine.
+- **Identity.** Core reaches the machine as the Machines feature does: OpenSSH with that machine's own configuration and keys, in batch mode and with strict host keys. It sends a short fixed boot (`core/src/jobs/jobs_boot.py`) as `python3 -c`, and passes the request as JSON on stdin; the boot runs the Jobs helper (`core/src/jobs/remote_job.py`), installed under the data root by its SHA-256 (see [The helper on the machine](#the-helper-on-the-machine)). Core never reads or copies credentials, and leaves nothing resident running on the machine.
 - **Attempts.** Each attempt has a private folder on the machine, `<data root>/jobs/<jobId>/<attempt>/`. A supervisor there runs the command in its own session and process group, keeps its output in a 2 MiB ring and writes the outcome once.
 - **The data root.** Everything Yuzuno writes on a machine is under its data root: `~/.yuzuno` unless the machine entry names another (`dataRoot`, a folder in that account's home such as `~/jobs-lab/.yuzuno`, or an absolute one). Its parent must exist; the root itself is created owner-only. When Core pins the machine for a job, the helper reports the absolute folder that root is there; Core records it before the start leaves, and every later check, cancel and output read goes there. Changing the machine's root affects only jobs pinned afterwards. A job started by a Core from before data roots is in `~/.yuzuno-next` and is still found there.
 - **The machine entry.** A job is bound to the machine as it is registered when the job is accepted, read in the same transaction that queues it, with its SSH destination. While the job is unfinished, the Machines page refuses to remove that machine or change its SSH destination. A job never starts at a destination other than the one it was accepted for.
@@ -63,11 +63,82 @@ died without writing a result changes no record file, so it is found by those
 checks, and a timeout is still applied at the first check after its deadline.
 This Mac and Windows on this PC are checked every 10 seconds as before.
 
+### One connection per machine
+
+The helper calls of remote Jobs (status checks, log pages, controls) and the
+helper calls of a remote Agent (finding or starting its Codex runtime or Claude
+host, stopping it) share one OpenSSH connection per machine, which this Core
+starts and owns (YN-280; Jobs alone since T-163). A call never waits for it:
+the first call to a machine connects itself and starts it for the calls after
+it, and a call that finds it busy (it carries one call at a time, within any
+sshd's `MaxSessions`) or gone connects itself, as every call did before.
+
+- It ends 90 seconds after its last call, and 300 seconds after it started
+  once no call uses it. 90 seconds outlasts the 60 seconds between checks of an
+  attempt its machine's session covers. At the 60 seconds used before, every
+  such check found it spent, connected itself and started another connection
+  that ended unused; see What was tested.
+- Long sessions keep connections of their own: a download, a Claude Agent's
+  attach, a Codex Agent's tunnel, the Workspace MCP forward and the machine's
+  remote session. Each would hold the one call the shared connection carries
+  for as long as it lasts.
+- A machine check makes its own connection: it is to show that a new
+  connection signs in and finds the host key it expects.
+- A Codex Agent's tunnel is tried every 20 ms until its WebSocket answers
+  (150 ms before YN-280); a try before ssh listens is refused at once on this
+  host.
+
+Measured over real OpenSSH on 127.0.0.1 through relays that add a round trip,
+by the method of the YN-280 baseline (median of 5 to 10 runs each, in ms). It
+is the same physical host, not an independent machine, and the relays delay
+data but do not model TCP slow start:
+
+| Round trip | 0 | 10 | 50 | 150 |
+|---|---|---|---|---|
+| Jobs call on its own connection: before (whole helper) / after (boot) | 128.9 / 125.0 | 209.1 / 204.1 | 497.5 / 514.9 | 1399.1 / 1416.9 |
+| Jobs call through a shared connection (Jobs had one since T-163): before / after | 59.4 / 57.3 | 78.0 / 83.2 | 182.1 / 194.6 | 473.5 / 504.4 |
+| Jobs helper installed by a first call (once per machine and helper version) | 322.3 | 562.2 | 1497.5 | 4207.6 |
+| Claude Agent connecting, each helper call on its own connection (before) | 452.9 | 763.7 | 1601.0 | 4328.6 |
+| the same, its first call starting the shared connection | 412.5 | 572.2 | 1314.7 | 3392.5 |
+| the same, the shared connection up already | 348.7 | 452.9 | 960.6 | 2465.8 |
+| Codex Agent reconnecting, `ensure` on its own connection (before) | 157.8 | 198.6 | 496.2 | 1395.1 |
+| the same through the shared connection | 51.8 | 134.4 | 184.9 | 488.8 |
+| Codex tunnel until its WebSocket answers: 150 ms tries (before) / 20 ms | 152.6 / 104.8 | 174.2 / 167.6 | 555.6 / 452.4 | 1359.3 / 1250.0 |
+
+A Claude Agent's start asks the machine once where this Core's Claude runtime
+is installed: the same call checks the runtime and Node.js and finds or starts
+the host (`claude_ensure` naming its start attempt). Before, a check came
+first, in a call of its own. Where the runtime is missing, the machine says so
+to that attempt before it looks for any host, the runtime is uploaded and the
+host started in a second call, so that case makes two calls, as before. Where
+Node.js is missing, nothing is uploaded. Each call that may start a host still
+goes only after Core has recorded that it asked
+(T-35); the record is taken back only when the machine's structured answer
+names the attempt that alone made it, never after a timeout, a lost answer,
+a broken connection or an error. The helper calls of a start, by the same
+method (median of 8 runs each, in ms; the upload, the same in both, left
+out):
+
+| Round trip | 0 | 10 | 50 | 150 |
+|---|---|---|---|---|
+| runtime installed, own connections: check + ensure (before) / one call | 339.9 / 217.9 | 501.7 / 310.9 | 1073.3 / 604.2 | 2894.5 / 1498.8 |
+| runtime installed, through a shared connection that is up | 203.1 / 159.2 | 254.8 / 180.7 | 441.2 / 273.5 | 1032.8 / 576.4 |
+| runtime missing, own connections: two calls either way | 339.6 / 334.6 | 497.9 / 502.4 | 1077.9 / 1072.1 | 2893.8 / 2877.6 |
+| runtime missing, through a shared connection that is up | 201.5 / 204.3 | 252.4 / 258.0 | 436.5 / 417.4 | 1052.8 / 1052.9 |
+
+Without a bandwidth limit a Jobs call is as fast as before, or up to 31 ms
+slower at a 150 ms round trip (cause not isolated). On a link of 50 ms and
+10 Mbit/s, where the helper's 140 KB count, a Jobs call through a shared
+connection took 315.2 ms before and 208.7 ms after, and one on its own
+connection 641.5 and 545.5 ms.
+
 ### Stopping
 
 Cancel and timeouts stop the attempt's process group: TERM, then KILL from 5 seconds on, repeated until no process of the group is left. Each process is checked before every signal: same boot, same process group and session, started no earlier than the command. Where the machine has pidfds, the process is opened before the check, so its PID cannot change hands in between. Nothing is matched by name.
 
-When the command exits on its own, the supervisor stops whatever is left of its group the same way, as systemd does for a local job. The outcome is written only once nothing of the group is left. A cancel after the supervisor died stops the group from the helper, and records `cancelled` only once the group is empty. Each such call waits at most 4 s. KILL follows from 5 s after the first TERM any of them sent, which the helper keeps with the attempt (`stopping.json`: on that boot's monotonic clock, with the command's identity, never moved later), so a process that ignores TERM is stopped by a later call. A record that cannot be read or is not this attempt's never brings a KILL forward; one that cannot be written is reported with the attempt's state, and the next call starts again from TERM.
+Where the attempt runs in a scope of its own (its limits are held there, see Limits below), the same stop also reaches every process in that scope, one that left the process group included: they get the same TERM, and KILL from 5 seconds on. The processes are read from the scope's own cgroup (`cgroup.procs`, and any cgroup below it), and each one is checked again before every signal: it must be in that cgroup, through a pidfd where the machine has one. Only the keeper is left alone, the process that holds the scope until its accounting is read (see Limits). The scope is the one the supervisor made and recorded for this attempt (`limits.json`), in the boot its processes started in. A process outside it, or a scope named by a request, is never touched.
+
+When the command exits on its own, the supervisor stops whatever is left of its group (and of its own scope) the same way, as systemd does for a local job. The outcome is written only once nothing of either is left. It says how many processes were stopped then, and `stopReach` records the scope and how many of them had left the group. A cancel after the supervisor died stops the group (and the recorded scope) from the helper, and records `cancelled` only once both are empty. Each such call waits at most 4 s. KILL follows from 5 s after the first TERM any of them sent, which the helper keeps with the attempt (`stopping.json`: on that boot's monotonic clock, with the command's identity, never moved later), so a process that ignores TERM is stopped by a later call. A record that cannot be read or is not this attempt's never brings a KILL forward; one that cannot be written is reported with the attempt's state, and the next call starts again from TERM.
 
 **A timeout after the supervisor died.** The supervisor records the deadline it counts to (`deadline.json`, on that boot's monotonic clock, with the command's identity). If the supervisor is gone, the first status check that reaches the machine after that deadline, while the command itself still runs as its group's leader, stops the group as such a cancel does (a paused scope is thawed first). Once nothing of the group is left it records `failed`, `timeout after N s; its supervisor was gone, so its process group was stopped here`, which releases the slot. Nothing is applied:
 - before the deadline, or while the machine cannot be reached: the timeout is applied by the next check that reaches it, not on time;
@@ -75,7 +146,7 @@ When the command exits on its own, the supervisor stops whatever is left of its 
 - once the command had exited before a check applied the timeout: its exit status was not recorded, so a child it left behind stays `unknown` until a cancel;
 - while something of the group is still running at the end of the call: nothing is recorded, and the next check goes on, with KILL from 5 s after the first TERM, as for that cancel. It goes on also once the command itself has ended on that TERM and only others of its group are left. A stop that a cancel began is left to the cancel and never recorded as a timeout.
 
-**A process group is not a cgroup.** A process that starts its own session or process group leaves the attempt's group. It is not seen, not stopped and not counted by cancel or the outcome. Where the attempt's limits are held in its own systemd scope (see Limits below), every process it starts stays in that scope and under its limits, even one that leaves the group; cancel still stops only the group.
+**A process group is not a cgroup.** A process that starts its own session or process group leaves the attempt's group. Without a scope of its own (a record-only machine, a Mac, or a limited account that does not linger), such a process is not seen, not stopped and not counted by cancel or the outcome. Where the attempt has its own systemd scope, every process it starts stays in that scope and under its limits, even one that leaves the group, and cancel, a timeout and the command's end stop it there (YN-280). A process that asks the account's systemd for a unit of its own (`systemd-run --user`, for instance) leaves the scope too, and is stopped only while it is still in the attempt's process group.
 
 ## Limits
 
@@ -111,14 +182,15 @@ Each attempt carries its declared CPU, RAM and swap and the machine's mode, boun
 | GPU admission | By device UUID (T-106) | On an SSH Linux machine, by device UUID as on this host, from a reading of that machine's GPUs by its remote session at most 60 s old (see GPUs on a machine). Refused for a Mac and for a machine machine-live names the same as this host or another machine | Not available. A request with `gpu` is refused |
 | Exclusive | Alone among this host's jobs | Not available. Refused | Not available. Refused |
 | Pause and resume | Freezes the job's cgroup (T-107) | Only for an attempt that runs in a scope of its own there (its limits are held: strict, or limited on an account that lingers): the scope is frozen through the account's systemd and read back from its cgroup. Otherwise refused with the reason (see Pause and resume) | Not available. A pause is refused with the reason |
+| Stop at checkpoint | The attempt's wrapper sends the signal, waits the grace and checks the manifest and each file here (T-109) | On an SSH Linux machine: its supervisor there does the same, and the checkpoint stays there; a resume runs there (see Stop at checkpoint on a machine). Refused on a Mac | Not available. Refused |
 | Git guard | Checked on this host | Checked on that machine by its helper, with the Git on that account's `PATH`, by this host's rules (see Inputs and artifacts) | Not available. Set `guardGit` to `false` |
 | Inputs | Small files on this host, frozen by SHA-256 at submit and checked again before the command starts; one missing at submit is recorded as missing | Small files on that machine, frozen there at submit and checked again there before the command starts; one missing, unreadable or too large refuses the submit (see Inputs and artifacts) | Small files on Windows, read by its native helper there (never through `/mnt`): a drive path or one relative to `cwd`, frozen by SHA-256 and the final path Windows gives at submit, and checked again while the command is still suspended. One missing, unreadable (a file another program holds open for writing is), not a regular file or too large refuses the submit |
 | Artifacts | Checked on this host after a clean exit; downloadable from the job panel | Checked on that machine after a clean exit by the same rules; recorded with the machine and its path there, never copied here; downloadable from the job panel, streamed from there (see Downloads) | Checked on Windows by its native helper after a clean exit, by the same rules; json and jsonl by its own syntax check with stated bounds (see [Windows inputs and artifacts](#windows-inputs-and-artifacts)); recorded with the final path, never copied or downloadable here |
 | Outputs | Downloadable from the job panel | Downloadable from the job panel, streamed from that machine as the file is then (see Downloads) | Not available. Refused |
 | Output | `job_logs` | `job_logs`, read from the pinned machine over SSH | `job_logs`, read through the helper |
-| Cancel and timeout | The job's control group | The attempt's process group, each process checked before every signal. A process that leaves the group is not stopped | The attempt's own Windows Job Object, which every child joins |
+| Cancel and timeout | The job's control group | The attempt's process group and, where it runs in a scope of its own, every process in that scope; each process checked before every signal. Without a scope, a process that leaves the group is not stopped | The attempt's own Windows Job Object, which every child joins |
 | Lost connection | Not applicable | `unknown` with the slot held, then the same attempt is checked | A failed interop call, a helper that cannot be run once the start was sent, or a Core restart: `unknown` with the slot held, then the same attempt is checked |
-| Runs of stages (T-105) | Yes | Yes, on one machine: a stage and the stages it needs (and a first stage and the runs it waits for) run on the same SSH machine, and its supervisor checks their artifacts there before the command runs (see Runs of stages on a machine). Not on a macOS Core | Not available. A stage with `machineId` `windows` is refused |
+| Runs of stages (T-105) | Yes | Yes, on one machine: a stage and the stages it needs (and a first stage and the runs it waits for) run on the same SSH machine, and its supervisor checks their artifacts there before the command runs (see Runs of stages on a machine); a stage may have `gpu` there. Not on a macOS Core | Not available. A stage with `machineId` `windows` is refused |
 
 ## Submitting
 
@@ -141,9 +213,39 @@ Each attempt carries its declared CPU, RAM and swap and the machine's mode, boun
 - Pass the environment the command needs. It does not inherit a login shell's.
 - Keep the project's own scheduling and frameworks inside the command; this executor runs one command per attempt.
 - The machine needs Linux, `python3` 3.6 or newer, and a machine-id (`/etc/machine-id`). Without a machine-id, Core cannot tell it apart from another machine reached by the same name, and refuses to start there. If the machine cannot run the helper (no `python3`, or one too old for it), the job ends not started, with the shell's message, before anything is sent there. Other failures of the helper before the start (a crash, a kill) may pass: the job waits and Core asks again.
-- The account's shell must be POSIX-compatible (sh, bash, zsh, dash), because the helper is passed as one quoted `python3 -c` argument. Whatever its login scripts print is ignored. The helper marks its reply line with a nonce Core sends for that call, so nothing else passes for a reply, a forged line included. Several reply lines, a cut-off line, a reply that does not match the exit status, or more than 256 KiB of output count as no reply. Before anything was sent the job waits and Core asks again; afterwards it stays `unknown`.
+- The account's shell must be POSIX-compatible (sh, bash, zsh, dash), because the boot is passed as one quoted `python3 -c` argument. Whatever its login scripts print is ignored. The helper marks its reply line with a nonce Core sends for that call, so nothing else passes for a reply, a forged line included. Several reply lines, a cut-off line, a reply that does not match the exit status, or more than 256 KiB of output count as no reply. Before anything was sent the job waits and Core asks again; afterwards it stays `unknown`.
 - The helper keeps its reply line, the mark, the call's nonce and the newline included, within 224 KiB, leaving the rest of the 256 KiB for what login scripts print. A terminal reply that would be longer (many artifacts with long paths) comes without their paths (see Inputs and artifacts); an inspect that would be longer refuses the submit with its size; nothing else can be.
 - The attempt's folder is its record. Deleting it while the job is unfinished loses that record: the job stays `unknown`.
+
+### The helper on the machine
+
+The Jobs helper outgrew one argument of `python3 -c` (Linux takes at most 128 KiB in one, `MAX_ARG_STRLEN`), and sending it with every call cost each call its 140 KB. Since YN-280 it is installed on each SSH machine once, by its digest, as the [remote program](remote-program.md) is, and every call sends only the boot (about 5 KB) in its place.
+
+- **Where.** `<data root>/helpers/jobs-<sha256>.py`, owner-only, under the root the call names (an attempt's own root, or the machine's for a new one). The first call to a root creates it and `helpers` owner-only, as a start would; the root's parent must exist. A machine check (its first-run items, below) is such a call too.
+- **Checked at each call.** The boot runs that file only when it is a regular file of this account that no one else may write, not a link, and its bytes have the digest this Core's helper has. Otherwise nothing runs: it answers `need_helper`, Core sends the helper (one header line naming the digest and the root, then its bytes), the boot writes it to a new file, syncs it and renames it into place only when its digest is the one named, and Core makes the call again, once. A first call to a machine is three SSH runs; every later one, one.
+- **Several Cores and versions.** Each helper version is its own file, so Cores of different versions, or several isolated Cores, never run each other's. An install removes copies of other digests unused for more than 7 days; one still in use is installed again when it is next needed. A download streams through the boot too, after a call that installs the helper if it is missing.
+- **Older Cores** still send their whole helper as `python3 -c` (theirs fit), ignore the installed copies and work unchanged. This Mac (a macOS Core's own host) runs the same boot with its own python3, under its own data root; a Mac over SSH gets it as any SSH machine.
+
+### First-run check
+
+Testing an SSH machine in Settings → Machines (YN-280) also asks its Jobs helper what a first Job or Agent there would find (`preflight`, which starts and changes nothing), over the check's own connection, and keeps each finding with the check. Like a first Job, it installs the Jobs helper by its digest if it is not there yet, creating the data root and its `helpers` folder owner-only; a data root that cannot be created shows as the Jobs helper not confirmed, with the machine's words. GPUs are not read by the check: the GPU item is the machine session's newest kept reading (T-58). The Machines page lists what is left, grouped by where it is fixed, with the command that fixes or reads it; Home's machine card says in one line per machine how many are left where, and opens that machine's page.
+
+| Item | Read by | Fixed | Needed for |
+|---|---|---|---|
+| SSH without a prompt | the check's own SSH (batch mode, strict host keys); when it fails, OpenSSH's words say whether it was the host key, the key, the name or the network | this host (host key, key, name) or the machine (network) | everything |
+| python3 3.6 or newer, a machine-id | the helper | the machine | Jobs |
+| linger | `/var/lib/systemd/linger/<user>` | the machine (`loginctl enable-linger $USER`) | strict limits |
+| logind's KillUserProcesses | `busctl` on the system bus; unread is *not confirmed* | the machine (an administrator) | Jobs: with `yes`, a supervisor started over SSH stops when its connection closes |
+| cgroup controllers | the user manager's `cgroup.controllers`, as a start reads them | the machine | strict limits |
+| What the saved mode does | the three above, as `limit_plan` decides | the machine, or the machine's mode here | Jobs |
+| NVIDIA GPUs | `nvidia-smi` on the PATH SSH gives, read once by the check (names and memory only) | the machine | GPU Jobs |
+| git | `git --version` on that PATH | the machine | `guardGit` |
+| Node.js 20 or newer | the check's probe | the machine | Claude Agents |
+| Agent socket length | the data root's absolute path plus the longest socket under it (`<root>/claude/<24 hex>/claude.sock`), in bytes, under 104 | this machine's data root here | Agents |
+
+- **Only what was read.** An item the check could not read is *not confirmed*, never ready: an unread logind, a Jobs helper that did not answer (its items are then left out, with its words), a data root that could not be resolved. A Mac is asked nothing of systemd or GPUs: every Job there runs limited.
+- **Not a live status.** It is what the machine said at that check. The GPU line is the check's own reading; a GPU Job still starts only on the remote session's reading at most 60 s old.
+- **Not checked here:** a Job that runs on across a dropped connection, and a remote Agent's turn across one. The page says so; try each once on a new machine.
 
 ## Inputs and artifacts
 
@@ -191,7 +293,7 @@ On an SSH machine both are files on that machine, named from the job's `cwd` the
   - each artifact's path, format and `minBytes`;
   - whether limits are carried.
 
-  An attempt without inputs or artifacts (empty lists included) keeps v1 or v2, byte for byte. One with `guardGit`, `outputs` or `gpu`, or a run's stage, is pinned at submit with digest v4: v3's fields, the Git state frozen there and the guard's exclusions, the declared outputs, a stage's needs, and the GPU request (bound again, with the devices reserved for it, when it is admitted). A Core from before v4 would send that start without them, and the machine refuses it before writing anything.
+  An attempt without inputs or artifacts (empty lists included) keeps v1 or v2, byte for byte. One with `guardGit`, `outputs` or `gpu`, or a run's stage, is pinned at submit with digest v4: v3's fields, the Git state frozen there and the guard's exclusions, the declared outputs, a stage's needs, and the GPU request (bound again, with the devices reserved for it, when it is admitted). A Core from before v4 would send that start without them, and the machine refuses it before writing anything. One with `checkpoint` or `checkpointFrom` is pinned with digest v5 (YN-280): v4's fields, then the checkpoint's signal, grace and exit code, and the checkpoint it resumes from (its job, attempt, folder, the manifest's SHA-256 and each file's path and SHA-256). A Core or helper from before v5 refuses such a start before writing anything.
 - **Older Cores.** While a remote job is queued, Core builds from before data roots cannot open the Workspace (older_cores.rs). They also cannot open it while a machine has a setting they would ignore (a mode, which every machine added now has; a budget; or `maxJobs`), or while an attempt runs outside the legacy root. Otherwise such a Core may open it with a started v3 attempt:
   - it sends each request with the digest pinned with the attempt and does not compute it again after the start (core.11: `bound` in remote.rs);
   - its helper checks the digest only at a start (core.11: `start` in remote_job.py);
@@ -210,7 +312,18 @@ A Job with `gpu` and the `machineId` of an SSH Linux machine (YN-83 S2) is admit
 - **Reserved, then bound.** The devices are reserved in this Core's database when the Job takes its slot there; the attempt's digest is computed again with them, and its start carries them. The helper starts the command with `CUDA_VISIBLE_DEVICES` and `YUZUNO_JOB_GPUS` set to the reserved UUIDs, and only those.
 - **Never two admissions of one card.** A GPU Job is refused at submit on `windows`, This Mac and a machine last seen running macOS (none has an NVIDIA GPU), and on a machine machine-live names, while its session is online, the same as this Core's host (`sameAs: local`: submit without `machineId`) or as another registered machine (submit with that one's `machineId`). A machine whose helper answers with this Core's own host id at its first contact is never started (`Not started on …: it is this Core's own host …`). A UUID this host or another machine already has is not taken over by a later machine's reading.
 - **The Jobs panel** lists each machine's GPUs after this host's, named with the machine, with when that machine read them and any problem.
-- **Known limits.** A GPU Job waiting for a device on a machine holds nothing for itself there, so a later, smaller GPU Job on the same machine may start first. Stages of a run with `gpu` on a machine are refused in this version (`job_submit` only). The same card reached under two names is caught only while machine-live's session for one of them is online, or at the first contact when it is this host.
+- **Stages.** A run's stage may have `gpu` on its machine (YN-280): it is admitted there by the same rules and reading when its turn comes, and its devices are bound in its digest as a Job's are.
+- **Known limits.** A GPU Job waiting for a device on a machine holds nothing for itself there, so a later, smaller GPU Job on the same machine may start first. The same card reached under two names is caught only while machine-live's session for one of them is online, or at the first contact when it is this host.
+
+## Stop at checkpoint on a machine
+
+A Job with `checkpoint` and the `machineId` of an SSH Linux machine (YN-280) can be stopped at a checkpoint as on this host (T-109), with the same contract for its command: `$YUZUNO_CHECKPOINT_DIR` (on the machine, `<cwd>/.yuzuno-checkpoints/<attempt>`, new for each attempt), `$YUZUNO_CHECKPOINT_REQUEST`, `$YUZUNO_JOB_ATTEMPT`, `$YUZUNO_JOB_ID`, and `manifest.json` written last.
+
+- **The stop.** Core asks the helper there to stop the attempt at a checkpoint. It writes the request with its nonce once, beside the attempt's record, and the attempt's supervisor sends the declared signal to the command itself (its own child, which it has not reaped). The reply says whether it was delivered; one asked while the attempt is still starting is delivered when the command runs. A cancel or a job without `checkpoint` is refused with the reason, and nothing changes.
+- **The grace is kept there.** The supervisor counts `graceSeconds` from the request, on the machine's own clock; a command still running then is stopped as a cancel (its group and its own scope), and the job is not resumable, with the reason. Core's own deadline, counted from before the stop was sent, stops the attempt only once a reading says its supervisor is gone (`lost`); a stop Core could not confirm there is left to that supervisor, if it got it, or to the user.
+- **Checked there.** After the exit the supervisor checks, on the machine: the exit code, the manifest (this attempt, this stop's nonce, at most 100 files of names up to 256 bytes) and each listed file as a regular file in that folder, with its SHA-256. Only then is the job `cancelled` "stopped at the user's request at a verified checkpoint", with the checkpoint recorded with the machine (`checkpointOn`); nothing is copied to this host.
+- **Resume.** Only the user resumes it, as on this host: a new Job of the same submission on the same machine, with `$YUZUNO_RESUME_FROM` set to that manifest. Its start carries the checkpoint as it was checked (digest v5), and before its command runs the machine checks the folder, the manifest's SHA-256 and every file again; a change refuses it, not started, with the file named. A run's stage resumes the same way, through the run.
+- **Not available** on a Mac (refused at submit once Core knows the platform, otherwise by the helper at the start) or on `windows`.
 
 ## Pause and resume
 
@@ -224,7 +337,7 @@ The user can pause a remote job as a local one (T-107), only when its attempt ru
   No path in a request is used, and the account's session scope or another job is never touched.
 - **Read back.** The freeze or thaw goes through the account's systemd (`systemctl --user freeze`/`thaw`), and the job is `paused` only once the scope's own `cgroup.events` reads frozen. One that has not taken hold after 8 s is `requested` (pausing) or `resuming`.
 - **What stays.** Memory and the machine's reservation stay, and the job keeps `status: running` and its slot. Its timeout keeps counting: the supervisor, outside the scope, stops a paused job that reaches it.
-- **Cancel and timeouts while paused.** The scope is thawed first, so its processes act on TERM, then its process group is stopped as usual. The same happens when the supervisor is gone and cancel stops what is left, except that nothing reads the attempt's output any more: a process that writes output after the TERM (a shell reporting the child the TERM ended, for instance) ends on SIGPIPE before its own handler runs.
+- **Cancel and timeouts while paused.** The scope is thawed first, so its processes act on TERM, then its process group and the rest of its scope are stopped as usual. The same happens when the supervisor is gone and cancel stops what is left, except that nothing reads the attempt's output any more: a process that writes output after the TERM (a shell reporting the child the TERM ended, for instance) ends on SIGPIPE before its own handler runs.
 - **A lost reply.** A pause or resume whose reply does not come back is `unknown`, never taken for paused or running. Each status reply carries the scope's freezer state, which settles it. A scope frozen or thawed outside Yuzuno is shown as such.
 - **No scope of its own.** A record-only machine, or a limited machine whose account does not linger, cannot pause: the pause is refused with the reason and nothing is changed. Nothing is stopped with signals instead, and the account's linger or sshd is never changed to make it possible.
 
@@ -299,9 +412,9 @@ The user can pause a remote job as a local one (T-107), only when its attempt ru
 
 ## A Mac over SSH
 
-A Mac registered on the Machines page runs jobs as any SSH machine does: the same helper over `python3 -c`, the same pinning, start-once, fencing, `unknown` with the slot held, and cancel of the attempt's process group (T-186). What differs is what macOS can hold.
+A Mac registered on the Machines page runs jobs as any SSH machine does: the same helper through the same boot, the same pinning, start-once, fencing, `unknown` with the slot held, and cancel of the attempt's process group (T-186). What differs is what macOS can hold.
 
-- **Requirements.** A `python3` of 3.6 or newer. macOS's `/usr/bin/python3` is Apple's stand-in until the Command Line Tools are installed (`xcode-select --install`); with only the stand-in, a job is not started and the reason says so. Tested with Python 3.9.6 from Xcode, on macOS 27.0.1 (arm64). Nothing is installed on the Mac and no daemon is left running.
+- **Requirements.** A `python3` of 3.6 or newer. macOS's `/usr/bin/python3` is Apple's stand-in until the Command Line Tools are installed (`xcode-select --install`); with only the stand-in, a job is not started and the reason says so. Tested with Python 3.9.6 from Xcode, on macOS 27.0.1 (arm64). Nothing is installed on the Mac but the Jobs helper under the data root (see [The helper on the machine](#the-helper-on-the-machine); not yet tested on a Mac), and no daemon is left running.
 - **The mode.** Every attempt on a Mac runs in the `limited` mode, whatever mode its machine saved. macOS has no cgroup, so no CPU, memory or swap limit can be held there, and `strict` (the default for a machine added now) would refuse every job. Core decides it when the machine names its platform at the attempt's hello, before anything is sent, so a Mac never checked and a job bound at submit run too. The attempt keeps the mode it was bound with beside the one it runs in (`executor.limitModeSaved`, `strict` or `legacy` for record-only), and its running reason ends "it runs in the limited mode, as every attempt on macOS does: <machine>'s saved mode (strict) applies on Linux only". A job bound at submit is bound again for its mode only: if its request no longer matches the digest it was bound with in the mode it had, it is not started, as on any machine. The machine's saved mode is never changed: an entry pointed at a Linux machine later runs in it again.
 - **On the Machines page.** A machine Core knows is a Mac (`platform` `Darwin`: its last check that reached it, else its newest Job attempt at its current SSH destination) shows one mode, "Run it and say", and says its CPU and RAM budget only queues and records Jobs. A machine whose platform is not known yet (never checked, no Job there) shows the three modes, with a line that a Mac runs limited whatever is chosen; a Linux machine shows them as before.
 - **What a job is told.** The helper names the platform when Core first pins the machine for an attempt; from then on the job's capabilities are a Mac's, its running reason ends "macOS holds no CPU or RAM limit (it has no cgroup): they are reserved for this Core's admission and recorded only", and its limits carry the helper's own caveats. A job submitted after the machine last answered as a Mac is told so from the start. Before any attempt has reached a machine, Linux or Mac, a job is told that its platform is not known yet and that nothing is promised to be held: its declared resources are reserved for admission and recorded until the machine answers.
@@ -325,7 +438,9 @@ A Mac registered on the Machines page runs jobs as any SSH machine does: the sam
   - a supervisor that dies, then the command exits leaving a child: still no outcome, until cancel stops the child;
   - a supervisor that dies, then its command runs past its timeout: the next status stops the group and records the timeout, and then the same outcome stays. Before the deadline, after the command exited, after a restart, or with a deadline record or a leader that is not this start's: no outcome. A command that ignores TERM, or one that ends on TERM and leaves a child that ignores it: no outcome from the call that sent TERM, KILLed and timed out by a later one, the first TERM's time unchanged; a cancel's stop is never taken for a timeout; a first TERM whose time cannot be recorded: reported, no outcome;
   - a cancel after the supervisor died, with a child that ignores TERM: KILLed by a later call; a first-TERM record that is another attempt's, boot's or process's, on another clock or unreadable never brings the KILL forward and is replaced;
-  - pause: an attempt without a scope of its own, or a recorded scope that is not its own, is never frozen; its own scope is frozen, read back from its cgroup and resumed; cancel thaws a paused attempt first, so its processes act on TERM, also when its supervisor is gone, and a paused attempt that reaches its timeout is stopped. The scope tests need this account's systemd user manager with the memory controller, and are skipped where there is none;
+  - pause: an attempt without a scope of its own, or a recorded scope that is not its own, is never frozen; its own scope is frozen, read back from its cgroup and resumed; cancel thaws a paused attempt first, so its processes act on TERM, also when its supervisor is gone, and a paused attempt that reaches its timeout is stopped;
+  - a process that left the group but not the attempt's own scope: stopped by cancel, by the command's end (the outcome says so, written only once it is gone), and by a cancel or a timeout after the supervisor died; a process outside the scope untouched; without a scope, only the group is stopped. The scope tests need this account's systemd user manager with the memory controller, and are skipped where there is none;
+  - stop at a checkpoint: the request written once and the signal sent once to the command, the manifest and files checked there, a resume from it with `$YUZUNO_RESUME_FROM`, and a changed file refusing that resume; a command still running past its grace stopped by its supervisor and not resumable; a stop of another shape, or on a job without `checkpoint`, changing nothing; the v5 digest vectors, the same as Core's;
   - the same start key with another command, Workspace or a forged digest;
   - another machine behind the name, a fence that makes a start that never arrived final, a restarted machine, an unreadable record, and refusals that start nothing.
   - a terminal reply too long for one reply (Job 85755f3e's sample, and the longest submit allows: control characters, emoji, a folder named in bytes that are not UTF-8): within 224 KiB with every check, its paths left out and named, the whole check kept in `artifacts.json`, the same for a cancel or a repeated start; the frame measured with its mark, nonce and newline; an inspect too long for one reply refused with its size.
@@ -346,7 +461,9 @@ A Mac registered on the Machines page runs jobs as any SSH machine does: the sam
   - a restarted machine (`interrupted`) and an unreadable record (held, even after a cancel);
   - cancel of the process tree, and a cancel before anything was sent;
   - failures, refusals and per-machine slots;
-  - a GPU Job there: waiting with the machine and why without a reading, with one older than 60 s and with no `nvidia-smi` there; started on a current reading with the device reserved by UUID, bound in its digest and set in `CUDA_VISIBLE_DEVICES` and `YUZUNO_JOB_GPUS`; a second one waiting while the card is held; one that can never fit refused at submit; `windows`, This Mac, a machine last seen as a Mac and machine-live's `sameAs` refused; a machine that is this Core's own host never started;
+  - a GPU Job there: waiting with the machine and why without a reading, with one older than 60 s and with no `nvidia-smi` there; started on a current reading with the device reserved by UUID, bound in its digest and set in `CUDA_VISIBLE_DEVICES` and `YUZUNO_JOB_GPUS`; a second one waiting while the card is held; one that can never fit refused at submit; `windows`, This Mac, a machine last seen as a Mac and machine-live's `sameAs` refused; a machine that is this Core's own host never started; a run's GPU stage there admitted on a current reading while another Job holds a card, and its next stage after it;
+  - stop at a checkpoint there: a stop that cannot be delivered while the machine is down, then delivered; the attempt checked there and recorded with the machine; resumed there once, linked to it; a checkpoint file changed there refusing the resume; refusals on `windows` and a Mac;
+  - the helper installed once by its digest: a first call answered `need_helper`, installed and made again (three SSH runs), the next one run as installed (one); a copy changed there, or a link in its place, installed again without writing through the link; copies of other digests unused for 7 days removed; a root the helper would refuse installing nothing;
   - pause refused for an attempt without a scope of its own there; for one in its own scope, the job as the machine answered, a reply that does not come back settled by the next status, and a status read around a resume settling it once;
   - a machine without `python3`, or with one too old for the helper: not started, with the shell's message, nothing sent; a helper killed at the first contact: the job waits and runs once the machine answers; a helper that breaks after the start was sent: `unknown`, held;
   - a login script that prints to stdout before every command: replies and output are read as usual;
@@ -360,6 +477,12 @@ A Mac registered on the Machines page runs jobs as any SSH machine does: the sam
   - the machine's alias re-pointed mid-run at a second `sshd` that has its own host key and machine identity, then pointed back;
   - a supervisor killed mid-run, then its command exiting with a child left;
   - a GPU Job for this Core's own host behind a machine name, which never runs there, and pause refused for an attempt without a scope of its own.
+- **Real OpenSSH from Core's own tests** (YN-280: the `yn280_loopback_` tests in `core/src/jobs/remote_tests.rs`, run with `--ignored`), with a user-level `sshd` on 127.0.0.1 whose sessions get a synthetic machine-id and GPU:
+  - a GPU Job, and a run whose second stage needs a GPU, wait with why until the machine's own session reads the card, then start on it;
+  - a network cut while an attempt runs: sshd and every session process below it are killed. The attempt is never ended, failed or started again here, and a GPU Job submitted once the last reading is older than 60 s waits. Restored, the same attempt is found ended there, and the waiting GPU Job starts on a new reading;
+  - the Jobs helper of a Core from before YN-280, sent whole as that Core sent it: an attempt it started is read, and another cancelled, through the new boot; one the new helper started is read by it;
+  - Core stopped while a GPU Job runs there: a new Core on the same data finds the same attempt with its card still held and sees it end. It started there once;
+  - the shared connection at the covered-check cadence, in real time (about 8 minutes): see [One connection per machine](#one-connection-per-machine).
 
   This is the same physical host over loopback, not a separate remote Linux machine. For a real one, see the next section.
 

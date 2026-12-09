@@ -132,7 +132,7 @@ class HelperTests(unittest.TestCase):
         nonce = nonce or uuid.uuid4().hex
         env = dict(os.environ, HOME=str(self.home), YUZUNO_JOBS_MACHINE_ID_FILE=str(self.machine),
                    YUZUNO_JOBS_BOOT_ID_FILE=str(self.boot), **(env_extra or {}))
-        out = subprocess.run([sys.executable, "-c", HELPER.read_text()], input=json.dumps(dict(request, replyNonce=nonce)),
+        out = subprocess.run([sys.executable, str(HELPER)], input=json.dumps(dict(request, replyNonce=nonce)),
                              capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(out.returncode, expect, out.stderr + out.stdout)
         # The reply is the one line marked with this call's nonce, and nothing else is printed.
@@ -148,7 +148,7 @@ class HelperTests(unittest.TestCase):
         refused = self.call({"action": "nothing"}, expect=3, nonce=nonce)
         self.assertEqual(refused["error"], "Unknown action")
         env = dict(os.environ, HOME=str(self.home), YUZUNO_JOBS_MACHINE_ID_FILE=str(self.machine))
-        out = subprocess.run([sys.executable, "-c", HELPER.read_text()],
+        out = subprocess.run([sys.executable, str(HELPER)],
                              input=json.dumps({"action": "hello", "replyNonce": "not-a-nonce\nYUZUNO"}),
                              capture_output=True, text=True, env=env, timeout=60)
         # A malformed nonce is never echoed: the line carries no nonce Core would accept.
@@ -277,6 +277,117 @@ class HelperTests(unittest.TestCase):
         while not (path.exists() and path.read_text().endswith("\n")) and time.monotonic() < deadline:
             time.sleep(0.05)
         return int(path.read_text())
+
+    # Stop at a checkpoint (YN-280): the supervisor sends the declared signal,
+    # applies the grace period itself and checks what the command left. The
+    # command saves once the test has made `release`, so that it is still
+    # saving when the test asks again.
+    SAVER = ("if [ -n \"$YUZUNO_RESUME_FROM\" ]; then cp \"$YUZUNO_RESUME_FROM\" resumed.json; exit 0; fi; "
+             "trap 'while [ ! -e release ]; do sleep 0.05; done; printf state > \"$YUZUNO_CHECKPOINT_DIR/state.bin\"; "
+             "nonce=$(sed \"s/.*\\\"nonce\\\": *\\\"\\([0-9a-f]*\\)\\\".*/\\1/\" \"$YUZUNO_CHECKPOINT_REQUEST\"); "
+             "printf \"{\\\"attempt\\\": \\\"%s\\\", \\\"nonce\\\": \\\"%s\\\", \\\"files\\\": [{\\\"path\\\": \\\"state.bin\\\"}]}\" "
+             "\"$YUZUNO_JOB_ATTEMPT\" \"$nonce\" > \"$YUZUNO_CHECKPOINT_DIR/manifest.json\"; exit 75' TERM; "
+             "touch ready; while :; do sleep 0.1; done")
+
+    def checkpointed(self, script, grace=20, source=None, timeout=60):
+        spec = {"argv": ["/bin/sh", "-c", script], "cwd": str(self.work), "env": {"PATH": "/usr/bin:/bin"},
+                "timeoutSeconds": timeout, "checkpoint": {"signal": "SIGTERM", "graceSeconds": grace, "stoppedExitCode": 75}}
+        if source is not None:
+            spec["checkpointFrom"] = source
+        return dict(spec, jobId=str(uuid.uuid4()), attempt=str(uuid.uuid4()), workspaceKey="ws-1",
+                    machineId="m1", digest=remote_job.digest(spec), expectHost=host_of(MACHINE))
+
+    def test_digest_v5_binds_a_checkpoint_and_the_one_it_resumes_from(self):
+        # The same vectors as core/src/jobs/remote_tests.rs (YN-280).
+        base = {"argv": ["true"], "cwd": "/w", "env": {}, "timeoutSeconds": 60}
+        self.assertEqual(remote_job.digest(base), "58ef9e68061c38c94195aed4c9bbc35d279242c5d5232805bf9c5a70bc1a3425")
+        saved = dict(base, checkpoint={"signal": "SIGTERM", "graceSeconds": 30, "stoppedExitCode": 75})
+        self.assertEqual(remote_job.digest(saved), "57611ce9ad84ab33438d883b5c8e4bd28f4bc53d46f84c0da42d0ac891445a5b")
+        source = {"jobId": "11111111-2222-3333-4444-555555555555", "attempt": "66666666-7777-8888-9999-000000000000",
+                  "dir": "/w/.yuzuno-checkpoints/66666666-7777-8888-9999-000000000000", "manifestSha256": "a" * 64,
+                  "files": [{"path": "state.bin", "sha256": "b" * 64}]}
+        self.assertEqual(remote_job.digest(dict(saved, checkpointFrom=source)),
+                         "16f439c22d9c7a6b443d5501730d9fe0207a8ad9996b1541aa797b484be74fe4")
+        self.assertEqual(remote_job.digest(dict(base, checkpointFrom=source)),
+                         "a35b25bf445e8a90b9803d765bbd3e03c8fcd6654148b85ad2dbe23a4e0f88a0")
+        self.assertEqual(remote_job.digest(dict(saved, gpu={"count": 1, "memoryMiB": 4096, "mode": "exclusive",
+                                                            "devices": [], "reserved": None})),
+                         "f783d82617f34c7634e5d95efa227b218199dfa1ab68b217742ac44b8b90d33f")
+
+    def test_a_stop_at_a_checkpoint_is_sent_once_checked_here_and_resumed_from_it(self):
+        attempt = self.checkpointed(self.SAVER)
+        self.start(attempt)
+        self.wait_for_file(self.work / "ready")
+        first = self.call(self.bound(attempt, "checkpoint"))
+        self.assertEqual((first["status"], first["delivered"], first["forward"]["signal"]), ("checkpoint", True, "SIGTERM"), first)
+        # A repeat keeps the first request, and the signal is not sent again.
+        again = self.call(self.bound(attempt, "checkpoint"))
+        self.assertEqual(again["request"]["nonce"], first["request"]["nonce"], again)
+        (self.work / "release").touch()
+        result = self.settle(attempt)["result"]
+        self.assertEqual((result["status"], result["reason"]),
+                         ("cancelled", "Stopped at the user's request at a verified checkpoint; only the user resumes it"), result)
+        checked = result["checkpoint"]
+        self.assertEqual((checked["ok"], checked["exitCode"], [f["path"] for f in checked["files"]]), (True, 75, ["state.bin"]))
+        self.assertEqual(checked["dir"], str(self.work / ".yuzuno-checkpoints" / attempt["attempt"]))
+        self.assertEqual(checked["nonce"], first["request"]["nonce"])
+        # After it ended a stop changes nothing.
+        late = self.call(self.bound(attempt, "checkpoint"))
+        self.assertEqual((late["delivered"], late["reason"]), (False, "The job has already finished; nothing was changed"))
+        source = {"jobId": attempt["jobId"], "attempt": attempt["attempt"], "dir": checked["dir"],
+                  "manifestSha256": checked["manifestSha256"], "files": checked["files"]}
+        resumed = self.checkpointed(self.SAVER, source=source)
+        self.start(resumed)
+        self.assertEqual(self.settle(resumed)["result"]["status"], "succeeded")
+        self.assertEqual(json.loads((self.work / "resumed.json").read_text())["attempt"], attempt["attempt"])
+        # Another folder than the stopped attempt's own is never read from.
+        (self.work / "resumed.json").unlink()
+        elsewhere = self.checkpointed(self.SAVER, source=dict(source, dir=str(self.work)))
+        self.start(elsewhere)
+        result = self.settle(elsewhere)["result"]
+        self.assertEqual(result["status"], "rejected", result)
+        self.assertIn("not its attempt's folder under this working directory", result["reason"])
+        self.assertFalse((self.work / "resumed.json").exists())
+
+    def test_a_command_still_running_past_its_grace_is_stopped_by_its_supervisor_and_not_resumable(self):
+        # It ignores the signal: its supervisor stops it once the grace has
+        # passed, without Core, as the user's cancel would.
+        attempt = self.checkpointed("trap '' TERM; touch ready; while :; do sleep 0.1; done", grace=10)
+        self.start(attempt)
+        self.wait_for_file(self.work / "ready")
+        since = time.monotonic()
+        self.assertTrue(self.call(self.bound(attempt, "checkpoint"))["delivered"])
+        result = self.settle(attempt, seconds=30)["result"]
+        self.assertGreaterEqual(time.monotonic() - since, 9.5)
+        self.assertEqual((result["status"], result["reason"]),
+                         ("cancelled", "Not stopped at a checkpoint within 10 s of the user's stop; its process group was stopped"),
+                         result)
+        self.assertEqual((result["checkpoint"]["ok"], result["checkpoint"]["reason"]), (False, "still running 10 s after the stop"))
+
+    def test_a_checkpoint_of_another_shape_or_on_a_job_without_one_changes_nothing(self):
+        plain = self.attempt("touch ready; sleep 30")
+        self.start(plain)
+        self.wait_for_file(self.work / "ready")
+        refused = self.call(self.bound(plain, "checkpoint"))
+        self.assertEqual((refused["delivered"], refused["reason"]), (False, "This Job declared no checkpoint; nothing was changed"))
+        self.assertFalse((self.folder(plain) / "checkpoint-stop.json").exists())
+        self.call(self.bound(plain, "cancel"))
+        for checkpoint in ({"signal": "SIGKILL", "graceSeconds": 20, "stoppedExitCode": 75},
+                           {"signal": "SIGTERM", "graceSeconds": 60, "stoppedExitCode": 75},
+                           {"signal": "SIGTERM", "graceSeconds": 20, "stoppedExitCode": 0}):
+            spec = {"argv": ["true"], "cwd": str(self.work), "env": {}, "timeoutSeconds": 60, "checkpoint": checkpoint}
+            bad = dict(spec, jobId=str(uuid.uuid4()), attempt=str(uuid.uuid4()), workspaceKey="ws-1", machineId="m1",
+                       digest=remote_job.digest(spec), expectHost=host_of(MACHINE))
+            self.assertIn("checkpoint must be signal", self.call(dict(bad, action="start"), expect=3)["error"])
+        source = {"jobId": "x", "attempt": str(uuid.uuid4()), "dir": "/w", "manifestSha256": "a" * 64, "files": []}
+        bad = self.checkpointed("true", source=source)
+        self.assertIn("checkpointFrom must be the verified checkpoint", self.call(dict(bad, action="start"), expect=3)["error"])
+
+    def wait_for_file(self, path, seconds=5):
+        deadline = time.monotonic() + seconds
+        while not path.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(path.exists(), path)
 
     def test_hello_names_this_machine_and_boot_without_the_raw_machine_id(self):
         reply = self.call({"action": "hello"})
@@ -995,7 +1106,7 @@ class InputsAndArtifactsTests(unittest.TestCase):
 
     def call(self, request, expect=0):
         nonce = uuid.uuid4().hex
-        out = subprocess.run([sys.executable, "-c", HELPER.read_text()],
+        out = subprocess.run([sys.executable, str(HELPER)],
                              input=json.dumps(dict({"root": str(self.data)}, **request, replyNonce=nonce)),
                              capture_output=True, text=True, env=self.env, timeout=60)
         self.assertEqual(out.returncode, expect, out.stderr + out.stdout)
@@ -1150,7 +1261,7 @@ class InputsAndArtifactsTests(unittest.TestCase):
     def framed(self, request, expect=0):
         """The reply, and the bytes of the whole stdout a call leaves, as Core counts them."""
         nonce = uuid.uuid4().hex
-        out = subprocess.run([sys.executable, "-c", HELPER.read_text()],
+        out = subprocess.run([sys.executable, str(HELPER)],
                              input=json.dumps(dict({"root": str(self.data)}, **request, replyNonce=nonce)).encode(),
                              capture_output=True, env=self.env, timeout=60)
         self.assertEqual(out.returncode, expect, (out.stderr + out.stdout).decode("utf-8", "replace"))
@@ -1454,10 +1565,10 @@ class InputsAndArtifactsTests(unittest.TestCase):
         self.assertIn("inputs must be the files Core froze", self.call(dict(gone, action="start"), expect=3)["error"])
 
 
-class PauseTests(unittest.TestCase):
-    """Pause and resume of an attempt's own scope (T-108), against this host's
-    systemd user manager where it has one. The data root is an absolute folder
-    here and HOME is this account's own (Lead seq 4297)."""
+class ScopeLab(unittest.TestCase):
+    """Attempts in a scope of their own, against this host's systemd user
+    manager where it has one. The data root is an absolute folder here and
+    HOME is this account's own (Lead seq 4297)."""
 
     LIMITS = {"mode": "limited", "cpuMillis": 500, "memoryMiB": 128, "swapMiB": 0}
     TICKS = "trap 'echo term > term.txt; exit 0' TERM; while :; do date +%s%N >> ticks; sleep 0.05; done"
@@ -1506,7 +1617,7 @@ class PauseTests(unittest.TestCase):
 
     def call(self, request, expect=0, env_extra=None):
         nonce = uuid.uuid4().hex
-        out = subprocess.run([sys.executable, "-c", HELPER.read_text()],
+        out = subprocess.run([sys.executable, str(HELPER)],
                              input=json.dumps(dict({"root": str(self.data)}, **request, replyNonce=nonce)),
                              capture_output=True, text=True, env=dict(self.env, **(env_extra or {})), timeout=60)
         self.assertEqual(out.returncode, expect, out.stderr + out.stdout)
@@ -1549,6 +1660,10 @@ class PauseTests(unittest.TestCase):
         before = (self.work / "ticks").read_text().count("\n")
         time.sleep(seconds)
         return (self.work / "ticks").read_text().count("\n") > before
+
+
+class PauseTests(ScopeLab):
+    """Pause and resume of an attempt's own scope (T-108)."""
 
     def test_an_attempt_without_a_scope_of_its_own_is_never_paused(self):
         attempt = self.attempt(self.TICKS)
@@ -1625,7 +1740,8 @@ class PauseTests(unittest.TestCase):
         self.running(attempt, self.facts(linger=True))
         self.assertEqual(self.call(self.bound(attempt, "pause"))["state"], "paused")
         result = self.settle(attempt, seconds=30)["result"]
-        self.assertEqual((result["status"], result["reason"]), ("failed", "timeout after 3 s; its process group was stopped"))
+        self.assertEqual((result["status"], result["reason"]),
+                         ("failed", "timeout after 3 s; its process group and its own scope were stopped"))
         self.assertEqual(result["thawedToStop"]["wasFrozen"], True, result)
 
     @unittest.skipUnless(USER_MANAGER, "no systemd user manager with the memory controller here")
@@ -1662,6 +1778,120 @@ class PauseTests(unittest.TestCase):
         self.assertEqual(state["result"]["status"], "failed")
         self.assertEqual(state["result"]["thawedToStop"]["wasFrozen"], True, state["result"])
         self.assertEqual((self.work / "term.txt").read_text(), "term\n")
+
+
+class ScopeStopTests(ScopeLab):
+    """Cancel, a timeout and the command's end reach every process in an
+    attempt's own scope, one that left its process group included (YN-280),
+    against this host's systemd user manager. A process outside the scope is
+    never touched, and an attempt without a scope still stops only its group."""
+
+    # A process that starts its own session: it leaves the attempt's process
+    # group but stays in its scope. It writes its own PID.
+    ESCAPE = "setsid sh -c 'echo $$ > escaped.pid; exec sleep 60' & "
+
+    def escaped(self):
+        pid = None
+        deadline = time.monotonic() + 5
+        while pid is None and time.monotonic() < deadline:
+            try:
+                pid = int((self.work / "escaped.pid").read_text())
+            except (OSError, ValueError):
+                time.sleep(0.05)
+        self.assertIsNotNone(pid, "the escaped process wrote no PID")
+        return pid
+
+    def assert_outside_the_group(self, attempt, pid):
+        started = json.loads((self.folder(attempt) / "started.json").read_text())
+        self.assertNotEqual(os.getpgid(pid), started["pgid"], "it left the attempt's process group")
+        self.assertNotIn(pid, remote_job.members(started), "the group alone does not reach it")
+        held = json.loads((self.folder(attempt) / "limits.json").read_text())
+        self.assertEqual(remote_job.cgroup_of(pid), held["cgroup"], "it is still in the attempt's scope")
+        return held
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager with the memory controller here")
+    def test_cancel_stops_a_process_that_left_the_group_but_not_its_scope(self):
+        bystander = subprocess.Popen(["sleep", "60"])
+        try:
+            attempt = self.attempt(self.ESCAPE + self.TICKS)
+            self.running(attempt, self.facts(linger=True))
+            escaped = self.escaped()
+            held = self.assert_outside_the_group(attempt, escaped)
+            self.call(self.bound(attempt, "cancel"))
+            result = self.settle(attempt)["result"]
+            self.assertEqual((result["status"], result["reason"]),
+                             ("cancelled", "Cancelled; its process group and its own scope were stopped"), result)
+            self.assertEqual(result["stopReach"]["scope"], held["unit"], result)
+            self.assertTrue(gone(escaped), "the process that left the group is stopped")
+            self.assertEqual((self.work / "term.txt").read_text(), "term\n")
+            self.assertIsNone(bystander.poll(), "a process outside the scope is untouched")
+        finally:
+            bystander.kill()
+            bystander.wait()
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager with the memory controller here")
+    def test_a_command_that_exits_leaving_a_process_in_its_scope_ends_once_it_is_stopped(self):
+        attempt = self.attempt(self.ESCAPE + "while [ ! -s escaped.pid ]; do sleep 0.05; done; touch ticks; sleep 1; exit 0")
+        self.running(attempt, self.facts(linger=True))
+        escaped = self.escaped()
+        self.assert_outside_the_group(attempt, escaped)
+        result = self.settle(attempt)["result"]
+        self.assertEqual(result["status"], "succeeded", result)
+        self.assertIn("1 process(es) left in its process group or its own scope were stopped", result["reason"])
+        self.assertEqual(result["stopReach"]["outsideGroupAtEnd"], 1, result)
+        # The outcome was written after it was gone, never before.
+        with self.assertRaises(ProcessLookupError):
+            os.kill(escaped, 0)
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager with the memory controller here")
+    def test_a_cancel_after_the_supervisor_died_stops_its_scope_too(self):
+        attempt = self.attempt("exec 2>>stderr.txt; " + self.ESCAPE + self.TICKS)
+        self.running(attempt, self.facts(linger=True))
+        escaped = self.escaped()
+        self.assert_outside_the_group(attempt, escaped)
+        supervisor = json.loads((self.folder(attempt) / "supervisor.json").read_text())["pid"]
+        os.kill(supervisor, signal.SIGKILL)
+        self.assertTrue(gone(supervisor))
+        self.assertEqual(self.call(self.bound(attempt, "status"))["status"], "lost")
+        cancelled = self.call(self.bound(attempt, "cancel"))
+        self.assertEqual(cancelled["status"], "terminal", cancelled)
+        self.assertEqual(cancelled["result"]["reason"], "Cancelled; its supervisor was gone, so what was left of its "
+                                                        "process group and its own scope was stopped here")
+        self.assertTrue(gone(escaped))
+
+    @unittest.skipUnless(USER_MANAGER, "no systemd user manager with the memory controller here")
+    def test_a_timeout_after_the_supervisor_died_stops_its_scope_too(self):
+        attempt = self.attempt("exec 2>>stderr.txt; " + self.ESCAPE + self.TICKS, timeout=3)
+        self.running(attempt, self.facts(linger=True))
+        since = time.monotonic()
+        escaped = self.escaped()
+        self.assert_outside_the_group(attempt, escaped)
+        supervisor = json.loads((self.folder(attempt) / "supervisor.json").read_text())["pid"]
+        os.kill(supervisor, signal.SIGKILL)
+        self.assertTrue(gone(supervisor))
+        time.sleep(max(0.0, since + 4 - time.monotonic()))
+        state = self.call(self.bound(attempt, "status"))
+        self.assertEqual(state["status"], "terminal", state)
+        self.assertEqual(state["result"]["reason"], "timeout after 3 s; its supervisor was gone, so its process group "
+                                                    "and its own scope were stopped here")
+        self.assertTrue(gone(escaped))
+
+    def test_without_a_scope_of_its_own_only_the_group_is_stopped(self):
+        attempt = self.attempt(self.ESCAPE + self.TICKS)
+        self.running(attempt, self.facts(linger=False))
+        escaped = self.escaped()
+        try:
+            self.call(self.bound(attempt, "cancel"))
+            result = self.settle(attempt)["result"]
+            self.assertEqual((result["status"], result["reason"]),
+                             ("cancelled", "Cancelled; its process group was stopped"), result)
+            self.assertNotIn("stopReach", result)
+            self.assertFalse(gone(escaped, seconds=0.5), "a process that left the group is not reached without a scope")
+        finally:
+            try:
+                os.kill(escaped, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 class EnumerationFailureTests(unittest.TestCase):

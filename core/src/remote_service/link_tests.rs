@@ -291,15 +291,18 @@ async fn silence_or_bytes_without_a_frame_end_an_online_session_unclean() {
     let end = run(&lab, lab.fake("partial")).await;
     assert_eq!((outcome(&end), end.ended), ((After::Stop, Some(Code::UncleanExit)), Ended::Silent));
     assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
-    // The real program, frozen after its hello (design v4 PR4 test 5).
+    // The real program, frozen after its hello (design v4 PR4 test 5). It
+    // said it holds the data root's session lock, so the silence is a lost
+    // link the registry may retry after a wait: a new session can never run
+    // beside this one (YN-280).
     let mut link = start(&lab, lab.real());
     online(&link).await;
     let pid = lab.pid();
     assert!(std::process::Command::new("kill").args(["-STOP", &pid.to_string()]).status().unwrap().success());
     let end = ended(&mut link).await;
-    assert_eq!((outcome(&end), end.ended, end.exit), ((After::Stop, Some(Code::UncleanExit)), Ended::Silent, Exit::Signal));
+    assert_eq!((outcome(&end), end.ended, end.exit), ((After::Backoff, Some(Code::LinkLost)), Ended::Silent, Exit::Signal));
     assert!(end.reap.is_reaped() && gone(pid));
-    // Nothing starts it again by itself.
+    // The link itself starts nothing again.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(lab.calls(), 2);
 }
@@ -916,4 +919,44 @@ async fn over_a_real_sshd_one_gpu_child_runs_while_on_and_none_after() {
     let mut machine = lab.machine();
     machine.target = "box-b".into();
     one_gpu_child_while_on(&lab, &machine, sshd.wrapper.clone(), Limits::PRODUCTION, &tool).await;
+}
+
+/// R-93: the real boot step and program behind a stand-in OpenSSH whose
+/// connection is lost while the session is online: it kills the program
+/// (the remote side of a dropped connection) and exits 255 as OpenSSH does.
+/// Its stdin goes to the program through fd 3: dash gives a background
+/// command /dev/null for stdin, even with an explicit `<&0`.
+/// The hello said the lock was held, so the end backs off as `link_lost`;
+/// a second session started while the first holds the lock is refused as
+/// this Core's (`session_running`) or another Core's (`root_in_use`), and
+/// once the first is gone the lock is free again.
+#[tokio::test]
+async fn a_lost_connection_to_a_session_holding_the_lock_backs_off() {
+    let lab = Lab::new();
+    let at = lab.at();
+    let drop_after = lab.ssh(
+        "ssh-drop",
+        &format!(
+            "exec 3<&0\n/bin/sh -c \"exec $1\" <&3 3<&- &\nchild=$!\nexec 3<&-\nwhile [ ! -e '{at}/drop' ]; do\n  if ! kill -0 $child 2>/dev/null; then wait $child; exit $?; fi\n  sleep 0.05\ndone\n\
+             kill -9 $child\nwait $child 2>/dev/null\necho 'client_loop: send disconnect: Broken pipe' >&2\nexit 255"
+        ),
+    );
+    let owned = |owner: &str, ssh: String| Options { owner: owner.to_owned(), ..options(ssh) };
+    let ours = "a".repeat(32);
+    let mut first = Link::start(&lab.machine(), 1, owned(&ours, drop_after)).unwrap();
+    let now = online(&first).await;
+    assert!(now.hello.as_ref().unwrap().value.lock, "the hello says it holds the lock");
+    for (owner, code) in [(ours.clone(), Code::SessionRunning), ("b".repeat(32), Code::RootInUse)] {
+        let mut second = Link::start(&lab.machine(), 2, owned(&owner, lab.real())).unwrap();
+        let end = ended(&mut second).await;
+        assert_eq!(outcome(&end), (After::Backoff, Some(code)));
+    }
+    std::fs::write(lab.path("drop"), "").unwrap();
+    let end = ended(&mut first).await;
+    assert_eq!(outcome(&end), (After::Backoff, Some(Code::LinkLost)), "{end:?}");
+    let mut again = Link::start(&lab.machine(), 3, owned(&"b".repeat(32), lab.real())).unwrap();
+    assert!(online(&again).await.hello.as_ref().unwrap().value.lock);
+    again.close();
+    let end = ended(&mut again).await;
+    assert_eq!(outcome(&end), (After::Clean, None));
 }

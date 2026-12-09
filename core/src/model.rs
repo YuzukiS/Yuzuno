@@ -19,6 +19,14 @@ pub struct RemoteAgent {
     /// launched nothing there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub launch_requested: bool,
+    /// The start attempt that set `launch_requested` when nothing had, while
+    /// no other attempt has asked since (YN-280): only it may take the mark
+    /// back, and only on the machine's structured answer to it that it
+    /// started nothing (`remote::Ensured::NotStarted`). None for a mark
+    /// another attempt also relies on, an older Core's, or once a host
+    /// answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_attempt: Option<String>,
     /// Claude Code: the host instance the machine answered that request
     /// with, as `runtime` is Codex's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +48,7 @@ impl RemoteAgent {
     /// A new Agent on `machine`, fixed to the data root the machine names now.
     pub fn new(mut machine: RemoteMachine) -> Self {
         machine.data_root = Some(machine.root().to_owned());
-        Self { machine, runtime: None, launch_requested: false, host_instance: None, host_resumable: false, host_holds: false }
+        Self { machine, runtime: None, launch_requested: false, launch_attempt: None, host_instance: None, host_resumable: false, host_holds: false }
     }
 }
 
