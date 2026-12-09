@@ -23,6 +23,10 @@ type RemoteReason =
   | "version"
   | "protocol"
   | "machineInvalid"
+  | "linkLost"
+  | "sessionRunning"
+  | "rootInUse"
+  | "hostChanged"
   | "unknown";
 
 /**
@@ -429,6 +433,14 @@ export const homeText = strings({
     silent: "The remote program has not answered for 30 seconds.",
     uncleanExit:
       "The connection dropped, so Core cannot confirm the remote program has exited. It does not reconnect automatically, so that it is not started twice.",
+    linkLost:
+      "The connection dropped. The remote program holds this data folder’s lock, so Core reconnects by itself without starting a second one; running Jobs there go on.",
+    sessionRunning:
+      "This Core’s earlier session there is still ending (at most about 30 seconds). Core retries by itself.",
+    rootInUse:
+      "Another Yuzuno Core is reading this machine with the same data folder. Core retries by itself; to read it from both at once, give this machine another data folder.",
+    hostChanged:
+      "This address now reaches another machine or account than before, so nothing it says is used. Check the address, then run a check on the Machines page.",
     sshAuth:
       "SSH authentication failed. Core does not retry automatically, so that the server is not blocked by repeated attempts.",
     sshHostKey: "SSH host key verification failed. Core does not retry automatically.",
@@ -837,6 +849,10 @@ export const homeText = strings({
     sshUnreachable: "SSH 暂时连不上。",
     silent: "30 秒没有收到远端程序的回答。",
     uncleanExit: "连接中断，无法确认远端程序已经退出；为避免重复启动，不会自动重连。",
+    linkLost: "连接中断。远端程序持有这个数据目录的锁，Core 会自动重连，不会启动第二个；那里正在运行的 Job 不受影响。",
+    sessionRunning: "这个 Core 先前在那里的会话还在结束（最多约 30 秒）。Core 会自动重试。",
+    rootInUse: "另一个 Yuzuno Core 正以同一个数据目录读取这台机器。Core 会自动重试；要两边同时读取，请给这台机器换一个数据目录。",
+    hostChanged: "这个地址现在连到的机器或账号与之前不同，它报告的内容都不会使用。请核对地址，然后在“机器”页运行一次检查。",
     sshAuth: "SSH 认证失败。为避免被服务器封禁，不会自动重试。",
     sshHostKey: "SSH 主机密钥校验失败。不会自动重试。",
     sshFailed: "SSH 连接失败，原因无法识别。为安全起见不会自动重试。",

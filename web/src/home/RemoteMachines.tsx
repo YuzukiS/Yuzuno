@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useStrings } from "../i18n";
+import { useLanguage, useStrings } from "../i18n";
+import { firstRunSummary, type FirstRunItem } from "../machine-first-run";
 import { useTimeDisplay } from "../time-preferences";
 import { errorText } from "../api";
 import { clockTime, mebibytes, overTotal, percent, UNKNOWN } from "./format";
-import { readMachineLive } from "./home-api";
+import { readMachineChecks, readMachineLive } from "./home-api";
 import { useHomeNavigation } from "./home-navigation";
 import { previewMachineLive } from "./preview-home";
 import type { LiveMachine, MachineLive } from "./types";
@@ -103,6 +104,26 @@ function useMachineLive(invalidReason: string): View {
   return view;
 }
 
+/** Each machine's first-run items from its last stored check, read once
+ * while the card is open (a check is never live: the Machines page runs it).
+ * Null until read, and when the read fails: then no line is shown. */
+type FirstRuns = Map<string, FirstRunItem[] | undefined> | null;
+
+function useFirstRuns(): FirstRuns {
+  const [runs, setRuns] = useState<FirstRuns>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    readMachineChecks(controller.signal)
+      .then((list) => {
+        if (controller.signal.aborted || !Array.isArray(list?.machines)) return;
+        setRuns(new Map(list.machines.map((machine) => [machine.id, machine.lastCheck?.firstRun])));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, []);
+  return runs;
+}
+
 type Reasons = ReturnType<typeof homeText>["remoteReason"];
 type State = LiveMachine["state"] | "unknown";
 
@@ -144,6 +165,14 @@ function reasonOf(code: string | null, reasons: Reasons) {
       return reasons.protocol;
     case "machine_invalid":
       return reasons.machineInvalid;
+    case "link_lost":
+      return reasons.linkLost;
+    case "session_running":
+      return reasons.sessionRunning;
+    case "root_in_use":
+      return reasons.rootInUse;
+    case "host_changed":
+      return reasons.hostChanged;
     default:
       return reasons.unknown;
   }
@@ -183,6 +212,7 @@ function Row({
   stale,
   at,
   readOnly,
+  firstRuns = null,
 }: {
   machine: LiveMachine;
   /** Every machine as Core returned them, for a display name by id. */
@@ -190,8 +220,10 @@ function Row({
   stale: boolean;
   at: string;
   readOnly: boolean;
+  firstRuns?: FirstRuns;
 }) {
   const t = useStrings(homeText);
+  const language = useLanguage();
   const time = useTimeDisplay();
   const navigate = useHomeNavigation();
   const state: State = stale ? "unknown" : machine.state;
@@ -287,6 +319,21 @@ function Row({
         )}
       </div>
       {why && <div className="home-remote-why">{why}</div>}
+      {firstRuns && (
+        <div className="home-remote-first-run" data-first-run-summary>
+          {readOnly ? (
+            <span>{firstRunSummary(firstRuns.get(machine.id), language)}</span>
+          ) : (
+            <button
+              type="button"
+              className="home-remote-check"
+              onClick={() => navigate({ kind: "machine", machineId: machine.id })}
+            >
+              {firstRunSummary(firstRuns.get(machine.id), language)}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -298,6 +345,7 @@ function RemoteMachinesView({
   reason,
   readOnly,
   reading = false,
+  firstRuns = null,
 }: {
   rows: LiveMachine[];
   at: string;
@@ -305,6 +353,7 @@ function RemoteMachinesView({
   reason: string;
   readOnly: boolean;
   reading?: boolean;
+  firstRuns?: FirstRuns;
 }) {
   const t = useStrings(homeText);
   const time = useTimeDisplay();
@@ -333,7 +382,7 @@ function RemoteMachinesView({
       ) : (
         <>
           {shown.map((machine) => (
-            <Row key={machine.id} machine={machine} rows={rows} stale={stale} at={at} readOnly={readOnly} />
+            <Row key={machine.id} machine={machine} rows={rows} stale={stale} at={at} readOnly={readOnly} firstRuns={firstRuns} />
           ))}
           {more > 0 && (
             <p className="home-remote-more">
@@ -361,6 +410,7 @@ function RemoteMachinesView({
 function RemoteMachinesLive() {
   const t = useStrings(homeText);
   const view = useMachineLive(t.remoteBadAnswer);
+  const firstRuns = useFirstRuns();
   if (view.phase === "reading") {
     return <RemoteMachinesView rows={[]} at="" stale={false} reason="" readOnly={false} reading />;
   }
@@ -371,6 +421,7 @@ function RemoteMachinesLive() {
       stale={view.phase === "stale"}
       reason={view.reason}
       readOnly={false}
+      firstRuns={firstRuns}
     />
   );
 }

@@ -1084,7 +1084,8 @@ button.home-machine-job-line:focus-visible {
   font-style: normal;
   white-space: nowrap;
 }
-.home-remote-why {
+.home-remote-why,
+.home-remote-first-run {
   grid-column: 2 / 4;
   color: var(--home-ink-2);
   font-size: calc(9px + var(--font-adjust, 3px));
@@ -1121,7 +1122,8 @@ button.home-remote-check {
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .home-remote-facts,
-  .home-remote-why {
+  .home-remote-why,
+  .home-remote-first-run {
     grid-column: 1 / 3;
   }
 }

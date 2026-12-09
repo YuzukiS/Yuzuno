@@ -191,6 +191,94 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* An SSH machine's first-run items (YN-280): what is left to fix, grouped by
+   where it is fixed, then what is ready in one line. */
+.first-run {
+  grid-column: 2;
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.first-run-heading {
+  color: var(--ink);
+  font-weight: 560;
+}
+.first-run-place h4 {
+  margin: 0 0 4px;
+  color: var(--text-secondary);
+  font-size: 0.92em;
+  font-weight: 560;
+}
+.first-run-place ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.first-run-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  overflow-wrap: anywhere;
+}
+.first-run-state {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--input);
+  font-size: 0.86em;
+}
+.first-run-item.is-problem .first-run-state {
+  border-color: #e7c9bc;
+  color: var(--coral);
+}
+.first-run-item.is-notice .first-run-state {
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+}
+.first-run-item.is-unconfirmed .first-run-state {
+  border-style: dashed;
+  color: var(--text-quiet);
+}
+.first-run-ready .first-run-state {
+  color: var(--green);
+}
+.first-run-text {
+  flex: 1 1 24ch;
+  min-width: 0;
+  color: var(--ink);
+}
+.first-run-command,
+.first-run-detail {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.first-run-command {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--input);
+}
+.first-run-for {
+  color: var(--text-quiet);
+  font-size: 0.86em;
+}
+.first-run-ready,
+.first-run-untested {
+  margin: 0;
+}
+.first-run-untested {
+  color: var(--text-quiet);
+  font-size: 0.9em;
+}
 /* The id a dispatch names the machine by, with its copy button (YN-37). */
 .machine-id {
   display: flex;
@@ -414,7 +502,8 @@
     justify-self: start;
   }
   .last-check-harnesses,
-  .last-check-error {
+  .last-check-error,
+  .first-run {
     grid-column: 1 / -1;
   }
 }

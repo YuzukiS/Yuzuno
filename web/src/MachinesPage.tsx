@@ -26,6 +26,7 @@ import {
   type MachineCheck,
 } from "./machine-checks";
 import { MachineEditor } from "./MachineEditor";
+import { FirstRunList } from "./machine-first-run";
 import { MachineExecutorLimit } from "./MachineExecutorLimit";
 import { MachineSettings } from "./MachineSettings";
 import { SaveBarScope } from "./SettingsSaveBar";
@@ -84,9 +85,12 @@ export function LastCheck({
   compact = false,
   now = Date.now(),
   language = "en",
+  target = "",
 }: {
   check?: MachineCheck | null;
   checking?: boolean;
+  /** An SSH machine's destination, for the commands its first-run items name. */
+  target?: string;
   /** Shorter wording for New agent; failure reasons are never hidden. */
   compact?: boolean;
   now?: number;
@@ -171,6 +175,10 @@ export function LastCheck({
         <p className="last-check-error">
           {t.folderError(check.defaultFolder.path, check.defaultFolder.error)}
         </p>
+      )}
+      {/* What a first Job or Agent there needs, by where each is fixed (YN-280). */}
+      {!compact && check.firstRun && check.firstRun.length > 0 && (
+        <FirstRunList items={check.firstRun} target={target} language={language} />
       )}
     </div>
   );
@@ -665,7 +673,7 @@ export function MachinesPage({
                   </div>
                 </div>
               )}
-              <LastCheck check={machine.lastCheck} checking={busy} now={now} language={language} />
+              <LastCheck check={machine.lastCheck} checking={busy} now={now} language={language} target={machine.target ?? ""} />
               {checkErrors[machine.id] && (
                 <p role="alert" className="inline-error">
                   {checkErrors[machine.id]}
