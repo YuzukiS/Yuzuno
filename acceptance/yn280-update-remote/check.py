@@ -19,7 +19,8 @@ a separate physical host; this is the same host over loopback.
 The check, with "Keep busy Claude sessions running through updates" on:
 - before: the Agent's Turn is running and its approval waits in A; a Job
   runs on the machine. A Codex Agent on a second machine entry for the
-  same sshd (not contained: Codex is refused on a contained one) has a Turn
+  same sshd, under an SSH alias of its own (not contained: Codex is
+  refused on a contained one) has a Turn
   waiting for a command's approval too, its app-server (the installed
   Codex) started there by Core's helper; its model is a local Responses
   API stand-in (codex_restart.py's).
@@ -84,6 +85,7 @@ LAB = lab.LAB
 # module names the same folders, so its marks are the lab's).
 codex = load("yn280_codex", ROOT / "acceptance/yn280-update-remote/codex_restart.py")
 CODEX_ROOT = LAB / "dc"
+CODEX_TARGET = "yuzuno-lab-codex"
 REPORT = {"fixture": "Isolated managed Core (lab release bundles A and B of this checkout) and a user-level sshd on "
                      "127.0.0.1 (the same physical host), real update helper, remote helper, Claude host, bridge.mjs, "
                      "Agent SDK and Claude Code CLI; the model is YN-279's local Messages API stand-in; the machine's "
@@ -145,6 +147,20 @@ def setup_ssh(model_port):
         start()
     lab.start_sshd = patched
     lab.setup_ssh(model_port)
+    # The Codex machine is a second entry for the same sshd, under an alias of
+    # its own. Each machine with an Agent makes Core's Workspace MCP forward
+    # (-R 127.0.0.1:<Core port>:…), which YN-279's wrapper binds on
+    # 127.0.0.2: two machine entries for one host would bind the same address
+    # there, which separate machines never do. The alias's forward is bound on
+    # 127.0.0.3; nothing else is rewritten.
+    config = LAB / "ssh" / "config"
+    host = config.read_text()
+    config.write_text(host + host.replace("Host yuzuno-lab\n", f"Host {CODEX_TARGET}\n", 1))
+    wrapper = LAB / "bin" / "ssh"
+    text = wrapper.read_text()
+    assert text.count('arg="127.0.0.2:') == 1, "YN-279's ssh wrapper changed"
+    text = text.replace("previous=\n", f'bind=127.0.0.2\nfor arg do [ "$arg" = {CODEX_TARGET} ] && bind=127.0.0.3; done\nprevious=\n', 1)
+    wrapper.write_text(text.replace('arg="127.0.0.2:', 'arg="$bind:', 1))
 
 
 # --- Two lab releases of this checkout ------------------------------------
@@ -321,11 +337,16 @@ def update(core, bundle_b, managed):
     step("approvalShownInA", turn=turn_id, approval=lab.answerable(shown)[0]["id"], hostPid=host_pid,
          remote={k: shown["agent"].get("remote", {}).get(k) for k in ("hostResumable", "hostHolds")})
 
-    codex_machine = core.request("/machines", {"name": "lab-codex", "target": "yuzuno-lab", "codex": "codex", "defaultCwd": str(lab.WORK),
+    codex_machine = core.request("/machines", {"name": "lab-codex", "target": CODEX_TARGET, "codex": "codex", "defaultCwd": str(lab.WORK),
                                                "dataRoot": str(CODEX_ROOT)})["id"]
     codex_agent = core.request("/agents", {"name": "yn280-codex", "harness": "codex", "cwd": str(lab.WORK), "model": "gpt-5.1-codex",
                                            "machineId": codex_machine, "permissionPreset": "ask"})["id"]
-    until("the Codex Agent to connect", lambda: core.detail(codex_agent)["agent"]["connectionState"] == "connected", 180)
+
+    def codex_connected():
+        agent = core.detail(codex_agent)["agent"]
+        assert agent["status"] != "error", f"the Codex Agent failed to connect: {agent.get('error')}"
+        return agent["connectionState"] == "connected"
+    until("the Codex Agent to connect", codex_connected, 180)
     receipt = core.request(f"/agents/{codex_agent}/messages", {"clientMessageId": str(uuid.uuid4()), "text": "YN280-codex: run the check."})
     assert receipt.get("status") == "accepted", receipt
     codex_turn = receipt["turnId"]
