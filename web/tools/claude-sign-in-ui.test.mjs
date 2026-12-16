@@ -1,0 +1,443 @@
+import "./jsdom-guard.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { build } from "vite";
+import react from "@vitejs/plugin-react";
+import { JSDOM, VirtualConsole } from "jsdom";
+
+// YN-283: a machine's Claude Code login as the Machines list, a machine's
+// page, New agent and a failed Turn show it. An in-memory bundle: no Core,
+// browser, SSH, Claude Code or web/dist writes; every machine and account
+// here is made up.
+const root = fileURLToPath(new URL("../", import.meta.url));
+const cache = path.join(root, "node_modules/.cache");
+await mkdir(cache, { recursive: true });
+const fixture = await mkdtemp(path.join(cache, "claude-sign-in-ui-"));
+let bundle;
+try {
+  const entry = path.join(fixture, "entry.tsx");
+  await writeFile(
+    entry,
+    `import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {MachinesPage} from ${JSON.stringify(path.join(root, "src/MachinesPage.tsx"))};
+import {ClaudeSignInSection, ClaudeSignInCard} from ${JSON.stringify(path.join(root, "src/ClaudeSignIn.tsx"))};
+import {CodexSignIn} from ${JSON.stringify(path.join(root, "src/SignInLaunch.tsx"))};
+import {signInView} from ${JSON.stringify(path.join(root, "src/claude-sign-in.ts"))};
+const root=createRoot(document.getElementById('root'));
+window.signInView=signInView;
+window.renderMachines=(props)=>root.render(<MachinesPage {...props}/>);
+window.renderSection=(props)=>root.render(<ClaudeSignInSection {...props}/>);
+window.renderCard=(props)=>root.render(<ClaudeSignInCard {...props}/>);
+window.renderCodex=(props)=>root.render(<CodexSignIn {...props}/>);`,
+  );
+  const result = await build({
+    root,
+    configFile: false,
+    logLevel: "silent",
+    plugins: [react()],
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    build: { write: false, lib: { entry, name: "ClaudeSignInUI", formats: ["iife"] } },
+  });
+  bundle = (Array.isArray(result) ? result[0] : result).output.find((item) => item.type === "chunk").code;
+} finally {
+  await rm(fixture, { recursive: true, force: true });
+}
+
+const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+async function until(check, what, ms = 3000) {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
+    await tick();
+  }
+}
+const NOW = Date.parse("2026-12-16T12:00:00Z");
+const at = (msBefore) => new Date(NOW - msBefore).toISOString();
+const claude = (signIn, extra = {}) => ({ harness: "claude", supported: true, found: signIn?.state !== "signedOut",
+  version: "2.1.337 (Claude Code)", ...(signIn ? { signIn } : {}), ...extra });
+const check = (harnesses, extra = {}) => ({ machineId: "m", startedAt: at(60e3), checkedAt: at(60e3), durationMs: 40, reachable: true,
+  host: { hostname: "lab-host", platform: "Linux", home: "/home/lab", user: "lab" }, harnesses, ...extra });
+const auth = (extra = {}) => ({ scope: "login", failure: null, plan: null, quota: null, others: [], ...extra });
+const week = (leftPct, observedMsBefore = 30e3, extra = {}) => ({ source: "cswap", observedAt: at(observedMsBefore),
+  stale: observedMsBefore > 600e3, account: { number: 2, fingerprint: "bb12" },
+  week: { leftPct, resetsAt: "2026-12-18T09:00:00Z" }, ...extra });
+const subscription = claude({ state: "signedIn", method: "claude.ai", provider: "firstParty", folder: "/home/lab/.claude" });
+const plan = { value: "max", at: at(120e3), agentId: "a", agentName: "Mori" };
+
+function mount(handler) {
+  const calls = [];
+  const errors = [];
+  const virtualConsole = new VirtualConsole();
+  virtualConsole.on("jsdomError", (error) => errors.push(error.message));
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: "http://isolated.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
+  });
+  const { window } = dom;
+  window.fetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || "GET", ...(init.body ? { body: JSON.parse(init.body) } : {}),
+      key: init.headers?.["X-Yuzuno-Sign-In-Key"] });
+    const answer = (await handler?.(url, init)) ?? {};
+    const status = answer.__status ?? 200;
+    const text = JSON.stringify({ ...answer, __status: undefined });
+    return { ok: status < 400, status, json: async () => JSON.parse(text), text: async () => text };
+  };
+  window.eval(bundle);
+  return { window, document: window.document, calls, errors, close: () => window.close() };
+}
+const facts = (view) => Object.fromEntries(view.facts);
+
+test("one view of a machine's Claude Code login: each way it signs in, its plan and week, said apart", () => {
+  const page = mount();
+  try {
+    const view = (machine, language = "en") => page.window.signInView({ kind: "local", ...machine }, language, NOW);
+    // A subscription login, its plan as a session reported it, its account's week read now.
+    const own = view({ lastCheck: check([subscription]), claudeAuth: auth({ plan, quota: week(64) }) });
+    assert.equal(own.tone, "ok");
+    assert.equal(own.method, "Claude subscription");
+    assert.equal(own.row, "Claude subscription · Max · 64% of the week left");
+    assert.match(own.state, /^Subscription sign-in found at the last check$/);
+    assert.match(own.source, /^Core host · account week read /);
+    assert.equal(facts(own)["Runs as"], "lab");
+    assert.equal(facts(own)["Claude config"], "/home/lab/.claude");
+    assert.equal(facts(own).Account, "claude-swap account #2 · bb12");
+    assert.match(facts(own).Plan, /^Max \(reported by Mori, /);
+    assert.equal(facts(own)["Account week left"], "64%");
+    assert.equal(own.needsSignIn, false);
+    // The same in Chinese.
+    const zh = view({ lastCheck: check([subscription]), claudeAuth: auth({ plan, quota: week(64) }) }, "zh-Hans");
+    assert.equal(zh.row, "Claude 订阅 · Max · 本周剩余 64%");
+    assert.deepEqual(Array.from(zh.facts, ([label]) => label).slice(0, 7), ["执行用户", "Claude 配置", "账号标识", "套餐", "账户周剩余", "额度重置", "额度读数"]);
+
+    // API billing is never a subscription: no plan, account or week, even with a week read.
+    const key = view({ lastCheck: check([claude({ state: "signedIn", method: "api_key", provider: "firstParty", keySource: "ANTHROPIC_API_KEY" })]),
+      claudeAuth: auth({ plan, quota: week(64) }) });
+    assert.equal(key.method, "API key");
+    assert.equal(key.row, "Claude · API key");
+    assert.equal(key.state, "Uses API billing (ANTHROPIC_API_KEY)");
+    assert.equal(key.source, "Core host · API billing");
+    for (const label of ["Account", "Plan", "Account week left", "Week resets", "Week reading"]) assert.equal(facts(key)[label], "Not applicable", label);
+    // A long-lived token and a cloud provider: said as what they are.
+    const token = view({ lastCheck: check([claude({ state: "signedIn", method: "oauth_token", provider: "firstParty" })]), claudeAuth: auth({ plan }) });
+    assert.equal(token.method, "OAuth token");
+    assert.equal(facts(token).Plan, "Not reported");
+    const cloud = view({ lastCheck: check([claude({ state: "signedIn", method: "claude.ai", provider: "bedrock" })]), claudeAuth: auth({ quota: week(64) }) });
+    assert.equal(cloud.method, "Cloud · bedrock");
+    assert.equal(facts(cloud)["Account week left"], "Not applicable");
+
+    // Signed out: Core's reason, here once.
+    const out = view({ lastCheck: check([claude({ state: "signedOut", method: "none" }, { error: "Claude Code on the Core host is not signed in for Core." })]) });
+    assert.deepEqual([out.tone, out.method, out.row, out.needsSignIn], ["warn", "Needs sign-in", "Claude · Needs sign-in", true]);
+    assert.equal(out.hint, "Claude Code on the Core host is not signed in for Core.");
+    // A Turn that failed after a check that found a login is newer than it.
+    const failure = { at: at(30e3), agentId: "a", agentName: "Mori", turnId: "t2", message: "OAuth session expired" };
+    const failed = view({ lastCheck: check([subscription]), claudeAuth: auth({ failure }) });
+    assert.deepEqual([failed.tone, failed.method, failed.needsSignIn], ["warn", "Needs sign-in", true]);
+    assert.match(failed.state, /^A Turn could not sign in \(/);
+    // A check after it that found a login: found, not yet confirmed by a Turn.
+    const after = view({ lastCheck: check([subscription], { checkedAt: at(10e3) }), claudeAuth: auth({ failure }) });
+    assert.equal(after.state, "Sign-in found after the failed Turn · not yet confirmed by a Turn");
+    assert.equal(after.foundAfterFailure, true);
+
+    // Unreachable, never checked, no CLI: no sign-in state is made up.
+    const down = view({ lastCheck: check([], { reachable: false, error: "ssh: timed out" }) });
+    assert.deepEqual([down.method, down.row], ["Unknown", null]);
+    assert.match(down.state, /Couldn’t reach it at the last check/);
+    const never = view({ lastCheck: null });
+    assert.deepEqual([never.method, never.row, never.checkedAt], ["Not checked", null, undefined]);
+    assert.equal(view({ lastCheck: check([]) }).method, "Not installed");
+    // Old values are labelled: an old check, an old week reading not in the row.
+    assert.match(view({ lastCheck: check([subscription], { checkedAt: at(2 * 3600e3) }) }).state, /may be out of date$/);
+    const old = view({ lastCheck: check([subscription]), claudeAuth: auth({ plan, quota: week(21, 3 * 3600e3) }) });
+    assert.equal(old.row, "Claude subscription · Max");
+    assert.match(old.source, /last read 21% left \(.*\); that reading is old$/);
+    assert.match(facts(old)["Week reading"], / · out of date$/);
+    // A reading that couldn't tell says why; none read says so.
+    const unknown = view({ lastCheck: check([subscription]), claudeAuth: auth({ quota: { source: "cswap", observedAt: at(30e3), stale: false,
+      unknown: { code: "noActiveAccount", message: "claude-swap marks no account as this host's login", messageZh: "claude-swap 没有把任何账号标为这台主机的登录" } } }) });
+    assert.equal(unknown.source, "Core host · claude-swap marks no account as this host's login");
+    assert.equal(facts(view({ lastCheck: check([subscription]), claudeAuth: auth() }))["Week reading"], "No matching reading");
+    // The machine's other logins, each by name.
+    const others = view({ lastCheck: check([subscription]), claudeAuth: auth({ others: [
+      { scope: "cswap:aa34", failure, plan: null, quota: week(10, 30e3, { account: { number: 1, fingerprint: "aa34" } }) },
+      { scope: "key:anthropic", failure: null, plan, quota: null }] }) }).others;
+    assert.equal(others[0].name, "claude-swap account #1 · aa34");
+    assert.match(others[0].line, /^a Turn could not sign in \(.*\) · 10% of the account week left$/);
+    assert.equal(others[0].failed, true);
+    assert.equal(others[1].name, "Routing key anthropic");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("the Machines list and a machine's page show the login once, its details on request", async () => {
+  const hint = "Claude Code is installed there but not logged in for SSH sessions.";
+  const machines = [
+    { id: "local", name: "Core host", kind: "local", defaultCwd: "/home/lab", lastCheck: check([subscription], { checkedAt: new Date().toISOString() }),
+      claudeAuth: auth({ plan, quota: { ...week(64), observedAt: new Date().toISOString() } }) },
+    { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
+      lastCheck: check([claude({ state: "signedOut", method: "none" }, { error: hint })], { machineId: "mini", checkedAt: new Date().toISOString() }),
+      claudeAuth: auth() },
+  ];
+  const page = mount((url) => (url.endsWith("/machines") ? { machines } : undefined));
+  try {
+    page.window.renderMachines({ open: true, agents: [], projects: [], revision: 0, onOpenAgent() {} });
+    const row = (id) => page.document.querySelector(`[data-machine-row="${id}"]`);
+    await until(() => row("mini"), "the list");
+    assert.match(row("local").querySelector(".claude-sign-in-row.ok").textContent, /^Claude subscription · Max · 64% of the week left$/);
+    assert.equal(row("mini").querySelector(".claude-sign-in-row.warn").textContent, "Claude · Needs sign-in");
+    row("mini").click();
+    const card = () => page.document.querySelector('[data-machine-id="mini"]');
+    await until(card, "the machine's page");
+    const section = card().querySelector('[data-claude-sign-in="detail"]');
+    assert.match(section.textContent, /Claude sign-in.*Needs sign-in/);
+    assert.match(section.querySelector("p").textContent, /^Not signed in at the last check · SSH · no week reading for this login$/);
+    // Its reason once: in the section, not again under the check.
+    assert.equal(card().textContent.split(hint).length - 1, 1);
+    assert.equal(card().querySelector(".last-check-error"), null);
+    // The details on request.
+    assert.equal(section.querySelector("dl"), null);
+    const more = [...section.querySelectorAll("button")].find((b) => /Subscription details/.test(b.textContent));
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    more.click();
+    await until(() => section.querySelector("dl"), "the details");
+    assert.equal(more.getAttribute("aria-expanded"), "true");
+    const shown = Object.fromEntries([...section.querySelectorAll("dl > div")].map((d) => [d.querySelector("dt").textContent, d.querySelector("dd").textContent]));
+    assert.deepEqual(shown, { "Runs as": "lab", "Claude config": "Not reported", Account: "Not reported", Plan: "Not reported",
+      "Account week left": "Unknown", "Week resets": "Unknown", "Week reading": "No matching reading" });
+    // Only reads: no check, sign-in or anything else asked of Core.
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), []);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("New agent's section names the machine and has no details", async () => {
+  const page = mount();
+  try {
+    page.window.renderSection({ place: "create", language: "zh-Hans", now: NOW,
+      machine: { id: "mini", name: "Lab mini", kind: "ssh", defaultCwd: "/", lastCheck: check([subscription]), claudeAuth: auth({ plan }) } });
+    await until(() => page.document.querySelector('[data-claude-sign-in="create"]'), "the section");
+    const section = page.document.querySelector('[data-claude-sign-in="create"]');
+    assert.match(section.textContent, /Claude 认证.*Claude 订阅/);
+    assert.equal(section.querySelector("p").textContent, "上次检查找到订阅登录 · Lab mini");
+    assert.equal(section.querySelector("button"), null);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("a failed Turn's card: an earlier Turn only says it; another login's Turn says whose and checks nothing", async () => {
+  const error = { message: "Invalid API key · Please run /login", kind: "claudeSignIn", machineId: "local" };
+  const agent = { id: "a", name: "Mori", harness: "claude" };
+  const turn = { id: "t2", status: "failed", items: [], error, _yuzunoCompletedAt: NOW - 60e3 };
+  const failure = { at: at(60e3), agentId: "a", agentName: "Mori", turnId: "t2", message: error.message };
+  const machines = [{ id: "local", name: "Core host", kind: "local", defaultCwd: "/", lastCheck: check([subscription]),
+    claudeAuth: auth({ others: [{ scope: "cswap:aa34", failure, plan: null, quota: week(10, 30e3, { account: { number: 1, fingerprint: "aa34" } }) }] }) }];
+  const page = mount((url) => (url.endsWith("/machines") ? { machines } : undefined));
+  const drafts = [];
+  try {
+    // An earlier Turn: its words and machine only, nothing read or offered.
+    page.window.renderCard({ agent, turn, error, latest: false, text: "Run it again.", language: "en", onDraft: (...a) => drafts.push(a) });
+    await until(() => page.document.querySelector('[data-claude-sign-in="chat"]'), "the card");
+    const card = () => page.document.querySelector('[data-claude-sign-in="chat"]');
+    assert.match(card().textContent, /^\s*Claude Code couldn’t sign in.*Core host.*Invalid API key · Please run \/login$/);
+    assert.equal(card().querySelector("button"), null);
+    await tick(30);
+    assert.deepEqual(page.calls, []);
+    // The latest, in a claude-swap account's login: whose it is, no machine check, the message back on request.
+    page.window.renderCard({ agent, turn, error, latest: true, text: "Run it again.", hasFiles: true, language: "en", onDraft: (...a) => drafts.push(a) });
+    await until(() => /claude-swap account #1 · aa34/.test(card().textContent), "whose login");
+    assert.match(card().textContent, /checking the machine doesn’t check it/);
+    assert.equal([...card().querySelectorAll("button")].find((b) => /Check sign-in again/.test(b.textContent)), undefined);
+    assert.match(card().textContent, /Its text only: add its files again yourself\./);
+    [...card().querySelectorAll("button")].find((b) => /Put the failed message back/.test(b.textContent)).click();
+    await until(() => drafts.length === 1, "the text put back");
+    assert.deepEqual(drafts, [["a", "Run it again.", "claude-sign-in:t2"]]);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), [], "nothing checked or sent");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+// Signing in from Yuzuno (YN-283): Core's sign-in routes stood in for here.
+const dialog = (page) => page.document.querySelector('[data-sign-in="dialog"]');
+const box = (page) => page.document.querySelector(".sign-in-dialog");
+function press(root, text) {
+  const button = [...root.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
+  assert.ok(button, `a button "${text}"`);
+  button.click();
+}
+const fields = (root) => root.querySelectorAll("input, textarea, select, [contenteditable]").length;
+
+test("a machine's Claude sign-in starts only on consent, runs its fixed command, takes no code and goes on when closed", async () => {
+  const hint = "Claude Code is installed there but not logged in for SSH sessions.";
+  const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
+    lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" }, { error: hint })], { machineId: "mini" }),
+    claudeAuth: auth() };
+  const KEY = "a".repeat(64);
+  const launch = (phase, extra = {}) => ({ id: "l1", machineId: "mini", harness: "claude", phase, startedAt: at(0),
+    deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
+  let current = null;
+  const page = mount((url, init) => {
+    if (url.endsWith("/api/machines/mini/sign-in") && init.method === "POST") {
+      current = launch("waiting");
+      return { launch: launch("starting"), key: KEY };
+    }
+    if (url.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [] };
+    if (url.endsWith("/api/machines/mini/sign-in/l1") && init.method === "DELETE") {
+      current = launch("cancelled", { reason: "cancelled", exitCode: 143, endedAt: at(0) });
+      return { launch: current };
+    }
+  });
+  try {
+    page.window.renderSection({ place: "detail", machine: mini, language: "en", now: NOW });
+    const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the sign-in button");
+    assert.equal(section().querySelector('[data-sign-in="open"]').textContent, "Sign in to Claude subscription");
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page), "the dialog");
+    assert.equal(dialog(page).dataset.phase, "consent");
+    assert.match(box(page).textContent, /Sign in to Claude subscription on Lab mini/);
+    assert.match(box(page).textContent, /Lab mini · lab · \/Users\/lab\/\.claude/);
+    assert.match(box(page).textContent, /Let Yuzuno start one official Claude Code sign-in on this machine for you\?/);
+    assert.match(box(page).textContent, /entering one from another device is not offered/);
+    assert.equal(box(page).querySelector("code").textContent, "claude auth login --claudeai");
+    assert.equal(fields(box(page)), 0, "no field takes a code");
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), [], "nothing starts before consent");
+
+    press(box(page), "Authorize and start");
+    await until(() => dialog(page)?.dataset.phase === "waiting", "the CLI waiting", 8000);
+    assert.deepEqual(page.calls.filter((c) => c.method === "POST").map((c) => [c.url, c.body]), [["/api/machines/mini/sign-in", { harness: "claude" }]]);
+    assert.ok(page.calls.some((c) => c.method === "GET" && c.url.endsWith("/mini/sign-in") && c.key === KEY), "read back with its own key");
+    assert.match(box(page).textContent, /Finish the sign-in in the browser it opened on Lab mini/);
+    assert.match(box(page).textContent, /If that machine has no desktop browser open to you, this sign-in will time out\./);
+    assert.equal(fields(box(page)), 0);
+
+    // Closing doesn't cancel: the section says it goes on, and opens it again.
+    press(box(page), "Close (the sign-in goes on)");
+    await until(() => !dialog(page), "the dialog closed");
+    await until(() => section().querySelector('[data-sign-in="going"]'), "in progress");
+    assert.match(section().querySelector('[data-sign-in="going"]').textContent, /^Sign-in in progress/);
+    assert.equal(page.calls.filter((c) => c.method === "DELETE").length, 0);
+    press(section().querySelector('[data-sign-in="going"]'), "View");
+    await until(() => dialog(page)?.dataset.phase === "waiting", "the dialog again, still waiting");
+    press(box(page), "Cancel sign-in");
+    await until(() => dialog(page)?.dataset.phase === "cancelled", "cancelled");
+    assert.deepEqual(page.calls.filter((c) => c.method === "DELETE").map((c) => c.url), ["/api/machines/mini/sign-in/l1"]);
+    assert.match(box(page).textContent, /Sign-in cancelled/);
+    press(box(page), "Start again");
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent again");
+    assert.equal(page.calls.filter((c) => c.method === "POST").length, 1, "a new sign-in asks for consent again");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("a Codex device sign-in shows OpenAI's page and code to the page that started it, then what Codex reported", async () => {
+  const KEY = "b".repeat(64);
+  const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
+  const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
+    lastCheck: check([codex], { machineId: "mini" }) };
+  const device = { verificationUrl: "https://auth.example.test/codex/device", userCode: "ABCD-1234" };
+  const launch = (phase, extra = {}) => ({ id: "c1", machineId: "mini", harness: "codex", phase, startedAt: at(0),
+    deadline: new Date(Date.now() + 900e3).toISOString(), ...extra });
+  let current = null;
+  let post = () => { current = launch("waiting", { device }); return { launch: launch("starting"), key: KEY }; };
+  const page = mount((url, init) => {
+    if (url.endsWith("/api/machines/mini/sign-in") && init.method === "POST") return post();
+    if (url.endsWith("/api/machines/mini/sign-in")) {
+      if (!current) return { launches: [] };
+      const { device: code, ...rest } = current;
+      return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === KEY && code ? current : rest] };
+    }
+  });
+  let changed = 0;
+  try {
+    page.window.renderCodex({ machine: mini, language: "zh-Hans", onChanged: () => changed++ });
+    const section = () => page.document.querySelector('[data-sign-in="codex"]');
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the Codex section");
+    assert.match(section().textContent, /Codex 登录.*Codex codex-cli 0\.177\.4。机器检查不读取 Codex 的登录状态/);
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page), "the dialog");
+    assert.match(box(page).textContent, /在 Lab mini 用 ChatGPT 登录 Codex/);
+    assert.match(box(page).textContent, /允许 Yuzuno 在这台机器上为你启动一次官方 Codex 设备码登录？/);
+    assert.match(box(page).querySelector("code").textContent, /chatgptDeviceCode/);
+    press(box(page), "授权并开始登录");
+    await until(() => box(page)?.querySelector('[data-sign-in="code"] strong')?.textContent === "ABCD-1234", "the device code", 8000);
+    const link = box(page).querySelector("a.sign-in-page");
+    assert.equal(link.getAttribute("href"), "https://auth.example.test/codex/device");
+    assert.equal(link.getAttribute("target"), "_blank");
+    assert.match(link.getAttribute("rel"), /noopener/);
+    assert.equal(fields(box(page)), 0, "the code is shown, never asked for");
+    assert.match(box(page).textContent, /设备码登录可能需要在 ChatGPT 安全设置中开启/);
+
+    // Codex reports ChatGPT and its plan; once the machine was checked again, the page is told once.
+    current = launch("signedIn", { account: { signedIn: true, method: "chatgpt", plan: "plus" } });
+    await until(() => /正在重新检查这台机器/.test(box(page).textContent), "checking again", 8000);
+    assert.match(box(page).textContent, /Lab mini 的 Codex 已用 ChatGPT 登录 · plus/);
+    assert.equal(changed, 0);
+    current = launch("signedIn", { account: { signedIn: true, method: "chatgpt", plan: "plus" }, endedAt: at(0), checked: true });
+    await until(() => changed === 1, "told once it ended", 8000);
+    assert.match(box(page).textContent, /已重新检查这台机器。/);
+    press(box(page), "返回原页面");
+    await until(() => !dialog(page), "closed");
+
+    // Opened again, an ended sign-in asks for consent again. An API key is said as such, not as a subscription.
+    post = () => { current = launch("signedIn", { id: "c2", account: { signedIn: true, method: "apiKey" }, endedAt: at(0) });
+      return { launch: launch("starting", { id: "c2" }), key: KEY }; };
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent again");
+    press(box(page), "授权并开始登录");
+    await until(() => /Codex 报告的是 apiKey 登录，不是 ChatGPT 订阅。/.test(box(page).textContent), "an API key said as such", 8000);
+    press(box(page), "返回原页面");
+    await until(() => !dialog(page), "closed");
+
+    // Turned off for this account or workspace: said so, with Codex's words.
+    post = () => { current = launch("disabled", { id: "c3", reason: "disabled", endedAt: at(0),
+      message: "device code login is not enabled for this Codex server. Use the browser login or verify the server URL." });
+      return { launch: launch("starting", { id: "c3" }), key: KEY }; };
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent");
+    press(box(page), "授权并开始登录");
+    await until(() => /设备码登录未开启/.test(box(page).textContent), "turned off", 8000);
+    assert.match(box(page).textContent, /CLI 的原话: device code login is not enabled for this Codex server/);
+    press(box(page), "关闭");
+    await until(() => !dialog(page), "closed");
+
+    // One already running (started on another device): shown, its code not.
+    post = () => { current = launch("waiting", { id: "c4", device });
+      return { __status: 409, error: "A sign-in is already running", code: "sign_in_running", launch: launch("waiting", { id: "c4" }) }; };
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent");
+    press(box(page), "授权并开始登录");
+    await until(() => dialog(page)?.dataset.phase === "waiting", "the running one", 8000);
+    assert.equal(box(page).querySelector('[data-sign-in="code"]'), null, "another page's code is not shown");
+    assert.match(box(page).textContent, /登录进行中/);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("a contained machine runs no Codex, so none is signed in there", async () => {
+  const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
+  const page = mount(() => ({ launches: [] }));
+  try {
+    page.window.renderCodex({ machine: { id: "box", name: "Lab box", kind: "ssh", contained: true, defaultCwd: "/", lastCheck: check([codex], { machineId: "box" }) }, language: "en" });
+    await until(() => page.document.querySelector('[data-sign-in="codex"]'), "the section");
+    assert.match(page.document.querySelector('[data-sign-in="codex"]').textContent, /Codex doesn't run on this contained machine/);
+    assert.equal(page.document.querySelector('[data-sign-in="open"]'), null);
+    assert.deepEqual(page.calls, []);
+  } finally {
+    page.close();
+  }
+});

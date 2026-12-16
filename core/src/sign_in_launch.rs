@@ -454,3 +454,7 @@ pub fn router() -> Router<Arc<Workspace>> {
         .route("/api/machines/{id}/sign-in", get(read).post(start))
         .route("/api/machines/{id}/sign-in/{launch}", delete(cancel))
 }
+
+#[cfg(test)]
+#[path = "sign_in_launch_tests.rs"]
+mod tests;
