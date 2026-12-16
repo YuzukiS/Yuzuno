@@ -134,6 +134,8 @@ fn settings_routes() -> Router<Arc<Workspace>> {
     Router::new()
         .merge(crate::remote_access::changes())
         .merge(crate::opencode_login::router())
+        // A machine's Claude Code or Codex sign-in, started by the user (YN-283).
+        .merge(crate::sign_in_launch::router())
         .merge(crate::routing_keys::routes::router())
         .merge(crate::routing_accounts::routes::router())
         .merge(crate::routing_readings::routes::router())

@@ -22,6 +22,7 @@ import { ImportOpenCodeSession } from "./ImportOpenCodeSession";
 import { harnessName, runMachineCheck, type MachineCheck } from "./machine-checks";
 import type { ClaudeAuth } from "./claude-sign-in";
 import { ClaudeSignInSection } from "./ClaudeSignIn";
+import { CodexSignIn } from "./SignInLaunch";
 import { DSH_LEVELS, DSH_NAME, dshAvailable, dshLevelName, type DshStatus } from "./dsh";
 import { readKeys, type RoutingKey } from "./routing-keys";
 import { LastCheck } from "./MachinesPage";
@@ -745,8 +746,9 @@ export function RemoteCreateAgent({
             )}
             {/* Claude Code's login there, as the machine's page shows it (YN-283). */}
             {!adding && harness === "claude" && (
-              <ClaudeSignInSection machine={machine} place="create" language={language} />
+              <ClaudeSignInSection machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
             )}
+            {!adding && harness === "codex" && <CodexSignIn machine={machine} language={language} />}
             <label>
               {t.folder}
               <div className="input-with-icon">

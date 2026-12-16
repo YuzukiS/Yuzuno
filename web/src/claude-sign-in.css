@@ -150,3 +150,109 @@
   }
 }
 
+/* Signing a machine's CLI in (SignInLaunch.tsx): the dialog, its device
+   code, and the line that says a sign-in goes on after it was closed. */
+.sign-in-dialog {
+  max-width: min(510px, 96vw);
+}
+.sign-in-dialog p {
+  margin: 7px 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.sign-in-dialog p svg {
+  vertical-align: -3px;
+  margin-inline-end: 5px;
+}
+.sign-in-dialog details {
+  margin: 8px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.sign-in-dialog code {
+  display: block;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.sign-in-dialog .sign-in-how,
+.sign-in-dialog .sign-in-cli-words {
+  font-size: 0.8rem;
+}
+.sign-in-cli-words span {
+  color: var(--text-secondary);
+}
+.sign-in-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.sign-in-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.sign-in-note span {
+  flex: 1;
+}
+.sign-in-page {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.sign-in-code {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.sign-in-code span {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.sign-in-code strong {
+  flex: 1;
+  color: var(--ink);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 1.15rem;
+  letter-spacing: 0.08em;
+}
+.sign-in-code button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sign-in-result.ok {
+  color: var(--success-ink);
+}
+.sign-in-result.warn {
+  color: var(--accent-ink);
+}
+.sign-in-going {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+  font-size: 0.85rem;
+}
+@media (max-width: 500px) {
+  .sign-in-dialog .sign-in-buttons {
+    justify-content: flex-start;
+  }
+}

@@ -1,0 +1,456 @@
+//! Signing a machine's Claude Code or Codex in to the user's own
+//! subscription (YN-283; R-100 #8 and #9), started only by the user.
+//!
+//! The boundary:
+//! - Only the user starts, reads or cancels one: the routes are in
+//!   `server::settings_routes`, which refuse any Agent credential; there is
+//!   no MCP tool. A start is the user's consent in the page's dialog.
+//! - Core runs the machine's own CLI, unmodified, with fixed arguments, as
+//!   the machine's system user and with the environment its Agents run with
+//!   there: `claude auth login --claudeai` (its subscription sign-in), or Codex's `app-server` asked for a ChatGPT
+//!   device sign-in (`account/login/start` with `chatgptDeviceCode`). Never an
+//!   API key, a token, another way to sign in or a fallback.
+//! - Core takes in no code, password or token and has no route that does. A
+//!   Claude sign-in completes in a browser on that machine, and the CLI's
+//!   output is never passed on. A Codex device sign-in's official page and
+//!   short code are shown to the browser that started it (its `key`), where
+//!   the user enters the code on OpenAI's page; Codex keeps what it is given.
+//! - A launch lives in memory only, one at a time per machine and CLI, and
+//!   nothing of it is logged or stored. After it, the CLI is asked whether
+//!   it is signed in, and the machine is checked again.
+pub use crate::sign_in_drivers::Device;
+use crate::sign_in_drivers::{device_of, local_claude, local_codex, over_ssh, ClaudeHost};
+use crate::{remote::RemoteMachine, server::ApiError, workspace::Workspace};
+use anyhow::{bail, Context, Result};
+use axum::{
+    extract::{Path, State as ApiState},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::HashMap, sync::Arc};
+use tokio::sync::{mpsc, watch};
+
+/// How long a Claude sign-in waits for the user. Claude Code itself does not
+/// stop waiting (it waited out a 20-minute probe), so Yuzuno ends it.
+pub(crate) const CLAUDE_SECONDS: u64 = 600;
+/// Codex ends its own device sign-in after 15 minutes; this is a backstop.
+pub(crate) const CODEX_SECONDS: u64 = 960;
+/// The header a browser that started a launch sends to see its device code.
+pub(crate) const KEY_HEADER: &str = "x-yuzuno-sign-in-key";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Harness {
+    Claude,
+    Codex,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    Starting,
+    /// Waiting for the user: in a browser on the machine (Claude), or on
+    /// OpenAI's page with the device code (Codex).
+    Waiting,
+    /// The CLI finished; asking it whether it is signed in now.
+    Verifying,
+    SignedIn,
+    Failed,
+    /// Codex refused a device sign-in: turned off for this account,
+    /// workspace or server.
+    Disabled,
+    Expired,
+    Cancelled,
+    TimedOut,
+}
+
+impl Phase {
+    pub fn ended(self) -> bool {
+        !matches!(self, Self::Starting | Self::Waiting | Self::Verifying)
+    }
+}
+
+/// What the CLI said after the sign-in: how it is signed in, never an
+/// email, organization or token.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub signed_in: bool,
+    /// Claude's `authMethod` (claude.ai, api_key, ...) or Codex's account
+    /// type (chatgpt, apiKey, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Codex's ChatGPT plan, as it named it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Launch {
+    pub id: String,
+    pub machine_id: String,
+    pub harness: Harness,
+    pub phase: Phase,
+    pub started_at: String,
+    pub deadline: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<String>,
+    /// Only in answers to the browser that started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<Device>,
+    /// Why it ended, as a code (`claudeMissing`, `noBrowser`, `exit`,
+    /// `denied`, ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The CLI's own words for a refusal, bounded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<Account>,
+    /// Whether the machine check after a sign-in was stored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+}
+
+struct Entry {
+    launch: Launch,
+    /// SHA-256 of the key handed to the browser that started it.
+    holder: String,
+    cancel: watch::Sender<bool>,
+}
+
+/// The launches of this Core, in memory only.
+#[derive(Default)]
+pub struct State {
+    entries: std::sync::Mutex<HashMap<(String, Harness), Entry>>,
+}
+
+/// A start refused because one already runs for that machine and CLI.
+#[derive(Debug)]
+pub struct Running(pub Launch);
+
+impl std::fmt::Display for Running {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("A sign-in is already running for this CLI on this machine; finish or cancel it first")
+    }
+}
+
+impl std::error::Error for Running {}
+
+fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn digest(key: &str) -> String {
+    Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A native message, bounded and without control characters.
+fn words(value: &Value) -> Option<String> {
+    let text: String = value.as_str()?.chars().filter(|c| !c.is_control()).take(300).collect();
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// A short name a CLI reported (a method, provider or plan).
+fn short(value: &Value) -> Option<String> {
+    value.as_str().filter(|name| !name.is_empty() && name.len() <= 40
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))).map(Into::into)
+}
+
+/// How Codex's words for a refused or failed device sign-in read (0.177.4):
+/// turned off, expired, denied, timed out, or another failure.
+fn codex_refusal(message: &str) -> (Phase, &'static str) {
+    let lower = message.to_lowercase();
+    if lower.contains("not enabled") || lower.contains("is disabled") || lower.contains("not allowed") {
+        (Phase::Disabled, "disabled")
+    } else if lower.contains("expired") {
+        (Phase::Expired, "expired")
+    } else if lower.contains("denied") {
+        (Phase::Failed, "denied")
+    } else if lower.contains("timed out") {
+        (Phase::TimedOut, "codexTimedOut")
+    } else {
+        (Phase::Failed, "codexFailed")
+    }
+}
+
+/// One event of a launch's CLI, as the helper prints it (remote_helper.py)
+/// or a local run gives it, applied to the launch.
+pub(crate) fn apply(launch: &mut Launch, event: &Value) {
+    if launch.phase.ended() {
+        return;
+    }
+    let ended = |launch: &mut Launch, phase: Phase, reason: &str| {
+        launch.phase = phase;
+        launch.reason = Some(reason.to_owned());
+    };
+    match event["event"].as_str().unwrap_or_default() {
+        "started" => launch.phase = Phase::Waiting,
+        "device" => match device_of(&json!({"type": "chatgptDeviceCode", "loginId": "-",
+            "verificationUrl": event["verificationUrl"], "userCode": event["userCode"]})) {
+            Some((_, device)) => {
+                launch.device = Some(device);
+                launch.phase = Phase::Waiting;
+            }
+            None => ended(launch, Phase::Failed, "codexUnreadable"),
+        },
+        "exited" => {
+            let code = event["code"].as_i64().and_then(|code| i32::try_from(code).ok());
+            launch.exit_code = code;
+            match event["stopped"].as_str() {
+                Some("cancelled") => ended(launch, Phase::Cancelled, "cancelled"),
+                Some("timedOut") => ended(launch, Phase::TimedOut, "timedOut"),
+                _ if code == Some(0) => launch.phase = Phase::Verifying,
+                _ => ended(launch, Phase::Failed, "exit"),
+            }
+        }
+        "status" => {
+            if event["unreadable"] == true {
+                return ended(launch, Phase::Failed, "statusUnreadable");
+            }
+            let signed_in = event["claudeLoggedIn"] == true;
+            launch.account = Some(Account {
+                signed_in,
+                method: short(&event["claudeAuthMethod"]),
+                provider: short(&event["claudeApiProvider"]),
+                plan: None,
+            });
+            if signed_in {
+                launch.phase = Phase::SignedIn;
+            } else {
+                ended(launch, Phase::Failed, "stillSignedOut");
+            }
+        }
+        "startFailed" => {
+            let message = words(&event["message"]);
+            let (phase, reason) = codex_refusal(message.as_deref().unwrap_or_default());
+            launch.message = message;
+            ended(launch, phase, reason);
+        }
+        "completed" => {
+            if event["success"] == true {
+                launch.phase = Phase::Verifying;
+            } else {
+                let message = words(&event["error"]);
+                let (phase, reason) = codex_refusal(message.as_deref().unwrap_or_default());
+                launch.message = message;
+                ended(launch, phase, reason);
+            }
+        }
+        "account" => {
+            let kind = short(&event["accountType"]);
+            launch.account = Some(Account {
+                signed_in: kind.is_some(),
+                plan: if kind.as_deref() == Some("chatgpt") { short(&event["planType"]) } else { None },
+                method: kind.clone(),
+                provider: None,
+            });
+            if kind.is_some() {
+                launch.phase = Phase::SignedIn;
+            } else {
+                ended(launch, Phase::Failed, "stillSignedOut");
+            }
+        }
+        "ended" => {
+            let reason = short(&event["reason"]).unwrap_or_else(|| "helperEnded".into());
+            match reason.as_str() {
+                "cancelled" => ended(launch, Phase::Cancelled, "cancelled"),
+                "timedOut" => ended(launch, Phase::TimedOut, "timedOut"),
+                _ => ended(launch, Phase::Failed, &reason),
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Where a launch runs: the Core host, or an SSH machine as registered.
+enum Target {
+    Local,
+    Ssh(RemoteMachine),
+}
+
+impl Workspace {
+    /// Starts a sign-in on the user's consent; its launch and the key that
+    /// shows its device code to this browser only.
+    pub async fn sign_in_start(self: &Arc<Self>, machine_id: &str, harness: Harness) -> Result<(Launch, String)> {
+        let target = if machine_id == "local" {
+            Target::Local
+        } else {
+            let id = machine_id.to_owned();
+            Target::Ssh(self.stored(move |store| store.machine(&id)).await.context("Machine is not registered in this Workspace")?)
+        };
+        if let (Target::Ssh(machine), Harness::Codex) = (&target, harness) {
+            if machine.contained {
+                bail!("Codex does not run on a contained machine, so it is not signed in there");
+            }
+        }
+        let seconds = match harness {
+            Harness::Claude => CLAUDE_SECONDS,
+            Harness::Codex => CODEX_SECONDS,
+        };
+        let now = chrono::Utc::now();
+        let launch = Launch {
+            id: uuid::Uuid::new_v4().to_string(),
+            machine_id: machine_id.to_owned(),
+            harness,
+            phase: Phase::Starting,
+            started_at: stamp(now),
+            deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
+            ended_at: None, device: None, reason: None, message: None, exit_code: None, account: None, checked: None,
+        };
+        let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let (cancel, cancelled) = watch::channel(false);
+        {
+            let mut entries = self.sign_in.entries.lock().unwrap();
+            let slot = (machine_id.to_owned(), harness);
+            if let Some(entry) = entries.get(&slot).filter(|entry| entry.launch.ended_at.is_none()) {
+                return Err(Running(entry.launch.clone()).into());
+            }
+            entries.insert(slot, Entry { launch: launch.clone(), holder: digest(&key), cancel });
+        }
+        let ws = self.clone();
+        let started = launch.clone();
+        tokio::spawn(async move { ws.sign_in_run(started, target, seconds, cancelled).await });
+        Ok((launch, key))
+    }
+
+    /// This machine's launches, the device code only for the browser whose
+    /// key started that one.
+    pub fn sign_in_launches(&self, machine_id: &str, key: Option<&str>) -> Vec<Launch> {
+        let held = key.map(digest);
+        let entries = self.sign_in.entries.lock().unwrap();
+        let mut out: Vec<Launch> = [Harness::Claude, Harness::Codex].into_iter()
+            .filter_map(|harness| entries.get(&(machine_id.to_owned(), harness)))
+            .map(|entry| {
+                let mut launch = entry.launch.clone();
+                if held.as_deref() != Some(entry.holder.as_str()) {
+                    launch.device = None;
+                }
+                launch
+            })
+            .collect();
+        out.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+        out
+    }
+
+    /// Asks a running launch to end; it ends as cancelled once its CLI has.
+    pub fn sign_in_cancel(&self, machine_id: &str, launch_id: &str) -> Result<Launch> {
+        let entries = self.sign_in.entries.lock().unwrap();
+        let entry = entries.iter()
+            .find(|((machine, _), entry)| machine == machine_id && entry.launch.id == launch_id)
+            .map(|(_, entry)| entry)
+            .context("No such sign-in on this machine")?;
+        if entry.launch.ended_at.is_none() {
+            let _ = entry.cancel.send(true);
+        }
+        let mut launch = entry.launch.clone();
+        launch.device = None;
+        Ok(launch)
+    }
+
+    fn sign_in_update(&self, launch: &Launch, change: impl FnOnce(&mut Launch)) -> Option<Launch> {
+        let mut entries = self.sign_in.entries.lock().unwrap();
+        let entry = entries.get_mut(&(launch.machine_id.clone(), launch.harness))
+            .filter(|entry| entry.launch.id == launch.id)?;
+        change(&mut entry.launch);
+        Some(entry.launch.clone())
+    }
+
+    async fn sign_in_run(self: Arc<Self>, launch: Launch, target: Target, seconds: u64, cancelled: watch::Receiver<bool>) {
+        let (tx, mut rx) = mpsc::channel::<Value>(16);
+        let driver = {
+            let ws = self.clone();
+            let harness = launch.harness;
+            let cancelled = cancelled.clone();
+            tokio::spawn(async move {
+                let result = match (target, harness) {
+                    (Target::Local, Harness::Claude) => local_claude(&ClaudeHost::here(), &tx, cancelled, seconds).await,
+                    (Target::Local, Harness::Codex) => local_codex(ws.codex_program(), &tx, cancelled, seconds).await,
+                    (Target::Ssh(machine), Harness::Claude) => over_ssh(&machine, "claude_login", &tx, cancelled, seconds).await,
+                    (Target::Ssh(machine), Harness::Codex) => over_ssh(&machine, "codex_login", &tx, cancelled, seconds).await,
+                };
+                if let Err(error) = result {
+                    // Its kind only: what a CLI or SSH said may name the account.
+                    let reason = if error.downcast_ref::<std::io::Error>().is_some() { "startFailed" } else { "helperFailed" };
+                    let _ = tx.send(json!({"event": "ended", "reason": reason})).await;
+                }
+            })
+        };
+        while let Some(event) = rx.recv().await {
+            self.sign_in_update(&launch, |launch| apply(launch, &event));
+        }
+        let _ = driver.await;
+        let ended = self.sign_in_update(&launch, |launch| {
+            if !launch.phase.ended() {
+                let asked = *cancelled.borrow();
+                launch.phase = if asked { Phase::Cancelled } else { Phase::Failed };
+                launch.reason = Some(if asked { "cancelled" } else { "helperEnded" }.into());
+            }
+            launch.device = None;
+        });
+        // Signed in: the machine as Turns will find it, for its page and the
+        // New agent dialog. The launch ends once that check is stored, so a
+        // page told it ended reads the machine as checked.
+        let checked = if ended.is_some_and(|launch| launch.phase == Phase::SignedIn) {
+            Some(crate::machines::check(&self, &launch.machine_id).await.is_ok())
+        } else {
+            None
+        };
+        self.sign_in_update(&launch, |launch| {
+            launch.checked = checked;
+            launch.ended_at = Some(stamp(chrono::Utc::now()));
+        });
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Start {
+    harness: Harness,
+}
+
+fn key_of(headers: &HeaderMap) -> Option<&str> {
+    headers.get(KEY_HEADER).and_then(|value| value.to_str().ok()).filter(|key| key.len() == 64)
+}
+
+async fn start(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, Json(request): Json<Start>) -> Result<Response, ApiError> {
+    match ws.sign_in_start(&id, request.harness).await {
+        Ok((launch, key)) => Ok(Json(json!({"launch": launch, "key": key})).into_response()),
+        Err(error) => match error.downcast::<Running>() {
+            Ok(running) => {
+                let message = running.to_string();
+                let mut launch = running.0;
+                launch.device = None;
+                Ok((StatusCode::CONFLICT, Json(json!({"error": message, "code": "sign_in_running", "launch": launch}))).into_response())
+            }
+            Err(error) => Err(error.into()),
+        },
+    }
+}
+
+async fn read(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, headers: HeaderMap) -> Json<Value> {
+    Json(json!({"launches": ws.sign_in_launches(&id, key_of(&headers))}))
+}
+
+async fn cancel(ApiState(ws): ApiState<Arc<Workspace>>, Path((id, launch)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
+    Ok(Json(json!({"launch": ws.sign_in_cancel(&id, &launch)?})))
+}
+
+/// The sign-in routes: in `server::settings_routes`, so no Agent credential
+/// reaches them, on Core's own port and on the phone entry.
+pub fn router() -> Router<Arc<Workspace>> {
+    Router::new()
+        .route("/api/machines/{id}/sign-in", get(read).post(start))
+        .route("/api/machines/{id}/sign-in/{launch}", delete(cancel))
+}

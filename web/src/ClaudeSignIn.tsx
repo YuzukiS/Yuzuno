@@ -5,7 +5,8 @@
  *
  * Nothing here sends or retries: checking again is the machine check the
  * Machines page runs, and putting the failed message back only adds its text
- * to the composer, after what is already there. */
+ * to the composer, after what is already there. Signing in is the user's own
+ * consent in SignInLaunch's dialog, offered where a login is needed. */
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronRight, CircleAlert, KeyRound, LoaderCircle, RotateCcw, Wifi } from "lucide-react";
 import { api, errorText } from "./api";
@@ -23,7 +24,18 @@ import {
 import type { Language } from "./i18n";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
 import type { Agent, NativeTurn } from "./types";
+import { SignInLaunch } from "./SignInLaunch";
 import "./claude-sign-in.css";
+
+/** Whether the machine's last check reached its Claude Code CLI, and who a
+ * sign-in there runs as: the machine, its system user and the CLI's folder. */
+export function claudeTarget(machine: WorkspaceMachine) {
+  const check = machine.lastCheck;
+  const claude = check?.harnesses.find((h) => h.harness === "claude");
+  const there = !!check?.reachable && !!claude?.version;
+  const who = [machine.name, check?.host?.user, claude?.signIn?.folder].filter(Boolean).join(" · ");
+  return { there, who };
+}
 
 /** The Machines list's line, or nothing where its last check says nothing of Claude Code. */
 export function ClaudeSignInRow({ machine, language, now = Date.now() }: { machine: WorkspaceMachine; language: Language; now?: number }) {
@@ -43,14 +55,18 @@ export function ClaudeSignInSection({
   place,
   language,
   now = Date.now(),
+  onChanged,
 }: {
   machine: WorkspaceMachine;
   place: "detail" | "create";
   language: Language;
   now?: number;
+  /** Told once a sign-in started here ended signed in. */
+  onChanged?: () => void;
 }) {
   const t = signInWords(language);
   const view = signInView(machine, language, now);
+  const target = claudeTarget(machine);
   const [open, setOpen] = useState(false);
   return (
     <section className="claude-sign-in" data-claude-sign-in={place} aria-label={t.title}>
@@ -66,6 +82,11 @@ export function ClaudeSignInSection({
       <p>{view.state} · {place === "create" ? machine.name : view.source}</p>
       {/* Core's words for a signed-out login: here, once, not also under the check. */}
       {view.hint && <p className="claude-sign-in-hint">{view.hint}</p>}
+      {view.needsSignIn && target.there && (
+        <div className="claude-sign-in-buttons">
+          <SignInLaunch machineId={machine.id} machineName={machine.name} harness="claude" who={target.who} language={language} onSignedIn={onChanged} />
+        </div>
+      )}
       {place === "detail" && (
         <>
           <button type="button" className="quiet-button claude-sign-in-more" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -165,12 +186,23 @@ export function ClaudeSignInCard({
   const scope = failedScope(auth, turn.id);
   const ownLogin = !scope || scope.scope === auth?.scope;
   const view = machine ? signInView(machine, language) : null;
+  const target = machine ? claudeTarget(machine) : null;
   const check = machine?.lastCheck;
   const failedAt = endedAt(turn) ?? (scope?.failure ? Date.parse(scope.failure.at) : NaN);
   const claude = check?.harnesses.find((h) => h.harness === "claude");
   // A check after this Turn that found a login for the machine's own scope.
   const found = ownLogin && !!check?.reachable && claude?.signIn?.state === "signedIn"
     && !Number.isNaN(failedAt) && Date.parse(check.checkedAt) > failedAt;
+  // A sign-in from this card ended signed in: the machine was checked again.
+  async function signedIn() {
+    try {
+      const list = await readMachines(true);
+      setMachine(list.find((m) => m.id === error.machineId) ?? null);
+      setChecked(true);
+    } catch (e) {
+      setCheckError(errorText(e));
+    }
+  }
   async function checkAgain() {
     if (checking) return;
     setChecking(true);
@@ -209,6 +241,9 @@ export function ClaudeSignInCard({
                 {checking ? <LoaderCircle size={14} className="spin" aria-hidden="true" /> : <Wifi size={14} aria-hidden="true" />}
                 {checking ? t.checking : t.checkAgain}
               </button>
+            )}
+            {ownLogin && !found && machine && target?.there && (
+              <SignInLaunch machineId={machine.id} machineName={name} harness="claude" who={target.who} language={language} onSignedIn={() => void signedIn()} />
             )}
             {(found || !ownLogin) && text && onDraft && (
               <button
