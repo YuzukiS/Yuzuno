@@ -1,0 +1,152 @@
+/* A machine's Claude Code login (YN-283): the Machines list's line, the
+   section on a machine's page and in New agent, and a failed Turn's card. */
+.claude-sign-in-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35em;
+  max-width: 100%;
+  margin-top: 2px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  overflow-wrap: anywhere;
+}
+.claude-sign-in-row i {
+  flex: 0 0 0.42em;
+  width: 0.42em;
+  height: 0.42em;
+  border-radius: 50%;
+  background: currentColor;
+}
+.claude-sign-in-row.warn,
+.claude-sign-in-label.warn,
+.claude-sign-in-others li.warn {
+  color: var(--accent-ink);
+}
+.claude-sign-in-row.ok,
+.claude-sign-in-label.ok {
+  color: var(--success-ink);
+}
+.claude-sign-in {
+  min-width: 0;
+  margin: 10px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  color: var(--ink);
+  text-align: start;
+}
+.claude-sign-in p {
+  margin: 7px 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.claude-sign-in .claude-sign-in-hint,
+.claude-sign-in .claude-sign-in-note {
+  font-size: 0.8rem;
+}
+.claude-sign-in-summary,
+.claude-sign-in-summary > div,
+.claude-sign-in-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.claude-sign-in-summary {
+  justify-content: space-between;
+}
+.claude-sign-in-summary strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+}
+.claude-sign-in-label,
+.claude-sign-in-seen {
+  color: var(--muted);
+  font-size: 0.77rem;
+}
+.claude-sign-in-label {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.claude-sign-in-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.claude-sign-in-facts {
+  margin: 8px 0;
+}
+.claude-sign-in-others h5 {
+  margin: 10px 0 4px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 550;
+}
+.claude-sign-in-others ul {
+  margin: 0;
+  padding-inline-start: 16px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.claude-sign-in-failed {
+  width: 100%;
+  border-inline-start: 3px solid var(--accent-ink);
+}
+.claude-sign-in-buttons .secondary-button {
+  min-height: 30px;
+}
+@media (max-width: 500px) {
+  .claude-sign-in {
+    padding: 10px;
+  }
+  .claude-sign-in-row {
+    font-size: 12px;
+  }
+  .claude-sign-in-facts > div {
+    min-width: 0;
+  }
+}
+/* A phone's Machines list: the line under the machine's name and address. */
+@media (max-width: 560px) {
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto 12px;
+    align-items: center;
+    gap: 3px 7px;
+    text-align: start;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-main {
+    display: contents;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-icon {
+    grid-area: 1 / 1;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-title {
+    grid-area: 1 / 2;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .machine-state {
+    grid-area: 1 / 3;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-chev {
+    grid-area: 1 / 4;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-sub {
+    grid-area: 2 / 2;
+    min-width: 0;
+  }
+  .settings-machines [data-machine-row]:has(.claude-sign-in-row) .settings-list-meta {
+    grid-area: 2 / 3 / auto / 5;
+    justify-self: end;
+  }
+  .settings-machines [data-machine-row] .claude-sign-in-row {
+    grid-area: 3 / 2 / auto / 5;
+    justify-self: start;
+  }
+}
+

@@ -54,6 +54,8 @@ import { useRequestDraft } from "./request-draft";
 import { ClaudePermission, ClaudeSubAgentScope, ClaudeTool, PlanText, planTitle } from "./ClaudeControls";
 import { OpenCodeRequest, OpenCodeTool } from "./OpenCodeControls";
 import { agentHarnessName } from "./machine-checks";
+import { signInError } from "./claude-sign-in";
+import { ClaudeSignInCard } from "./ClaudeSignIn";
 import character from "./assets/yuzu-character.png";
 import characterOutline from "./assets/yuzu-character-outline.png";
 import { blockItems, conversationBlocks, isCompacting, shownItemId, toolLabel, type ConversationBlock } from "./conversation-blocks";
@@ -805,7 +807,8 @@ export function Turn({
   agent: Agent;
   onFile: (path: string, line?: number) => void;
   onAnswer?: (text: string) => void;
-  onRewindDraft?: (agentId: string, text: string) => void;
+  /** With an `origin`, the text is added to the draft once (composer-draft's appendDraftOnce). */
+  onRewindDraft?: (agentId: string, text: string, origin?: string) => unknown;
   onOpenQuestion?: (source: QuestionSource) => void;
   questionSources?: ReadonlySet<string>;
   receipts?: MessageReceipt[];
@@ -851,7 +854,12 @@ export function Turn({
   useLayoutEffect(() => { if (revealingPlan) setPlanOpen(true); }, [revealingPlan]);
   // A Home reply or a request message too large to send whole opens its Turn as any message does (YN-201, R-73).
   const firstUser = turn.items.find((item) => item.type === "userMessage" || !!homeReplyOf(item) || !!requestMarkOf(item));
-  const ordered = conversationBlocks(turn.items);
+  // Claude Code couldn't sign in (YN-283): its words are said once, by the
+  // card in place of the error, not again as a reply.
+  const signIn = signInError(turn.error);
+  const ordered = conversationBlocks(signIn
+    ? turn.items.filter((item) => !(item._yuzunoApiError === "authentication_failed" && (item.text ?? "").trim() === signIn.message.trim()))
+    : turn.items);
   const firstAgent = ordered.findIndex((block) => block.kind !== "user");
   const userPrefix = firstAgent < 0 ? ordered : ordered.slice(0, firstAgent);
   const blocks = firstAgent < 0 ? [] : ordered.slice(firstAgent);
@@ -1247,7 +1255,11 @@ export function Turn({
         {running && agent.harness === "opencode" && (
           <OpenCodeWaiting turn={turn} hasOutput={blocks.length > 0} onStop={onStop} onChangeModel={onChangeModel} />
         )}
-        {turn.error != null && (
+        {signIn ? (
+          <ClaudeSignInCard agent={agent} turn={turn} error={signIn} latest={isLatestAgentTurn && !running} language={language}
+            text={opener && yours(opener) && opener.type === "userMessage" ? userText(opener) || undefined : undefined}
+            hasFiles={!!opener?._yuzunoFiles?.length} onDraft={onRewindDraft} />
+        ) : turn.error != null && (
           <div role="alert" className="inline-error">
             {/* Core records a turn's error as {message}. */}
             {typeof (turn.error as { message?: unknown }).message === "string"

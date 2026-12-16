@@ -221,6 +221,20 @@ pub struct RemoteInfo {
     pub claude_logged_in: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_auth_method: Option<String>,
+    /// More of that answer (YN-283), filtered by the helper and again by
+    /// machines::sign_in_of: the folder, the API provider, an API key's source
+    /// by name and when a stored login is expected to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_config_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_api_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_api_key_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_login_expires_at: Option<Value>,
+    /// The user SSH signs in as there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// A remote Claude host (runtimes/claude/remote-host.mjs) as the helper found

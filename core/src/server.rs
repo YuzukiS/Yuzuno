@@ -1192,15 +1192,21 @@ async fn set_agent_project(State(ws): State<Arc<Workspace>>, Path(id): Path<Stri
     Ok(Json(serde_json::to_value(ws.listed(&id).await?)?))
 }
 async fn machines(State(ws): State<Arc<Workspace>>) -> ApiResult<Json<Value>> {
-    let (mut checks, machines, attempts) =
-        ws.stored(|store| Ok((store.machine_checks()?, store.machines()?, store.attempt_platforms()?))).await?;
-    let mut list = vec![json!({"id":"local","name":"Core host","kind":"local","defaultCwd":ws.default_cwd})];
+    let (mut checks, machines, attempts, sign_in, quotas) = ws.stored(|store| Ok((store.machine_checks()?, store.machines()?,
+        store.attempt_platforms()?, store.claude_sign_in()?, store.quotas()?))).await?;
+    let now = chrono::Utc::now();
+    // Each machine's Claude sign-in beside its check (YN-283).
+    let auth = |id: &str, machine: Option<&RemoteMachine>| crate::claude_sign_in::machine_view(id, machine, &sign_in, &quotas, now);
+    let mut list = vec![json!({"id":"local","name":"Core host","kind":"local","defaultCwd":ws.default_cwd,
+        "claudeAuth": auth("local", None)})];
     for machine in machines {
         // What it runs on as Core last learnt it, or null (YN-104).
         let platform = crate::machines::known_platform(&machine, checks.get(&machine.id), &attempts);
+        let claude_auth = auth(&machine.id, Some(&machine));
         let mut value = serde_json::to_value(machine)?;
         value["kind"] = "ssh".into();
         value["platform"] = json!(platform);
+        value["claudeAuth"] = claude_auth;
         list.push(value);
     }
     // The most recent manual check, or null when this machine was never checked.

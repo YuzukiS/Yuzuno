@@ -26,6 +26,7 @@ import {
   type MachineCheck,
 } from "./machine-checks";
 import { MachineEditor } from "./MachineEditor";
+import { ClaudeSignInRow, ClaudeSignInSection } from "./ClaudeSignIn";
 import { FirstRunList } from "./machine-first-run";
 import { MachineExecutorLimit } from "./MachineExecutorLimit";
 import { MachineSettings } from "./MachineSettings";
@@ -86,9 +87,13 @@ export function LastCheck({
   now = Date.now(),
   language = "en",
   target = "",
+  signInShown = false,
 }: {
   check?: MachineCheck | null;
   checking?: boolean;
+  /** Claude Code's sign-in is shown beside it (ClaudeSignInSection): its
+   * signed-out reason is said there, not again here. */
+  signInShown?: boolean;
   /** An SSH machine's destination, for the commands its first-run items name. */
   target?: string;
   /** Shorter wording for New agent; failure reasons are never hidden. */
@@ -98,6 +103,8 @@ export function LastCheck({
   language?: Language;
 }) {
   const t = checkText(language);
+  const signedOutShown = (h: MachineCheck["harnesses"][number]) =>
+    signInShown && h.harness === "claude" && h.signIn?.state === "signedOut" && !!h.version;
   if (!check)
     return (
       <div className="last-check state-unknown" role="status">
@@ -152,20 +159,25 @@ export function LastCheck({
       </span>
       {check.harnesses.length > 0 && (
         <span className="last-check-harnesses">
-          {check.harnesses.map((h) => (
-            <Tip key={h.harness} content={h.error || h.found ? <TipText body={h.error || harnessTip(h, language)} /> : null}>
-              <span className={`harness-chip ${h.supported ? (h.found ? "found" : "missing") : "unsupported"}`}>
-                {harnessLabel(h, language)}
-              </span>
-            </Tip>
-          ))}
+          {check.harnesses.map((found) => {
+            // Signed out but there: its CLI is found, and the sign-in
+            // section beside it says what it needs (YN-283).
+            const h = signedOutShown(found) ? { ...found, found: true, error: undefined } : found;
+            return (
+              <Tip key={h.harness} content={h.error || h.found ? <TipText body={h.error || harnessTip(h, language)} /> : null}>
+                <span className={`harness-chip ${h.supported ? (h.found ? "found" : "missing") : "unsupported"}`}>
+                  {harnessLabel(h, language)}
+                </span>
+              </Tip>
+            );
+          })}
         </span>
       )}
       {/* Reasons are visible text in every layout, including New agent:
           a failed check is a stored result, not a request error. */}
       {check.error && <p className="last-check-error">{check.error}</p>}
       {check.harnesses
-        .filter((h) => h.supported && !h.found && h.error)
+        .filter((h) => h.supported && !h.found && h.error && !signedOutShown(h))
         .map((h) => (
           <p className="last-check-error" key={`${h.harness}-error`}>
             {harnessName(h.harness)}: {h.error}
@@ -673,12 +685,13 @@ export function MachinesPage({
                   </div>
                 </div>
               )}
-              <LastCheck check={machine.lastCheck} checking={busy} now={now} language={language} target={machine.target ?? ""} />
+              <LastCheck check={machine.lastCheck} checking={busy} now={now} language={language} target={machine.target ?? ""} signInShown />
               {checkErrors[machine.id] && (
                 <p role="alert" className="inline-error">
                   {checkErrors[machine.id]}
                 </p>
               )}
+              <ClaudeSignInSection machine={machine} place="detail" language={language} now={now} />
               {/* The id a dispatch names it by, to copy (YN-37): the Core host's is local. */}
               <div className="machine-id" role="group" aria-label={t.machineId}>
                 <span className="machine-id-label">{t.machineId}</span>
@@ -791,6 +804,7 @@ export function MachinesPage({
                         <span className="settings-list-main">
                           <span className="settings-list-title">{m.name}</span>
                           <span className="settings-list-sub">{m.kind === "ssh" ? t.ssh(m.target ?? "") : t.local}</span>
+                          <ClaudeSignInRow machine={m} language={language} now={now} />
                         </span>
                         <span className={`settings-tag machine-state ${!m.lastCheck ? "is-unknown" : m.lastCheck.reachable ? "is-ok" : "is-bad"}`}>
                           {status(m)}

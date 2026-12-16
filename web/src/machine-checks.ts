@@ -17,13 +17,25 @@ export interface HarnessCheck {
    * also makes it unavailable, with `error` saying where to sign in; unknown
    * leaves it found and keeps the reason here. Absent where it wasn't asked or
    * didn't say. */
-  signIn?: { state: "signedIn" | "signedOut" | "unknown"; method?: string; folder?: string; detail?: string };
+  signIn?: {
+    state: "signedIn" | "signedOut" | "unknown";
+    method?: string;
+    folder?: string;
+    detail?: string;
+    /** `apiProvider`: firstParty, or the cloud platform it runs on (YN-283). */
+    provider?: string;
+    /** Where an API key login's key comes from, by name; never the key. */
+    keySource?: string;
+    /** A stored login's latest expected end, as Claude Code reported it. */
+    expiresAt?: string;
+  };
 }
 
 // A check's harness words, in the interface language where a page passes it
 // (T-189). Harness names, versions, methods and Core's reasons stay as written.
 const harnessWords = strings({
   signedIn: (method?: string) => `The CLI answered --version and reports it is signed in${method ? ` (${method})` : ""}.`,
+  signedOut: "The CLI answered --version and reports it is not signed in.",
   signInUnknown: (detail?: string) => `The CLI answered --version. Whether it is signed in could not be checked: ${detail ?? "no reason given"}`,
   signInUnchecked: "The CLI answered --version. Sign-in is not checked.",
   coreHostOnly: (name: string) => `${name} · Core host only`,
@@ -31,6 +43,7 @@ const harnessWords = strings({
   unavailable: (name: string) => `${name} unavailable`,
 }, {
   signedIn: (method) => `CLI 响应了 --version，并报告已登录${method ? `（${method}）` : ""}。`,
+  signedOut: "CLI 响应了 --version，并报告未登录。",
   signInUnknown: (detail) => `CLI 响应了 --version。无法检查是否已登录：${detail ?? "未说明原因"}`,
   signInUnchecked: "CLI 响应了 --version。未检查登录状态。",
   coreHostOnly: (name) => `${name} · 仅限 Core 主机`,
@@ -43,6 +56,7 @@ export function harnessTip(check: HarnessCheck, language: Language = "en") {
   const t = harnessWords(language);
   if (check.signIn?.state === "signedIn") return t.signedIn(check.signIn.method);
   if (check.signIn?.state === "unknown") return t.signInUnknown(check.signIn.detail);
+  if (check.signIn?.state === "signedOut") return t.signedOut;
   return t.signInUnchecked;
 }
 /** What Core could reach and run at one moment. Never a live status. */
@@ -53,7 +67,8 @@ export interface MachineCheck {
   durationMs: number;
   reachable: boolean;
   error?: string;
-  host?: { hostname: string; platform: string; home: string };
+  /** `user`: the system user the check ran as there (YN-283). */
+  host?: { hostname: string; platform: string; home: string; user?: string };
   harnesses: HarnessCheck[];
   defaultFolder?: { path: string; resolved?: string; error?: string };
   /** An SSH machine's first-run items (YN-280); absent for the Core host and

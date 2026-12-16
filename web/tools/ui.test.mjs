@@ -7343,3 +7343,75 @@ test("while the model catalog loads, its note waits in the Model chips' row, not
     page.close();
   }
 });
+
+// YN-283: a Turn Claude Code ended because it couldn't use its login says
+// Claude Code's words once, in a card naming the machine. The latest one
+// checks the machine again and, once a check after the failure found a
+// login, puts the failed message back after the draft, once. Nothing is
+// sent again and no Turn starts.
+test("a Turn Claude Code couldn't sign in for says so once, checks again and puts the message back without sending", async () => {
+  const words = "Failed to authenticate: OAuth session expired and could not be refreshed";
+  const failedAt = Date.parse("2026-12-16T09:00:00Z");
+  let signedIn = false;
+  const machine = (checkedAt, state) => ({
+    id: "local", name: "Core host", kind: "local", defaultCwd: "/workspace",
+    lastCheck: { machineId: "local", startedAt: checkedAt, checkedAt, durationMs: 20, reachable: true,
+      host: { hostname: "lab-host", platform: "Linux", home: "/home/lab", user: "lab" },
+      harnesses: [{ harness: "claude", supported: true, found: state === "signedIn", version: "2.1.337 (Claude Code)",
+        ...(state === "signedIn" ? {} : { error: "Claude Code on the Core host (lab-host) is not signed in for Core." }),
+        signIn: { state, method: state === "signedIn" ? "claude.ai" : "none" } }] },
+    claudeAuth: { scope: "login", plan: null, quota: null, others: [],
+      failure: { at: new Date(failedAt).toISOString(), agentId: "a", agentName: "Mori", turnId: "t2", message: words } },
+  });
+  const now = () => machine(signedIn ? "2026-12-16T09:05:00Z" : "2026-12-16T08:00:00Z", signedIn ? "signedIn" : "signedOut");
+  const own = [];
+  const page = await mount({
+    harness: "claude",
+    extraTurns: [{ id: "t2", status: "failed", _yuzunoCompletedAt: failedAt,
+      error: { message: words, kind: "claudeSignIn", machineId: "local" },
+      items: [
+        { id: "u2", type: "userMessage", _yuzunoInput: "you", content: [{ type: "text", text: "Run the focused tests again." }] },
+        { id: "e2", type: "agentMessage", text: words, _yuzunoApiError: "authentication_failed" },
+      ] }],
+    beforeLoad(window) {
+      const inner = window.fetch;
+      const reply = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
+      window.fetch = async (url, init = {}) => {
+        if (url.endsWith("/api/machines")) { own.push(["GET", url]); return reply({ machines: [now()] }); }
+        if (url.endsWith("/api/machines/local/check")) {
+          own.push([init.method, url]);
+          signedIn = true;
+          return reply(now().lastCheck);
+        }
+        return inner(url, init);
+      };
+    },
+  });
+  try {
+    const card = () => page.document.querySelector('[data-claude-sign-in="chat"]');
+    await until(() => card()?.querySelector(".claude-sign-in-label"), "the card with the machine's sign-in");
+    // Claude Code's words once: in the card, not again as a reply or a plain error.
+    assert.equal(page.document.querySelector(".conversation-scroll").textContent.split(words).length - 1, 1);
+    assert.equal(page.document.querySelector('.inline-error[role="alert"]'), null);
+    assert.match(card().textContent, /Claude Code couldn’t sign in.*Needs sign-in.*Core host/);
+    // Not signed in yet: nothing to put back.
+    assert.equal(button(page, "Put the failed message back"), undefined);
+    setValue(page.window, page.document.querySelector("[data-composer-input]"), "my unsent notes");
+    await pause();
+    button(page, "Check sign-in again").click();
+    await until(() => /has a sign-in now/.test(card().textContent), "the check after the failure");
+    assert.match(card().querySelector(".claude-sign-in-label").textContent, /Claude subscription/);
+    assert.deepEqual(own.filter(([method]) => method === "POST"), [["POST", "/api/machines/local/check"]]);
+    button(page, "Put the failed message back").click();
+    await until(() => /Nothing was sent/.test(card().textContent), "put back");
+    button(page, "Put the failed message back").click();
+    await pause();
+    // After the draft, once; nothing sent, no Turn started.
+    assert.equal(savedDraftText(page.window.localStorage, "a"), "my unsent notes\n\nRun the focused tests again.");
+    assert.ok(!page.calls.some(({ url, init }) => /\/(messages|turns)$/.test(url) && (init.method || "GET") !== "GET"),
+      "nothing was sent");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});

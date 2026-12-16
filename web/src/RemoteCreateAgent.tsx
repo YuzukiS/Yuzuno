@@ -20,6 +20,8 @@ import { ImportCodexSession } from "./ImportCodexSession";
 import { ImportClaudeSession } from "./ImportClaudeSession";
 import { ImportOpenCodeSession } from "./ImportOpenCodeSession";
 import { harnessName, runMachineCheck, type MachineCheck } from "./machine-checks";
+import type { ClaudeAuth } from "./claude-sign-in";
+import { ClaudeSignInSection } from "./ClaudeSignIn";
 import { DSH_LEVELS, DSH_NAME, dshAvailable, dshLevelName, type DshStatus } from "./dsh";
 import { readKeys, type RoutingKey } from "./routing-keys";
 import { LastCheck } from "./MachinesPage";
@@ -66,6 +68,8 @@ export interface WorkspaceMachine {
   contained?: boolean;
   /** The most recent manual check, shared with the Machines page. */
   lastCheck?: MachineCheck | null;
+  /** What Core holds of its Claude Code login beyond the check (YN-283). */
+  claudeAuth?: ClaudeAuth | null;
 }
 
 /** How the dialog opens for /new and /resume (T-29): the tab, and for a
@@ -718,7 +722,7 @@ export function RemoteCreateAgent({
               />
             ) : (
               <div className="remote-machine-status">
-                <LastCheck check={machine.lastCheck} checking={checking} compact language={language} />
+                <LastCheck check={machine.lastCheck} checking={checking} compact language={language} signInShown={harness === "claude"} />
                 <button
                   type="button"
                   className="quiet-button"
@@ -738,6 +742,10 @@ export function RemoteCreateAgent({
               <p className="remote-field-error" role="alert">
                 {checkError}
               </p>
+            )}
+            {/* Claude Code's login there, as the machine's page shows it (YN-283). */}
+            {!adding && harness === "claude" && (
+              <ClaudeSignInSection machine={machine} place="create" language={language} />
             )}
             <label>
               {t.folder}

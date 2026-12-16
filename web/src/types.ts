@@ -189,6 +189,9 @@ export interface NativeItem {
   /** The uuid a Claude prompt was sent with, which names it in Claude's saved history. */
   nativeUuid?: string;
   text?: string;
+  /** Claude Code's own words for an API error (YN-283), not the model's reply:
+   * the SDK's error kind, such as `authentication_failed`. */
+  _yuzunoApiError?: string;
   /** Codex's own review (`/review`): on `enteredReviewMode` what it
    * reviews, on `exitedReviewMode` its findings. */
   review?: string;

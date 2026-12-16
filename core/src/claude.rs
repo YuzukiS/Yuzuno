@@ -926,6 +926,7 @@ impl Workspace {
         );
         let agent = id.to_owned();
         let session = d.agent.claude_session_id.clone();
+        let reported = started.clone();
         // The Turns it settles: open ones, those with a task still able to
         // report, and those showing a message not yet confirmed (T-140).
         self.stored_owned(owned, move |store| store.record_event(
@@ -955,6 +956,12 @@ impl Workspace {
                 settle_subagents(d);
             },
         )).await?;
+        // The plan its login reported, for its machine's sign-in (YN-283).
+        let agent = d.agent.clone();
+        let _ = self.stored(move |store| {
+            crate::claude_sign_in::observe_start(store, &agent, &reported);
+            Ok(())
+        }).await;
         // What Claude saved of the resumed session while Yuzuno was not
         // reading it (Core stopped, or the session went on in a terminal).
         // Before the connection is used, so nothing new interleaves with it;
@@ -1877,14 +1884,19 @@ impl Workspace {
                                             )
                                     }).cloned()
                                 });
-                                (ended, crate::claude_quota::result_stop(d))
+                                let agent = ended.as_ref().map(|_| d.agent.clone());
+                                (ended, crate::claude_quota::result_stop(d), agent)
                             },
                         );
-                        if let Ok((ended, stop)) = result {
+                        if let Ok((ended, stop, agent)) = result {
                             if let Some(turn) = ended {
                                 // Common read-state journal; raw SDK result is
                                 // kept separately and never fabricated.
                                 let _ = self.store.record_recovered_completion(id, &turn);
+                                // Its machine's sign-in: failed, or working again (YN-283).
+                                if let Some(agent) = &agent {
+                                    crate::claude_sign_in::observe_end(&self.store, agent, &turn);
+                                }
                             }
                             crate::claude_quota::observe_result(self, id, stop);
                             // What the turn added to its session's running cost, for an executor on a routing key (YN-34 S2a).
@@ -3432,6 +3444,11 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
                     turn["_claudeAssistantSeen"][uuid] = true.into();
                 }
             }
+            // Claude Code could not use its login (YN-283): the Turn's end
+            // says so by kind, with the words of its result once.
+            if crate::claude_sign_in::auth_failed(event) && !subagent {
+                turn["_yuzunoSignInFailed"] = true.into();
+            }
             if !texts.is_empty() {
                 confirm_text(turn, mid, &texts, event["uuid"].as_str());
                 conversation_time::stamp_item(turn, mid, at.timestamp_millis(), "core");
@@ -3440,6 +3457,10 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
                     .and_then(|items| items.iter_mut().find(|i| i["id"] == mid))
                 {
                     item["_yuzunoCompletedText"] = item["text"].clone();
+                    // Text Claude Code wrote for an API error, not the model's reply.
+                    if let Some(error) = event["error"].as_str().filter(|_| !subagent) {
+                        item["_yuzunoApiError"] = error.into();
+                    }
                 }
                 d.agent.last_message = turn["items"]
                     .as_array()
@@ -3503,6 +3524,7 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
         }
         Some("result") => {
             let model = d.claude_runtime.as_ref().and_then(|r| r.model.clone());
+            let machine = d.agent.remote.as_ref().map_or_else(|| "local".to_owned(), |r| r.machine.id.clone());
             if let Some(window) = context_window(&event["modelUsage"], model.as_deref()) {
                 d.claude_runtime.get_or_insert_with(Default::default).context_window = Some(window);
                 measure_context(d, tid, at);
@@ -3549,7 +3571,10 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| event["result"].as_str().unwrap_or("Claude 执行失败").into());
-            turn["error"] = if failed && !interrupted {
+            let sign_in = turn.as_object_mut().and_then(|turn| turn.remove("_yuzunoSignInFailed")).is_some();
+            turn["error"] = if failed && !interrupted && sign_in {
+                json!({"message":message,"kind":crate::claude_sign_in::KIND,"machineId":machine})
+            } else if failed && !interrupted {
                 json!({"message":message})
             } else {
                 Value::Null
@@ -5050,6 +5075,45 @@ mod tests {
         assert_eq!(d.turns[0]["items"].as_array().unwrap().len(), 2);
         assert_eq!(d.turns[0]["items"][1]["input"]["command"], "pwd");
         assert_eq!(d.turns[0]["items"][1]["status"], "completed");
+    }
+
+    /// YN-283: a Turn Claude Code ended because it could not use its login
+    /// says so by kind and machine, by the SDK's structured error and not its
+    /// words; the frame's text is marked as Claude Code's, not the model's.
+    /// Another API error, or the same words without the field, stays a plain error.
+    #[test]
+    fn a_turn_claude_code_could_not_sign_in_for_says_so_by_kind() {
+        let words = "Failed to authenticate: OAuth session expired and could not be refreshed";
+        let frame = |error: Option<&str>| {
+            let mut frame = json!({"type":"assistant","message":{"id":"m-err","content":[{"type":"text","text":words}]}});
+            if let Some(error) = error { frame["error"] = error.into(); }
+            frame
+        };
+        let result = json!({"type":"result","subtype":"success","is_error":true,"result":words,"duration_ms":0});
+        let ended = |frame: Value, remote: Option<&str>| {
+            let mut d = detail();
+            if let Some(machine) = remote {
+                d.agent.remote = Some(serde_json::from_value(json!({"machine":{"id":machine,"name":"Mac mini","target":"lab-mac",
+                    "codex":"codex","defaultCwd":"/work","dataRoot":"~/.yuzuno"},"runtime":null})).unwrap());
+            }
+            for (n, event) in [frame, result.clone()].iter().enumerate() {
+                project_event_at(&mut d, Some("t"), event, DateTime::<Utc>::from_timestamp_millis(1_000 + n as i64).unwrap());
+            }
+            d
+        };
+        let d = ended(frame(Some("authentication_failed")), None);
+        assert_eq!(d.turns[0]["status"], "failed");
+        assert_eq!(d.turns[0]["error"], json!({"message":words,"kind":"claudeSignIn","machineId":"local"}));
+        assert!(d.turns[0].get("_yuzunoSignInFailed").is_none());
+        let item = d.turns[0]["items"].as_array().unwrap().iter().find(|i| i["id"] == "m-err").unwrap();
+        assert_eq!(item["_yuzunoApiError"], "authentication_failed");
+        // On an SSH machine, that machine.
+        assert_eq!(ended(frame(Some("authentication_failed")), Some("mac")).turns[0]["error"]["machineId"], "mac");
+        // Another kind of API error, or the words alone: no sign-in kind.
+        for other in [frame(Some("billing_error")), frame(None)] {
+            let d = ended(other, None);
+            assert_eq!(d.turns[0]["error"], json!({"message":words}), "{:?}", d.turns[0]["error"]);
+        }
     }
 
     /// YN-267: calls that did not run, by the result's list and the records

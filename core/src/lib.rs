@@ -35,6 +35,7 @@ pub mod claude_checkpoints;
 pub mod claude_commands;
 pub mod claude_mcp;
 pub mod claude_quota;
+pub mod claude_sign_in;
 pub mod claude_sessions;
 mod claude_sdk;
 mod claude_io;

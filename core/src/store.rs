@@ -1449,6 +1449,7 @@ impl Store {
         crate::delivery::store::migrate(&db)?;
         crate::merge_queue::store::migrate(&db)?;
         crate::machines::migrate(&db)?;
+        crate::claude_sign_in::migrate(&db)?;
         crate::codex_sessions::migrate(&db)?;
         crate::opencode_agent::fork_migrate(&db)?;
         crate::opencode_agent::import_migrate(&db)?;
@@ -1752,6 +1753,10 @@ impl Store {
         {
             tx.execute("DELETE FROM machine_checks WHERE machine_id=?1", [&machine.id])?;
         }
+        // What was seen of its Claude sign-in described the host it reached (YN-283).
+        if before.target != machine.target {
+            crate::claude_sign_in::forget_machine(&tx, &machine.id)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -1777,6 +1782,7 @@ impl Store {
             bail!("远程机器不存在");
         }
         tx.execute("DELETE FROM machine_checks WHERE machine_id=?1", [id])?;
+        crate::claude_sign_in::forget_machine(&tx, id)?;
         // Its Job environment goes with it (YN-194).
         tx.execute("DELETE FROM job_machine_env WHERE machine=?1", [id])?;
         tx.commit()?;

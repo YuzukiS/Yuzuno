@@ -4,6 +4,7 @@ JSON request on stdin. Metadata responses are JSON; read returns bounded bytes.
 Only an official app-server survives this helper's exit.
 """
 import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -612,6 +613,31 @@ def codex_quota(program):
             process.wait()
 
 
+# The apiKeySource names Claude Code reports (machines.rs KEY_SOURCES).
+KEY_SOURCES = ("ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key")
+
+
+def auth_facts(status):
+    """What a probe passes on of `claude auth status --json`: whether it is
+    signed in, the method's and provider's short names, the folder, an API
+    key's source by name and when a stored login is expected to end. Never
+    its email, organization or any token."""
+    out = {"claudeLoggedIn": status["loggedIn"]}
+    for key, name in (("authMethod", "claudeAuthMethod"), ("apiProvider", "claudeApiProvider")):
+        value = status.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 40 and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+            out[name] = value
+    folder = status.get("configDirectory")
+    if isinstance(folder, str) and 0 < len(folder) <= 4096:
+        out["claudeConfigDir"] = folder
+    if status.get("apiKeySource") in KEY_SOURCES:
+        out["claudeApiKeySource"] = status["apiKeySource"]
+    expires = status.get("loginExpiresAt")
+    if (isinstance(expires, str) and len(expires) <= 64) or (isinstance(expires, int) and not isinstance(expires, bool)):
+        out["claudeLoginExpiresAt"] = expires
+    return out
+
+
 def main():
     request = json.load(sys.stdin)
     action = request["action"]
@@ -647,6 +673,10 @@ def main():
         # folder is reported beside that fact instead of failing the probe.
         response = {"hostname": socket.gethostname(), "platform": platform.system(),
                     "home": str(Path.home())}
+        try:
+            response["user"] = getpass.getuser()[:256]
+        except Exception:
+            pass
         try:
             codex = executable(request["codex"])
             version = subprocess.run([codex, "--version"], stdout=subprocess.PIPE,
@@ -697,16 +727,13 @@ def main():
                 continue
             if name == "claude":
                 # Whether this session can use the CLI's own login. No model
-                # call; only these two fields are kept, never account details.
+                # call; only these fields are kept, never account details.
                 try:
                     status = json.loads(subprocess.run([found, "auth", "status", "--json"],
                                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                        universal_newlines=True, timeout=15, env=env).stdout or "null")
                     if isinstance(status, dict) and isinstance(status.get("loggedIn"), bool):
-                        response["claudeLoggedIn"] = status["loggedIn"]
-                        method = status.get("authMethod")
-                        if isinstance(method, str) and len(method) <= 40:
-                            response["claudeAuthMethod"] = method
+                        response.update(auth_facts(status))
                 except Exception:
                     pass
     else:
