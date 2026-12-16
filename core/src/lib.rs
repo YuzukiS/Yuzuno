@@ -121,6 +121,7 @@ pub mod remote;
 pub mod remote_access;
 pub mod remote_service;
 pub mod services;
+pub mod sign_in_drivers;
 pub mod previews;
 /// The test binary's allocator, watched (project_brief, previews).
 #[cfg(test)]

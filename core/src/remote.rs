@@ -408,6 +408,30 @@ pub(crate) fn stand_in_answer(machine: &RemoteMachine) -> Option<Arc<dyn Fn(&Val
     stand_in(machine).map(|(answer, _)| answer)
 }
 
+/// Tests: a machine listed here runs a sign-in's helper on this host, with
+/// only this environment, instead of over SSH (sign_in_launch_tests.rs).
+#[cfg(test)]
+pub(crate) static SIGN_IN_HOSTS: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The helper a sign-in launch talks to (sign_in_launch.rs): over a
+/// connection of its own, never a shared one, as it waits on the user for
+/// minutes. Only fixed helper code enters the shell command; the request
+/// travels on stdin.
+pub(crate) fn sign_in_helper(machine: &RemoteMachine) -> Result<Command> {
+    #[cfg(test)]
+    if let Some((_, env)) = SIGN_IN_HOSTS.lock().unwrap().iter().find(|(id, _)| *id == machine.id) {
+        let mut command = Command::new("python3");
+        command.args(["-c", HELPER]).env_clear().envs(env.iter().cloned());
+        return Ok(command);
+    }
+    validate_machine(machine)?;
+    let mut command = ssh();
+    command.args(["-o", "ClearAllForwardings=yes"])
+        .arg(&machine.target)
+        .arg(format!("python3 -c {}", shell_quote(HELPER)));
+    Ok(command)
+}
+
 async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Result<Vec<u8>> {
     helper_over(machine, request, maximum, true).await
 }

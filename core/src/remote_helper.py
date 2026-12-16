@@ -638,10 +638,357 @@ def auth_facts(status):
     return out
 
 
+# Sign-in launches (YN-283, sign_in_launch.rs): run only on the user's own
+# consent in Yuzuno, one at a time. Each prints event lines only, never the
+# CLI's own output, and ends on a `cancel` line, its stdin closing (Core's end
+# of SSH gone), a hang-up or its time limit.
+LOGIN_SECONDS = (1, 1200)
+# How long Codex's own steps may take before the sign-in waits on the user.
+CODEX_STEP_SECONDS = 30
+
+
+def emit(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def words(value, limit=300):
+    """A native message, bounded and without control characters."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(c for c in value if c.isprintable())[:limit].strip()
+    return text or None
+
+
+def login_seconds(request):
+    seconds = request.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise ValueError("登录需要时限")
+    return min(max(float(seconds), LOGIN_SECONDS[0]), LOGIN_SECONDS[1])
+
+
+class Stop:
+    """Whether Core asked this sign-in to end."""
+
+    def __init__(self, rest):
+        self.asked = False
+        self.seen = b""
+        signal.signal(signal.SIGHUP, self.hang_up)
+        signal.signal(signal.SIGTERM, self.hang_up)
+        self.take(rest, False)
+
+    def hang_up(self, *_):
+        self.asked = True
+
+    def take(self, chunk, closed):
+        self.seen = (self.seen + chunk)[-32:]
+        if closed or b"cancel" in self.seen:
+            self.asked = True
+
+    def read(self):
+        try:
+            chunk = os.read(0, 4096)
+        except OSError:
+            chunk = b""
+        self.take(chunk, not chunk)
+
+
+def signal_group(pid, number):
+    """To the group a sign-in's CLI leads and to the CLI itself, so it ends
+    even where the group cannot be signalled."""
+    for send in (os.killpg, os.kill):
+        try:
+            send(pid, number)
+        except OSError:
+            pass
+
+
+def drain(fd):
+    """Reads and drops what the CLI's terminal holds. On macOS a process
+    cannot finish exiting while output it wrote to its terminal waits
+    unread (a shell's "Terminated" for a child it lost, say)."""
+    try:
+        while select.select([fd], [], [], 0)[0]:
+            if not os.read(fd, 65536):
+                return
+    except OSError:
+        return
+
+
+def end_group(pid, fd):
+    """SIGTERM to the group a sign-in's CLI leads, SIGKILL after 3 s, its
+    terminal drained all the while; its status, or None when it still had
+    not ended 5 s after that."""
+    signal_group(pid, signal.SIGTERM)
+    for step in range(80):
+        if step == 30:
+            signal_group(pid, signal.SIGKILL)
+        drain(fd)
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        time.sleep(0.1)
+    return None
+
+
+def browser_missing(env):
+    """A Linux session with nowhere to open a browser: no display and no
+    BROWSER. Claude Code's sign-in opens one on this machine; its link is
+    never passed on."""
+    return platform.system() == "Linux" and not any(env.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER"))
+
+
+def claude_login(request, rest):
+    """`claude auth login --claudeai` (its subscription sign-in), unmodified,
+    under a terminal of its own, with the environment Agents here run Claude
+    with; then `claude auth status` in it."""
+    stop = Stop(rest)
+    seconds = login_seconds(request)
+    env = session_env(request)
+    found = shutil.which("claude")
+    if not found:
+        emit({"event": "ended", "reason": "claudeMissing"})
+        return
+    if browser_missing(env):
+        emit({"event": "ended", "reason": "noBrowser"})
+        return
+    child_env = dict(env)
+    child_env.setdefault("TERM", "xterm-256color")
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(found, [found, "auth", "login", "--claudeai"], child_env)
+        finally:
+            os._exit(127)
+    emit({"event": "started"})
+    deadline = time.monotonic() + seconds
+    status, why = None, None
+    while status is None:
+        if stop.asked:
+            why = "cancelled"
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            why = "timedOut"
+            break
+        ready = select.select([fd, 0], [], [], min(left, 0.5))[0]
+        if fd in ready:
+            try:
+                os.read(fd, 65536)
+            except OSError:
+                time.sleep(0.05)
+        if 0 in ready:
+            stop.read()
+        done, waited = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = waited
+    if status is None:
+        status = end_group(pid, fd)
+    if status is None:
+        code = None
+    elif os.WIFEXITED(status):
+        code = os.WEXITSTATUS(status)
+    else:
+        code = 128 + os.WTERMSIG(status)
+    ended = {"event": "exited", "code": code}
+    if why:
+        ended["stopped"] = why
+    # Said before its terminal is closed, which is what Core waits for.
+    emit(ended)
+    os.close(fd)
+    if why is None and code == 0:
+        try:
+            answer = json.loads(subprocess.run([found, "auth", "status", "--json"], stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                               universal_newlines=True, timeout=15, env=env).stdout or "null")
+        except Exception:
+            answer = None
+        if isinstance(answer, dict) and isinstance(answer.get("loggedIn"), bool):
+            emit(dict(auth_facts(answer), event="status"))
+        else:
+            emit({"event": "status", "unreadable": True})
+
+
+def device_fields(result):
+    """The device sign-in Codex started: its official page and short code."""
+    url, code, login = result.get("verificationUrl"), result.get("userCode"), result.get("loginId")
+    if result.get("type") != "chatgptDeviceCode" or not isinstance(login, str) or not login:
+        return None
+    if not isinstance(url, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/%-]*)?", url) \
+            or len(url) > 300:
+        return None
+    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]{4,32}", code):
+        return None
+    return login, url, code
+
+
+def codex_login(request, rest):
+    """A ChatGPT device sign-in by this account's Codex, unmodified: a
+    model-less `codex app-server` on stdio, in the CODEX_HOME Agents here use,
+    asked `account/login/start` with `chatgptDeviceCode`; never an API key or
+    any other way. The user enters the code on OpenAI's own page; Codex keeps
+    what it is given."""
+    stop = Stop(rest)
+    seconds = login_seconds(request)
+    if request.get("contained") is True:
+        emit({"event": "ended", "reason": "contained"})
+        return
+    try:
+        codex = executable(request["codex"])
+    except (ValueError, KeyError, TypeError):
+        emit({"event": "ended", "reason": "codexMissing"})
+        return
+    try:
+        process = subprocess.Popen([codex, "app-server", "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
+    except OSError:
+        emit({"event": "ended", "reason": "codexUnreadable"})
+        return
+    pending = [b""]
+
+    def send(message):
+        process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        process.stdin.flush()
+
+    def message(deadline):
+        """Codex's next reply or notification; None once Core asked to stop or
+        the time is up. A request of Codex's is refused: a sign-in asks
+        nothing of anyone."""
+        while True:
+            while b"\n" in pending[0]:
+                line, pending[0] = pending[0].split(b"\n", 1)
+                try:
+                    got = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    continue
+                if not isinstance(got, dict):
+                    continue
+                if "method" in got and "id" in got:
+                    send({"id": got["id"], "error": {"code": -32601, "message": "sign-in only"}})
+                    continue
+                return got
+            if stop.asked:
+                return None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            ready = select.select([process.stdout, 0], [], [], min(left, 0.5))[0]
+            if 0 in ready:
+                stop.read()
+            if process.stdout in ready:
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk or len(pending[0]) > 4 * 1024 * 1024:
+                    raise EOFError()
+                pending[0] += chunk
+
+    def reply(number, deadline):
+        while True:
+            got = message(deadline)
+            if got is None or got.get("id") == number:
+                return got
+
+    def step():
+        return time.monotonic() + CODEX_STEP_SECONDS
+
+    try:
+        send({"id": 1, "method": "initialize",
+              "params": {"clientInfo": {"name": "yuzuno_v2", "title": "Yuzuno", "version": "0.1.0"},
+                         "capabilities": {"experimentalApi": True}}})
+        answer = reply(1, step())
+        if answer is None:
+            emit({"event": "ended", "reason": "cancelled" if stop.asked else "codexTimeout"})
+            return
+        if "error" in answer:
+            emit({"event": "ended", "reason": "codexUnreadable"})
+            return
+        send({"method": "initialized"})
+        send({"id": 2, "method": "account/login/start", "params": {"type": "chatgptDeviceCode"}})
+        answer = reply(2, step())
+        if answer is None:
+            emit({"event": "ended", "reason": "cancelled" if stop.asked else "codexTimeout"})
+            return
+        if "error" in answer:
+            error = answer["error"] if isinstance(answer["error"], dict) else {}
+            emit({"event": "startFailed", "message": words(error.get("message"))})
+            return
+        device = device_fields(answer.get("result") if isinstance(answer.get("result"), dict) else {})
+        if device is None:
+            emit({"event": "ended", "reason": "codexUnreadable"})
+            return
+        login, url, code = device
+        emit({"event": "device", "verificationUrl": url, "userCode": code})
+        deadline = time.monotonic() + seconds
+        while True:
+            got = message(deadline)
+            if got is None:
+                why = "cancelled" if stop.asked else "timedOut"
+                send({"id": 3, "method": "account/login/cancel", "params": {"loginId": login}})
+                stop.asked = False
+                answer = reply(3, time.monotonic() + 5)
+                result = answer.get("result") if isinstance(answer, dict) else None
+                status = result.get("status") if isinstance(result, dict) else None
+                emit({"event": "ended", "reason": why,
+                      "cancel": status if status in ("canceled", "notFound") else "unknown"})
+                return
+            params = got.get("params") if isinstance(got.get("params"), dict) else {}
+            if got.get("method") == "account/login/completed" and params.get("loginId") in (login, None):
+                break
+        if params.get("success") is not True:
+            emit({"event": "completed", "success": False, "error": words(params.get("error"))})
+            return
+        emit({"event": "completed", "success": True})
+        send({"id": 4, "method": "account/read", "params": {"refreshToken": False}})
+        answer = reply(4, step())
+        result = answer.get("result") if isinstance(answer, dict) else None
+        account = result.get("account") if isinstance(result, dict) else None
+        if not isinstance(account, dict):
+            emit({"event": "account", "accountType": None})
+            return
+        kind = account.get("type") if account.get("type") in ("apiKey", "chatgpt", "amazonBedrock", "gcp") else "other"
+        plan = account.get("planType") if kind == "chatgpt" else None
+        emit({"event": "account", "accountType": kind,
+              "planType": plan if isinstance(plan, str) and re.fullmatch(r"[a-z0-9_]{1,40}", plan) else None})
+    except (OSError, EOFError):
+        emit({"event": "ended", "reason": "codexEnded"})
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            process.wait()
+
+
+def read_request():
+    """The request: its first line (Core sends one compact JSON line), or all
+    of stdin when it has no newline. What follows it is a sign-in's own."""
+    data = b""
+    while b"\n" not in data:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        data += chunk
+    line, _, rest = data.partition(b"\n")
+    return json.loads(line.decode("utf-8")), rest
+
+
 def main():
-    request = json.load(sys.stdin)
+    request, rest = read_request()
     action = request["action"]
     tool_path(request)
+    if action == "claude_login":
+        claude_login(request, rest)
+        return
+    if action == "codex_login":
+        codex_login(request, rest)
+        return
     if action == "read":
         sys.stdout.buffer.write(read_artifact(request["cwd"], request["path"]))
         return

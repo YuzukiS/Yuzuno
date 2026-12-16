@@ -201,7 +201,7 @@ impl Store {
     }
 }
 
-fn find_executable(program: &str) -> Option<String> {
+pub(crate) fn find_executable(program: &str) -> Option<String> {
     let candidate = Path::new(program);
     let candidates: Vec<std::path::PathBuf> = if candidate.components().count() > 1 {
         vec![candidate.to_path_buf()]
@@ -369,7 +369,7 @@ async fn dsh_check_of(program: &Path, data: &Path) -> HarnessCheck {
 /// CLAUDE_CONFIG_DIR, if any), which the Claude bridge inherits too. No model
 /// call. Only what `sign_in_of` keeps is kept; anything it prints about the
 /// account is not.
-async fn claude_sign_in(executable: &str, wait: Duration) -> SignIn {
+pub(crate) async fn claude_sign_in(executable: &str, wait: Duration) -> SignIn {
     let unknown = |detail: String| SignIn {
         state: "unknown".into(), detail: Some(detail.chars().take(300).collect()), ..Default::default() };
     let run = Command::new(executable).args(["auth", "status", "--json"])
