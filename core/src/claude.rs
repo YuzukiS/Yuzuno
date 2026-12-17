@@ -5368,6 +5368,56 @@ mod tests {
         }
     }
 
+    /// Only the /clear's own start moves the Agent (YN-286). Through the
+    /// bridge's event handler and the store's routes, a frame of another
+    /// session that comes first, in place of that start, ends the /clear's
+    /// claim: the Agent keeps its session, uncertain, and the start and
+    /// result that follow change nothing. A frame of an earlier connection is
+    /// dropped before any of this.
+    #[tokio::test]
+    async fn only_the_clears_own_start_moves_the_agent_to_its_new_session() {
+        let frame = |turn: Option<&str>, event: Value| json!({"type":"event","turnId":turn,"event":event});
+        let init = json!({"type":"system","subtype":"init","session_id":"after","model":"opus"});
+        let mut subagent_init = init.clone();
+        subagent_init["parent_tool_use_id"] = "toolu_1".into();
+        let first = [
+            ("a background task's notification", frame(None, json!({"type":"system","subtype":"task_notification",
+                "task_id":"task-1","status":"completed","summary":"done","session_id":"after"}))),
+            ("a rate limit notice", frame(None, json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"},"session_id":"after"}))),
+            ("a start for no Turn", frame(None, init.clone())),
+            ("an earlier Turn's start", frame(Some("t0"), init.clone())),
+            ("a sub-agent's start", frame(Some("t"), subagent_init)),
+            ("its Turn's output before the start", frame(Some("t"), json!({"type":"assistant","uuid":"a-1","session_id":"after",
+                "message":{"id":"msg-1","content":[{"type":"text","text":"Hi"}]}}))),
+            ("its Turn's stream before the start", frame(Some("t"), json!({"type":"stream_event","uuid":"s-1","session_id":"after",
+                "event":{"type":"message_start","message":{"id":"msg-1"}}}))),
+            ("its Turn's result before the start", clear_frames(clear_reset())[2].clone()),
+        ];
+        for (case, first) in first {
+            let temp = tempfile::tempdir().unwrap();
+            let ws = connected(&temp, &clear_running());
+            let [reset, start, result] = clear_frames(clear_reset());
+            for message in [reset, first, start, result] {
+                ws.claude_event("a", 7, message);
+            }
+            let after = ws.store.detail("a").unwrap();
+            assert_eq!((after.agent.claude_session_id.as_deref(), after.agent.status.as_str()), (Some("before"), "uncertain"), "{case}");
+            assert_eq!(after.turns.len(), 2, "{case}");
+            assert_eq!(after.turns[1]["status"], "inProgress", "{case}: another session's result ends nothing");
+            assert!(after.turns.iter().all(|t| t.get(CLEARED_FROM).is_none()), "{case}: the claim is spent");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let ws = connected(&temp, &clear_running());
+        let [reset, start, result] = clear_frames(clear_reset());
+        ws.claude_event("a", 7, reset);
+        ws.claude_event("a", 6, frame(Some("t"), json!({"type":"system","subtype":"init","session_id":"elsewhere"})));
+        ws.claude_event("a", 7, start);
+        ws.claude_event("a", 7, result);
+        let after = ws.store.detail("a").unwrap();
+        assert_eq!((after.agent.claude_session_id.as_deref(), after.agent.status.as_str()), (Some("after"), "idle"), "an earlier connection's frame");
+        assert_eq!(after.turns[1]["status"], "completed");
+    }
+
     #[test]
     fn malformed_permission_input_is_rejected_before_submitting_native_callback() {
         let mut p = permission();
