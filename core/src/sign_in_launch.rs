@@ -20,9 +20,14 @@
 //!     browser back to that CLI at `localhost:<port>`, where the CLI checks
 //!     it and redeems it with Anthropic itself. For a browser on the Core
 //!     host: from an SSH machine, OpenSSH forwards that one port here for as
-//!     long as the sign-in runs, and carries the return unread. The page
-//!     shows it only once that browser reached that port. With no such link
-//!     (its port taken here, say), the launch ends, saying why.
+//!     long as the sign-in runs, and carries the return unread. Core gives
+//!     that link only once the browser that started the launch opened the
+//!     launch's own check address (`reach`): a one-time path on this host's
+//!     loopback, answered by Core alone, opened while the way back is still
+//!     held. A browser elsewhere (a phone, another computer, a page through a
+//!     tunnel), or one that reached anything else, is never given the link.
+//!     With no way back (its port taken here, say), the launch ends, saying
+//!     why.
 //!   - Claude, with a code: the link Claude Code prints under its prompt for
 //!     a code, if it is Anthropic's page (`sign_in_drivers::claude_page_of`),
 //!     and the one-time code Anthropic's page then shows, given back in the
@@ -138,9 +143,19 @@ pub struct Launch {
     pub authorize: Option<Authorize>,
     /// Claude's link for a browser on the Core host, whose sign-in returns
     /// to the CLI by itself (`claude_return_of`); only in answers to the
-    /// browser that started it.
+    /// browser that started it, once it `reached` this host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_page: Option<Authorize>,
+    /// Until then, while that link waits: the address that browser opens
+    /// first, a one-time path on this host's loopback answered by this
+    /// launch's check alone (`open_check`); only to the browser that
+    /// started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
+    /// Whether that browser opened it while the way back was held: only then
+    /// is `return_page` given.
+    #[serde(skip)]
+    pub(crate) reached: bool,
     /// Whether this launch takes a code (`State::takes_codes`, when it
     /// started).
     #[serde(skip)]
@@ -167,6 +182,12 @@ pub struct Launch {
     pub checked: Option<bool>,
 }
 
+/// Where a browser on the Core host is asked to go first (`Launch::reach`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Reach {
+    pub url: String,
+}
+
 struct Entry {
     launch: Launch,
     /// SHA-256 of the key handed to the browser that started it.
@@ -174,6 +195,8 @@ struct Entry {
     cancel: watch::Sender<bool>,
     /// To its Claude CLI's prompt: a code the user gave, passed on once.
     code: mpsc::Sender<String>,
+    /// The listener answering its `reach` address, while it is open.
+    check: Option<tokio::task::AbortHandle>,
 }
 
 /// The launches of this Core, in memory only.
@@ -346,7 +369,13 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
         // Its link for a browser on the Core host: shown while it waits; a
         // link not Anthropic's ends the launch, as above.
         "returnPage" if launch.harness == Harness::Claude => match claude_return_of(&event["url"]) {
-            Ok((page, _)) => launch.return_page = Some(page),
+            Ok((page, _)) => {
+                // Another link is reached anew.
+                if launch.return_page.as_ref() != Some(&page) {
+                    launch.reached = false;
+                }
+                launch.return_page = Some(page);
+            }
             Err(NotShown::Unverified(host)) => {
                 launch.unverified_host = host;
                 ended(launch, Phase::Failed, "claudeUnverifiedPage");
@@ -487,7 +516,8 @@ impl Workspace {
             phase: Phase::Starting,
             started_at: stamp(now),
             deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
-            ended_at: None, device: None, authorize: None, return_page: None, takes_code: self.sign_in.takes_codes(),
+            ended_at: None, device: None, authorize: None, return_page: None, reach: None, reached: false,
+            takes_code: self.sign_in.takes_codes(),
             reason: None, message: None, exit_code: None, unverified_host: None, account: None, checked: None,
         };
         let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
@@ -499,7 +529,10 @@ impl Workspace {
             if let Some(entry) = entries.get(&slot).filter(|entry| entry.launch.ended_at.is_none()) {
                 return Err(Running(entry.launch.clone()).into());
             }
-            entries.insert(slot, Entry { launch: launch.clone(), holder: digest(&key), cancel, code });
+            if let Some(check) = entries.get_mut(&slot).and_then(|entry| entry.check.take()) {
+                check.abort();
+            }
+            entries.insert(slot, Entry { launch: launch.clone(), holder: digest(&key), cancel, code, check: None });
         }
         let ws = self.clone();
         let started = launch.clone();
@@ -509,7 +542,8 @@ impl Workspace {
 
     /// This machine's launches, the device code and the sign-in links only
     /// for the browser whose key started that one; the link that ends in a
-    /// code only where a code is taken.
+    /// code only where a code is taken; the link that returns by itself only
+    /// once that browser `reached` this host, and until then where to check.
     pub fn sign_in_launches(&self, machine_id: &str, key: Option<&str>) -> Vec<Launch> {
         let held = key.map(digest);
         let entries = self.sign_in.entries.lock().unwrap();
@@ -521,9 +555,13 @@ impl Workspace {
                     launch.device = None;
                     launch.authorize = None;
                     launch.return_page = None;
+                    launch.reach = None;
                 }
                 if !launch.takes_code {
                     launch.authorize = None;
+                }
+                if !launch.reached {
+                    launch.return_page = None;
                 }
                 launch
             })
@@ -546,6 +584,7 @@ impl Workspace {
         launch.device = None;
         launch.authorize = None;
         launch.return_page = None;
+        launch.reach = None;
         Ok(launch)
     }
 
@@ -593,6 +632,56 @@ impl Workspace {
         Some(entry.launch.clone())
     }
 
+    /// Opens this launch's check while its return link waits for a browser
+    /// that reached this host, and closes it otherwise: once reached, once
+    /// that link is gone (no way back any more) and once the launch ends.
+    fn sign_in_check(self: &Arc<Self>, launch: &Launch) {
+        let mut entries = self.sign_in.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(&(launch.machine_id.clone(), launch.harness)).filter(|entry| entry.launch.id == launch.id) else {
+            return;
+        };
+        if entry.launch.return_page.is_none() {
+            entry.launch.reached = false;
+        }
+        let wants = entry.launch.phase == Phase::Waiting && entry.launch.return_page.is_some() && !entry.launch.reached;
+        if wants && entry.check.is_none() {
+            // Not opened (no port here, say): no browser is told apart, so
+            // no link is given; the launch goes on to its end.
+            if let Ok((check, url)) = open_check(self.clone(), (launch.machine_id.clone(), launch.harness), launch.id.clone()) {
+                entry.check = Some(check);
+                entry.launch.reach = Some(Reach { url });
+            }
+        } else if !wants {
+            if let Some(check) = entry.check.take() {
+                check.abort();
+            }
+            entry.launch.reach = None;
+        }
+    }
+
+    /// The browser that started this launch opened its check address: if
+    /// the launch still waits and its way back is still held here (by its
+    /// CLI, or the forward to its machine), its return link is given from
+    /// now on. Otherwise nothing changes.
+    fn sign_in_reached(&self, slot: &(String, Harness), launch_id: &str) -> bool {
+        let mut entries = self.sign_in.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(slot).filter(|entry| entry.launch.id == launch_id) else {
+            return false;
+        };
+        let launch = &mut entry.launch;
+        let held = launch.return_page.as_ref()
+            .and_then(|page| claude_return_of(&json!(page.url)).ok())
+            .is_some_and(|(_, port)| !crate::sign_in_drivers::port_free(port));
+        if launch.phase != Phase::Waiting || launch.ended_at.is_some() || !held {
+            return false;
+        }
+        launch.reached = true;
+        launch.reach = None;
+        // Its check ends by itself once it answered.
+        entry.check = None;
+        true
+    }
+
     async fn sign_in_run(self: Arc<Self>, launch: Launch, target: Target, seconds: u64, cancelled: watch::Receiver<bool>,
         codes: mpsc::Receiver<String>) {
         let (tx, mut rx) = mpsc::channel::<Value>(16);
@@ -616,6 +705,7 @@ impl Workspace {
         };
         while let Some(event) = rx.recv().await {
             let now = self.sign_in_update(&launch, |launch| apply(launch, &event));
+            self.sign_in_check(&launch);
             // Ended by what Core read (a page it doesn't show, say) while the
             // CLI still runs: that CLI is asked to stop, as a cancel does.
             if now.is_some_and(|now| now.phase.ended()) {
@@ -633,6 +723,7 @@ impl Workspace {
             launch.authorize = None;
             launch.return_page = None;
         });
+        self.sign_in_check(&launch);
         // Signed in: the machine as Turns will find it, for its page and the
         // New agent dialog. The launch ends once that check is stored, so a
         // page told it ended reads the machine as checked.
@@ -646,6 +737,88 @@ impl Workspace {
             launch.ended_at = Some(stamp(chrono::Utc::now()));
         });
     }
+}
+
+/// The path a launch's check answers, before its one-time part.
+const CHECK_PATH: &str = "/yuzuno-reach/";
+
+/// A launch's check: a listener on this host's IPv4 loopback, at a port the
+/// system picks, answering `GET /yuzuno-reach/<nonce>` with this launch's
+/// own nonce (`sign_in_reached`). Its address goes only to the browser that
+/// started the launch: a browser that opens it runs where Core's loopback
+/// is, so it reaches the CLI's return address there too. Nothing else of a
+/// request is read; the CLI's own address is never touched.
+fn open_check(ws: Arc<Workspace>, slot: (String, Harness), launch_id: String) -> std::io::Result<(tokio::task::AbortHandle, String)> {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let port = listener.local_addr()?.port();
+    let nonce = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let url = format!("http://localhost:{port}{CHECK_PATH}{nonce}");
+    let task = tokio::spawn(answer_checks(listener, digest(&nonce), ws, slot, launch_id));
+    Ok((task.abort_handle(), url))
+}
+
+/// Answers a launch's check until a browser opened it while the way back
+/// held: then 204 and it closes. Anything else is a 404: another path,
+/// method or nonce, a launch that no longer waits or whose way back is gone.
+/// Up to 8 connections at once, so a browser's idle one doesn't hold up the
+/// request it then sends on another.
+async fn answer_checks(listener: tokio::net::TcpListener, nonce: String, ws: Arc<Workspace>, slot: (String, Harness), launch_id: String) {
+    let mut open = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept(), if open.len() < 8 => {
+                let Ok((stream, _)) = accepted else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    continue;
+                };
+                let (nonce, ws, slot, launch_id) = (nonce.clone(), ws.clone(), slot.clone(), launch_id.clone());
+                open.spawn(async move { answer_check(stream, &nonce, &ws, &slot, &launch_id).await });
+            }
+            Some(done) = open.join_next() => {
+                if done.unwrap_or(false) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// One connection to a launch's check: whether it was that launch's browser,
+/// while the way back held (`sign_in_reached`). Only the request's first line
+/// is read, for 2 s at most.
+async fn answer_check(mut stream: tokio::net::TcpStream, nonce: &str, ws: &Workspace, slot: &(String, Harness), launch_id: &str) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let line = tokio::time::timeout(std::time::Duration::from_secs(2), request_line(&mut stream)).await.ok().flatten();
+    let mine = line.as_deref().and_then(|line| line.strip_prefix("GET "))
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|target| target.strip_prefix(CHECK_PATH))
+        .is_some_and(|given| digest(given) == nonce);
+    let reached = mine && ws.sign_in_reached(slot, launch_id);
+    let status = if reached { "204 No Content" } else { "404 Not Found" };
+    let answer = format!("HTTP/1.1 {status}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.write_all(answer.as_bytes()).await;
+    let _ = stream.shutdown().await;
+    reached
+}
+
+/// A request's first line, up to 2 KiB; none if it doesn't come whole.
+async fn request_line(stream: &mut tokio::net::TcpStream) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    let mut seen = Vec::with_capacity(256);
+    let mut chunk = [0u8; 512];
+    while seen.len() < 2048 {
+        let read = stream.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        seen.extend_from_slice(&chunk[..read]);
+        if let Some(end) = seen.windows(2).position(|pair| pair == b"\r\n") {
+            return String::from_utf8(seen[..end].to_vec()).ok();
+        }
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -668,6 +841,7 @@ async fn start(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, J
                 launch.device = None;
                 launch.authorize = None;
                 launch.return_page = None;
+                launch.reach = None;
                 Ok((StatusCode::CONFLICT, Json(json!({"error": message, "code": "sign_in_running", "launch": launch}))).into_response())
             }
             Err(error) => Err(error.into()),

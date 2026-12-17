@@ -9,12 +9,15 @@
 // started and cancelled here. As users run it (Core takes no code): from
 // another device, Claude's sign-in says it can't be done there and starts
 // nothing; served from the Core host's loopback, Claude's page that comes
-// back to the CLI by itself, shown once this browser reached its return
-// address, or said so when it can't. Where Core takes the code (the isolated
-// preview): the one code given to the Claude sign-in this page started.
+// back to the CLI by itself, shown once this browser opened the check
+// address Core gave for that sign-in and Core saw it there; when another
+// service answers that address, or nothing does (a page through a tunnel),
+// said so with no link. Where Core takes the code (the isolated preview):
+// the one code given to the Claude sign-in this page started.
 // Screenshots and a report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/claude-sign-in-check.mjs
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium } from "playwright-core";
@@ -25,7 +28,7 @@ const dist = resolve(process.env.YUZUNO_UI_DIST), output = resolve(process.env.Y
 assert.ok(!dist.endsWith("/web/dist"), "Use a separate build");
 await mkdir(output, { recursive: true });
 const origin = "http://claude-sign-in.test";
-const report = { task: "YN-283 (R-100)", checks: [], writes: [], signIn: [], reach: [], errors: [] };
+const report = { task: "YN-283 (R-100)", checks: [], writes: [], signIn: [], reach: [], elsewhere: [], errors: [] };
 const KEY = "f".repeat(64);
 // Claude Code's link and a code as Anthropic's page shows one: synthetic.
 const LINK = "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq";
@@ -35,8 +38,9 @@ const RETURN = "https://claude.com/cai/oauth/authorize?code=true&client_id=synth
   + "&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fcallback&code_challenge=SyntheticChallenge&state=SyntheticState";
 // The Core host's own loopback: where a page that returns is offered.
 const coreHost = "http://127.0.0.1:4796";
-// Where that page comes back to, asked by the dialog (never at its callback).
-const returnAddress = "http://localhost:43123";
+// Where Core answers a launch's check, on its own loopback: one path per launch, synthetic.
+const checkOrigin = "http://localhost:43999";
+const checkOf = (id) => `${checkOrigin}/yuzuno-reach/${createHash("sha256").update(`synthetic ${id}`).digest("hex")}`;
 // Set once the browser "came back" to the CLI: its sign-in then reads as signed in.
 let cameBack = false;
 const check = (name) => {
@@ -98,7 +102,7 @@ const expect = {
     openReturn: "Open Anthropic's sign-in pageclaude.com", useCode: "The page didn't come back? Use a code instead",
     notWhole: "That isn't the whole code: copy all of it, including the # in the middle.",
     notHere: "Claude Code on Lab mini can't be signed in from this device yet. After you sign in, Anthropic's page sends the browser back to Claude Code at localhost on the computer Yuzuno Core runs on, and only a browser on that computer gets there. Open Yuzuno in a browser on that computer and sign in there; this page shows the result once Lab mini is checked again.",
-    unreachable: "This browser can't reach localhost:43123, where the sign-in comes back to Claude Code on Lab mini, so it can't finish from here. Cancel this sign-in and start it in a browser on the computer Yuzuno Core runs on.",
+    unreachable: "Yuzuno Core couldn't confirm that this browser is on the computer it runs on (a page opened through a tunnel, say), so the sign-in can't come back to Claude Code on Lab mini by itself from here, and no link is given. Signing in this way isn't supported here yet. Cancel this sign-in and start it in a browser on the computer Yuzuno Core runs on.",
     signedIn: "Claude Code on Lab mini reports it is signed in (claude.ai). The next message you send yourself confirms it works.",
     create: "Create agent", codexPlan: "Plus", notApplicable: "Not applicable",
     codex: { local: ["signedIn", "ChatGPT subscription · Plus", "Signed in with ChatGPT · Plus · 37% of the week left"],
@@ -110,7 +114,7 @@ const expect = {
     openReturn: "打开 Anthropic 登录页claude.com", useCode: "页面没有自动返回？改用代码",
     notWhole: "这不是完整的代码：请完整复制，包括中间的 #。",
     notHere: "暂时无法在这台设备上为 Lab mini 的 Claude Code 登录。登录后，Anthropic 页面会把浏览器送回运行 Yuzuno Core 那台电脑上 localhost 的 Claude Code，只有那台电脑上的浏览器能到达。请在那台电脑的浏览器中打开 Yuzuno 登录；重新检查 Lab mini 后，这里会显示结果。",
-    unreachable: "这个浏览器无法访问 localhost:43123（登录返回 Lab mini 上 Claude Code 的地址），因此无法在这里完成。请取消此次登录，并在运行 Yuzuno Core 的那台电脑的浏览器中重新开始。",
+    unreachable: "Yuzuno Core 无法确认这个浏览器在它所在的电脑上（例如经隧道打开的页面），登录无法从这里自动回到 Lab mini 上的 Claude Code，因此不给出链接。这种方式暂不支持在这里登录。请取消此次登录，并在运行 Yuzuno Core 的那台电脑的浏览器中重新开始。",
     signedIn: "Lab mini 的 Claude Code 报告已登录（claude.ai）。下一次手动发送成功后可确认实际可用。",
     create: "新建 Agent", codexPlan: "Plus", notApplicable: "不适用",
     codex: { local: ["signedIn", "ChatGPT 订阅 · Plus", "已用 ChatGPT 登录 · Plus · 本周剩余 37%"],
@@ -121,9 +125,12 @@ const expect = {
 let shown = null;
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/bin/chromium" });
 /** A page of the real UI at `at`; `takesCode`: answered as a Core that takes
- * the code (the isolated preview); `reach`: whether this browser reaches
- * the return address. */
-async function open({ language, width, selected, at = origin, takesCode = false, reach = true }) {
+ * the code (the isolated preview); `reach`: what answers a launch's check
+ * address in this browser: "core" (Core, which then gives the return link),
+ * "another service" (an answer Core never sees) or "nothing" (a page through
+ * a tunnel, say). As Core does, each Claude launch has a return link and a
+ * check, wherever the page is: only the page decides whether to open it. */
+async function open({ language, width, selected, at = origin, takesCode = false, reach = "core" }) {
   const phone = width < 600;
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone, isMobile: phone,
     deviceScaleFactor: 1, locale: language === "zh-Hans" ? "zh-CN" : "en-US", reducedMotion: "reduce" });
@@ -136,14 +143,32 @@ async function open({ language, width, selected, at = origin, takesCode = false,
   }, [language, selected]);
   // The sign-ins started here, as Core's sign-in routes would answer them.
   const signIns = new Map();
+  // A launch as Core shows it: to the page that holds its key, its check while it waits and isn't
+  // reached, its return link only once it is; to any other, neither.
+  const view = (launch, mine) => {
+    const { check, reached, ...shown } = launch;
+    if (!mine) return { ...shown, device: undefined, authorize: undefined, returnPage: undefined };
+    const waits = shown.phase === "waiting" && !shown.endedAt;
+    return { ...shown, reach: waits && check && !reached ? { url: check } : undefined, returnPage: reached ? shown.returnPage : undefined };
+  };
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url());
-    if (url.origin === returnAddress) {
-      // Asked whether it reaches there: at another path than the callback, with nothing sent.
-      report.reach.push(`${request.method()} ${url.pathname}${request.postData() ? " with a body" : ""} from ${at}`);
-      return reach ? route.fulfill({ status: 404, body: "" }) : route.abort("connectionrefused");
+    if (url.origin === checkOrigin) {
+      // A launch's check, opened: Core marks that launch only if it answers here itself.
+      const launch = [...signIns.values()].find((launch) => launch.check === url.href);
+      report.reach.push({ call: `${request.method()} ${url.pathname}${request.postData() ? " with a body" : ""} from ${at}`,
+        launch: launch?.id ?? null, answered: reach });
+      if (reach === "nothing") return route.abort("connectionrefused");
+      if (reach === "another service") return route.fulfill({ status: 200, contentType: "text/html", body: "<p>another service</p>" });
+      const mine = launch && request.method() === "GET" && launch.phase === "waiting" && !launch.reached;
+      if (mine) launch.reached = true;
+      return route.fulfill({ status: mine ? 204 : 404, body: "" });
     }
-    assert.equal(url.origin, at, "No real or third-party services");
+    if (url.origin !== at) {
+      // Nothing else: no real or third-party service, and never Claude Code's own address.
+      report.elsewhere.push(`${request.method()} ${url.href}`);
+      return route.abort("blockedbyclient");
+    }
     if (!url.pathname.startsWith("/api/")) {
       const path = resolve(dist, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
       assert.ok(path.startsWith(dist + "/"));
@@ -162,7 +187,7 @@ async function open({ language, width, selected, at = origin, takesCode = false,
         report.signIn.push(`POST ${url.pathname} (the synthetic code, with its key)`);
         for (const [slot, launch] of signIns)
           if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "verifying", authorize: undefined });
-        return respond({ launch: [...signIns.values()].find((launch) => launch.id === launchId) });
+        return respond({ launch: view([...signIns.values()].find((launch) => launch.id === launchId), mine) });
       }
       if (request.method() === "POST") {
         report.signIn.push(`POST ${url.pathname} ${request.postData()}`);
@@ -170,24 +195,26 @@ async function open({ language, width, selected, at = origin, takesCode = false,
         const launch = { id: `${harness}-${signIns.size + 1}`, machineId, harness, phase: "waiting", startedAt: new Date().toISOString(),
           deadline: new Date(Date.now() + (harness === "codex" ? 960e3 : 600e3)).toISOString(),
           ...(harness === "codex" ? { device: { verificationUrl: "https://auth.openai.com/codex/device", userCode: "WXYZ-2468" } }
-            : { ...(takesCode ? { authorize: { url: LINK } } : {}), ...(at === coreHost ? { returnPage: { url: RETURN } } : {}) }) };
+            : { ...(takesCode ? { authorize: { url: LINK } } : {}), returnPage: { url: RETURN } }) };
+        if (harness === "claude") Object.assign(launch, { check: checkOf(launch.id), reached: false });
         signIns.set(`${machineId}/${harness}`, launch);
-        return respond({ launch: { ...launch, phase: "starting", device: undefined, authorize: undefined, returnPage: undefined }, key: KEY });
+        return respond({ launch: { ...view(launch, true), phase: "starting", device: undefined, authorize: undefined, reach: undefined }, key: KEY });
       }
       if (request.method() === "DELETE") {
         report.signIn.push(`DELETE ${url.pathname}`);
         for (const [slot, launch] of signIns)
           if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "cancelled", reason: "cancelled", device: undefined, authorize: undefined,
             returnPage: undefined, endedAt: new Date().toISOString() });
-        return respond({ launch: [...signIns.values()].find((launch) => launch.id === launchId) });
+        return respond({ launch: view([...signIns.values()].find((launch) => launch.id === launchId), mine) });
       }
-      // A code given, or the browser came back to Claude Code: signed in, and the machine was checked again.
+      // A code given, or the browser came back to Claude Code (only by the link given once it reached
+      // the check): signed in, and the machine was checked again.
       for (const [slot, launch] of signIns)
-        if (launch.phase === "verifying" || (cameBack && launch.returnPage && launch.phase === "waiting"))
+        if (launch.phase === "verifying" || (cameBack && launch.reached && launch.phase === "waiting"))
           signIns.set(slot, { ...launch, phase: "signedIn", endedAt: new Date().toISOString(), checked: true, authorize: undefined,
             returnPage: undefined, account: { signedIn: true, method: "claude.ai", provider: "firstParty" } });
       return respond({ launches: [...signIns.values()].filter((launch) => launch.machineId === machineId)
-        .map((launch) => (mine ? launch : { ...launch, device: undefined, authorize: undefined, returnPage: undefined })), takesCode });
+        .map((launch) => view(launch, mine)), takesCode });
     }
     // Only display here: anything else but a read is recorded, and must not happen.
     if (request.method() !== "GET" && !url.pathname.includes("/reading") && !url.pathname.includes("/collaboration/"))
@@ -314,8 +341,8 @@ async function codeDialog(page, section, t, label, name) {
   await section.locator('[data-sign-in="open"]').waitFor({ timeout: 10_000 });
 }
 
-/** On the Core host's own screen (its loopback), once this browser reached
- * the return address: Claude's page that comes back to the CLI by itself;
+/** On the Core host's own screen (its loopback), once this browser opened
+ * the launch's check and Core saw it: Claude's page that comes back to the CLI by itself;
  * as users run it there is nothing else, where Core takes the code it is
  * folded under it. Once it came back, signed in, with no code given. */
 async function returnDialog(page, section, t, label, name, takesCode) {
@@ -350,9 +377,10 @@ async function returnDialog(page, section, t, label, name, takesCode) {
   await box.waitFor({ state: "detached" });
 }
 
-/** On the Core host's screen, as users run it, a browser that can't reach
- * the return address (a forwarded Yuzuno page, say): said so, with the port,
- * no link; cancelling ends the sign-in. */
+/** On a page served from the Core host's loopback, as users run it, a check
+ * Core didn't see (another service answered, or nothing did: a page through
+ * a tunnel, say): said it isn't supported here, no link; cancelling ends the
+ * sign-in. */
 async function unreachableDialog(page, section, t, label, name) {
   const { box, phase } = dialogOf(page);
   await section.locator('[data-sign-in="open"]').click();
@@ -472,12 +500,17 @@ try {
     let { page, context, section } = await miniSection({ language, at: coreHost });
     await returnDialog(page, section, t, label, `${language}-1440-core-host`, false);
     await context.close();
-    check(`${label}: once this browser reached the return address, Claude's page that comes back by itself, and nothing else; signed in once it came back, no code given`);
-    label = `1440 ${language} on the Core host, the return address out of reach`;
-    ({ page, context, section } = await miniSection({ language, at: coreHost, reach: false }));
+    check(`${label}: once Core saw this browser open the launch's check, Claude's page that comes back by itself, and nothing else; signed in once it came back, no code given`);
+    label = `1440 ${language} on the Core host's loopback, another service at the check's address`;
+    ({ page, context, section } = await miniSection({ language, at: coreHost, reach: "another service" }));
+    await unreachableDialog(page, section, t, label, `${language}-1440-core-host-another-service`);
+    await context.close();
+    check(`${label}: an answer Core didn't give opens nothing: not supported here, no link; cancelled`);
+    label = `1440 ${language} on a loopback page through a tunnel, nothing at the check's address`;
+    ({ page, context, section } = await miniSection({ language, at: coreHost, reach: "nothing" }));
     await unreachableDialog(page, section, t, label, `${language}-1440-core-host`);
     await context.close();
-    check(`${label}: said so, with its port, and no link; cancelled`);
+    check(`${label}: not supported here, no link; cancelled`);
     label = `1440 ${language} preview on the Core host`;
     ({ page, context, section } = await miniSection({ language, at: coreHost, takesCode: true }));
     await returnDialog(page, section, t, label, `${language}-1440-preview-core-host`, true);
@@ -487,14 +520,20 @@ try {
   assert.deepEqual(report.writes, [], "nothing written to Core but the sign-ins started here");
   // Each of 4 runs: Codex started and cancelled; Claude not started from another device, as users run it;
   // in the preview, Claude started and given its code once. On the Core host, for each language: Claude started
-  // and came back; started out of reach and cancelled; in the preview, started and came back.
-  assert.equal(report.signIn.length, 4 * 4 + 2 * 4, report.signIn.join("\n"));
+  // and came back; started, its check answered by another service, and cancelled; the same with nothing there;
+  // in the preview, started and came back.
+  assert.equal(report.signIn.length, 4 * 4 + 2 * 6, report.signIn.join("\n"));
   for (const call of report.signIn)
     assert.match(call, /^(POST \/api\/machines\/mini\/sign-in \{"harness":"(claude|codex)"\}|DELETE \/api\/machines\/mini\/sign-in\/(codex|claude)-\d+|POST \/api\/machines\/mini\/sign-in\/claude-\d+\/code \(the synthetic code, with its key\))$/);
   assert.equal(report.signIn.filter((call) => call.endsWith("/code (the synthetic code, with its key)")).length, 4, "one code each preview run");
-  // The return address was asked from the Core host only, away from its callback, with nothing sent.
-  assert.equal(report.reach.length, 6, report.reach.join("\n"));
-  for (const call of report.reach) assert.equal(call, `GET /yuzuno-reach from ${coreHost}`);
+  // Each Claude launch's own check, opened once, from the Core host's loopback page only, with nothing
+  // sent: 4 for each language. Never from another device, never Claude Code's address or anything else.
+  const reached = report.reach.map((call) => call.launch);
+  assert.equal(report.reach.length, 2 * 4, JSON.stringify(report.reach));
+  assert.ok(reached.every((id) => id !== null), "only checks Core gave");
+  for (const { call, launch } of report.reach) assert.equal(call, `GET ${new URL(checkOf(launch)).pathname} from ${coreHost}`);
+  assert.deepEqual(report.reach.map((call) => call.answered).sort(), ["another service", "another service", "core", "core", "core", "core", "nothing", "nothing"]);
+  assert.deepEqual(report.elsewhere, [], "nothing asked but the page's own origin and Core's checks");
   assert.deepEqual(report.errors, [], "no page errors");
   await writeFile(resolve(output, "claude-sign-in-check.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(`PASS ${report.checks.length} checks; screenshots in ${output}`);

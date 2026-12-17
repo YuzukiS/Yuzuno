@@ -5,8 +5,10 @@
  * OpenAI's page and a device code); then the result as the CLI reported it.
  * Closing the dialog doesn't cancel: the button says the sign-in goes on and
  * opens it again. A Claude sign-in comes back only to a browser on the Core
- * host: elsewhere, this dialog says so and starts nothing, and on the Core
- * host its link is shown once this browser reached where it comes back to.
+ * host: elsewhere, this dialog says so and starts nothing; on a page served
+ * there, it first opens the check address Core gave it, and shows the link
+ * only if Core then gives it (this browser was on the Core host, for this
+ * sign-in, while its way back held).
  * Only with a Core that takes the code Anthropic's page shows (tests and the
  * isolated preview) is there a field for it: sent once, for that machine's
  * launch, and emptied at once, or when the dialog closes. No password or
@@ -26,10 +28,9 @@ import {
   launchWords,
   onCoreHost,
   pageHost,
-  reaches,
+  reachCore,
   readLaunch,
   reasonText,
-  returnPort,
   running,
   sendCode,
   startLaunch,
@@ -101,17 +102,20 @@ export function useLaunch(machineId: string, harness: SignInHarness, every = 200
   return { launch, takesCode, error, setError, refresh, ticket, put };
 }
 
-/** Whether this browser reaches where a return link (`url`) comes back to,
- * asked once for each link; null while it is asked. */
-function useReach(url: string | undefined) {
-  const [reached, setReached] = useState<{ url: string; ok: boolean }>();
+/** Opens a launch's check address (`url`, Core's `reach`) once, then reads the launch again
+ * (`again`): true once both are done. Whether this browser got there is Core's to say, by giving the
+ * return link or not; nothing is read from the check's own answer. */
+function useReach(url: string | undefined, again: () => Promise<unknown>) {
+  const [done, setDone] = useState<string>();
+  const after = useRef(again);
+  useLayoutEffect(() => { after.current = again; });
   useEffect(() => {
     if (!url) return;
     let live = true;
-    void reaches(url).then((ok) => { if (live) setReached({ url, ok }); });
+    void reachCore(url).then(() => after.current()).finally(() => { if (live) setDone(url); });
     return () => { live = false; };
   }, [url]);
-  return url && reached?.url === url ? reached.ok : null;
+  return !!url && done === url;
 }
 
 type LaunchProps = {
@@ -138,11 +142,14 @@ export function SignInLaunch(props: LaunchProps) {
 function MachineSignIn({ machineId, machineName, harness, who, language, onSignedIn }: LaunchProps) {
   const t = launchWords(language);
   const { launch, takesCode, error, setError, refresh, ticket, put } = useLaunch(machineId, harness);
-  // Where a Claude sign-in can come back by itself: this page is on the Core
-  // host, and this browser reaches its link's return address.
+  // Where a Claude sign-in can come back by itself: a page served on the Core
+  // host opens the check Core gave it, and Core gives the link only if this
+  // browser got there.
   const here = onCoreHost();
-  const back = harness === "claude" && here && launch?.phase === "waiting" && !launch.endedAt ? launch.returnPage : undefined;
-  const reached = useReach(back?.url);
+  const claudeWaits = harness === "claude" && here && launch?.phase === "waiting" && !launch.endedAt;
+  const check = claudeWaits ? launch?.reach : undefined;
+  const checked = useReach(check?.url, () => refresh(launch?.id));
+  const back = claudeWaits ? launch?.returnPage : undefined;
   const [open, setOpen] = useState(false);
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -279,10 +286,11 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
     const mine = holds(launch.id);
     // Only from a Core that takes the code Anthropic's page shows.
     const page = launch.authorize;
-    // On the Core host, once this browser reached its return address, the
-    // link that comes back to the CLI by itself comes first.
-    const returns = !!back && reached === true;
-    const stuck = !!back && reached === false && !page;
+    // On the Core host, once Core gave it, the link that comes back to the
+    // CLI by itself comes first. Checked and not given: not from here.
+    const returns = !!back;
+    const checking = !!check && !back && !checked;
+    const stuck = !!check && !back && checked && !page;
     const codeSteps = page && (
       <>
         <p>{t.linkStep}</p>
@@ -318,15 +326,15 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
         {launch.phase === "starting" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.starting}</p>}
         {launch.phase === "verifying" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.verifying}</p>}
         {waiting && !mine && <p data-sign-in="elsewhere">{t.elsewhere}</p>}
-        {waiting && mine && harness === "claude" && !page && !back && (
+        {waiting && mine && harness === "claude" && !page && !back && !check && (
           <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.gettingLink}</p>
         )}
-        {waiting && harness === "claude" && back && reached === null && (
+        {waiting && harness === "claude" && checking && (
           <p role="status" data-sign-in="reaching"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.checkingReach}</p>
         )}
         {waiting && harness === "claude" && stuck && (
           <p className="sign-in-result warn" data-sign-in="unreachable" role="alert">
-            <CircleAlert size={16} aria-hidden="true" />{t.unreachable(machineName, returnPort(back?.url ?? ""))}
+            <CircleAlert size={16} aria-hidden="true" />{t.unreachable(machineName)}
           </p>
         )}
         {waiting && harness === "claude" && back && returns && (
@@ -346,7 +354,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
             )}
           </>
         )}
-        {waiting && harness === "claude" && (!back || reached === false) && codeSteps}
+        {waiting && harness === "claude" && !back && (!check || checked) && codeSteps}
         {waiting && harness === "codex" && launch.device && (
           <>
             <p>{t.waitingCodex(until)}</p>

@@ -26,7 +26,7 @@ fn launch(harness: Harness) -> Launch {
     Launch {
         id: "l-1".into(), machine_id: "lab".into(), harness, phase: Phase::Starting,
         started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, authorize: None, return_page: None,
-        takes_code: false, reason: None, message: None, exit_code: None, unverified_host: None, account: None, checked: None,
+        reach: None, reached: false, takes_code: false, reason: None, message: None, exit_code: None, unverified_host: None, account: None, checked: None,
     }
 }
 
@@ -975,17 +975,37 @@ async fn the_core_hosts_claude_gives_the_link_that_returns_to_it() {
     assert!(!browser.parent().unwrap().exists(), "the recorder's folder is removed");
 }
 
-/// The return link `machine`'s launch shows `key`, once it does.
-async fn shown_return(ws: &Workspace, machine: &str, key: &str) -> Authorize {
+/// The check address `machine`'s launch gives `key`, once it does: its
+/// return link waits for a browser that reached this host.
+async fn check_of(ws: &Workspace, machine: &str, key: &str) -> String {
     let clock = std::time::Instant::now();
     loop {
         let launch = ws.sign_in_launches(machine, Some(key)).into_iter().next().unwrap();
-        if let Some(page) = launch.return_page {
-            return page;
+        if let Some(reach) = launch.reach {
+            assert_eq!(launch.return_page, None, "{machine}: no link before the check");
+            return reach.url;
         }
-        assert!(clock.elapsed() < Duration::from_secs(20), "{machine}: no return link: {launch:?}");
+        assert!(clock.elapsed() < Duration::from_secs(20), "{machine}: no check: {launch:?}");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// What a browser asks at `url`: its status, or none if nothing answers
+/// there. No proxy: this host's loopback only.
+async fn opened(url: &str) -> Option<u16> {
+    let web = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+    web.get(url).send().await.ok().map(|answer| answer.status().as_u16())
+}
+
+/// The return link `machine`'s launch shows `key` once that browser opened
+/// its check here, as a browser on this host does.
+async fn shown_return(ws: &Workspace, machine: &str, key: &str) -> Authorize {
+    let check = check_of(ws, machine, key).await;
+    assert_eq!(opened(&check).await, Some(204), "{machine}: reached here");
+    let launch = ws.sign_in_launches(machine, Some(key)).into_iter().next().unwrap();
+    assert_eq!(launch.reach, None, "{machine}: checked once");
+    let page = launch.return_page.clone();
+    page.unwrap_or_else(|| panic!("{machine}: no return link once reached: {launch:?}"))
 }
 
 /// Waits until nothing listens at `port` here, up to 10 s.
@@ -1078,6 +1098,118 @@ async fn a_machines_claude_returns_here_through_a_forward_while_it_signs_in() {
     reach(&ws, "return-taken-code", Harness::Claude, Some(&key), Phase::SignedIn).await;
 }
 
+/// An ordinary HTTP service on this host's loopback answering 200 to any
+/// request, as some other program on a browser's computer might; its port.
+async fn any_service() -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut chunk = [0u8; 1024];
+            let _ = stream.read(&mut chunk).await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+        }
+    });
+    port
+}
+
+/// The return link goes only to a browser that reached this host for this
+/// sign-in: the one that started it, having opened that sign-in's own check
+/// here while its way back was held. Never for an answer from another HTTP
+/// service (a browser elsewhere, at its own localhost), another path,
+/// method or nonce, an earlier sign-in's check, another browser's key, or a
+/// way back no longer held; once reached or ended, the check answers no one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_link_goes_only_to_a_browser_that_reached_this_host_for_this_sign_in() {
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    // An earlier sign-in, its check kept by a page: closed once it ended.
+    let (_e, _earlier_bin) = returns_at(&ws, "check-earlier", free_port());
+    let (earlier, earlier_key) = ws.sign_in_start("check-earlier", Harness::Claude).await.unwrap();
+    let earlier_check = check_of(&ws, "check-earlier", &earlier_key).await;
+    ws.sign_in_cancel("check-earlier", &earlier.id).unwrap();
+    let ended = reach(&ws, "check-earlier", Harness::Claude, Some(&earlier_key), Phase::Cancelled).await;
+    assert_eq!((ended.reach, ended.return_page), (None, None));
+    assert_eq!(opened(&earlier_check).await, None, "an ended sign-in's check answers no one");
+
+    let port = free_port();
+    let (_a, bin) = returns_at(&ws, "check-a", port);
+    let (_, key) = ws.sign_in_start("check-a", Harness::Claude).await.unwrap();
+    let check = check_of(&ws, "check-a", &key).await;
+    let url = reqwest::Url::parse(&check).unwrap();
+    let (at, nonce) = (url.port().unwrap(), url.path().strip_prefix("/yuzuno-reach/").unwrap().to_owned());
+    assert_eq!((url.scheme(), url.host_str(), nonce.len()), ("http", Some("localhost"), 64), "{check}");
+    assert_ne!(at, port, "Core's own address, never the CLI's");
+    for other in [None, Some(earlier_key.as_str())] {
+        let seen = ws.sign_in_launches("check-a", other).into_iter().next().unwrap();
+        assert_eq!((seen.reach, seen.return_page), (None, None), "another browser is told neither");
+    }
+
+    // A browser elsewhere reaching some other HTTP service at its own
+    // localhost: answered there, and nothing here.
+    let service = any_service().await;
+    assert_eq!(opened(&check.replace(&format!(":{at}/"), &format!(":{service}/"))).await, Some(200));
+    let earlier_nonce = reqwest::Url::parse(&earlier_check).unwrap().path().to_owned();
+    let web = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+    for (wrong, why) in [
+        (format!("http://localhost:{at}/yuzuno-reach/{}", "0".repeat(64)), "another nonce"),
+        (format!("http://localhost:{at}{earlier_nonce}"), "an earlier sign-in's nonce"),
+        (format!("http://localhost:{at}/yuzuno-reach"), "no nonce"),
+        (format!("http://localhost:{at}/callback?code=SyntheticCode0123&state=SyntheticState"), "the CLI's path"),
+    ] {
+        assert_eq!(opened(&wrong).await, Some(404), "{why}");
+    }
+    assert_eq!(web.post(&check).send().await.unwrap().status().as_u16(), 404, "another method");
+    let waiting = ws.sign_in_launches("check-a", Some(&key)).into_iter().next().unwrap();
+    assert_eq!((waiting.phase, waiting.return_page, waiting.reach.map(|reach| reach.url)), (Phase::Waiting, None, Some(check.clone())),
+        "none of it gives the link");
+
+    // This browser, here, for this sign-in: the link, once; connections
+    // it left idle (preconnected, say) don't hold it up.
+    let idle: Vec<_> = (0..3).map(|_| std::net::TcpStream::connect(("127.0.0.1", at)).unwrap()).collect();
+    let clock = std::time::Instant::now();
+    assert_eq!(opened(&check).await, Some(204));
+    assert!(clock.elapsed() < Duration::from_millis(1500), "answered at once: {:?}", clock.elapsed());
+    drop(idle);
+    let shown = ws.sign_in_launches("check-a", Some(&key)).into_iter().next().unwrap();
+    assert_eq!((shown.reach, shown.return_page.map(|page| page.url)), (None, Some(reqwest::Url::parse(&returning(port)).unwrap().to_string())));
+    assert_eq!(ws.sign_in_launches("check-a", None)[0].return_page, None, "still only to the browser that started it");
+    assert_eq!(opened(&check).await, None, "a reached check closes");
+    std::fs::write(bin.join("returned"), "").unwrap();
+    reach(&ws, "check-a", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    let_go(port, "signed in").await;
+
+    // A way back no longer held here (its CLI's listener, or the forward,
+    // gone): the browser reached this host, but there is nothing to return to.
+    let gone = free_port();
+    let slot = ("check-held".to_owned(), Harness::Claude);
+    let mut waits = launch(Harness::Claude);
+    (waits.id, waits.machine_id, waits.phase) = ("l-held".into(), slot.0.clone(), Phase::Waiting);
+    waits.return_page = Some(claude_return_of_test(gone));
+    let (cancel, _) = watch::channel(false);
+    let (code, _) = mpsc::channel(1);
+    ws.sign_in.entries.lock().unwrap().insert(slot.clone(), Entry { launch: waits, holder: String::new(), cancel, code, check: None });
+    assert!(!ws.sign_in_reached(&slot, "l-held"), "nothing holds its port");
+    let held = std::net::TcpListener::bind(("127.0.0.1", gone)).unwrap();
+    assert!(!ws.sign_in_reached(&slot, "another launch"), "another launch's check");
+    assert!(ws.sign_in_reached(&slot, "l-held"), "held again");
+    drop(held);
+
+    // Reached for one link only: the same link again keeps it, another
+    // (its CLI started over at another port, say) is reached anew.
+    let mut was = launch(Harness::Claude);
+    (was.phase, was.return_page, was.reached) = (Phase::Waiting, Some(claude_return_of_test(gone)), true);
+    apply(&mut was, &json!({"event": "returnPage", "url": returning(gone)}));
+    assert!(was.reached, "the same link");
+    apply(&mut was, &json!({"event": "returnPage", "url": returning(free_port())}));
+    assert!(!was.reached, "another link");
+}
+
+fn claude_return_of_test(port: u16) -> Authorize {
+    crate::sign_in_drivers::claude_return_of(&json!(returning(port))).unwrap().0
+}
+
 /// A Claude sign-in with no way back, as built for users (no code taken):
 /// its CLI gave its BROWSER no link within NO_RETURN_AFTER of asking for a
 /// code, on the Core host or over SSH, or the forward to the machine failed
@@ -1115,11 +1247,12 @@ async fn a_claude_sign_in_with_no_way_back_ends_saying_why() {
     let (_b, bin) = returns_at(&ws, "forward-ends", port);
     forwarding("forward-ends", "brief");
     let (_, key) = ws.sign_in_start("forward-ends", Harness::Claude).await.unwrap();
-    shown_return(&ws, "forward-ends", &key).await;
+    let check = check_of(&ws, "forward-ends", &key).await;
     let ended = reach(&ws, "forward-ends", Harness::Claude, Some(&key), Phase::Failed).await;
-    assert_eq!((ended.reason.as_deref(), ended.return_page), (Some("claudeReturnForwardFailed"), None));
+    assert_eq!((ended.reason.as_deref(), ended.return_page, ended.reach), (Some("claudeReturnForwardFailed"), None, None));
     until_noted(&bin.join("stopped")).await;
     let_go(port, "forward ended").await;
+    assert_eq!(opened(&check).await, None, "its check closed with its way back");
 }
 
 /// On the Core host, the port Claude Code returns to is let go once its

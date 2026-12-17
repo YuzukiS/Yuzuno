@@ -632,7 +632,7 @@ pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: 
 
 /// Whether nothing listens at `port` on this host's loopback: a probe that
 /// binds and lets go, and so never reaches what listens there.
-fn port_free(port: u16) -> bool {
+pub(crate) fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 

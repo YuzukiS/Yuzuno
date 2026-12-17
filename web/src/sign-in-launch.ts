@@ -26,8 +26,12 @@ export type Launch = {
    * only from a Core that takes that code. */
   authorize?: { url: string };
   /** Claude Code's link for a browser on the Core host: once signed in there, Anthropic's page
-   * returns to that CLI by itself, with no code (`onCoreHost`). */
+   * returns to that CLI by itself, with no code. Core gives it only once this browser opened
+   * `reach`, so only to a browser that is where that return goes. */
   returnPage?: { url: string };
+  /** Until then, where this browser goes first (`reachCore`): a one-time address on the Core host's
+   * loopback that only Core answers, for this launch. */
+  reach?: { url: string };
   /** Why it ended; while it waits again, why (`claudeCodeIncomplete`). */
   reason?: string;
   message?: string;
@@ -96,41 +100,26 @@ export async function sendCode(machineId: string, launchId: string, code: string
     { method: "POST", headers, body: JSON.stringify({ code }) })).launch;
 }
 
-/** Whether this page is served from the Core host's own loopback, so this
- * browser likely runs there and reaches that host's `localhost`: where a
- * Claude sign-in's page can return to its CLI by itself (Core forwards a
- * machine's return address there). A phone or another computer never is.
- * Whether it does is asked once there is a return link (`reaches`). */
+/** Whether this page is served from the Core host's own loopback. Only such a page asks Core
+ * whether this browser is there (`reachCore`): it needs no permission to reach `localhost`, and a
+ * phone or another computer is never served so. Being served so proves nothing (a page through a
+ * tunnel is too): only Core's answer to `reach` gives the link that returns by itself. */
 export function onCoreHost(hostname = window.location.hostname) {
   return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
 }
 
-/** The port on `localhost` a return link sends the browser back to, from its `redirect_uri`. */
-export function returnPort(url: string) {
-  try {
-    const back = new URL(new URL(url).searchParams.get("redirect_uri") ?? "");
-    return back.protocol === "http:" && back.hostname === "localhost" && /^\d+$/.test(back.port) ? back.port : "";
-  } catch {
-    return "";
-  }
-}
-
-/** Whether this browser reaches the address a return link sends it back to,
- * `localhost:<port>`, so that link can come back from here: asked once, at
- * another path there, which Claude Code's listener answers with a 404 and
- * leaves alone (2.1.337); never at its callback, which would end the sign-in.
- * Nothing is read from the answer, and nothing but the request is sent. */
-export async function reaches(url: string, wait = 3000) {
-  const port = returnPort(url);
-  if (!port) return false;
+/** Opens the address Core gave this page (`Launch.reach`), as `GET` with nothing else: no
+ * credentials, referrer or cache, and nothing read from the answer. Core answers it only on its own
+ * host's loopback and only for this launch; whether this browser got there is what Core says next,
+ * by giving the return link or not. Never Claude Code's own address. Given up after `wait` ms. */
+export async function reachCore(url: string, wait = 3000) {
+  if (!/^http:\/\/localhost:\d{1,5}\/yuzuno-reach\/[0-9a-f]{64}$/.test(url)) return;
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), wait);
   try {
-    await fetch(`http://localhost:${port}/yuzuno-reach`, { mode: "no-cors", cache: "no-store", credentials: "omit",
-      referrerPolicy: "no-referrer", signal: stop.signal });
-    return true;
+    await fetch(url, { mode: "no-cors", cache: "no-store", credentials: "omit", referrerPolicy: "no-referrer", signal: stop.signal });
   } catch {
-    return false;
+    /* not reached from here: Core gives no link */
   } finally {
     clearTimeout(timer);
   }
@@ -183,8 +172,8 @@ export const launchWords = strings({
   authorize: "Authorize and start",
   starting: "Starting the official CLI…",
   gettingLink: "Starting Claude Code and getting its sign-in link…",
-  checkingReach: "Checking that this browser reaches the address the sign-in comes back to…",
-  unreachable: (machine: string, port: string) => `This browser can't reach localhost:${port}, where the sign-in comes back to Claude Code on ${machine}, so it can't finish from here. Cancel this sign-in and start it in a browser on the computer Yuzuno Core runs on.`,
+  checkingReach: "Checking that this browser is on the computer Yuzuno Core runs on…",
+  unreachable: (machine: string) => `Yuzuno Core couldn't confirm that this browser is on the computer it runs on (a page opened through a tunnel, say), so the sign-in can't come back to Claude Code on ${machine} by itself from here, and no link is given. Signing in this way isn't supported here yet. Cancel this sign-in and start it in a browser on the computer Yuzuno Core runs on.`,
   linkStep: "1. Open Anthropic's sign-in page and sign in.",
   openPage: "Open Anthropic's sign-in page",
   codeStep: (until: string) => `2. Paste the code Anthropic's page shows, before ${until}.`,
@@ -287,8 +276,8 @@ export const launchWords = strings({
   authorize: "授权并开始登录",
   starting: "正在启动官方 CLI…",
   gettingLink: "正在启动 Claude Code 并获取登录链接…",
-  checkingReach: "正在确认这个浏览器能到达登录返回的地址…",
-  unreachable: (machine: string, port: string) => `这个浏览器无法访问 localhost:${port}（登录返回 ${machine} 上 Claude Code 的地址），因此无法在这里完成。请取消此次登录，并在运行 Yuzuno Core 的那台电脑的浏览器中重新开始。`,
+  checkingReach: "正在确认这个浏览器是否在运行 Yuzuno Core 的电脑上…",
+  unreachable: (machine: string) => `Yuzuno Core 无法确认这个浏览器在它所在的电脑上（例如经隧道打开的页面），登录无法从这里自动回到 ${machine} 上的 Claude Code，因此不给出链接。这种方式暂不支持在这里登录。请取消此次登录，并在运行 Yuzuno Core 的那台电脑的浏览器中重新开始。`,
   linkStep: "1. 打开 Anthropic 登录页并登录。",
   openPage: "打开 Anthropic 登录页",
   codeStep: (until: string) => `2. 在 ${until} 前粘贴 Anthropic 页面显示的代码。`,
