@@ -1098,6 +1098,57 @@ async fn a_machines_claude_returns_here_through_a_forward_while_it_signs_in() {
     reach(&ws, "return-taken-code", Harness::Claude, Some(&key), Phase::SignedIn).await;
 }
 
+/// Machine `id`'s helper output breaks once `file` exists
+/// (`remote::GARBLED_HELPER`); with none, it no longer does.
+fn garbling(id: &str, file: Option<&std::path::Path>) {
+    let mut hosts = crate::remote::SIGN_IN_HOSTS.lock().unwrap();
+    let (_, env) = hosts.iter_mut().find(|(host, _)| host == id).unwrap();
+    env.retain(|(name, _)| name != "GARBLE");
+    if let Some(file) = file {
+        env.push(("GARBLE".into(), file.to_string_lossy().into_owned()));
+    }
+}
+
+/// Over SSH, a Claude sign-in whose helper's output breaks once its return
+/// address is forwarded here (a line that is not UTF-8, an ordinary I/O
+/// failure reading it) ends at once as failed. Before it ends, the helper is
+/// waited for, having stopped the machine's CLI, and the forward is ended,
+/// letting go of its port. The same machine's Claude Code then signs in
+/// again on the same Core, through a forward at the same port.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machines_sign_in_whose_helper_output_breaks_ends_and_lets_go_of_its_forward() {
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    let port = free_port();
+    let (_g, bin) = returns_at(&ws, "garbled", port);
+    let garble = bin.join("garble");
+    garbling("garbled", Some(&garble));
+    let (broken, key) = ws.sign_in_start("garbled", Harness::Claude).await.unwrap();
+    shown_return(&ws, "garbled", &key).await;
+    assert!(listened(port), "forwarded");
+    until_noted(&bin.join("waiting")).await;
+    std::fs::write(&garble, "").unwrap();
+    let clock = std::time::Instant::now();
+    let ended = reach(&ws, "garbled", Harness::Claude, Some(&key), Phase::Failed).await;
+    assert!(clock.elapsed() < Duration::from_secs(10), "ended at once, not at its time limit");
+    // An I/O error, by its kind (sign_in_run).
+    assert_eq!((ended.id.as_str(), ended.reason.as_deref(), ended.return_page), (broken.id.as_str(), Some("startFailed"), None));
+    assert!(!listened(port), "the forward let go of its port before the launch ended");
+    assert_eq!(noted(&bin, "stopped").trim(), "term", "the machine's CLI was stopped");
+    let helper: i32 = noted(&bin, "garble.pid").trim().parse().unwrap();
+    let helper = rustix::process::Pid::from_raw(helper).unwrap();
+    assert!(rustix::process::test_kill_process(helper).is_err(), "the helper was waited for");
+
+    garbling("garbled", None);
+    let (next, key) = ws.sign_in_start("garbled", Harness::Claude).await.expect("the next sign-in starts");
+    assert_ne!(next.id, broken.id);
+    shown_return(&ws, "garbled", &key).await;
+    assert!(listened(port), "forwarded again");
+    std::fs::write(bin.join("returned"), "").unwrap();
+    reach(&ws, "garbled", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    let_go(port, "signed in").await;
+}
+
 /// An ordinary HTTP service on this host's loopback answering 200 to any
 /// request, as some other program on a browser's computer might; its port.
 async fn any_service() -> u16 {

@@ -555,8 +555,12 @@ pub(crate) async fn local_codex(program: &str, tx: &mpsc::Sender<Value>, mut can
 /// its own, given the request on its first line, then a line for each code
 /// from `codes` (`{"code": ...}`) and `cancel`; its event lines are passed
 /// on, at most LINE_BYTES each. Claude Code's return link goes on once its
-/// return address is forwarded here (`forward_return`), for as long as the
-/// sign-in runs.
+/// return address is forwarded here (`Forward`), for as long as the sign-in
+/// runs. However it ends (the helper done, a cancel, the time limit, or an
+/// error writing to the helper, reading its lines or passing them on), the
+/// helper and the forward are ended and waited for before this returns: until
+/// then the launch would stay running, refusing the machine's next sign-in,
+/// and the forwarded port stay held.
 pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: &mpsc::Sender<Value>,
     mut codes: mpsc::Receiver<String>, mut cancelled: watch::Receiver<bool>, seconds: u64) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -574,60 +578,66 @@ pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: 
         .context("Could not start OpenSSH")?;
     let mut stdin = child.stdin.take().context("SSH stdin is not available")?;
     let stdout = child.stdout.take().context("SSH stdout is not available")?;
-    let mut line = serde_json::to_vec(&request)?;
-    line.push(b'\n');
-    stdin.write_all(&line).await?;
-    stdin.flush().await?;
     let mut lines = tokio::io::BufReader::new(stdout).take(64 * LINE_BYTES as u64).lines();
-    // The helper ends itself at its deadline; this is in case it does not.
-    let backstop = tokio::time::sleep(Duration::from_secs(seconds + 60));
-    tokio::pin!(backstop);
-    let mut sent = false;
-    let mut forward: Option<tokio::task::JoinHandle<()>> = None;
-    loop {
-        tokio::select! {
-            next = lines.next_line() => match next? {
-                Some(text) if text.len() <= LINE_BYTES => match serde_json::from_str::<Value>(&text) {
-                    // One only; a link not Anthropic's goes on to end the launch.
-                    Ok(event) if event["event"] == "returnPage" => match claude_return_of(&event["url"]) {
-                        Ok((_, port)) if forward.is_none() => {
-                            forward = Some(tokio::spawn(forward_return(machine.clone(), port, event, tx.clone())));
-                        }
-                        Ok(_) => {}
-                        Err(_) => tx.send(event).await?,
+    let mut forward: Option<Forward> = None;
+    let result = async {
+        let mut line = serde_json::to_vec(&request)?;
+        line.push(b'\n');
+        stdin.write_all(&line).await?;
+        stdin.flush().await?;
+        // The helper ends itself at its deadline; this is in case it does not.
+        let backstop = tokio::time::sleep(Duration::from_secs(seconds + 60));
+        tokio::pin!(backstop);
+        let mut sent = false;
+        loop {
+            tokio::select! {
+                next = lines.next_line() => match next? {
+                    Some(text) if text.len() <= LINE_BYTES => match serde_json::from_str::<Value>(&text) {
+                        // One only; a link not Anthropic's goes on to end the launch.
+                        Ok(event) if event["event"] == "returnPage" => match claude_return_of(&event["url"]) {
+                            Ok((_, port)) if forward.is_none() => {
+                                forward = Some(Forward::start(machine.clone(), port, event, tx.clone()));
+                            }
+                            Ok(_) => {}
+                            Err(_) => tx.send(event).await?,
+                        },
+                        Ok(event) => tx.send(event).await?,
+                        Err(_) => {}
                     },
-                    Ok(event) => tx.send(event).await?,
-                    Err(_) => {}
+                    Some(_) => {}
+                    None => break,
                 },
-                Some(_) => {}
-                None => break,
-            },
-            Some(code) = codes.recv(), if !sent => {
-                let mut line = serde_json::to_vec(&json!({"code": code}))?;
-                line.push(b'\n');
-                let _ = stdin.write_all(&line).await;
-                let _ = stdin.flush().await;
-            }
-            _ = asked(&mut cancelled), if !sent => {
-                sent = true;
-                let _ = stdin.write_all(b"cancel\n").await;
-                let _ = stdin.flush().await;
-            }
-            _ = &mut backstop => {
-                let _ = child.kill().await;
-                tx.send(json!({"event": "ended", "reason": "timedOut"})).await?;
-                break;
+                Some(code) = codes.recv(), if !sent => {
+                    let mut line = serde_json::to_vec(&json!({"code": code}))?;
+                    line.push(b'\n');
+                    let _ = stdin.write_all(&line).await;
+                    let _ = stdin.flush().await;
+                }
+                _ = asked(&mut cancelled), if !sent => {
+                    sent = true;
+                    let _ = stdin.write_all(b"cancel\n").await;
+                    let _ = stdin.flush().await;
+                }
+                _ = &mut backstop => {
+                    let _ = child.kill().await;
+                    tx.send(json!({"event": "ended", "reason": "timedOut"})).await?;
+                    break;
+                }
             }
         }
-    }
+        Result::<()>::Ok(())
+    }.await;
+    // Its stdin closing stops the helper's CLI as a cancel does
+    // (remote_helper.py `Stop`); a helper still there after 5 s is killed.
+    // Either way it is waited for.
     drop(stdin);
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    // The forward ends with the sign-in (its SSH is killed as it is dropped).
-    if let Some(forward) = forward {
-        forward.abort();
-        let _ = forward.await;
+    if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+        let _ = child.kill().await;
     }
-    Ok(())
+    if let Some(forward) = forward {
+        forward.end().await;
+    }
+    result
 }
 
 /// Whether nothing listens at `port` on this host's loopback: a probe that
@@ -636,14 +646,49 @@ pub(crate) fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
+/// A Claude sign-in's return address forwarded here from its SSH machine
+/// (`forward_return`), held until `end`.
+struct Forward {
+    end: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Forward {
+    fn start(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>) -> Self {
+        let (end, ended) = tokio::sync::oneshot::channel();
+        Self { end: Some(end), task: tokio::spawn(forward_return(machine, port, event, tx, ended)) }
+    }
+
+    /// Ends it and waits until it ended: its SSH stopped and waited for, so
+    /// the port is let go, and its sender of the sign-in's events dropped.
+    /// One not ended within 5 s is aborted, its SSH killed as it is dropped.
+    async fn end(mut self) {
+        drop(self.end.take());
+        if tokio::time::timeout(Duration::from_secs(5), &mut self.task).await.is_err() {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
+    }
+}
+
+impl Drop for Forward {
+    /// Dropped without `end` (its driver dropped): aborted, its SSH killed
+    /// as it is dropped.
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 /// Where a browser on the Core host is sent back after signing in to the
 /// machine's Claude Code: `localhost:<port>` there, forwarded to the same
 /// port on this host's loopback by OpenSSH (`remote::sign_in_forward`), which
 /// carries it unread. Once the forward listens, its link goes on (`event`);
-/// then it is held until the sign-in ends and this task is dropped. A port
-/// already taken here, or a forward that does not listen within 15 s or
-/// ends before the sign-in, is `noReturn`, saying which.
-async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>) {
+/// then it is held until the sign-in ends (`ended`). Its SSH is stopped and
+/// waited for however this ends, so the port is let go. A port already
+/// taken here, or a forward that does not listen within 15 s or ends before
+/// the sign-in, is `noReturn`, saying which.
+async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>,
+    mut ended: tokio::sync::oneshot::Receiver<()>) {
     let failed = json!({"event": "noReturn", "reason": "claudeReturnForwardFailed"});
     if !port_free(port) {
         let _ = tx.send(json!({"event": "noReturn", "reason": "claudeReturnPortTaken"})).await;
@@ -656,19 +701,32 @@ async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mps
         let _ = tx.send(failed).await;
         return;
     };
+    let gone = tokio::select! {
+        gone = held(&mut forward, port, event, &tx) => gone,
+        _ = &mut ended => false,
+    };
+    let _ = forward.kill().await;
+    if gone {
+        let _ = tx.send(failed).await;
+    }
+}
+
+/// Holds a forward: its link goes on once it listens, then it is held while
+/// it runs. Whether it failed while the sign-in runs: not listening within
+/// 15 s, or gone once its link went on, which then no longer returns.
+async fn held(forward: &mut tokio::process::Child, port: u16, event: Value, tx: &mpsc::Sender<Value>) -> bool {
     let until = tokio::time::Instant::now() + Duration::from_secs(15);
     while port_free(port) {
         if !matches!(forward.try_wait(), Ok(None)) || tokio::time::Instant::now() >= until {
-            let _ = tx.send(failed).await;
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    if tx.send(event).await.is_ok() {
-        let _ = forward.wait().await;
-        // Gone before the sign-in ended: its link no longer returns.
-        let _ = tx.send(failed).await;
+    if tx.send(event).await.is_err() {
+        return false;
     }
+    let _ = forward.wait().await;
+    true
 }
 
 /// The CLI under a pseudo-terminal of its own, as the leader of a new

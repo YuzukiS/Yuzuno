@@ -413,6 +413,34 @@ pub(crate) fn stand_in_answer(machine: &RemoteMachine) -> Option<Arc<dyn Fn(&Val
 #[cfg(test)]
 pub(crate) static SIGN_IN_HOSTS: std::sync::Mutex<Vec<(String, Vec<(String, String)>)>> = std::sync::Mutex::new(Vec::new());
 
+/// Tests: a machine whose environment there has GARBLE (a file) runs the
+/// helper under this, which passes its lines on, until that file exists:
+/// then a line that is not UTF-8, an ordinary failure reading its output.
+/// The helper goes on as before, and this ends with it. Its process ID is
+/// noted in `<file>.pid`.
+#[cfg(test)]
+const GARBLED_HELPER: &str = r#"import os, subprocess, sys, threading, time
+with open(sys.argv[2] + ".pid", "w") as pid:
+    pid.write(str(os.getpid()))
+lock = threading.Lock()
+def garble():
+    while not os.path.exists(sys.argv[2]):
+        time.sleep(0.05)
+    with lock:
+        sys.stdout.buffer.write(b"\xff\xfe broken\n")
+        sys.stdout.buffer.flush()
+threading.Thread(target=garble, daemon=True).start()
+helper = subprocess.Popen([sys.executable, "-c", sys.argv[1]], stdout=subprocess.PIPE)
+for line in helper.stdout:
+    with lock:
+        try:
+            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.flush()
+        except BrokenPipeError:
+            pass
+sys.exit(helper.wait())
+"#;
+
 /// The helper a sign-in launch talks to (sign_in_launch.rs): over a
 /// connection of its own, never a shared one, as it waits on the user for
 /// minutes. Only fixed helper code enters the shell command; the request
@@ -421,7 +449,11 @@ pub(crate) fn sign_in_helper(machine: &RemoteMachine) -> Result<Command> {
     #[cfg(test)]
     if let Some((_, env)) = SIGN_IN_HOSTS.lock().unwrap().iter().find(|(id, _)| *id == machine.id) {
         let mut command = Command::new("python3");
-        command.args(["-c", HELPER]).env_clear().envs(env.iter().cloned());
+        match env.iter().find(|(name, _)| name == "GARBLE") {
+            Some((_, file)) => command.args(["-c", GARBLED_HELPER, HELPER, file]),
+            None => command.args(["-c", HELPER]),
+        };
+        command.env_clear().envs(env.iter().cloned());
         return Ok(command);
     }
     validate_machine(machine)?;
