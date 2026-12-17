@@ -71,6 +71,7 @@ pub mod gpu_sampler;
 pub mod machine_load;
 mod machine_list;
 pub mod machine_first_run;
+pub mod folder_list;
 pub mod machines;
 pub mod model;
 pub mod message_content;
