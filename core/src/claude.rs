@@ -333,6 +333,23 @@ impl Bridge {
         self.diagnostics.lock().unwrap().clone()
     }
 
+    /// A bridge with no process: a test reads the commands sent to it and
+    /// answers each one (`answer`).
+    #[cfg(test)]
+    pub(crate) fn scripted() -> (Arc<Bridge>, mpsc::Receiver<Value>) {
+        let (tx, commands) = mpsc::channel(16);
+        let bridge = Arc::new(Bridge { tx, pending: Default::default(), next: AtomicU64::new(1), shutdown: watch::channel(false).0,
+            stopped: watch::channel(None).1, diagnostics: Default::default(), stderr_closed: watch::channel(true).1, pid: None,
+            control: mpsc::channel(1).0, accepting: AtomicBool::new(true) });
+        (bridge, commands)
+    }
+    /// The answer to a command `scripted` read.
+    #[cfg(test)]
+    pub(crate) async fn answer(&self, command: &Value, answer: Result<Value>) {
+        let id: u64 = command["id"].as_str().and_then(|id| id.parse().ok()).expect("a request's id");
+        let _ = self.pending.lock().await.remove(&id).expect("a waiting request").send(answer);
+    }
+
     fn diagnostics(&self) -> Option<String> {
         let mut tail = self.diagnostics.lock().unwrap().trim().to_owned();
         crate::claude_io::keep_tail(&mut tail, DIAGNOSTIC_SHOWN_BYTES);
@@ -868,7 +885,10 @@ impl Workspace {
         if let (Some(remote), Some(link)) = (&d.agent.remote, &link) {
             match self.claude_host_attach(id, &c, link, &remote.machine).await {
                 // Its running turn taken over: no start, no new query.
-                Ok(crate::claude_remote::Attached::Resumed) => return Ok(c),
+                Ok(crate::claude_remote::Attached::Resumed) => {
+                    self.claude_runtime_ready(id).await;
+                    return Ok(c);
+                }
                 Ok(_) => {}
                 Err(error) => return Err(self.claude_connect_failed(id, &c, error).await?),
             }
@@ -966,8 +986,15 @@ impl Workspace {
             }
         }
         self.collaboration_started(id, c.generation).await;
+        self.claude_runtime_ready(id).await;
         self.changed(id);
         Ok(c)
+    }
+
+    /// A runtime is ready: its bridge is told its Agent's unfinished Jobs
+    /// before any prompt reaches it (claude_job_waits, YN-285).
+    async fn claude_runtime_ready(self: &Arc<Self>, id: &str) {
+        self.sync_claude_job_waits_of(id).await;
     }
 
     /// A connection that failed before its session was ready: its process is

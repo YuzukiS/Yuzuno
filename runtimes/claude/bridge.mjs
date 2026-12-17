@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { CredentialMask } from './credentials.mjs';
 import { mcpStatusReader } from './mcp-status.mjs';
 import { commandsReader } from './commands.mjs';
+import { jobWaitDecision, jobWaitsList } from './job-waits.mjs';
 import { importTarget, listSessionsPage, sessionInfo, sessionPreview } from './sessions.mjs';
 
 const MAX_PROMPT_BYTES = 2 * 1024 * 1024;
@@ -614,6 +615,10 @@ export class ClaudeBridge {
     this.briefRecheck = false;
     this.briefPolicyPending = new Map();
     this.briefTurn = null;
+    // Core's list of this Agent's unfinished Jobs (YN-285): none until Core
+    // sends one, and then refused waits only for those.
+    this.jobWaitGuard = false;
+    this.jobWaits = null;
     this.mcpStatus = mcpStatusReader(this);
     this.commands = commandsReader(this);
   }
@@ -631,6 +636,7 @@ export class ClaudeBridge {
         case 'append': result = this.append(command); break;
         case 'notify_mailbox': result = this.notifyMailbox(command); break;
         case 'brief_policy': result = this.acceptBriefPolicy(command); break;
+        case 'job_waits': result = this.acceptJobWaits(command); break;
         case 'models': result = await this.models(); break;
         case 'mcp_status': result = await this.mcpStatus(); break;
         case 'commands': result = await this.commands.read(); break;
@@ -721,6 +727,10 @@ export class ClaudeBridge {
       || (brief.required && (!collaboration || !brief.hardRules?.trim())))) {
       throw new Error('Invalid Workspace Brief configuration');
     }
+    // YN-285: with Workspace MCP, a Bash or Monitor call that only waits for
+    // one of the Agent's own unfinished Jobs, as Core lists them, is refused
+    // before it starts (job-waits.mjs). Read only already refuses both.
+    const jobWaitGuard = Boolean(collaboration) && !readOnly && !command.catalogOnly;
     const options = {
       cwd: command.cwd,
       pathToClaudeCodeExecutable: executable,
@@ -759,6 +769,8 @@ export class ClaudeBridge {
         Stop: [...(this.internalOptions.hooks?.Stop ?? []), { hooks: [(input, toolUseId, context) => this.stopHook(input, context)] }],
         ...(readOnly ? { PreToolUse: [...(this.internalOptions.hooks?.PreToolUse ?? []),
           { hooks: [input => readOnlyDecision(readOnly, input)] }] } : {}),
+        ...(jobWaitGuard ? { PreToolUse: [...(this.internalOptions.hooks?.PreToolUse ?? []),
+          { matcher: 'Bash|Monitor', hooks: [input => jobWaitDecision(this.jobWaits, input, this.cwd, homedir())] }] } : {}),
         // Official SDK hooks add context at native tool boundaries, without
         // queuing another user prompt or interrupting the current turn. Keep
         // existing hooks, and never change a native permission decision.
@@ -789,6 +801,7 @@ export class ClaudeBridge {
     this.query = this.queryFactory({ prompt: this.queue, options });
     this.started = true;
     this.readOnly = Boolean(readOnly);
+    this.jobWaitGuard = jobWaitGuard;
     this.catalogOnly = command.catalogOnly === true;
     this.mailboxEnabled = Boolean(collaboration) && !this.catalogOnly;
     this.collaborationUrl = collaboration && !this.catalogOnly ? collaboration.url : null;
@@ -1226,6 +1239,25 @@ export class ClaudeBridge {
       this.briefPolicyPending.set(requestId, { turnId, finish });
       this.emit({ type: 'brief_policy', requestId, turnId });
     });
+  }
+
+  /**
+   * Core's list of this Agent's unfinished Jobs replaces the one before,
+   * unless an older one overtook it (`version`). A session without the hook
+   * takes none, so Core sends it no more.
+   */
+  acceptJobWaits(command) {
+    if (!this.ready) throw new Error('Runtime is not ready');
+    if (!this.jobWaitGuard) throw new Error('Job wait guard is not available');
+    const list = jobWaitsList(command);
+    // Versions order the lists of one Core run. A list from another run (a
+    // Core restarted or updated while this session went on) replaces the
+    // one kept whatever its version: that run's numbers start again.
+    if (this.jobWaits && list.coreRun === this.jobWaits.coreRun && list.version <= this.jobWaits.version) {
+      return { accepted: false, version: this.jobWaits.version };
+    }
+    this.jobWaits = list;
+    return { accepted: true, version: list.version, jobs: list.jobs.length };
   }
 
   acceptBriefPolicy(command) {

@@ -133,7 +133,25 @@ the official `Query.setMcpServers()` stdin control channel. Its Bearer token is
 never placed in constructor MCP options, argv, added environment variables or
 a temporary file. Other SDK servers are retained, as are user settings, hooks
 and tools. Initialization and registration share a 30-second ready deadline;
-failure closes the query without sending a prompt. Workspace credential echoes
+failure closes the query without sending a prompt.
+
+With `collaborationMcp` and without `readOnly`, a `PreToolUse` hook (matcher
+`Bash|Monitor`, after any existing ones) refuses a call whose command only
+waits for one of the Agent's own unfinished Jobs (YN-285, `job-waits.mjs`).
+Core sends that list once the session is ready, before a `job_submit` or
+`job_run_submit` answers, and as it changes, each replacing the one before:
+
+```json
+{"id":"9","op":"job_waits","coreRun":"<Core run uuid>","version":3,"jobs":[{"id":"<job uuid>","name":"train","status":"running","cwd":"/work","files":["/work/checks/out.json"],"runId":"<run uuid>","stage":"g0"}]}
+```
+
+`files` are the Job's declared artifacts and outputs where this machine's shell
+finds them by that path, else none. A list of the same Core run (`coreRun`)
+that is not newer than the one kept (`version`) is answered `accepted:false`
+and not kept; a list of another run, after a Core restart or update, replaces
+it. Until a list arrives
+nothing is refused. A session without the hook answers
+`Job wait guard is not available`; one not ready yet, `Runtime is not ready`. Workspace credential echoes
 are masked before diagnostics are truncated, including split stderr chunks.
 See [credential rotation and recovery acceptance](../../acceptance/credentials/README.md).
 

@@ -812,6 +812,70 @@ test('without read-only nothing changes: no tool removed, no hook added', async 
   await f.bridge.reader;
 });
 
+// YN-285: Core's list of the Agent's unfinished Jobs and the PreToolUse hook
+// that refuses a Bash or Monitor call only waiting for one of them.
+const WAITED = '14a8f641-0b1c-4d2e-8f30-415263748596';
+const waits = (id, version, jobs, coreRun = 'core-run-1') => ({ id, op: 'job_waits', coreRun, version, jobs });
+const waitedJob = cwd => ({ id: WAITED, name: 'train', status: 'running', cwd, files: [join(cwd, 'checks/out.json')] });
+
+test('with Workspace MCP a wait for an own unfinished Job is refused once Core lists it, and runs again once it ends', async () => {
+  const existing = { hooks: [() => ({})] };
+  const f = await mailboxFixture({ options: { hooks: { PreToolUse: [existing] } } });
+  const cwd = process.cwd();
+  const pre = f.state.options.hooks.PreToolUse;
+  assert.equal(pre[0], existing, 'existing hooks keep their place');
+  assert.equal(pre.at(-1).matcher, 'Bash|Monitor');
+  const wait = { tool_name: 'Bash', cwd, tool_input: { command: 'until [ -f checks/out.json ]; do sleep 30; done', run_in_background: true } };
+  assert.deepEqual(hook(f, 'PreToolUse', wait), {}, 'no list yet: nothing refused');
+  await f.bridge.handle(waits('w2', 2, [waitedJob(cwd)]));
+  assert.deepEqual(f.response('w2').result, { accepted: true, version: 2, jobs: 1 });
+  const refused = hook(f, 'PreToolUse', wait);
+  assert.equal(refused.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(refused.hookSpecificOutput.permissionDecisionReason, /Job 14a8f641 "train" \(running\)/);
+  for (const allowed of ['cat checks/out.json', 'until curl -sf localhost:8080/health; do sleep 1; done']) {
+    assert.deepEqual(hook(f, 'PreToolUse', { ...wait, tool_input: { command: allowed } }), {}, allowed);
+  }
+  // An older list that overtook a newer one is not kept.
+  await f.bridge.handle(waits('w1', 1, []));
+  assert.deepEqual(f.response('w1').result, { accepted: false, version: 2 });
+  assert.equal(hook(f, 'PreToolUse', wait).hookSpecificOutput.permissionDecision, 'deny');
+  // The Job ended: Core's next list leaves it out.
+  await f.bridge.handle(waits('w3', 3, []));
+  assert.deepEqual(hook(f, 'PreToolUse', wait), {});
+  // A Core restarted or updated while this session went on numbers its
+  // lists from 1 again: its first list replaces the last Core's.
+  await f.bridge.handle(waits('next', 1, [waitedJob(cwd)], 'core-run-2'));
+  assert.deepEqual(f.response('next').result, { accepted: true, version: 1, jobs: 1 });
+  assert.equal(hook(f, 'PreToolUse', wait).hookSpecificOutput.permissionDecision, 'deny');
+  await f.bridge.handle(waits('late', 9, [], 'core-run-2'));
+  assert.deepEqual(hook(f, 'PreToolUse', wait), {});
+  await f.bridge.handle(waits('bad', 10, [{ ...waitedJob(cwd), status: 'succeeded' }], 'core-run-2'));
+  assert.match(f.response('bad').error, /Invalid Job wait list/);
+  await f.bridge.handle(waits('badRun', 11, [], 'not a run id'));
+  assert.match(f.response('badRun').error, /Invalid Job wait list/);
+  f.bridge.close();
+  await f.bridge.reader;
+});
+
+test('without Workspace MCP, or at Read only, no Job wait hook is added and no list is taken', async () => {
+  const plain = await fixture();
+  assert.equal(plain.state.options.hooks.PreToolUse, undefined);
+  await plain.bridge.handle(waits('w', 1, []));
+  assert.match(plain.response('w').error, /Job wait guard is not available/);
+  plain.bridge.close();
+  await plain.bridge.reader;
+  const readOnly = await fixture({}, { collaborationMcp: { url: 'http://127.0.0.1:4379/mcp/ro', headers: { Authorization: 'Bearer fixture-only' } },
+    readOnly: READ_ONLY });
+  assert.equal(readOnly.state.options.hooks.PreToolUse.length, 1, 'only the read-only hook, which refuses Bash already');
+  await readOnly.bridge.handle(waits('w', 1, []));
+  assert.match(readOnly.response('w').error, /Job wait guard is not available/);
+  readOnly.bridge.close();
+  await readOnly.bridge.reader;
+  // Before its session is ready a list is not taken; Core sends it again.
+  const early = new ClaudeBridge({ query: () => new PromptQueue(), emit: () => {}, resolveCli: () => '/native/claude' });
+  assert.throws(() => early.acceptJobWaits(waits('w', 1, [])), /not ready/);
+});
+
 test('update status is read-only and distinguishes idle, working, approval and native control', async () => {
   const f = await fixture();
   const status = async (id) => {
