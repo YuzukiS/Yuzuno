@@ -400,3 +400,99 @@ export function savedAgoIn(language: Language, at: number | null, now = Date.now
   if (seconds < 86400) return zh ? `${Math.round(seconds / 3600)} 小时前` : `${Math.round(seconds / 3600)} h ago`;
   return zh ? `${Math.round(seconds / 86400)} 天前` : `${Math.round(seconds / 86400)} d ago`;
 }
+
+type SkipReason = "missing" | "denied" | "notFolder";
+/**
+ * R-102 follow-up #2 (YN-284): the folder picker beside the working folder.
+ * Folder names and paths are shown as the machine gave them.
+ */
+export const folderText = strings({
+  browse: "Browse…",
+  browseLabel: (machine: string) => `Browse folders on ${machine}`,
+  title: (machine: string) => `Choose a folder on ${machine}`,
+  descriptionLocal: "Read as the account the Agent runs as on the Core host. Folders only; nothing is changed.",
+  descriptionSsh: "Read over SSH as the account the Agent runs as there. Folders only; nothing is changed.",
+  up: "Up one level",
+  home: "Home folder",
+  pathLabel: "Folder path",
+  listLabel: (machine: string) => `Folders on ${machine}`,
+  reading: (machine: string) => `Reading ${machine}…`,
+  readingPath: (path: string) => `Reading ${path}…`,
+  empty: (hidden: number): string =>
+    hidden ? `No folders here except ${hidden} hidden. You can choose this one.` : "No folders inside. You can choose this one.",
+  noAccess: "No access",
+  link: "Link to a folder",
+  showHidden: (n: number) => `Show hidden folders (${n})`,
+  showMore: (n: number) => `Show more (${n} more)`,
+  readingMore: "Reading more…",
+  moreFailed: "Couldn’t read more folders.",
+  denied: (path: string) => `No permission to open ${path}.`,
+  missing: (path: string) => `${path} is no longer there.`,
+  unreachable: (machine: string) => `Can’t reach ${machine}`,
+  unreachableHint: "Try again, or close this and type the path in the form; Create checks it on the machine.",
+  coreHint: "Core didn’t answer. Try again, or type the path in the form.",
+  failed: "The folder couldn’t be read.",
+  backTo: (path: string) => `Back to ${path}`,
+  retry: "Try again",
+  willFill: "Fills in",
+  nothingYet: "Choose once a folder is shown.",
+  choose: "Choose this folder",
+  cancel: "Cancel",
+  close: "Close",
+  announce: (path: string, n: number) => `${path}, ${n === 1 ? "1 folder" : `${n} folders`}`,
+  announceMore: (n: number, listed: number, total: number) => `${n} more listed, ${listed} of ${total}`,
+  skipped: (reason: SkipReason, path: string, from: string): string =>
+    reason === "missing"
+      ? `${path} isn’t on this machine, so this starts from ${from}.`
+      : reason === "denied"
+        ? `No permission to open ${path}, so this starts from ${from}.`
+        : `${path} isn’t a folder, so this starts from ${from}.`,
+  fromProject: "the project’s default folder",
+  fromMachine: "the machine’s default folder",
+  fromHome: "the home folder",
+  picked: (machine: string) => `Chosen on ${machine}.`,
+}, {
+  browse: "浏览…",
+  browseLabel: (machine) => `浏览${zhBefore(zhAfter(machine))}上的文件夹`,
+  title: (machine) => `在${zhBefore(zhAfter(machine))}上选择文件夹`,
+  descriptionLocal: "以 Agent 在 Core 主机上运行的账户读取，只列文件夹，不改动任何内容。",
+  descriptionSsh: "经 SSH 以 Agent 在那台机器上运行的账户读取，只列文件夹，不改动任何内容。",
+  up: "上一级",
+  home: "主目录",
+  pathLabel: "文件夹路径",
+  listLabel: (machine) => `${zhAfter(machine)}上的文件夹`,
+  reading: (machine) => `正在读取${zhBefore(machine)}…`,
+  readingPath: (path) => `正在读取 ${path}…`,
+  empty: (hidden) => (hidden ? `除了 ${hidden} 个隐藏文件夹，这里没有子文件夹。可以直接选择这一个。` : "这里没有子文件夹。可以直接选择这一个。"),
+  noAccess: "无权限",
+  link: "指向文件夹的链接",
+  showHidden: (n) => `显示隐藏文件夹（${n}）`,
+  showMore: (n) => `显示更多（还有 ${n} 个）`,
+  readingMore: "正在读取更多…",
+  moreFailed: "没能读出更多文件夹。",
+  denied: (path) => `没有权限打开 ${path}。`,
+  missing: (path) => `${path} 已不存在。`,
+  unreachable: (machine) => `连不上${zhBefore(machine)}`,
+  unreachableHint: "可以重试，或关闭后在表单里输入路径；创建时会在那台机器上再检查。",
+  coreHint: "Core 没有应答。可以重试，或在表单里输入路径。",
+  failed: "读不了这个文件夹。",
+  backTo: (path) => `返回 ${path}`,
+  retry: "重试",
+  willFill: "将填入",
+  nothingYet: "列出文件夹后即可选择。",
+  choose: "选择此文件夹",
+  cancel: "取消",
+  close: "关闭",
+  announce: (path, n) => `${path}，${n} 个文件夹`,
+  announceMore: (n, listed, total) => `又列出 ${n} 个，已列出 ${listed} / ${total} 个`,
+  skipped: (reason, path, from) =>
+    reason === "missing"
+      ? `这台机器上没有 ${path}，从${from}开始。`
+      : reason === "denied"
+        ? `没有权限打开 ${path}，从${from}开始。`
+        : `${path} 不是文件夹，从${from}开始。`,
+  fromProject: "项目默认文件夹",
+  fromMachine: "机器默认文件夹",
+  fromHome: "主目录",
+  picked: (machine) => `在${zhBefore(zhAfter(machine))}上浏览选定。`,
+});
