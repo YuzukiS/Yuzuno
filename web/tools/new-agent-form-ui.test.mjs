@@ -135,8 +135,9 @@ test("New agent opens on its form: a name is all it needs, the rest folded with 
     const rows = body.querySelectorAll("button, fieldset, label");
     assert.equal(rows[rows.length - 1], entry(page), "Continue a session is the fold's last row");
     assert.match(entry(page).textContent, /Continue a session.*From Claude Code or Codex/);
-    assert.equal(button(page, "Create agent").disabled, false);
+    assert.equal(button(page, "Create agent").disabled, true, "a name first");
     await typeName(page, "Mikan");
+    assert.equal(button(page, "Create agent").disabled, false, "a name is all it needs");
     page.document.querySelector("form").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
     await until(() => page.created.length === 1, "the Agent is created");
     const sent = page.calls.find((c) => c.method === "POST" && c.url.endsWith("/agents")).body;
