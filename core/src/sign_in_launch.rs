@@ -24,8 +24,12 @@
 //!     that link only once the browser that started the launch opened the
 //!     launch's own check address (`reach`): a one-time path on this host's
 //!     loopback, answered by Core alone, opened while the way back is still
-//!     held. A browser elsewhere (a phone, another computer, a page through a
-//!     tunnel), or one that reached anything else, is never given the link.
+//!     held. That shows only that this browser reaches Core's own loopback
+//!     for this sign-in: the CLI's return address is another port, which it
+//!     may still not reach, and whether it signed in is only what the CLI
+//!     says then. A browser that did not open that check (on a phone or
+//!     another computer, or a page that reached some other service) is not
+//!     given the link.
 //!     With no way back (its port taken here, say), the launch ends, saying
 //!     why.
 //!   - Claude, with a code: the link Claude Code prints under its prompt for
@@ -745,9 +749,10 @@ const CHECK_PATH: &str = "/yuzuno-reach/";
 /// A launch's check: a listener on this host's IPv4 loopback, at a port the
 /// system picks, answering `GET /yuzuno-reach/<nonce>` with this launch's
 /// own nonce (`sign_in_reached`). Its address goes only to the browser that
-/// started the launch: a browser that opens it runs where Core's loopback
-/// is, so it reaches the CLI's return address there too. Nothing else of a
-/// request is read; the CLI's own address is never touched.
+/// started the launch. Opening it shows only that this browser reaches
+/// Core's own loopback for this sign-in, not that it reaches the CLI's
+/// return address, another port. Nothing else of a request is read; the
+/// CLI's own address is never touched.
 fn open_check(ws: Arc<Workspace>, slot: (String, Harness), launch_id: String) -> std::io::Result<(tokio::task::AbortHandle, String)> {
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
