@@ -105,7 +105,7 @@ export function LastCheck({
 }) {
   const t = checkText(language);
   const signedOutShown = (h: MachineCheck["harnesses"][number]) =>
-    signInShown && h.harness === "claude" && h.signIn?.state === "signedOut" && !!h.version;
+    signInShown && h.harness === "claude" && (h.signIn?.state === "signedOut" || h.signIn?.state === "notSetUp") && !!h.version;
   if (!check)
     return (
       <div className="last-check state-unknown" role="status">

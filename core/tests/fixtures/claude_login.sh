@@ -16,7 +16,8 @@
 #   stop ends it with the CLI's process group.
 # `page` replaces its link. `back` holds the link it gives its BROWSER first,
 # as 2.1.337 does with the link that returns to it. It notes whether it ran
-# under a terminal (`terminal`), its BROWSER (`browser`), that it waits with
+# under a terminal (`terminal`), its BROWSER (`browser`), its
+# CLAUDE_CONFIG_DIR (`config`), that it waits with
 # its SIGTERM handler set (`waiting`), the code it was given (`code`) and a
 # SIGTERM (`stopped`). Synthetic answers.
 here=$(dirname "$0")
@@ -36,6 +37,7 @@ case "$1 $2" in
   "auth login")
     if [ -t 0 ] && [ -t 1 ]; then echo tty > "$here/terminal"; else echo none > "$here/terminal"; fi
     printf '%s\n' "$BROWSER" > "$here/browser"
+    printf '%s\n' "${CLAUDE_CONFIG_DIR:-}" > "$here/config"
     if [ -f "$here/back" ] && [ -n "$BROWSER" ]; then "$BROWSER" "$(cat "$here/back")"; fi
     printf 'Opening browser to sign in\342\200\246\r\nIf the browser didn'"'"'t open, visit:\r\n'
     printf '\033]8;;%s\007\033[94m%s\033[39m\033]8;;\007\r\n' "$page" "$page"

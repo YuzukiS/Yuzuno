@@ -232,6 +232,13 @@ pub struct RemoteInfo {
     pub claude_api_key_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_login_expires_at: Option<Value>,
+    /// A contained machine whose session folders are not all made yet, with
+    /// nothing in their way (remote_helper.py `session_unset`): the CLI was
+    /// looked for and asked its version, its login not asked; a sign-in's
+    /// start makes them. `claude_config_dir` then names the folder its
+    /// sessions will use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_session_unset: Option<bool>,
     /// The user SSH signs in as there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
@@ -1768,10 +1775,15 @@ with tempfile.TemporaryDirectory() as directory:
         let open = probe(false);
         assert_eq!(open["claude"], claude.to_string_lossy().as_ref(), "found in the root's bin: {open}");
         assert_eq!(open["claudeVersion"], "|||", "as before: the account's own folders");
-        // Before the session folders exist the check creates nothing and runs no CLI.
+        // Before the session folders exist the check makes nothing: the CLI
+        // is asked only its version, with the folder its sessions will use
+        // named, and not its login there (YN-283: a sign-in's start makes them).
         let early = probe(true);
-        assert!(early["claudeError"].as_str().unwrap().contains("尚不存在"), "{early}");
-        assert!(early.get("claudeVersion").is_none() && !root.join("claude-config").exists(), "{early}");
+        let config = folder_of(&root, "claude-config");
+        assert_eq!((&early["claudeSessionUnset"], &early["claudeConfigDir"]), (&json!(true), &json!(config)), "{early}");
+        assert_eq!(early["claudeVersion"], format!("{config}|||1"), "{early}");
+        assert!(early.get("claudeError").is_none() && early.get("claudeLoggedIn").is_none(), "{early}");
+        assert!(!root.join("claude-config").exists() && !root.join("tmp").exists(), "{early}");
         // Installing the runtime makes them, and reports the PATH it found Claude with.
         std::fs::create_dir_all(root.join("tools/node-v22/bin")).unwrap();
         let installed = call(json!({"action":"claude_runtime","digest":"a".repeat(64),"root":"~/jobs-lab/.yuzuno","contained":true}));
@@ -1822,6 +1834,91 @@ with tempfile.TemporaryDirectory() as directory:
 
     fn folder_of(root: &std::path::Path, relative: &str) -> String {
         root.join(relative).to_string_lossy().into_owned()
+    }
+
+    /// YN-283 (Lead 15016): a contained machine before its first Claude
+    /// start is told apart from one where something is in the way. With its
+    /// root or session folders missing and nothing else wrong, the check
+    /// finds the CLI and says it is not set up yet, making nothing; a folder
+    /// that is a symlink or open to others, a root whose parent is missing,
+    /// or a CLI that isn't there keeps its own error, and is not offered as
+    /// ready to set up.
+    #[cfg(unix)]
+    #[test]
+    fn a_contained_machine_before_its_first_start_is_told_from_one_with_something_in_the_way() {
+        use std::{io::Write, os::unix::fs::PermissionsExt};
+        // tool_path looks in Homebrew's folders before ~/.local/bin: a host
+        // with a Claude Code of its own there can't run this test.
+        if ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].iter().any(|path| std::path::Path::new(path).exists()) {
+            eprintln!("skipped: this host has its own Claude Code ahead of ~/.local/bin");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let local_bin = home.join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        std::fs::create_dir_all(home.join("lab")).unwrap();
+        // Claude Code where it installs itself (~/.local/bin, on tool_path).
+        let claude = local_bin.join("claude");
+        std::fs::write(&claude, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo \"2.1.345 (Claude Code) $CLAUDE_CONFIG_DIR\"; else echo called >> \"$HOME/claude-called\"; echo '{\"loggedIn\":false}'; fi\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let call = |root: &str, path: &str| -> Value {
+            let mut child = std::process::Command::new("python3")
+                .args(["-c", HELPER])
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let request = json!({"action":"probe","codex":"true","defaultCwd":"/","root":root,"contained":true});
+            child.stdin.take().unwrap().write_all(&serde_json::to_vec(&request).unwrap()).unwrap();
+            serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
+        };
+        let probe = |root: &str| call(root, "/usr/bin:/bin");
+        let unset = |answer: &Value| answer.get("claudeSessionUnset").is_some();
+
+        // No root yet: not set up, the CLI found and asked its version only.
+        let fresh = probe("~/lab/fresh");
+        let config = folder_of(&home, "lab/fresh/claude-config");
+        assert_eq!((&fresh["claudeSessionUnset"], &fresh["claudeConfigDir"]), (&json!(true), &json!(config)), "{fresh}");
+        assert_eq!(fresh["claude"], claude.to_string_lossy().as_ref(), "{fresh}");
+        assert_eq!(fresh["claudeVersion"], format!("2.1.345 (Claude Code) {config}"), "{fresh}");
+        assert!(fresh.get("claudeError").is_none() && fresh.get("claudeLoggedIn").is_none(), "{fresh}");
+        assert!(!home.join("lab/fresh").exists() && !home.join("claude-called").exists(), "made nothing, asked no login");
+
+        // Some made, the rest missing, all private: still only to be finished.
+        let part = home.join("lab/part");
+        std::fs::create_dir_all(part.join("xdg")).unwrap();
+        for folder in [part.clone(), part.join("xdg")] {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(unset(&probe("~/lab/part")), "a root partly made");
+
+        // Something in the way: each keeps its own error and is not offered.
+        let linked = home.join("lab/linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::fs::set_permissions(&linked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(temp.path(), linked.join("claude-config")).unwrap();
+        let open = home.join("lab/open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The CLI is still said where it is (found, not usable), but not run.
+        for (root, why) in [("~/lab/linked", "符号链接"), ("~/lab/open", "独占"), ("~/missing/root", "不存在")] {
+            let answer = probe(root);
+            assert!(!unset(&answer) && answer.get("claudeVersion").is_none(), "{root}: {answer}");
+            assert!(answer["claudeError"].as_str().unwrap_or_default().contains(why), "{root}: {answer}");
+            assert_eq!(answer["claude"], claude.to_string_lossy().as_ref(), "{root}: {answer}");
+        }
+        // No CLI there: its own error beside the not-set-up root, and so no
+        // sign-in is offered for it (machines::ssh_harnesses).
+        std::fs::remove_file(&claude).unwrap();
+        let missing = probe("~/lab/fresh");
+        assert_eq!(missing["claudeError"], "找不到 claude", "{missing}");
+        assert!(missing.get("claudeVersion").is_none(), "{missing}");
+        assert!(!home.join("claude-called").exists());
     }
 
     /// YN-175: the helper's `quota` reads this account's own logins and answers

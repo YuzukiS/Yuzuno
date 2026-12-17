@@ -1007,3 +1007,91 @@ test("a contained machine runs no Codex, so none is signed in there", async () =
     page.close();
   }
 });
+
+// YN-283 (Lead 15016): a contained machine before its first Claude start.
+// Its check finds the CLI and says its folders are not set up yet; signing in
+// sets them up, so the button is there at once, on its page and in New
+// agent. A CLI that is missing, kept from running by its folders, or without
+// Node says so, with no button.
+const NOT_SET_UP = "Claude Code is installed there, but Yuzuno's folders for its sessions on this machine are not set up yet. Signing in from this machine's page sets them up.";
+const FOLDERS = "/Users/lab/.yuzuno-lab 必须是当前用户独占的目录，且不能是符号链接";
+const notSetUp = claude({ state: "notSetUp", folder: "/Users/lab/.yuzuno-lab/claude-config" },
+  { found: false, executable: "/Users/lab/.local/bin/claude", error: NOT_SET_UP });
+const labMachine = (id, harness, extra = {}) => ({ id, name: `Lab ${id}`, kind: "ssh", target: `lab-${id}`, codex: "codex",
+  defaultCwd: "/Users/lab", contained: true, lastCheck: check([harness], { machineId: id, checkedAt: new Date().toISOString(), ...extra }),
+  claudeAuth: auth() });
+const kept = {
+  missing: claude(undefined, { found: false, version: undefined, error: "找不到 claude" }),
+  folders: claude(undefined, { found: false, version: undefined, executable: "/Users/lab/.local/bin/claude", error: FOLDERS }),
+  node: claude(undefined, { found: false, executable: "/Users/lab/.local/bin/claude", error: "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not" }),
+};
+
+test("a contained machine not set up yet is signed in from its page at once; one whose CLI is missing or kept from running says so, with no button", async () => {
+  const machines = [labMachine("fresh", notSetUp), ...Object.entries(kept).map(([id, harness]) => labMachine(id, harness))];
+  const page = mount((url) => (url.endsWith("/machines") ? { machines } : url.endsWith("/sign-in") ? { launches: [], takesCode: true } : undefined));
+  try {
+    page.window.renderMachines({ open: true, agents: [], projects: [], revision: 0, onOpenAgent() {} });
+    const row = (id) => page.document.querySelector(`[data-machine-row="${id}"]`);
+    await until(() => row("node"), "the list");
+    assert.equal(row("fresh").querySelector(".claude-sign-in-row.warn").textContent, "Claude · Needs sign-in");
+    const card = (id) => page.document.querySelector(`[data-machine-id="${id}"]`);
+    const section = (id) => card(id)?.querySelector('[data-claude-sign-in="detail"]');
+    row("fresh").click();
+    await until(() => section("fresh")?.querySelector('[data-sign-in="open"]'), "the fresh machine's sign-in button");
+    assert.match(section("fresh").textContent, /Claude sign-in.*Needs sign-in/);
+    assert.equal(section("fresh").querySelector("p").textContent,
+      "Claude Code is installed; Yuzuno’s folders for it there aren’t set up yet. Signing in sets them up. · SSH · no week reading for this login");
+    assert.equal(section("fresh").querySelector('[data-sign-in="open"]').textContent, "Sign in to Claude subscription");
+    // Found, not missing: no error under the check, which the section says instead.
+    assert.equal(card("fresh").querySelector(".last-check-error"), null);
+    assert.match(card("fresh").querySelector(".harness-chip.found").textContent, /Claude Code/);
+    // Signed in at once: the button opens the sign-in's consent, with no check first.
+    section("fresh").querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page), "the dialog");
+    assert.equal(dialog(page).dataset.phase, "consent");
+    assert.match(box(page).textContent, /Lab fresh · lab · \/Users\/lab\/\.yuzuno-lab\/claude-config/);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET" || /\/check$/.test(c.url)), []);
+    press(box(page), "Cancel");
+    await until(() => !dialog(page), "the dialog closed");
+    for (const [id, method, state, error] of [
+      ["missing", "Not installed", "Claude Code wasn’t found at the last check", "找不到 claude"],
+      ["folders", "Not usable", "Claude Code was found at the last check but can’t be used yet; the check says why", FOLDERS],
+      ["node", "Not usable", "Claude Code was found at the last check but can’t be used yet; the check says why", "node (needed by Yuzuno's Claude bridge) was not"],
+    ]) {
+      row(id).click();
+      await until(() => section(id), `${id}: its page`);
+      assert.equal(section(id).querySelector(".claude-sign-in-label").textContent, method, id);
+      assert.equal(section(id).querySelector("p").textContent, `${state} · SSH · no week reading for this login`, id);
+      assert.equal(section(id).querySelector('[data-sign-in="open"]'), null, `${id}: no button`);
+      assert.match(card(id).querySelector(".last-check-error").textContent, new RegExp(`^Claude Code: .*${error.replace(/[()]/g, "\\$&")}`), id);
+      assert.equal(row(id).querySelector(".claude-sign-in-row"), null, `${id}: no sign-in line in the list`);
+    }
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("New agent's section offers a not-set-up machine's sign-in at once, in its language; a missing or unusable CLI gets none", async () => {
+  const page = mount(() => ({ launches: [], takesCode: false }));
+  try {
+    page.window.renderSection({ place: "create", language: "zh-Hans", now: NOW, machine: labMachine("fresh", notSetUp) });
+    const section = () => page.document.querySelector('[data-claude-sign-in="create"]');
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the sign-in button");
+    assert.equal(section().querySelector("p").textContent, "已安装 Claude Code；Yuzuno 在那里为它准备的目录还没建立，登录时会一并建立。 · Lab fresh");
+    assert.equal(section().querySelector('[data-sign-in="open"]').textContent, "登录 Claude 订阅");
+    for (const [id, state] of [["missing", "上次检查未找到 Claude Code"], ["folders", "上次检查找到了 Claude Code，但还不能使用；原因见检查结果"]]) {
+      page.window.renderSection({ place: "create", language: "zh-Hans", now: NOW, machine: labMachine(id, kept[id]) });
+      await until(() => section()?.querySelector("p").textContent.startsWith(state), `${id}: said`);
+      assert.equal(section().querySelector('[data-sign-in="open"]'), null, `${id}: no button`);
+    }
+    // Unreachable at the check: not known, no button, whatever it said before.
+    page.window.renderSection({ place: "create", language: "en", now: NOW, machine: labMachine("fresh", notSetUp, { reachable: false }) });
+    await until(() => /Couldn’t reach it/.test(section()?.textContent), "unreachable");
+    assert.equal(section().querySelector('[data-sign-in="open"]'), null);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), []);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});

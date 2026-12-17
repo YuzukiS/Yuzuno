@@ -122,10 +122,12 @@ const words = strings({
   unknown: "Unknown",
   notChecked: "Not checked",
   notFound: "Not installed",
+  notUsable: "Not usable",
   // What it says now.
   failedTurn: (at: string) => `A Turn could not sign in (${at})`,
   foundAfterFailure: "Sign-in found after the failed Turn · not yet confirmed by a Turn",
   signedOut: "Not signed in at the last check",
+  notSetUp: "Claude Code is installed; Yuzuno’s folders for it there aren’t set up yet. Signing in sets them up.",
   signedIn: "Signed in at the last check",
   subscriptionIn: "Subscription sign-in found at the last check",
   tokenIn: "Uses a long-lived OAuth token; its plan can’t be read from here",
@@ -135,6 +137,7 @@ const words = strings({
   cantTell: (detail?: string) => `Couldn’t tell whether it is signed in${detail ? `: ${detail}` : ""}`,
   unreachable: "Couldn’t reach it at the last check; its sign-in is not known",
   noCli: "Claude Code wasn’t found at the last check",
+  cliNotUsable: "Claude Code was found at the last check but can’t be used yet; the check says why",
   noSignInCheck: "That check didn’t ask about its sign-in",
   neverChecked: "Test the connection to see its Claude Code sign-in",
   old: "may be out of date",
@@ -194,9 +197,11 @@ const words = strings({
   unknown: "未知",
   notChecked: "未检查",
   notFound: "未安装",
+  notUsable: "不可用",
   failedTurn: (at) => `上次回合认证失败（${at}）`,
   foundAfterFailure: "失败后已找到登录 · 待回合验证",
   signedOut: "上次检查时未登录",
+  notSetUp: "已安装 Claude Code；Yuzuno 在那里为它准备的目录还没建立，登录时会一并建立。",
   signedIn: "上次检查时已登录",
   subscriptionIn: "上次检查找到订阅登录",
   tokenIn: "使用长期 OAuth 令牌；无法在此核实套餐",
@@ -206,6 +211,7 @@ const words = strings({
   cantTell: (detail) => `无法确认是否已登录${detail ? `：${detail}` : ""}`,
   unreachable: "上次检查无法连通；登录状态未知",
   noCli: "上次检查未找到 Claude Code",
+  cliNotUsable: "上次检查找到了 Claude Code，但还不能使用；原因见检查结果",
   noSignInCheck: "那次检查没有查询登录",
   neverChecked: "测试连接后显示 Claude Code 登录",
   old: "可能已过时",
@@ -349,9 +355,14 @@ export function signInView(
     state = t.neverChecked;
   } else if (!check.reachable) {
     state = t.unreachable;
-  } else if (!claude || !claude.supported || (!claude.found && !signIn)) {
+  } else if (!claude || !claude.supported || (!claude.found && !signIn && !claude.executable)) {
     badge = t.notFound;
     state = t.noCli;
+  } else if (!claude.found && !signIn) {
+    // Found where it looked, but something keeps it from running there (its
+    // folders, say, or no Node): the check's own reason is shown beside it.
+    badge = t.notUsable;
+    state = t.cliNotUsable;
   } else if (!signIn) {
     state = t.noSignInCheck;
   } else if (signIn.state === "signedOut") {
@@ -359,6 +370,12 @@ export function signInView(
     badge = t.needsSignIn;
     state = t.signedOut;
     hint = claude.error;
+  } else if (signIn.state === "notSetUp") {
+    // A contained SSH machine before its first Claude start: the CLI runs
+    // there, and signing in makes the folders its sessions use.
+    tone = "warn";
+    badge = t.needsSignIn;
+    state = t.notSetUp;
   } else if (signIn.state === "unknown") {
     state = t.cantTell(signIn.detail);
   } else if (subscription) {
@@ -409,7 +426,8 @@ export function signInView(
   if (signIn?.expiresAt) facts.push([t.expires, moment(signIn.expiresAt, now)]);
 
   // The list's line: only what is known, a week share only while its reading is fresh.
-  const row = failedSince || signIn?.state === "signedOut" ? `Claude · ${t.needsSignIn}`
+  const needsSignIn = failedSince || signIn?.state === "signedOut" || signIn?.state === "notSetUp";
+  const row = needsSignIn ? `Claude · ${t.needsSignIn}`
     : subscription ? [t.subscription, plan ? planName(plan.value) : "", fresh && left != null && !reset
       ? (language === "zh-Hans" ? `本周剩余 ${percentText(left)}` : `${percentText(left)} of the week left`) : ""]
       .filter(Boolean).join(" · ")
@@ -417,7 +435,7 @@ export function signInView(
   return {
     tone, method: badge, state, source, hint, row,
     checkedAt: check?.checkedAt,
-    needsSignIn: failedSince || signIn?.state === "signedOut",
+    needsSignIn,
     foundAfterFailure: !!failure && !failedSince && signIn?.state === "signedIn",
     facts,
     others: (auth?.others ?? []).map((o) => ({ scope: o.scope, name: scopeName(o, language), line: otherLine(o, language, now), failed: !!o.failure })),

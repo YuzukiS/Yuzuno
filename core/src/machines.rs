@@ -105,7 +105,10 @@ pub fn codex_account_of(answer: &serde_json::Value) -> CodexAccount {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignIn {
-    /// `signedIn`, `signedOut` or `unknown`.
+    /// `signedIn`, `signedOut` or `unknown`; on an SSH machine that keeps
+    /// its Agents contained, `notSetUp` while the folders its sessions use
+    /// are not made yet (with `folder` the one Claude will use there): the
+    /// CLI was found, its login not asked, and a sign-in's start makes them.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -496,18 +499,31 @@ fn claude_login_hint(method: Option<&str>) -> String {
 /// and the method's short name. A probe that didn't say (an older helper, or
 /// a CLI that didn't answer) leaves it unasked, never signed out.
 fn ssh_harnesses(info: &remote::RemoteInfo) -> Vec<HarnessCheck> {
-    let claude_error = info.claude_error.clone().or_else(|| {
-        info.node_error.as_ref().map(|_| "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not".to_owned())
-    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref())));
     // As on the Core host, sign-in is said only of a CLI that can run there:
     // with another error (no Node, say), that error is the one that counts.
     let runnable = info.claude_error.is_none() && info.node_error.is_none();
+    // A contained machine before its first Claude start: the CLI there runs,
+    // and only Yuzuno's folders for it are still to be made, by a sign-in's
+    // start. Said as such, so it can be signed in at once rather than read as
+    // a missing CLI; like a signed-out one it is not usable until then. A CLI
+    // that isn't there or can't run keeps its own error.
+    let not_set_up = info.claude_session_unset == Some(true) && runnable && info.claude.is_some();
+    let claude_error = info.claude_error.clone().or_else(|| {
+        info.node_error.as_ref().map(|_| "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not".to_owned())
+    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref())))
+    .or_else(|| not_set_up.then(|| "Claude Code is installed there, but Yuzuno's folders for its sessions on this machine \
+        are not set up yet. Signing in from this machine's page sets them up.".to_owned()));
     // What the helper passed on, filtered again here as the Core host's answer is.
     let ssh_sign_in = info.claude_logged_in.filter(|_| runnable).and_then(|signed_in| sign_in_of(&serde_json::json!({
         "loggedIn": signed_in, "authMethod": info.claude_auth_method, "configDirectory": info.claude_config_dir,
         "apiProvider": info.claude_api_provider, "apiKeySource": info.claude_api_key_source,
         "loginExpiresAt": info.claude_login_expires_at,
     })));
+    let ssh_sign_in = ssh_sign_in.or_else(|| not_set_up.then(|| SignIn {
+        state: "notSetUp".into(),
+        folder: info.claude_config_dir.as_ref().filter(|folder| !folder.is_empty() && folder.len() <= 4096).cloned(),
+        ..Default::default()
+    }));
     vec![HarnessCheck {
         harness: "codex".into(), supported: true, found: info.codex_error.is_none() && info.codex.is_some(),
         executable: info.codex.clone(), version: info.codex_version.clone(), error: info.codex_error.clone(), sign_in: None, account: None,
@@ -915,6 +931,43 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
         }
         // Codex there has no sign-in of its own in a machine check.
         assert!(ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true}))).iter().all(|h| h.harness != "codex" || h.sign_in.is_none()));
+    }
+
+    /// YN-283 (Lead 15016): a contained machine before its first Claude
+    /// start, its CLI found and runnable, is said as not set up, with the
+    /// folder its sessions will use, so it can be signed in at once; like a
+    /// signed-out one it is not usable until then. With the CLI missing or
+    /// failing, or no Node, that error stays and no sign-in is offered.
+    #[test]
+    fn a_contained_machine_not_set_up_yet_is_offered_a_sign_in_only_when_its_cli_runs() {
+        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info).into_iter().find(|h| h.harness == "claude").unwrap();
+        let unset = serde_json::json!({"claudeSessionUnset": true, "claudeConfigDir": "/home/u/.yuzuno/claude-config"});
+        let fresh = claude(&probed(unset.clone()));
+        assert_eq!(fresh.sign_in, Some(SignIn { state: "notSetUp".into(), folder: Some("/home/u/.yuzuno/claude-config".into()), ..Default::default() }));
+        assert!(!fresh.found && fresh.version.is_some(), "{fresh:?}");
+        assert!(fresh.error.as_deref().unwrap().contains("not set up yet"), "{fresh:?}");
+        assert_eq!(serde_json::to_value(&fresh).unwrap()["signIn"], serde_json::json!({"state": "notSetUp", "folder": "/home/u/.yuzuno/claude-config"}));
+        let with = |extra: serde_json::Value| {
+            let mut info = unset.clone();
+            info.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            claude(&probed(info))
+        };
+        // The CLI missing or failing, or no Node: its own error, no sign-in.
+        for (extra, why) in [
+            (serde_json::json!({"claude": null, "claudeVersion": null, "claudeError": "找不到 claude"}), "找不到 claude"),
+            (serde_json::json!({"claudeVersion": null, "claudeError": "Permission denied"}), "Permission denied"),
+            (serde_json::json!({"nodeError": "找不到 node"}), "node (needed by Yuzuno's Claude bridge) was not"),
+        ] {
+            let check = with(extra);
+            assert!(!check.found && check.sign_in.is_none(), "{why}: {check:?}");
+            assert!(check.error.as_deref().unwrap().contains(why), "{why}: {check:?}");
+        }
+        // A folder too long to keep: the state is still said, the folder not.
+        let long = with(serde_json::json!({"claudeConfigDir": "x".repeat(4097)}));
+        assert_eq!(long.sign_in.map(|s| (s.state, s.folder)), Some(("notSetUp".into(), None)));
+        // Something in the way of the folders (the helper's own error): not set up is not said.
+        let blocked = claude(&probed(serde_json::json!({"claudeError": "/home/u/.yuzuno 必须是当前用户独占的目录，且不能是符号链接"})));
+        assert!(!blocked.found && blocked.sign_in.is_none(), "{blocked:?}");
     }
 
     /// A check reports on the machine as it was probed. Its data root and

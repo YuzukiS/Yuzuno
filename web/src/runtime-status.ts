@@ -214,6 +214,8 @@ const words = strings({
   signInOnMachines: "Sign-in is checked with the CLI on the Machines page.",
   signedIn: "Signed in",
   signedOut: "Signed out",
+  notSetUp: "Not set up yet",
+  notSetUpHelp: "Yuzuno’s folders for Claude on this machine aren’t set up yet; signing in from its Machines page sets them up.",
   notChecked: "Could not be checked",
   codexStateUnread: (error: string) => `Core's Codex state could not be read: ${error}`,
   codexNotConnected: "Codex is not connected on the Core host.",
@@ -325,6 +327,8 @@ const words = strings({
   signInOnMachines: "登录状态会在“机器”页面随 CLI 一起检查。",
   signedIn: "已登录",
   signedOut: "已退出登录",
+  notSetUp: "尚未设置",
+  notSetUpHelp: "Yuzuno 在这台机器上为 Claude 准备的目录还没建立；在“机器”页面登录时会一并建立。",
   notChecked: "无法检查",
   codexStateUnread: (error) => `无法读取 Core 的 Codex 状态：${error}`,
   codexNotConnected: "Codex 未在 Core 主机上连接。",
@@ -427,9 +431,9 @@ function cliFact(check: HarnessCheck | undefined, machineCheck: MachineCheck | n
   if (!check.supported) return fact("no", w.unsupported, check.error);
   const found = w.found(check.version);
   if (check.found) return fact("yes", found, check.executable);
-  // Core counts a signed-out CLI as not usable; its sign-in says why, so the
-  // CLI itself is found.
-  if (check.signIn?.state === "signedOut") return fact("yes", found, check.executable);
+  // Core counts a signed-out CLI, or one whose folders a sign-in has still to
+  // set up, as not usable; its sign-in says why, so the CLI itself is found.
+  if (check.signIn?.state === "signedOut" || check.signIn?.state === "notSetUp") return fact("yes", found, check.executable);
   // Found where it looked, but Core can't use it: its own reason.
   if (check.executable) return fact("no", w.notUsable(check.version), check.error);
   return fact("no", w.notFound, check.error);
@@ -456,6 +460,7 @@ function signInFact(
     }
     if (signIn.state === "signedIn") return fact("yes", w.signedIn, signIn.method);
     if (signIn.state === "signedOut") return fact("no", w.signedOut, check?.error ?? signIn.detail);
+    if (signIn.state === "notSetUp") return fact("no", w.notSetUp, w.notSetUpHelp);
     return fact("unknown", w.notChecked, signIn.detail);
   }
   if (harness === "codex" && machine.kind === "local") {

@@ -71,6 +71,29 @@ def session_env(request, create=True):
     return env
 
 
+def session_unset(request):
+    """A contained machine whose session folders are not all made yet, as a
+    check finds it: (the CLAUDE_CONFIG_DIR its sessions will use, None) when
+    what is missing can still be made by session_env(create=True), as a
+    sign-in's start makes it: the data root's parent is a folder, and each of
+    the root and its session folders that exists is already a private folder
+    of this user; else (None, why not). Reads only; makes nothing."""
+    base = data_root(request)
+    if not base.parent.is_dir():
+        return None, f"{base.parent} 不存在；数据目录的上级目录必须已存在"
+    paths = [base]
+    for _, parts in SESSION_FOLDERS:
+        paths += [base.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1)]
+    for path in paths:
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return None, f"{path} 必须是当前用户独占的目录，且不能是符号链接"
+    return str(base.joinpath(*dict(SESSION_FOLDERS)["CLAUDE_CONFIG_DIR"])), None
+
+
 def canonical(path):
     path = Path(path).expanduser().resolve(strict=True)
     if not path.is_dir():
@@ -1448,27 +1471,47 @@ def main():
         # only; the CLI's login stays its own and is not read here. On a
         # contained machine the CLI runs with its folders under the data root,
         # once they exist: the check creates nothing.
+        version_env = None
         try:
             env = session_env(request, create=False)
         except Exception as error:
             env = None
-            response["claudeError"] = str(error)[:500]
+            unset, why = None, None
+            if request.get("contained") is True:
+                try:
+                    unset, why = session_unset(request)
+                except Exception as problem:
+                    why = str(problem)
+            if unset:
+                # Not made yet, with nothing in their way: the CLI is still
+                # looked for and asked its version with the folder its
+                # sessions will use, which `--version` doesn't make; its login
+                # there is not asked, since that would start it in folders that
+                # don't exist yet. A sign-in's start makes them (session_env).
+                response.update({"claudeSessionUnset": True, "claudeConfigDir": unset})
+                version_env = dict(os.environ, CLAUDE_CONFIG_DIR=unset, DISABLE_AUTOUPDATER="1")
+            else:
+                response["claudeError"] = (why or str(error))[:500]
         for name, key in (("node", "node"), ("claude", "claude")):
-            if name == "claude" and env is None:
-                continue
             found = shutil.which(name)
+            if name == "claude" and env is None and version_env is None:
+                # Something in the way of its folders: where the CLI is, so it
+                # reads as found but not usable, not as missing; not run.
+                if found:
+                    response[key] = found
+                continue
             if not found:
                 response[key + "Error"] = "找不到 " + name
                 continue
             try:
                 version = subprocess.run([found, "--version"], stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, universal_newlines=True,
-                                         timeout=10, check=True, env=env).stdout.strip()
+                                         stderr=subprocess.PIPE, universal_newlines=True, timeout=10, check=True,
+                                         env=version_env if name == "claude" and env is None else env).stdout.strip()
                 response.update({key: found, key + "Version": version[:200]})
             except Exception as error:
                 response[key + "Error"] = str(error)[:500]
                 continue
-            if name == "claude":
+            if name == "claude" and env is not None:
                 # Whether this session can use the CLI's own login. No model
                 # call; only these fields are kept, never account details.
                 try:

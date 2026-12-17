@@ -19,7 +19,10 @@ export interface HarnessCheck {
    * leaves it found and keeps the reason here. Absent where it wasn't asked or
    * didn't say. */
   signIn?: {
-    state: "signedIn" | "signedOut" | "unknown";
+    /** notSetUp: on a contained SSH machine before its first Claude start,
+     * the CLI runs but Yuzuno's folders for its sessions aren't made yet
+     * (`folder` names the one it will use); a sign-in's start makes them. */
+    state: "signedIn" | "signedOut" | "unknown" | "notSetUp";
     method?: string;
     folder?: string;
     detail?: string;
@@ -42,6 +45,7 @@ const harnessWords = strings({
   signedOut: "The CLI answered --version and reports it is not signed in.",
   signInUnknown: (detail?: string) => `The CLI answered --version. Whether it is signed in could not be checked: ${detail ?? "no reason given"}`,
   signInUnchecked: "The CLI answered --version. Sign-in is not checked.",
+  notSetUp: "The CLI answered --version. Yuzuno’s folders for its sessions here aren’t set up yet; signing in sets them up.",
   coreHostOnly: (name: string) => `${name} · Core host only`,
   found: (name: string, version?: string) => `${name} found${version ? ` · ${version}` : ""}`,
   unavailable: (name: string) => `${name} unavailable`,
@@ -50,6 +54,7 @@ const harnessWords = strings({
   signedOut: "CLI 响应了 --version，并报告未登录。",
   signInUnknown: (detail) => `CLI 响应了 --version。无法检查是否已登录：${detail ?? "未说明原因"}`,
   signInUnchecked: "CLI 响应了 --version。未检查登录状态。",
+  notSetUp: "CLI 响应了 --version。Yuzuno 在这里为它准备的会话目录还没建立，登录时会一并建立。",
   coreHostOnly: (name) => `${name} · 仅限 Core 主机`,
   found: (name, version) => `已找到 ${name}${version ? ` · ${version}` : ""}`,
   unavailable: (name) => `${name} 不可用`,
@@ -61,6 +66,7 @@ export function harnessTip(check: HarnessCheck, language: Language = "en") {
   if (check.signIn?.state === "signedIn") return t.signedIn(check.signIn.method);
   if (check.signIn?.state === "unknown") return t.signInUnknown(check.signIn.detail);
   if (check.signIn?.state === "signedOut") return t.signedOut;
+  if (check.signIn?.state === "notSetUp") return t.notSetUp;
   return t.signInUnchecked;
 }
 /** What Core could reach and run at one moment. Never a live status. */

@@ -653,6 +653,32 @@ async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
     assert_eq!(events.last().unwrap(), &json!({"event": "exited", "code": 143, "stopped": "timedOut"}));
 }
 
+/// YN-283 (Lead 15016): a machine that keeps its Agents contained is signed
+/// in before its first Claude start, with nothing failing first: the
+/// sign-in's start makes the folders its sessions use under the data root,
+/// private to this user, and the CLI signs in with them, nothing of it in
+/// the account's own ~/.claude.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_contained_machine_signs_in_at_once_and_its_start_makes_the_session_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    let (_a, bin) = stand_in(CLAUDE, "claude", "ok");
+    machine(&ws, "sign-in-new", &bin, true, true);
+    let home = bin.parent().unwrap().join("home");
+    let root = home.join(".yuzuno");
+    assert!(!root.exists(), "a machine before its first Claude start");
+    let (_, key) = ws.sign_in_start("sign-in-new", Harness::Claude).await.unwrap();
+    let done = reach(&ws, "sign-in-new", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    assert_eq!(done.account.as_ref().and_then(|a| a.method.as_deref()), Some("claude.ai"));
+    assert_eq!(noted(&bin, "config").trim(), root.join("claude-config").to_string_lossy());
+    for name in ["", "claude-config", "tmp", "xdg", "xdg/cache", "xdg/config", "xdg/data", "xdg/state"] {
+        let mode = std::fs::metadata(root.join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{name}");
+    }
+    assert!(!home.join(".claude").exists() && !home.join(".claude.json").exists());
+}
+
 /// A Claude sign-in's code, over SSH: taken only from the browser that
 /// started it, only while that machine's CLI asks for one and only whole;
 /// typed at that machine's CLI and no other. Asked again, it waits for
