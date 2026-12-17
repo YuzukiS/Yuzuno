@@ -99,7 +99,8 @@ pub fn route(kind: &str, data: &Value) -> Route {
 
 fn synchronous(kind: &str, data: &Value) -> bool {
     match kind.strip_prefix("claude/") {
-        Some("result") => true,
+        // A session's end and the next one's start (claude::clearing).
+        Some("result" | "conversation_reset") => true,
         Some("system") => {
             let event = &data["event"];
             matches!(event["subtype"].as_str(), Some("init" | "compact_boundary")) || event.get("permissionMode").is_some()

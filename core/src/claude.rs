@@ -2386,7 +2386,7 @@ const FINAL_THINKING_KEY: u64 = 1_000_000;
 /// Per-turn working copies that are useless once the turn has ended.
 pub(crate) fn drop_turn_scratch(turn: &mut Value) {
     if let Some(turn) = turn.as_object_mut() {
-        for key in ["_claudeThinking", "_claudeThinkingConfirmed", "_claudeRequestUsage", "_claudeContextTokens"] {
+        for key in ["_claudeThinking", "_claudeThinkingConfirmed", "_claudeRequestUsage", "_claudeContextTokens", CLEARED_FROM] {
             turn.remove(key);
         }
     }
@@ -3217,6 +3217,7 @@ pub(crate) fn acts_on(event: &Value) -> bool {
         Some("stream_event") => !event["parent_tool_use_id"].is_string(),
         Some("assistant" | "user" | "result") => true,
         Some("rate_limit_event") => event["rate_limit_info"].is_object(),
+        Some("conversation_reset") => true,
         Some("system") => {
             matches!(event["subtype"].as_str(), Some("init" | "compact_boundary" | "permission_denied"))
                 || (event["subtype"] == "informational" && crate::claude_permissions::notice(event).is_some())
@@ -3227,6 +3228,60 @@ pub(crate) fn acts_on(event: &Value) -> bool {
     }
 }
 
+/// What a Turn running a /clear keeps of the session it ends (YN-286).
+const CLEARED_FROM: &str = "_claudeClearedFrom";
+
+/// A /clear sent from Yuzuno: Claude Code ends the session and goes on in a
+/// new one within the same turn (observed with 2.1.296). Its
+/// `conversation_reset` names the session it ends and the prompt that asked
+/// for it. When that is this Agent's session and a prompt Core sent, whose
+/// Turn still runs, the Turn keeps that session for `cleared_into`, which
+/// only that Turn's start of the new session takes. Any other reset (another
+/// session's, plan mode's, a prompt Core did not send) marks nothing, and a
+/// frame of another session still leaves the Agent uncertain.
+fn clearing(d: &mut AgentDetail, event: &Value) {
+    let (Some(session), Some(prompt)) = (d.agent.claude_session_id.clone(), event["user_message_uuid"].as_str()) else {
+        return;
+    };
+    if event["trigger"] != "clear" || event["session_id"] != session.as_str() {
+        return;
+    }
+    let sent = |item: &Value| item["type"] == "userMessage" && item["nativeUuid"] == prompt;
+    if let Some(turn) = d.turns.iter_mut()
+        .find(|t| t["status"] == "inProgress" && t["items"].as_array().is_some_and(|items| items.iter().any(sent)))
+    {
+        turn[CLEARED_FROM] = session.into();
+    }
+}
+
+/// The first frame naming another session while a /clear's Turn still runs
+/// (`clearing`) decides, once. Only the new main session's start in that
+/// Turn names it: its `system/init`, routed to that Turn, of no sub-agent
+/// (what Claude Code sends right after the reset; every frame between is
+/// evidence only, never projected). The Agent goes on in that session. Any
+/// other frame naming another session first (a notification, a frame for no
+/// Turn or another one, a sub-agent's, a reset, any other kind) ends the
+/// /clear's claim: the Agent keeps its session and turns uncertain, as for
+/// any other session. A Turn that ended (its connection did, or the next
+/// start settled it) moves nothing.
+fn cleared_into(d: &mut AgentDetail, turn_id: Option<&str>, event: &Value, session: &str) -> bool {
+    let Some(current) = d.agent.claude_session_id.clone() else {
+        return false;
+    };
+    let Some(turn) = d.turns.iter_mut().find(|t| t["status"] == "inProgress" && t[CLEARED_FROM] == current.as_str()) else {
+        return false;
+    };
+    let starts = event["type"] == "system"
+        && event["subtype"] == "init"
+        && event["parent_tool_use_id"].is_null()
+        && turn_id.is_some_and(|id| turn["id"] == id);
+    turn.as_object_mut().map(|turn| turn.remove(CLEARED_FROM));
+    if starts {
+        d.agent.claude_session_id = Some(session.into());
+    }
+    starts
+}
+
 /// Only SDK assistant text is conversation. Native user messages carrying
 /// tool_result are execution evidence, never a second user prompt.
 /// `at` is the event's journal time; nothing here reads the clock, so
@@ -3235,11 +3290,14 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
     if let Some(session) = event["session_id"].as_str().filter(|id| !id.is_empty()) {
         if d.agent.claude_session_id.is_none() {
             d.agent.claude_session_id = Some(session.into());
-        } else if d.agent.claude_session_id.as_deref() != Some(session) {
+        } else if d.agent.claude_session_id.as_deref() != Some(session) && !cleared_into(d, turn_id, event, session) {
             d.agent.status = "uncertain".into();
             d.agent.error = Some("Claude 返回了其他 Session ID，已保留原始记录而未替换身份".into());
             return;
         }
+    }
+    if event["type"] == "conversation_reset" {
+        return clearing(d, event);
     }
     // The session reports its actual mode on start and on every change,
     // including a plan exit or auto mode being unavailable. Show that, but
@@ -5196,6 +5254,177 @@ mod tests {
         assert_eq!(d.agent.claude_session_id.as_deref(), Some("original"));
         assert_eq!(d.agent.status, "uncertain");
         assert_eq!(d.turns[0]["items"].as_array().unwrap().len(), 1);
+    }
+
+    /// A record with an earlier exchange and `/clear` in progress, sent as
+    /// Core sends a prompt: with its Turn's id as its native uuid (YN-286).
+    fn clear_running() -> AgentDetail {
+        let mut d = detail();
+        d.agent.claude_session_id = Some("before".into());
+        d.turns = vec![
+            json!({"id":"t0","status":"completed","items":[
+                {"id":"t0:input","type":"userMessage","content":[{"type":"text","text":"hello"}],"nativeUuid":"t0"},
+                {"id":"m0","type":"agentMessage","text":"Hi."}]}),
+            json!({"id":"t","status":"inProgress","items":[
+                {"id":"t:input","type":"userMessage","content":[{"type":"text","text":"/clear"}],"nativeUuid":"t"}]}),
+        ];
+        d
+    }
+
+    /// The frames of a /clear as Claude Code 2.1.296 sends them (YN-286,
+    /// observed with the pinned SDK): the reset names the session it ends and
+    /// the prompt, then the same turn's init and result name the new session.
+    fn clear_frames(reset: Value) -> [Value; 3] {
+        [
+            json!({"type":"event","turnId":null,"event":reset}),
+            json!({"type":"event","turnId":"t","event":{"type":"system","subtype":"init","session_id":"after","model":"opus"}}),
+            json!({"type":"event","turnId":"t","event":{"type":"result","subtype":"success","is_error":false,"num_turns":0,
+                "result":"","duration_ms":5,"session_id":"after","user_message_uuid":"t","user_message_uuids":["t"]}}),
+        ]
+    }
+
+    fn clear_reset() -> Value {
+        json!({"type":"conversation_reset","new_conversation_id":"c1","uuid":"c1","trigger":"clear",
+            "user_message_uuid":"t","session_id":"before"})
+    }
+
+    /// A Workspace holding `d`, its Claude connected as generation 7.
+    fn connected(temp: &tempfile::TempDir, d: &AgentDetail) -> Arc<Workspace> {
+        let ws = Workspace::new(temp.path().join("data"), temp.path().to_string_lossy().into(), "unused".into()).unwrap();
+        ws.store.insert(d).unwrap();
+        let (tx, _commands) = mpsc::channel(8);
+        let (shutdown, _shutdown_rx) = watch::channel(false);
+        let (_stopped_tx, stopped) = watch::channel(None);
+        let bridge = Arc::new(Bridge {
+            tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            next: AtomicU64::new(1),
+            shutdown,
+            stopped,
+            diagnostics: Default::default(),
+            stderr_closed: watch::channel(true).1, pid: None, control: mpsc::channel(1).0, accepting: AtomicBool::new(true),
+        });
+        ws.claudes.lock().unwrap().insert("a".into(), Connection { remote_instance: None, generation: 7, bridge, events: None });
+        ws
+    }
+
+    /// R-104: /clear sent from Yuzuno ends Claude's session and goes on in a
+    /// new one. Through the bridge's event handler, the Agent takes that
+    /// session, the /clear turn completes, and what came before stays.
+    #[tokio::test]
+    async fn a_clear_goes_on_in_the_session_its_reset_starts() {
+        let temp = tempfile::tempdir().unwrap();
+        let ws = connected(&temp, &clear_running());
+        for message in clear_frames(clear_reset()) {
+            ws.claude_event("a", 7, message);
+        }
+        let after = ws.store.detail("a").unwrap();
+        assert_eq!((after.agent.claude_session_id.as_deref(), after.agent.status.as_str(), after.agent.error.as_deref()),
+            (Some("after"), "idle", None));
+        let turns: Vec<_> = after.turns.iter().map(|t| (t["id"].clone(), t["status"].clone())).collect();
+        assert_eq!(turns, [(json!("t0"), json!("completed")), (json!("t"), json!("completed"))]);
+        assert_eq!(after.turns[0]["items"].as_array().unwrap().len(), 2, "the exchange before /clear is kept");
+        assert!(after.turns[1].get("_claudeClearedFrom").is_none(), "a reset switches once");
+    }
+
+    /// What still keeps the Agent's identity (YN-286): a session change with
+    /// no reset, a reset of another session, by a prompt Core did not send or
+    /// that no longer runs, a reset other than /clear, and once the clearing
+    /// turn ended (as a connection's end marks it), another session's frames
+    /// leave the record uncertain, bound to the session it had.
+    #[test]
+    fn a_session_change_without_a_clear_core_sent_stays_uncertain() {
+        let init = json!({"type":"system","subtype":"init","session_id":"after","model":"opus"});
+        let reset = clear_reset();
+        let mut other_session = reset.clone();
+        other_session["session_id"] = "elsewhere".into();
+        let mut other_prompt = reset.clone();
+        other_prompt["user_message_uuid"] = "not-sent".into();
+        let plan_exit = json!({"type":"conversation_reset","new_conversation_id":"c1","uuid":"c1","trigger":"plan_mode_exit","session_id":"before"});
+        for (case, reset) in [("no reset", None), ("another session's reset", Some(other_session)),
+            ("a prompt Core did not send", Some(other_prompt)), ("not a /clear", Some(plan_exit))] {
+            let mut d = clear_running();
+            if let Some(reset) = &reset {
+                project_event(&mut d, None, reset);
+            }
+            project_event(&mut d, Some("t"), &init);
+            assert_eq!((d.agent.claude_session_id.as_deref(), d.agent.status.as_str()), (Some("before"), "uncertain"), "{case}");
+            assert_eq!(d.turns[1]["status"], "inProgress", "{case}");
+        }
+        // The clearing turn ended before the new session was named: its
+        // connection ended (claude/ready and runtime/error mark it so).
+        let mut d = clear_running();
+        project_event(&mut d, None, &reset);
+        mark_unknown(&mut d.turns[1]);
+        project_event(&mut d, Some("t"), &init);
+        assert_eq!((d.agent.claude_session_id.as_deref(), d.agent.status.as_str()), (Some("before"), "uncertain"), "ended");
+        // A second reset, of another session, before the next one is named.
+        let mut d = clear_running();
+        project_event(&mut d, None, &reset);
+        let mut elsewhere = reset.clone();
+        elsewhere["session_id"] = "elsewhere".into();
+        project_event(&mut d, None, &elsewhere);
+        assert_eq!((d.agent.claude_session_id.as_deref(), d.agent.status.as_str()), (Some("before"), "uncertain"), "second reset");
+        // Once switched, the session it left and any third one are not the Agent's.
+        for late in ["before", "third"] {
+            let mut d = clear_running();
+            for frame in clear_frames(clear_reset()) {
+                project_event(&mut d, frame["turnId"].as_str(), &frame["event"]);
+            }
+            assert_eq!((d.agent.claude_session_id.as_deref(), d.agent.status.as_str()), (Some("after"), "idle"));
+            project_event(&mut d, None, &json!({"type":"system","subtype":"init","session_id":late}));
+            assert_eq!((d.agent.claude_session_id.as_deref(), d.agent.status.as_str()), (Some("after"), "uncertain"), "{late}");
+        }
+    }
+
+    /// Only the /clear's own start moves the Agent (YN-286). Through the
+    /// bridge's event handler and the store's routes, a frame of another
+    /// session that comes first, in place of that start, ends the /clear's
+    /// claim: the Agent keeps its session, uncertain, and the start and
+    /// result that follow change nothing. A frame of an earlier connection is
+    /// dropped before any of this.
+    #[tokio::test]
+    async fn only_the_clears_own_start_moves_the_agent_to_its_new_session() {
+        let frame = |turn: Option<&str>, event: Value| json!({"type":"event","turnId":turn,"event":event});
+        let init = json!({"type":"system","subtype":"init","session_id":"after","model":"opus"});
+        let mut subagent_init = init.clone();
+        subagent_init["parent_tool_use_id"] = "toolu_1".into();
+        let first = [
+            ("a background task's notification", frame(None, json!({"type":"system","subtype":"task_notification",
+                "task_id":"task-1","status":"completed","summary":"done","session_id":"after"}))),
+            ("a rate limit notice", frame(None, json!({"type":"rate_limit_event","rate_limit_info":{"status":"allowed"},"session_id":"after"}))),
+            ("a start for no Turn", frame(None, init.clone())),
+            ("an earlier Turn's start", frame(Some("t0"), init.clone())),
+            ("a sub-agent's start", frame(Some("t"), subagent_init)),
+            ("its Turn's output before the start", frame(Some("t"), json!({"type":"assistant","uuid":"a-1","session_id":"after",
+                "message":{"id":"msg-1","content":[{"type":"text","text":"Hi"}]}}))),
+            ("its Turn's stream before the start", frame(Some("t"), json!({"type":"stream_event","uuid":"s-1","session_id":"after",
+                "event":{"type":"message_start","message":{"id":"msg-1"}}}))),
+            ("its Turn's result before the start", clear_frames(clear_reset())[2].clone()),
+        ];
+        for (case, first) in first {
+            let temp = tempfile::tempdir().unwrap();
+            let ws = connected(&temp, &clear_running());
+            let [reset, start, result] = clear_frames(clear_reset());
+            for message in [reset, first, start, result] {
+                ws.claude_event("a", 7, message);
+            }
+            let after = ws.store.detail("a").unwrap();
+            assert_eq!((after.agent.claude_session_id.as_deref(), after.agent.status.as_str()), (Some("before"), "uncertain"), "{case}");
+            assert_eq!(after.turns.len(), 2, "{case}");
+            assert_eq!(after.turns[1]["status"], "inProgress", "{case}: another session's result ends nothing");
+            assert!(after.turns.iter().all(|t| t.get(CLEARED_FROM).is_none()), "{case}: the claim is spent");
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let ws = connected(&temp, &clear_running());
+        let [reset, start, result] = clear_frames(clear_reset());
+        ws.claude_event("a", 7, reset);
+        ws.claude_event("a", 6, frame(Some("t"), json!({"type":"system","subtype":"init","session_id":"elsewhere"})));
+        ws.claude_event("a", 7, start);
+        ws.claude_event("a", 7, result);
+        let after = ws.store.detail("a").unwrap();
+        assert_eq!((after.agent.claude_session_id.as_deref(), after.agent.status.as_str()), (Some("after"), "idle"), "an earlier connection's frame");
+        assert_eq!(after.turns[1]["status"], "completed");
     }
 
     #[test]
