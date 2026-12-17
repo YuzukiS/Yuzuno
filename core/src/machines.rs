@@ -480,16 +480,29 @@ fn local_claude_login_hint(host: &str, executable: &str, config_dir: Option<&str
 
 /// Why Claude Code there cannot run a turn for Yuzuno, and where to sign in.
 /// What it reports is a fact; why is only a likely reason. Its login stays
-/// there: Yuzuno never copies one over or chooses a method for the user.
-fn claude_login_hint(method: Option<&str>) -> String {
-    format!(
-        "Claude Code is installed there but not logged in for SSH sessions: run over SSH, `claude auth status` reports not logged in (auth method: {}). \
-         One possible reason is a login kept in the macOS Keychain, which an SSH session may not be able to read. \
-         Sign in on that machine in a way its SSH sessions can use (for example `claude auth login` in an SSH session there; \
-         Claude Code then keeps the login in ~/.claude/.credentials.json when the Keychain is locked), or choose another method from \
-         Claude Code's authentication guide. Then check the machine again.",
-        method.unwrap_or("unknown")
-    )
+/// there: Yuzuno never copies one over or chooses a method for the user. On
+/// a contained machine its sessions use their own configuration folder under
+/// the data root (YN-283): a plain `claude auth login` there would sign in
+/// the account's own folder instead, so the hint names that folder.
+fn claude_login_hint(method: Option<&str>, contained_folder: Option<&str>) -> String {
+    let method = method.unwrap_or("unknown");
+    match contained_folder {
+        Some(folder) => format!(
+            "Claude Code is installed there but not logged in for Yuzuno's sessions on this machine: run over SSH with their \
+             configuration folder {folder}, `claude auth status` reports not logged in (auth method: {method}). Sign in with \
+             this machine's \"Sign in to Claude subscription\" on its Machines page, or in an SSH session there with \
+             `CLAUDE_CONFIG_DIR={} claude auth login`, so the login is kept for that folder (in {folder}/.credentials.json when \
+             the Keychain is locked) and not for the account's own ~/.claude. Then check the machine again.",
+            remote::shell_quote(folder)
+        ),
+        None => format!(
+            "Claude Code is installed there but not logged in for SSH sessions: run over SSH, `claude auth status` reports not logged in (auth method: {method}). \
+             One possible reason is a login kept in the macOS Keychain, which an SSH session may not be able to read. \
+             Sign in on that machine in a way its SSH sessions can use (for example `claude auth login` in an SSH session there; \
+             Claude Code then keeps the login in ~/.claude/.credentials.json when the Keychain is locked), or choose another method from \
+             Claude Code's authentication guide. Then check the machine again."
+        ),
+    }
 }
 
 /// An SSH machine's Harness CLIs as the check's probe found them. Claude there
@@ -498,7 +511,7 @@ fn claude_login_hint(method: Option<&str>) -> String {
 /// `claude auth status` said, run as SSH runs it: only whether it is signed in
 /// and the method's short name. A probe that didn't say (an older helper, or
 /// a CLI that didn't answer) leaves it unasked, never signed out.
-fn ssh_harnesses(info: &remote::RemoteInfo) -> Vec<HarnessCheck> {
+fn ssh_harnesses(info: &remote::RemoteInfo, contained: bool) -> Vec<HarnessCheck> {
     // As on the Core host, sign-in is said only of a CLI that can run there:
     // with another error (no Node, say), that error is the one that counts.
     let runnable = info.claude_error.is_none() && info.node_error.is_none();
@@ -510,7 +523,8 @@ fn ssh_harnesses(info: &remote::RemoteInfo) -> Vec<HarnessCheck> {
     let not_set_up = info.claude_session_unset == Some(true) && runnable && info.claude.is_some();
     let claude_error = info.claude_error.clone().or_else(|| {
         info.node_error.as_ref().map(|_| "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not".to_owned())
-    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref())))
+    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref(),
+        info.claude_config_dir.as_deref().filter(|folder| contained && !folder.is_empty() && folder.len() <= 4096))))
     .or_else(|| not_set_up.then(|| "Claude Code is installed there, but Yuzuno's folders for its sessions on this machine \
         are not set up yet. Signing in from this machine's page sets them up.".to_owned()));
     // What the helper passed on, filtered again here as the Core host's answer is.
@@ -569,7 +583,7 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
                 let id = machine.id.clone();
                 let gpu = ws.stored(move |store| store.remote_gpu_sample(&id)).await.ok().flatten();
                 result.first_run = crate::machine_first_run::items(&machine, &info, &preflight, gpu.as_ref());
-                result.harnesses = ssh_harnesses(&info);
+                result.harnesses = ssh_harnesses(&info, machine.contained);
                 // Its Codex login, as routing reads a machine's (YN-283): a read
                 // only, of the Codex its Agents run, as SSH signs in there.
                 // Codex doesn't run on a contained machine, so none is read.
@@ -904,7 +918,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
 
     #[test]
     fn an_ssh_check_keeps_what_claude_auth_status_said_there_and_nothing_it_did_not() {
-        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info).into_iter().find(|h| h.harness == "claude").unwrap();
+        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info, false).into_iter().find(|h| h.harness == "claude").unwrap();
         let signed_in = claude(&probed(serde_json::json!({"claudeLoggedIn": true, "claudeAuthMethod": "claude.ai"})));
         assert!(signed_in.found && signed_in.error.is_none(), "{signed_in:?}");
         assert_eq!(signed_in.sign_in, Some(SignIn { state: "signedIn".into(), method: Some("claude.ai".into()), ..Default::default() }));
@@ -930,7 +944,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
             assert!(no_node.error.as_deref().unwrap().contains("node (needed by Yuzuno's Claude bridge) was not"), "{no_node:?}");
         }
         // Codex there has no sign-in of its own in a machine check.
-        assert!(ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true}))).iter().all(|h| h.harness != "codex" || h.sign_in.is_none()));
+        assert!(ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true})), false).iter().all(|h| h.harness != "codex" || h.sign_in.is_none()));
     }
 
     /// YN-283 (Lead 15016): a contained machine before its first Claude
@@ -940,7 +954,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
     /// failing, or no Node, that error stays and no sign-in is offered.
     #[test]
     fn a_contained_machine_not_set_up_yet_is_offered_a_sign_in_only_when_its_cli_runs() {
-        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info).into_iter().find(|h| h.harness == "claude").unwrap();
+        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info, false).into_iter().find(|h| h.harness == "claude").unwrap();
         let unset = serde_json::json!({"claudeSessionUnset": true, "claudeConfigDir": "/home/u/.yuzuno/claude-config"});
         let fresh = claude(&probed(unset.clone()));
         assert_eq!(fresh.sign_in, Some(SignIn { state: "notSetUp".into(), folder: Some("/home/u/.yuzuno/claude-config".into()), ..Default::default() }));
@@ -968,6 +982,18 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
         // Something in the way of the folders (the helper's own error): not set up is not said.
         let blocked = claude(&probed(serde_json::json!({"claudeError": "/home/u/.yuzuno 必须是当前用户独占的目录，且不能是符号链接"})));
         assert!(!blocked.found && blocked.sign_in.is_none(), "{blocked:?}");
+        // Once its folders exist and it is signed out there, the hint names
+        // that folder, never a plain `claude auth login` into ~/.claude.
+        let signed_out = serde_json::json!({"claudeLoggedIn": false, "claudeAuthMethod": "none", "claudeConfigDir": "/home/u/lab root/claude-config"});
+        let contained = ssh_harnesses(&probed(signed_out.clone()), true).into_iter().find(|h| h.harness == "claude").unwrap();
+        let hint = contained.error.unwrap();
+        assert!(hint.contains("not logged in for Yuzuno's sessions on this machine"), "{hint}");
+        assert!(hint.contains("`CLAUDE_CONFIG_DIR='/home/u/lab root/claude-config' claude auth login`"), "{hint}");
+        assert!(hint.contains("in /home/u/lab root/claude-config/.credentials.json when the Keychain is locked"), "{hint}");
+        assert!(hint.contains("\"Sign in to Claude subscription\""), "{hint}");
+        assert!(!hint.contains("~/.claude/.credentials.json"), "{hint}");
+        let open = claude(&probed(signed_out)).error.unwrap();
+        assert!(open.contains("not logged in for SSH sessions") && open.contains("~/.claude/.credentials.json"), "{open}");
     }
 
     /// A check reports on the machine as it was probed. Its data root and
@@ -1024,7 +1050,7 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
         assert!(sign_in_of(&serde_json::json!({"authMethod": "claude.ai"})).is_none());
         // A probe's fields go through the same filter.
         let claude = ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true, "claudeAuthMethod": "oauth_token",
-            "claudeApiKeySource": "something-else", "claudeConfigDir": "/home/u/.claude", "claudeLoginExpiresAt": null})))
+            "claudeApiKeySource": "something-else", "claudeConfigDir": "/home/u/.claude", "claudeLoginExpiresAt": null})), false)
             .into_iter().find(|h| h.harness == "claude").unwrap();
         assert_eq!(claude.sign_in, Some(SignIn { state: "signedIn".into(), method: Some("oauth_token".into()),
             folder: Some("/home/u/.claude".into()), ..Default::default() }));
