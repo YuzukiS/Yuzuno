@@ -243,7 +243,10 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   const secondary = "secondary-button";
   const until = launch ? untilText(launch.deadline, language) : "";
   const account = launch?.account;
-  const words = launch?.message && <p className="sign-in-cli-words"><span>{t.cliWords}: </span>{launch.message}</p>;
+  // The CLI's own words; a contained machine's folders refused are said in
+  // the reason itself, not as the CLI's (it never started).
+  const words = launch?.message && launch.reason !== "foldersRefused"
+    && <p className="sign-in-cli-words"><span>{t.cliWords}: </span>{launch.message}</p>;
   const again = (
     <div className="sign-in-buttons">
       <button type="button" className={secondary} onClick={() => showing(false)}>{t.close}</button>

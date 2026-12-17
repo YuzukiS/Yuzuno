@@ -232,11 +232,11 @@ pub struct RemoteInfo {
     pub claude_api_key_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_login_expires_at: Option<Value>,
-    /// A contained machine whose session folders are not all made yet, with
-    /// nothing in their way (remote_helper.py `session_unset`): the CLI was
-    /// looked for and asked its version, its login not asked; a sign-in's
-    /// start makes them. `claude_config_dir` then names the folder its
-    /// sessions will use.
+    /// A contained machine whose session folders are not all made yet, and
+    /// can be (remote_helper.py `session_folders`: those there private, the
+    /// rest to be made where this user may write): the CLI was looked for
+    /// and asked its version, its login not asked; a sign-in's start makes
+    /// them. `claude_config_dir` then names the folder its sessions will use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub claude_session_unset: Option<bool>,
     /// The user SSH signs in as there.
@@ -479,15 +479,17 @@ pub(crate) fn sign_in_forward(machine: &RemoteMachine, port: u16) -> Result<Comm
     if let Some((_, env)) = SIGN_IN_HOSTS.lock().unwrap().iter().find(|(id, _)| *id == machine.id) {
         // A stand-in that holds the port as the forward would, until killed;
         // with FORWARD=fail it fails at once, with FORWARD=brief it holds the
-        // port for 2 s.
-        let held = match env.iter().find(|(name, _)| name == "FORWARD").map(|(_, value)| value.as_str()) {
+        // port for 2 s. It listens on 127.0.0.1, or on ::1 only with
+        // FORWARD_AT=::1 (OpenSSH binds what localhost resolves to).
+        let given = |name: &str| env.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
+        let held = match given("FORWARD") {
             Some("fail") => "0",
             Some("brief") => "2",
             _ => "600",
         };
         let mut command = Command::new("python3");
-        command.args(["-c", "import socket, sys, time\nif sys.argv[2] == '0': sys.exit(255)\ns = socket.socket()\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen(1)\ntime.sleep(int(sys.argv[2]))",
-            &port.to_string(), held]);
+        command.args(["-c", "import socket, sys, time\nif sys.argv[2] == '0': sys.exit(255)\nsix = sys.argv[3] == '::1'\ns = socket.socket(socket.AF_INET6 if six else socket.AF_INET)\ns.bind((sys.argv[3], int(sys.argv[1])))\ns.listen(1)\ntime.sleep(int(sys.argv[2]))",
+            &port.to_string(), held, given("FORWARD_AT").unwrap_or("127.0.0.1")]);
         return Ok(command);
     }
     validate_machine(machine)?;
@@ -1840,9 +1842,9 @@ with tempfile.TemporaryDirectory() as directory:
     /// start is told apart from one where something is in the way. With its
     /// root or session folders missing and nothing else wrong, the check
     /// finds the CLI and says it is not set up yet, making nothing; a folder
-    /// that is a symlink or open to others, a root whose parent is missing,
-    /// or a CLI that isn't there keeps its own error, and is not offered as
-    /// ready to set up.
+    /// that is a symlink or open to others (made or not all made), a root
+    /// whose parent is missing or can't be written to, or a CLI that isn't
+    /// there keeps its own error, and is not offered as ready to set up.
     #[cfg(unix)]
     #[test]
     fn a_contained_machine_before_its_first_start_is_told_from_one_with_something_in_the_way() {
@@ -1912,6 +1914,50 @@ with tempfile.TemporaryDirectory() as directory:
             assert!(answer["claudeError"].as_str().unwrap_or_default().contains(why), "{root}: {answer}");
             assert_eq!(answer["claude"], claude.to_string_lossy().as_ref(), "{root}: {answer}");
         }
+        // All made: the same rule. One open to others or reached through a
+        // link anywhere from the root down keeps its error, its CLI found
+        // and not run, as a start would refuse it (session_env); a private
+        // one is ready, asked its version and login.
+        let made = |name: &str| {
+            let root = home.join("lab").join(name);
+            for folder in ["claude-config", "tmp", "xdg/cache", "xdg/config", "xdg/data", "xdg/state"] {
+                std::fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            for folder in ["", "claude-config", "tmp", "xdg", "xdg/cache", "xdg/config", "xdg/data", "xdg/state"] {
+                std::fs::set_permissions(root.join(folder), std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            root
+        };
+        let open_mode = |path: std::path::PathBuf| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        open_mode(made("whole-open-root"));
+        open_mode(made("whole-open-xdg").join("xdg"));
+        open_mode(made("whole-open-config").join("claude-config"));
+        let real = made("whole-real");
+        std::os::unix::fs::symlink(&real, home.join("lab/whole-linked-root")).unwrap();
+        let inner = made("whole-linked-xdg");
+        std::fs::rename(inner.join("xdg"), home.join("lab/elsewhere-xdg")).unwrap();
+        std::os::unix::fs::symlink(home.join("lab/elsewhere-xdg"), inner.join("xdg")).unwrap();
+        // Missing, where this user may not write: not offered either.
+        let shut = home.join("shut");
+        std::fs::create_dir(&shut).unwrap();
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+        for (root, why) in [("~/lab/whole-open-root", "独占"), ("~/lab/whole-open-xdg", "独占"), ("~/lab/whole-open-config", "独占"),
+            ("~/lab/whole-linked-root", "符号链接"), ("~/lab/whole-linked-xdg", "符号链接"), ("~/shut/root", "写入权限")] {
+            let answer = probe(root);
+            assert!(!unset(&answer) && answer.get("claudeVersion").is_none(), "{root}: {answer}");
+            assert!(answer["claudeError"].as_str().unwrap_or_default().contains(why), "{root}: {answer}");
+            assert_eq!(answer["claude"], claude.to_string_lossy().as_ref(), "{root}: {answer}");
+        }
+        assert!(!home.join("claude-called").exists(), "no login asked where something is in the way");
+        assert!(!shut.join("root").exists());
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        made("whole");
+        let ready = probe("~/lab/whole");
+        assert!(!unset(&ready) && ready.get("claudeError").is_none(), "{ready}");
+        assert_eq!((&ready["claudeVersion"], &ready["claudeLoggedIn"]),
+            (&json!(format!("2.1.345 (Claude Code) {}", folder_of(&home, "lab/whole/claude-config"))), &json!(false)), "{ready}");
+        std::fs::remove_file(home.join("claude-called")).unwrap();
+
         // No CLI there: its own error beside the not-set-up root, and so no
         // sign-in is offered for it (machines::ssh_harnesses).
         std::fs::remove_file(&claude).unwrap();

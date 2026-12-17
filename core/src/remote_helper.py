@@ -46,52 +46,72 @@ def tool_path(request):
     os.environ["PATH"] = os.pathsep.join(folders)
 
 
+def session_paths(base):
+    """A contained machine's data root and its session folders, each folder
+    before the ones inside it (SESSION_FOLDERS)."""
+    paths = [base]
+    for _, parts in SESSION_FOLDERS:
+        for depth in range(1, len(parts) + 1):
+            path = base.joinpath(*parts[:depth])
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
+def session_folders(request):
+    """Whether a contained machine's session folders can be used: the one
+    rule its check, its first sign-in and every start of its sessions keep
+    (session_env). "ready" once all are made; "unset" while some are still
+    missing and can be made: the data root's parent is a folder, and each
+    missing one would be made in a folder this user may write to. Each one
+    that exists must be a folder of this user's, open to no one else, and
+    not a link. Otherwise ("refused", why). Reads only; makes nothing."""
+    base = data_root(request)
+    if not base.parent.is_dir():
+        return "refused", f"{base.parent} 不存在；数据目录的上级目录必须已存在"
+    missing = []
+    for path in session_paths(base):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            missing.append(path)
+            continue
+        except OSError:
+            return "refused", f"{path} 无法读取；数据目录及其会话目录必须是当前用户独占的目录"
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return "refused", f"{path} 必须是当前用户独占的目录，且不能是符号链接"
+    for path in missing:
+        made = path.parent
+        while made in missing:
+            made = made.parent
+        if not os.access(made, os.W_OK | os.X_OK):
+            return "refused", f"无法在 {made} 中创建 {path.name}：当前用户没有写入权限"
+    return ("unset" if missing else "ready"), None
+
+
 def session_env(request, create=True):
     """The environment native sessions start with. On a contained machine
-    their own folders are under the data root, made private here (only
-    checked, with create=False): nothing of the session is written to this
-    account's ~/.claude, cache or temp."""
+    their own folders are under the data root, kept to session_folders'
+    rule: with create, what is missing is made private, and each folder is
+    checked again as it is made or found (a change since a check); without,
+    only checked, and folders not all made yet are an error. Nothing of the
+    session is written to this account's ~/.claude, cache or temp."""
     env = dict(os.environ)
     if request.get("contained") is not True:
         return env
     base = data_root(request)
+    state, why = session_folders(request)
+    if why:
+        raise ValueError(why)
+    if state == "unset" and not create:
+        raise ValueError(f"{base} 下的会话目录尚不存在：这些会话目录在这台机器第一次启动 Claude 时创建，在那之前检查不运行它的 CLI")
     if create:
-        private_dir(base)
+        for path in session_paths(base):
+            private_dir(path)
     for name, parts in SESSION_FOLDERS:
-        folder = base.joinpath(*parts)
-        if create:
-            made = base
-            for part in parts:
-                made = made / part
-                private_dir(made)
-        elif folder.is_symlink() or not folder.is_dir():
-            raise ValueError(f"{folder} 尚不存在：这些会话目录在这台机器第一次启动 Claude 时创建，在那之前检查不运行它的 CLI")
-        env[name] = str(folder)
+        env[name] = str(base.joinpath(*parts))
     env["DISABLE_AUTOUPDATER"] = "1"
     return env
-
-
-def session_unset(request):
-    """A contained machine whose session folders are not all made yet, as a
-    check finds it: (the CLAUDE_CONFIG_DIR its sessions will use, None) when
-    what is missing can still be made by session_env(create=True), as a
-    sign-in's start makes it: the data root's parent is a folder, and each of
-    the root and its session folders that exists is already a private folder
-    of this user; else (None, why not). Reads only; makes nothing."""
-    base = data_root(request)
-    if not base.parent.is_dir():
-        return None, f"{base.parent} 不存在；数据目录的上级目录必须已存在"
-    paths = [base]
-    for _, parts in SESSION_FOLDERS:
-        paths += [base.joinpath(*parts[:depth]) for depth in range(1, len(parts) + 1)]
-    for path in paths:
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            return None, f"{path} 必须是当前用户独占的目录，且不能是符号链接"
-    return str(base.joinpath(*dict(SESSION_FOLDERS)["CLAUDE_CONFIG_DIR"])), None
 
 
 def canonical(path):
@@ -122,13 +142,21 @@ def data_root(request):
 
 
 def private_dir(path):
+    """Makes `path` a folder only this user may use, or checks the one there:
+    a folder of this user's, open to no one else and not a link. Why not, as
+    a ValueError naming it."""
     try:
         path.mkdir(mode=0o700, exist_ok=True)
     except FileNotFoundError:
         raise ValueError(f"{path.parent} 不存在；数据目录的上级目录必须已存在") from None
+    except PermissionError:
+        raise ValueError(f"无法在 {path.parent} 中创建 {path.name}：当前用户没有写入权限") from None
+    except FileExistsError:
+        # Something not a folder there, or a link to nothing.
+        raise ValueError(f"{path} 必须是当前用户独占的目录，且不能是符号链接") from None
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Runtime 目录必须由当前用户独占且不能是符号链接")
+        raise ValueError(f"{path} 必须是当前用户独占的目录，且不能是符号链接")
 
 
 def process_identity(pid):
@@ -945,7 +973,13 @@ def claude_login(request, rest):
     code with no such link, it is `noReturn`."""
     stop = Stop(rest)
     seconds = login_seconds(request)
-    env = session_env(request)
+    try:
+        env = session_env(request)
+    except ValueError as error:
+        # Its folders can't be used (session_folders): said why, by name,
+        # and the CLI not started. The words name folders only.
+        emit({"event": "ended", "reason": "foldersRefused", "message": str(error)[:300]})
+        return
     found = shutil.which("claude")
     if not found:
         emit({"event": "ended", "reason": "claudeMissing"})
@@ -1476,18 +1510,19 @@ def main():
             env = session_env(request, create=False)
         except Exception as error:
             env = None
-            unset, why = None, None
+            state, why = None, None
             if request.get("contained") is True:
                 try:
-                    unset, why = session_unset(request)
+                    state, why = session_folders(request)
                 except Exception as problem:
                     why = str(problem)
-            if unset:
-                # Not made yet, with nothing in their way: the CLI is still
-                # looked for and asked its version with the folder its
-                # sessions will use, which `--version` doesn't make; its login
-                # there is not asked, since that would start it in folders that
-                # don't exist yet. A sign-in's start makes them (session_env).
+            if state == "unset":
+                # Not made yet, and they can be: the CLI is still looked for
+                # and asked its version with the folder its sessions will
+                # use, which `--version` doesn't make; its login there is not
+                # asked, since that would start it in folders that don't exist
+                # yet. A sign-in's start makes them (session_env).
+                unset = str(data_root(request).joinpath(*dict(SESSION_FOLDERS)["CLAUDE_CONFIG_DIR"]))
                 response.update({"claudeSessionUnset": True, "claudeConfigDir": unset})
                 version_env = dict(os.environ, CLAUDE_CONFIG_DIR=unset, DISABLE_AUTOUPDATER="1")
             else:

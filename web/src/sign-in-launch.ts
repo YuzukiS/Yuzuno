@@ -224,7 +224,10 @@ export const launchWords = strings({
     claudeReturnFailed: (machine: string) => `Anthropic's page came back, but Claude Code on ${machine} couldn't finish the sign-in, so it isn't signed in. Start again for a new link.`,
     claudeNoReturn: (machine: string) => `Claude Code on ${machine} gave no link that comes back to it by itself, so this sign-in was stopped. This version of Yuzuno doesn't take the code Anthropic's page shows instead.`,
     claudeReturnPortTaken: (machine: string) => `The port Claude Code on ${machine} comes back to is already in use on the computer Yuzuno Core runs on, so this sign-in was stopped. Starting again gives Claude Code a new port.`,
+    claudeReturnPortUnknown: (machine: string) => `Yuzuno couldn't tell whether the port Claude Code on ${machine} comes back to is free on the computer Yuzuno Core runs on, so this sign-in was stopped. Start again.`,
     claudeReturnForwardFailed: (machine: string) => `Yuzuno couldn't keep the address the sign-in comes back to forwarded from ${machine} to the computer Yuzuno Core runs on over SSH, so this sign-in was stopped. Check that ${machine} allows SSH port forwarding (AllowTcpForwarding).`,
+    foldersRefused: (machine: string, _code?: number, _host?: string, why?: string) =>
+      `The folders Yuzuno keeps for Claude's sessions on ${machine} can't be used, so Claude Code wasn't started and nothing was signed in.${why ? ` Why: ${why.replace(/[.。]\s*$/, "")}.` : ""} Fix that folder on ${machine}, check the machine again, then sign in.`,
     claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
       `Claude Code on ${machine} gave a sign-in link ${host ? `on ${host}` : "that couldn't be read"}, not Anthropic's own page (claude.ai). Yuzuno didn't show it, and stopped this sign-in. That Claude Code may be set to another sign-in server.`,
     claudeUnreadable: (machine: string) => `Claude Code on ${machine} asked for a code without a sign-in link Yuzuno could read, so nothing was shown and the sign-in was stopped.`,
@@ -240,7 +243,7 @@ export const launchWords = strings({
     codexTimedOut: () => "Codex ended the device sign-in after 15 minutes.",
     unsupported: () => "Signing in from Yuzuno isn't available on this computer.",
     other: (machine: string) => `The sign-in on ${machine} stopped before it finished.`,
-  } as Record<string, (machine: string, code?: number, host?: string) => string>,
+  } as Record<string, (machine: string, code?: number, host?: string, why?: string) => string>,
   replaced: "A new sign-in started elsewhere replaced this one.",
   codexTitle: "Codex sign-in",
   codexContained: "Codex doesn't run on this contained machine, so it isn't signed in here.",
@@ -328,7 +331,10 @@ export const launchWords = strings({
     claudeReturnFailed: (machine: string) => `Anthropic 页面已返回，但 ${machine} 上的 Claude Code 没能完成登录，所以仍未登录。重新开始可获得新的链接。`,
     claudeNoReturn: (machine: string) => `${machine} 上的 Claude Code 没有给出能自动返回的链接，此次登录已停止。这一版 Yuzuno 不接收 Anthropic 页面显示的代码。`,
     claudeReturnPortTaken: (machine: string) => `${machine} 上的 Claude Code 返回所用的端口在运行 Yuzuno Core 的电脑上已被占用，此次登录已停止。重新开始时 Claude Code 会换一个端口。`,
+    claudeReturnPortUnknown: (machine: string) => `Yuzuno 无法确认 ${machine} 上的 Claude Code 返回所用的端口在运行 Yuzuno Core 的电脑上是否空闲，此次登录已停止。请重新开始。`,
     claudeReturnForwardFailed: (machine: string) => `Yuzuno 无法通过 SSH 把 ${machine} 上登录返回的地址持续转发到运行 Yuzuno Core 的电脑，此次登录已停止。请确认 ${machine} 允许 SSH 端口转发（AllowTcpForwarding）。`,
+    foldersRefused: (machine: string, _code?: number, _host?: string, why?: string) =>
+      `Yuzuno 在 ${machine} 上为 Claude 会话保留的目录无法使用，因此没有启动 Claude Code，也没有登录。${why ? `原因：${why.replace(/[.。]\s*$/, "")}。` : ""}请在 ${machine} 上修正该目录，重新检查这台机器后再登录。`,
     claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
       `${machine} 的 Claude Code 给出的登录链接${host ? `位于 ${host}` : "无法解析"}，不是 Anthropic 官方页面（claude.ai）。Yuzuno 没有显示它，并已停止此次登录。那台机器的 Claude Code 可能被设为其他登录服务器。`,
     claudeUnreadable: (machine: string) => `${machine} 的 Claude Code 要求输入代码，但给出的登录链接无法读取，因此没有显示任何内容，登录已停止。`,
@@ -353,7 +359,7 @@ export const launchWords = strings({
 /** Why a launch ended, in words. */
 export function reasonText(launch: Launch, machine: string, language: Language) {
   const reasons = launchWords(language).reasons;
-  return (reasons[launch.reason ?? ""] ?? reasons.other)(machine, launch.exitCode, launch.unverifiedHost);
+  return (reasons[launch.reason ?? ""] ?? reasons.other)(machine, launch.exitCode, launch.unverifiedHost, launch.message);
 }
 
 /** A deadline as a time of day. */

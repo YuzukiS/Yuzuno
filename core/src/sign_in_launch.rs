@@ -38,7 +38,9 @@
 //!     same dialog (`code`) and typed at that same CLI's prompt. Not in a
 //!     build users run (`State::takes_codes`): whether a page of Yuzuno may
 //!     pass that code on for the user is not settled (R-100), so only tests
-//!     give one, made up. There, it is taken from the browser that started
+//!     give one, made up. A build users run takes that printed link in
+//!     nowhere (`apply`): not checked, kept or shown, and it ends no
+//!     sign-in. Where a code is taken, it is taken from the browser that started
 //!     the launch only, while that CLI asks for it, only in the form
 //!     Anthropic gives it, and kept, logged and shown nowhere; the CLI's
 //!     output, which repeats it, is never passed on.
@@ -164,13 +166,15 @@ pub struct Launch {
     /// started).
     #[serde(skip)]
     pub(crate) takes_code: bool,
-    /// Why it ended, as a code (`claudeMissing`, `exit`, `claudeNoReturn`,
-    /// `claudeReturnPortTaken`, `claudeReturnForwardFailed`,
+    /// Why it ended, as a code (`claudeMissing`, `foldersRefused`, `exit`,
+    /// `claudeNoReturn`, `claudeReturnPortTaken`, `claudeReturnPortUnknown`,
+    /// `claudeReturnForwardFailed`,
     /// `claudeReturnFailed`, `claudeLoginFailed`, `denied`, ...); while it
     /// waits again, why (`claudeCodeIncomplete`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// The CLI's own words for a refusal, bounded.
+    /// The CLI's own words for a refusal, bounded; for `foldersRefused`,
+    /// the helper's: which of the machine's folders can't be used, and why.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,8 +361,13 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
             }
             Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "codexUnreadable"),
         },
-        // The one place a Claude sign-in's link is taken in, from this host or
-        // a machine's helper; a link not shown ends the launch.
+        // The link Claude Code prints under its prompt for a code. A launch
+        // that takes no code (a build users run) takes none in: that link is
+        // not checked, kept or shown, and whatever it is doesn't end the
+        // sign-in, which goes on with the link that returns by itself.
+        "authorize" if !launch.takes_code => {}
+        // Where a code is taken (tests): the one place that link is taken in,
+        // from this host or a machine's helper; a link not shown ends it.
         "authorize" => match claude_page_of(&event["url"]) {
             Ok(page) => {
                 launch.authorize = Some(page);
@@ -394,7 +403,7 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
             launch.return_page = None;
             if launch.phase == Phase::Waiting && !launch.takes_code {
                 let reason = match event["reason"].as_str() {
-                    Some(reason @ ("claudeReturnPortTaken" | "claudeReturnForwardFailed")) => reason,
+                    Some(reason @ ("claudeReturnPortTaken" | "claudeReturnPortUnknown" | "claudeReturnForwardFailed")) => reason,
                     _ => "claudeNoReturn",
                 };
                 ended(launch, Phase::Failed, reason);
@@ -477,6 +486,11 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
         }
         "ended" => {
             let reason = short(&event["reason"]).unwrap_or_else(|| "helperEnded".into());
+            if reason == "foldersRefused" {
+                // Which of a contained machine's folders can't be used, and
+                // why: folder names only, never the CLI's output.
+                launch.message = words(&event["message"]);
+            }
             match reason.as_str() {
                 "cancelled" => ended(launch, Phase::Cancelled, "cancelled"),
                 "timedOut" => ended(launch, Phase::TimedOut, "timedOut"),
@@ -673,9 +687,12 @@ impl Workspace {
             return false;
         };
         let launch = &mut entry.launch;
+        // Something listens at its port here, on either loopback address:
+        // not taken for held where a bind failed only because this host has
+        // no such address, or for a reason that says nothing either way.
         let held = launch.return_page.as_ref()
             .and_then(|page| claude_return_of(&json!(page.url)).ok())
-            .is_some_and(|(_, port)| !crate::sign_in_drivers::port_free(port));
+            .is_some_and(|(_, port)| crate::sign_in_drivers::port_at(port) == crate::sign_in_drivers::Port::Held);
         if launch.phase != Phase::Waiting || launch.ended_at.is_some() || !held {
             return false;
         }

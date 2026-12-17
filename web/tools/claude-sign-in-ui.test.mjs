@@ -540,17 +540,22 @@ test("as users run it, no code: on the Core host the link comes only once Core s
         press(box(page), "Close");
         await until(() => !dialog(page), "closed");
         // Ended with no way back: said why, with nothing more to try here.
-        for (const [id, reason, words] of [
+        for (const [id, reason, words, extra] of [
           ["n1", "claudeNoReturn", /Claude Code on Lab mini gave no link that comes back to it by itself, so this sign-in was stopped\. This version of Yuzuno doesn't take the code Anthropic's page shows instead\./],
           ["n2", "claudeReturnPortTaken", /The port Claude Code on Lab mini comes back to is already in use on the computer Yuzuno Core runs on, so this sign-in was stopped\. Starting again gives Claude Code a new port\./],
           ["n3", "claudeReturnForwardFailed", /Yuzuno couldn't keep the address the sign-in comes back to forwarded from Lab mini to the computer Yuzuno Core runs on over SSH, so this sign-in was stopped\. Check that Lab mini allows SSH port forwarding \(AllowTcpForwarding\)\./],
+          ["n4", "claudeReturnPortUnknown", /Yuzuno couldn't tell whether the port Claude Code on Lab mini comes back to is free on the computer Yuzuno Core runs on, so this sign-in was stopped\. Start again\./],
+          // A contained machine's folders refused at the start: which and why, said once, not as the CLI's words.
+          ["n5", "foldersRefused", /The folders Yuzuno keeps for Claude's sessions on Lab mini can't be used, so Claude Code wasn't started and nothing was signed in\. Why: \/home\/lab\/\.yuzuno\/xdg must be private\. Fix that folder on Lab mini, check the machine again, then sign in\./,
+            { message: "/home/lab/.yuzuno/xdg must be private" }],
         ]) {
-          core.post = () => { core.current = launch("failed", { id, reason, endedAt: at(0) }); return { launch: launch("starting", { id }), key: KEY }; };
+          core.post = () => { core.current = launch("failed", { id, reason, endedAt: at(0), ...(extra ?? {}) }); return { launch: launch("starting", { id }), key: KEY }; };
           section().querySelector('[data-sign-in="open"]').click();
           await until(() => dialog(page)?.dataset.phase === "consent", `consent for ${id}`);
           press(box(page), "Authorize and start");
           await until(() => words.test(box(page)?.textContent ?? ""), `${id} said`, 8000);
           assert.equal(fields(box(page)), 0);
+          assert.doesNotMatch(box(page).textContent, /stopped before it finished|The CLI said/, `${id}: its own reason`);
           press(box(page), "Close");
           await until(() => !dialog(page), "closed");
         }

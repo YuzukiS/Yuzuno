@@ -11,11 +11,14 @@
 #   sees it is not passed on.
 # - back: signed in once `returned` exists, as when the browser it opened
 #   came back to it; refused if it holds `refused`. With `listen` (a port),
-#   a process of its own holds that port on 127.0.0.1 meanwhile (noted as
-#   `listening`), as 2.1.337's listener does, let go once it came back; a
-#   stop ends it with the CLI's process group.
+#   a process of its own holds that port on 127.0.0.1 meanwhile (on ::1
+#   instead if `listen-at` holds ::1; noted as `listening`), as 2.1.337's
+#   listener does, let go once it came back; a stop ends it with the CLI's
+#   process group.
 # `page` replaces its link. `back` holds the link it gives its BROWSER first,
-# as 2.1.337 does with the link that returns to it. It notes whether it ran
+# as 2.1.337 does with the link that returns to it; with `order` holding
+# `early`, a second before printing its link, and with `late`, half a second
+# after its prompt for a code. It notes whether it ran
 # under a terminal (`terminal`), its BROWSER (`browser`), its
 # CLAUDE_CONFIG_DIR (`config`), that it waits with
 # its SIGTERM handler set (`waiting`), the code it was given (`code`) and a
@@ -38,10 +41,14 @@ case "$1 $2" in
     if [ -t 0 ] && [ -t 1 ]; then echo tty > "$here/terminal"; else echo none > "$here/terminal"; fi
     printf '%s\n' "$BROWSER" > "$here/browser"
     printf '%s\n' "${CLAUDE_CONFIG_DIR:-}" > "$here/config"
-    if [ -f "$here/back" ] && [ -n "$BROWSER" ]; then "$BROWSER" "$(cat "$here/back")"; fi
+    order=$(cat "$here/order" 2>/dev/null)
+    browse() { if [ -f "$here/back" ] && [ -n "$BROWSER" ]; then "$BROWSER" "$(cat "$here/back")"; fi; }
+    if [ "$order" != late ]; then browse; fi
+    if [ "$order" = early ]; then sleep 1; fi
     printf 'Opening browser to sign in\342\200\246\r\nIf the browser didn'"'"'t open, visit:\r\n'
     printf '\033]8;;%s\007\033[94m%s\033[39m\033]8;;\007\r\n' "$page" "$page"
     printf 'Paste code here if prompted > '
+    if [ "$order" = late ]; then sleep 0.5; browse; fi
     case "$mode" in
       ok) touch "$here/signed-in"; printf '\r\nLogin successful.\r\n'; exit 0;;
       back)
@@ -49,11 +56,11 @@ case "$1 $2" in
         held=
         if [ -f "$here/listen" ]; then
           python3 -c 'import socket, sys, time
-s = socket.socket()
-s.bind(("127.0.0.1", int(sys.argv[1])))
+s = socket.socket(socket.AF_INET6 if sys.argv[3] == "::1" else socket.AF_INET)
+s.bind((sys.argv[3], int(sys.argv[1])))
 s.listen(1)
 open(sys.argv[2], "w").close()
-time.sleep(600)' "$(cat "$here/listen")" "$here/listening" &
+time.sleep(600)' "$(cat "$here/listen")" "$here/listening" "$(cat "$here/listen-at" 2>/dev/null || echo 127.0.0.1)" &
           held=$!
           tries=0
           while [ ! -f "$here/listening" ] && [ "$tries" -lt 100 ]; do sleep 0.05; tries=$((tries + 1)); done

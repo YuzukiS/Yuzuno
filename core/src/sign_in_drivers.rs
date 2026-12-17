@@ -640,10 +640,65 @@ pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: 
     result
 }
 
-/// Whether nothing listens at `port` on this host's loopback: a probe that
-/// binds and lets go, and so never reaches what listens there.
-pub(crate) fn port_free(port: u16) -> bool {
-    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+/// What binding one loopback address at a port found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bind {
+    /// Nothing listens there: bound, and let go at once.
+    Free,
+    /// Something listens there.
+    InUse,
+    /// This host has no such address: an IPv4- or IPv6-only one.
+    Absent,
+    /// Another error: whether something listens there is not known.
+    Failed,
+}
+
+impl Bind {
+    pub(crate) fn of(bound: std::io::Result<std::net::TcpListener>) -> Self {
+        use rustix::io::Errno;
+        let Err(error) = bound else {
+            return Self::Free;
+        };
+        match Errno::from_io_error(&error) {
+            Some(errno) if errno == Errno::ADDRINUSE => Self::InUse,
+            Some(errno) if [Errno::ADDRNOTAVAIL, Errno::AFNOSUPPORT, Errno::PFNOSUPPORT, Errno::PROTONOSUPPORT].contains(&errno) => Self::Absent,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// Whether something holds a port on this host's loopback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Port {
+    /// Nothing listens there, on either loopback address this host has.
+    Free,
+    /// Something listens there, on 127.0.0.1 or ::1: what a CLI's own
+    /// listener or a forward looks like, whichever address it took.
+    Held,
+    /// Not known: a bind failed for another reason, and nothing was found
+    /// listening; or this host has neither address.
+    Unknown,
+}
+
+impl Port {
+    /// From each address's bind: held where either is in use; an address
+    /// this host doesn't have says nothing either way, so it never makes a
+    /// port held.
+    pub(crate) fn of(ipv4: Bind, ipv6: Bind) -> Self {
+        match (ipv4, ipv6) {
+            (Bind::InUse, _) | (_, Bind::InUse) => Self::Held,
+            (Bind::Failed, _) | (_, Bind::Failed) | (Bind::Absent, Bind::Absent) => Self::Unknown,
+            _ => Self::Free,
+        }
+    }
+}
+
+/// Whether something listens at `port` on this host's loopback, 127.0.0.1
+/// and ::1 alike (Claude Code's listener may take either): a probe that
+/// binds each and lets go, and so never reaches what listens there.
+pub(crate) fn port_at(port: u16) -> Port {
+    let bind = |address: std::net::IpAddr| Bind::of(std::net::TcpListener::bind((address, port)));
+    Port::of(bind(std::net::Ipv4Addr::LOCALHOST.into()), bind(std::net::Ipv6Addr::LOCALHOST.into()))
 }
 
 /// A Claude sign-in's return address forwarded here from its SSH machine
@@ -685,48 +740,65 @@ impl Drop for Forward {
 /// carries it unread. Once the forward listens, its link goes on (`event`);
 /// then it is held until the sign-in ends (`ended`). Its SSH is stopped and
 /// waited for however this ends, so the port is let go. A port already
-/// taken here, or a forward that does not listen within 15 s or ends before
-/// the sign-in, is `noReturn`, saying which.
+/// taken here, one whose state here can't be read, or a forward that does
+/// not listen within 15 s or ends before the sign-in, is `noReturn`, saying
+/// which.
 async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>,
     mut ended: tokio::sync::oneshot::Receiver<()>) {
-    let failed = json!({"event": "noReturn", "reason": "claudeReturnForwardFailed"});
-    if !port_free(port) {
-        let _ = tx.send(json!({"event": "noReturn", "reason": "claudeReturnPortTaken"})).await;
-        return;
+    let no_return = |reason: &str| json!({"event": "noReturn", "reason": reason});
+    match port_at(port) {
+        Port::Free => {}
+        Port::Held => {
+            let _ = tx.send(no_return("claudeReturnPortTaken")).await;
+            return;
+        }
+        Port::Unknown => {
+            let _ = tx.send(no_return("claudeReturnPortUnknown")).await;
+            return;
+        }
     }
     let started = crate::remote::sign_in_forward(&machine, port).and_then(|mut command| Ok(command
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn()?));
     let Ok(mut forward) = started else {
-        let _ = tx.send(failed).await;
+        let _ = tx.send(no_return("claudeReturnForwardFailed")).await;
         return;
     };
-    let gone = tokio::select! {
-        gone = held(&mut forward, port, event, &tx) => gone,
-        _ = &mut ended => false,
+    let failed = tokio::select! {
+        failed = held(&mut forward, port, event, &tx) => failed,
+        _ = &mut ended => None,
     };
     let _ = forward.kill().await;
-    if gone {
-        let _ = tx.send(failed).await;
+    if let Some(reason) = failed {
+        let _ = tx.send(no_return(reason)).await;
     }
 }
 
-/// Holds a forward: its link goes on once it listens, then it is held while
-/// it runs. Whether it failed while the sign-in runs: not listening within
-/// 15 s, or gone once its link went on, which then no longer returns.
-async fn held(forward: &mut tokio::process::Child, port: u16, event: Value, tx: &mpsc::Sender<Value>) -> bool {
+/// Holds a forward: its link goes on once it listens here (on 127.0.0.1 or
+/// ::1, `port_at`), then it is held while it runs. Why it failed while the
+/// sign-in runs, if it did: not seen listening within 15 s, or gone once
+/// its link went on, which then no longer returns, as
+/// `claudeReturnForwardFailed`; never seen either way within 15 s, the
+/// port's state not readable here, as `claudeReturnPortUnknown`.
+async fn held(forward: &mut tokio::process::Child, port: u16, event: Value, tx: &mpsc::Sender<Value>) -> Option<&'static str> {
     let until = tokio::time::Instant::now() + Duration::from_secs(15);
-    while port_free(port) {
+    let mut seen = false;
+    loop {
+        match port_at(port) {
+            Port::Held => break,
+            Port::Free => seen = true,
+            Port::Unknown => {}
+        }
         if !matches!(forward.try_wait(), Ok(None)) || tokio::time::Instant::now() >= until {
-            return true;
+            return Some(if seen { "claudeReturnForwardFailed" } else { "claudeReturnPortUnknown" });
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     if tx.send(event).await.is_err() {
-        return false;
+        return None;
     }
     let _ = forward.wait().await;
-    true
+    Some("claudeReturnForwardFailed")
 }
 
 /// The CLI under a pseudo-terminal of its own, as the leader of a new
