@@ -3235,10 +3235,10 @@ const CLEARED_FROM: &str = "_claudeClearedFrom";
 /// new one within the same turn (observed with 2.1.296). Its
 /// `conversation_reset` names the session it ends and the prompt that asked
 /// for it. When that is this Agent's session and a prompt Core sent, whose
-/// Turn still runs, the Turn keeps that session until a frame names the next
-/// one. Any other reset (another session's, plan mode's, a prompt Core did not
-/// send) marks nothing, and a frame of another session still leaves the
-/// Agent uncertain.
+/// Turn still runs, the Turn keeps that session for `cleared_into`, which
+/// only that Turn's start of the new session takes. Any other reset (another
+/// session's, plan mode's, a prompt Core did not send) marks nothing, and a
+/// frame of another session still leaves the Agent uncertain.
 fn clearing(d: &mut AgentDetail, event: &Value) {
     let (Some(session), Some(prompt)) = (d.agent.claude_session_id.clone(), event["user_message_uuid"].as_str()) else {
         return;
@@ -3255,22 +3255,31 @@ fn clearing(d: &mut AgentDetail, event: &Value) {
 }
 
 /// The first frame naming another session while a /clear's Turn still runs
-/// (`clearing`): the Agent goes on in that session, once. A reset names the
-/// session it ends, never the next; a Turn that ended (its connection did, or
-/// the next start settled it) moves nothing.
-fn cleared_into(d: &mut AgentDetail, event: &Value, session: &str) -> bool {
+/// (`clearing`) decides, once. Only the new main session's start in that
+/// Turn names it: its `system/init`, routed to that Turn, of no sub-agent
+/// (what Claude Code sends right after the reset; every frame between is
+/// evidence only, never projected). The Agent goes on in that session. Any
+/// other frame naming another session first (a notification, a frame for no
+/// Turn or another one, a sub-agent's, a reset, any other kind) ends the
+/// /clear's claim: the Agent keeps its session and turns uncertain, as for
+/// any other session. A Turn that ended (its connection did, or the next
+/// start settled it) moves nothing.
+fn cleared_into(d: &mut AgentDetail, turn_id: Option<&str>, event: &Value, session: &str) -> bool {
     let Some(current) = d.agent.claude_session_id.clone() else {
         return false;
     };
-    if event["type"] == "conversation_reset" {
-        return false;
-    }
     let Some(turn) = d.turns.iter_mut().find(|t| t["status"] == "inProgress" && t[CLEARED_FROM] == current.as_str()) else {
         return false;
     };
+    let starts = event["type"] == "system"
+        && event["subtype"] == "init"
+        && event["parent_tool_use_id"].is_null()
+        && turn_id.is_some_and(|id| turn["id"] == id);
     turn.as_object_mut().map(|turn| turn.remove(CLEARED_FROM));
-    d.agent.claude_session_id = Some(session.into());
-    true
+    if starts {
+        d.agent.claude_session_id = Some(session.into());
+    }
+    starts
 }
 
 /// Only SDK assistant text is conversation. Native user messages carrying
@@ -3281,7 +3290,7 @@ pub(crate) fn project_event_at(d: &mut AgentDetail, turn_id: Option<&str>, event
     if let Some(session) = event["session_id"].as_str().filter(|id| !id.is_empty()) {
         if d.agent.claude_session_id.is_none() {
             d.agent.claude_session_id = Some(session.into());
-        } else if d.agent.claude_session_id.as_deref() != Some(session) && !cleared_into(d, event, session) {
+        } else if d.agent.claude_session_id.as_deref() != Some(session) && !cleared_into(d, turn_id, event, session) {
             d.agent.status = "uncertain".into();
             d.agent.error = Some("Claude 返回了其他 Session ID，已保留原始记录而未替换身份".into());
             return;
