@@ -31,7 +31,8 @@ const now = Date.now();
 const at = (msBefore) => new Date(now - msBefore).toISOString();
 const claude = (signIn, extra = {}) => ({ harness: "claude", supported: true, found: signIn.state !== "signedOut",
   executable: "/usr/local/bin/claude", version: "2.1.337 (Claude Code)", signIn, ...extra });
-const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
+// Each machine's Codex login as its check read it (machines.rs CodexAccount): a read, never a sign-in.
+const codex = (account) => ({ harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4", account });
 const lastCheck = (id, harnesses, extra = {}) => ({ machineId: id, startedAt: at(4 * 60e3), checkedAt: at(4 * 60e3), durationMs: 900,
   reachable: true, host: { hostname: `${id}-host`, platform: "Linux", home: "/home/lab", user: "lab" }, harnesses, ...extra });
 const hint = "Claude Code is installed there but not logged in for SSH sessions: run over SSH, `claude auth status` reports not logged in (auth method: none). Sign in on that machine in a way its SSH sessions can use, then check the machine again.";
@@ -39,17 +40,18 @@ const words = "Failed to authenticate: OAuth session expired and could not be re
 const failure = { at: at(2 * 60e3), agentId: "mori", agentName: "Mori", turnId: "t-failed", message: words };
 const machines = [
   { id: "local", name: "Core host", kind: "local", defaultCwd: "/fixture/work",
-    lastCheck: lastCheck("local", [codex, claude({ state: "signedIn", method: "claude.ai", provider: "firstParty", folder: "/home/lab/.claude" })]),
+    lastCheck: lastCheck("local", [codex({ state: "signedIn", method: "chatgpt", plan: "plus",
+      week: { leftPct: 37, resetsAt: new Date(now + 3 * 86400e3).toISOString() } }), claude({ state: "signedIn", method: "claude.ai", provider: "firstParty", folder: "/home/lab/.claude" })]),
     claudeAuth: { scope: "login", failure: null, plan: { value: "max", at: at(30 * 60e3), agentId: "lead", agentName: "Dev Lead" },
       quota: { source: "cswap", observedAt: at(60e3), stale: false, account: { number: 2, fingerprint: "8b04d7aa" },
         week: { leftPct: 64, resetsAt: new Date(now + 2 * 86400e3).toISOString() } },
       others: [{ scope: "cswap:3f2a9c1e", failure: null, plan: { value: "max", at: at(3 * 3600e3), agentId: "e1", agentName: "YN-90 · Export" },
         quota: { source: "cswap", observedAt: at(60e3), stale: false, account: { number: 1, fingerprint: "3f2a9c1e" }, week: { leftPct: 41, resetsAt: null } } }] } },
   { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab/work",
-    lastCheck: lastCheck("mini", [codex, claude({ state: "signedOut", method: "none", provider: "firstParty" }, { error: hint })], { checkedAt: at(10 * 60e3) }),
+    lastCheck: lastCheck("mini", [codex({ state: "signedOut" }), claude({ state: "signedOut", method: "none", provider: "firstParty" }, { error: hint })], { checkedAt: at(10 * 60e3) }),
     claudeAuth: { scope: "login", failure, plan: null, quota: null, others: [] } },
   { id: "gpu", name: "GPU box", kind: "ssh", target: "gpu-box", codex: "codex", defaultCwd: "/srv/work",
-    lastCheck: lastCheck("gpu", [codex, claude({ state: "signedIn", method: "api_key", provider: "firstParty", keySource: "ANTHROPIC_API_KEY" })]),
+    lastCheck: lastCheck("gpu", [codex({ state: "signedIn", method: "apiKey" }), claude({ state: "signedIn", method: "api_key", provider: "firstParty", keySource: "ANTHROPIC_API_KEY" })]),
     claudeAuth: { scope: "login", failure: null, plan: null, quota: null, others: [] } },
   { id: "render", name: "Render node", kind: "ssh", target: "render", codex: "codex", defaultCwd: "/srv/render",
     lastCheck: lastCheck("render", [], { reachable: false, error: "ssh: connect to host render port 22: Connection timed out", host: undefined }),
@@ -74,10 +76,16 @@ const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css
 const expect = {
   en: { local: "Claude subscription · Max · 64% of the week left", mini: "Claude · Needs sign-in", gpu: "Claude · API key",
     title: "Claude sign-in", more: "Subscription details", card: "Claude Code couldn’t sign in",
-    authorize: "Authorize and start", closeKeeps: "Close (the sign-in goes on)", stop: "Cancel sign-in", close: "Close", cancel: "Cancel" },
+    authorize: "Authorize and start", closeKeeps: "Close (the sign-in goes on)", stop: "Cancel sign-in", close: "Close", cancel: "Cancel",
+    create: "Create agent", codexPlan: "Plus", notApplicable: "Not applicable",
+    codex: { local: ["signedIn", "ChatGPT subscription · Plus", "Signed in with ChatGPT · Plus · 37% of the week left"],
+      mini: ["signedOut", "Not signed in", "Codex on Lab mini is not signed in."] } },
   "zh-Hans": { local: "Claude 订阅 · Max · 本周剩余 64%", mini: "Claude · 需登录", gpu: "Claude · API Key",
     title: "Claude 认证", more: "订阅明细", card: "Claude Code 登录失效",
-    authorize: "授权并开始登录", closeKeeps: "关闭（登录继续）", stop: "取消登录", close: "关闭", cancel: "取消" },
+    authorize: "授权并开始登录", closeKeeps: "关闭（登录继续）", stop: "取消登录", close: "关闭", cancel: "取消",
+    create: "新建 Agent", codexPlan: "Plus", notApplicable: "不适用",
+    codex: { local: ["signedIn", "ChatGPT 订阅 · Plus", "已用 ChatGPT 登录 · Plus · 本周剩余 37%"],
+      mini: ["signedOut", "未登录", "Lab mini 的 Codex 未登录。"] } },
 };
 
 // The page on screen, for a screenshot of where a step failed.
@@ -172,6 +180,14 @@ async function noOverflow(locator, label) {
  * for a browser on the machine (closing keeps it going), then Codex's device
  * code shown to this page, cancelled; then Claude's cancelled from its line.
  * No field takes a code in any of them. */
+// A Codex section as its machine's check read it: the account, its label and its line.
+async function codexShown(codexSection, [state, label, line], what, after = "") {
+  await codexSection.waitFor({ timeout: 10_000 });
+  assert.equal(await codexSection.getAttribute("data-codex-account"), state, `${what}: Codex account`);
+  assert.equal((await codexSection.locator(".claude-sign-in-label").textContent()).trim(), label, `${what}: Codex label`);
+  assert.equal((await codexSection.locator(":scope > p").textContent()).trim(), line + after, `${what}: Codex line`);
+}
+
 async function signInDialogs(page, settings, section, t, label, name) {
   const box = page.locator(".sign-in-dialog");
   const phase = (value) => box.locator(`[data-sign-in="dialog"][data-phase="${value}"]`);
@@ -231,6 +247,13 @@ try {
         assert.match(await section.textContent(), new RegExp(t.title));
         await section.locator("button", { hasText: t.more }).click();
         await section.locator("dl").waitFor();
+        // Its Codex login, as this machine's check read it, with its details.
+        const codexSection = dialog.locator(`article[data-machine-id="${id}"] [data-sign-in="codex"]`);
+        await codexShown(codexSection, t.codex[id], `${label} ${id}`);
+        await codexSection.locator("button.claude-sign-in-more").click();
+        const facts = await codexSection.locator("dl").textContent();
+        if (id === "local") assert.match(facts, new RegExp(`${t.codexPlan}.*37%`), `${label}: local's plan and week`);
+        else assert.match(facts, new RegExp(t.notApplicable), `${label}: mini has no plan or week`);
         await section.scrollIntoViewIfNeeded();
         await noOverflow(dialog.locator(`article[data-machine-id="${id}"]`), `${label} ${id}`);
         await dialog.locator(`article[data-machine-id="${id}"]`).screenshot({ path: resolve(output, `${language}-${width}-${id}.png`) });
@@ -254,7 +277,20 @@ try {
       await card.screenshot({ path: resolve(output, `${language}-${width}-card.png`) });
       await page.screenshot({ path: resolve(output, `${language}-${width}-conversation.png`) });
       await context.close();
-      check(`${label}: each machine's line, a machine's sign-in with its details, and a failed Turn's card lay out; the words show once`);
+      // New agent on Codex: the chosen machine's own Codex login, and another's once it is chosen.
+      ({ page, context } = await open({ language, width, selected: "lead" }));
+      await page.locator(`.rail-actions button[aria-label="${t.create}"]`).first().click();
+      const form = page.locator('[role="dialog"] form.remote-create');
+      const created = form.locator('[data-sign-in="codex"]');
+      await codexShown(created, t.codex.local, `${label} New agent on local`, " · Core host");
+      await form.locator('label.choice-chip[data-value="mini"]').click();
+      await form.locator('[data-sign-in="codex"][data-codex-account="signedOut"]').waitFor({ timeout: 10_000 });
+      await codexShown(created, t.codex.mini, `${label} New agent on mini`, " · Lab mini");
+      await created.scrollIntoViewIfNeeded();
+      await noOverflow(created, `${label} New agent`);
+      await page.locator('[role="dialog"]').first().screenshot({ path: resolve(output, `${language}-${width}-new-agent.png`) });
+      await context.close();
+      check(`${label}: each machine's line, a machine's sign-in and Codex login with their details, New agent's machine's Codex login, and a failed Turn's card lay out; the words show once`);
     }
   }
   assert.deepEqual(report.writes, [], "nothing written to Core but the sign-ins started here");

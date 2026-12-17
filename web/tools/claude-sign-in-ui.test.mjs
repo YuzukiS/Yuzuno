@@ -365,7 +365,7 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
     page.window.renderCodex({ machine: mini, language: "zh-Hans", onChanged: () => changed++ });
     const section = () => page.document.querySelector('[data-sign-in="codex"]');
     await until(() => section()?.querySelector('[data-sign-in="open"]'), "the Codex section");
-    assert.match(section().textContent, /Codex 登录.*Codex codex-cli 0\.177\.4。机器检查不读取 Codex 的登录状态/);
+    assert.match(section().textContent, /Codex 登录未读取这次检查没有读取 Codex 的登录。重新检查这台机器即可读取。/, "a check from before says it didn't read it");
     section().querySelector('[data-sign-in="open"]').click();
     await until(() => dialog(page), "the dialog");
     assert.match(box(page).textContent, /在 Lab mini 用 ChatGPT 登录 Codex/);
@@ -530,6 +530,89 @@ test("another machine's sign-in starts from nothing: late answers for the one be
     press(box(page), "Cancel sign-in");
     await until(() => dialog(page)?.dataset.phase === "cancelled", "A cancelled");
     assert.deepEqual(writes(), ["POST /api/machines/mb/sign-in", "DELETE /api/machines/mb/sign-in/mb-1", "DELETE /api/machines/ma/sign-in/ma-1"]);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("each machine's Codex login as its check read it: ChatGPT with plan and week, an API key, signed out and unknown, said apart", async () => {
+  const codexWith = (account) => ({ harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4", ...(account ? { account } : {}) });
+  const lab = (id, name, account) => ({ id, name, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab",
+    lastCheck: check([codexWith(account)], { machineId: id }) });
+  const machines = {
+    plus: lab("plus", "Lab plus", { state: "signedIn", method: "chatgpt", plan: "plus", week: { leftPct: 64, resetsAt: "2026-12-18T09:00:00Z" } }),
+    key: lab("key", "Lab key", { state: "signedIn", method: "apiKey" }),
+    out: lab("out", "Lab out", { state: "signedOut" }),
+    silent: lab("silent", "Lab silent", { state: "unknown", detail: "machineUnreachable" }),
+    nolimits: lab("nolimits", "Lab nolimits", { state: "signedIn", method: "chatgpt", plan: "pro", detail: "limitsUnreadable" }),
+    past: lab("past", "Lab past", { state: "signedIn", method: "chatgpt", week: { leftPct: 10, resetsAt: "2026-12-15T09:00:00Z" } }),
+  };
+  const page = mount(() => ({ launches: [] }));
+  const section = () => page.document.querySelector('[data-sign-in="codex"]');
+  const label = () => section().querySelector(".claude-sign-in-label");
+  const line = () => section().querySelector(".claude-sign-in-summary + p").textContent;
+  const facts = async () => {
+    press(section(), "Sign-in details");
+    await until(() => section().querySelector(".claude-sign-in-facts"), "the details");
+    return Object.fromEntries([...section().querySelectorAll(".claude-sign-in-facts > div")]
+      .map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]));
+  };
+  const show = async (machine, place = "detail", language = "en") => {
+    page.window.renderCodex({ machine, place, language, now: NOW });
+    await tick(60);
+    await until(() => section()?.dataset.codexAccount === (machine.lastCheck.harnesses[0].account?.state ?? "unread"), `${machine.name}'s section`);
+  };
+  try {
+    await show(machines.plus);
+    assert.equal(label().textContent, "ChatGPT subscription · Plus");
+    assert.ok(label().classList.contains("ok"));
+    assert.equal(line(), "Signed in with ChatGPT · Plus · 64% of the week left");
+    let shown = await facts();
+    assert.equal(shown["Signed in with"], "ChatGPT subscription · Plus");
+    assert.equal(shown.Plan, "Plus");
+    assert.equal(shown["Week left"], "64%");
+    assert.notEqual(shown["Week resets"], "Unknown");
+    assert.match(shown.Read, /by the machine check$/);
+    assert.equal(shown["Runs as"], "lab");
+
+    // Another machine, another state: an API key has no plan or week, and is never said to be a subscription.
+    await show(machines.key);
+    assert.equal(section().dataset.codexAccount, "signedIn");
+    assert.equal(label().textContent, "API key");
+    assert.match(line(), /^Signed in with an API key, not a ChatGPT subscription/);
+    shown = await facts();
+    assert.deepEqual([shown.Plan, shown["Week left"], shown["Week resets"]], ["Not applicable", "Not applicable", "Not applicable"]);
+    assert.doesNotMatch(section().textContent, /ChatGPT subscription ·|Plus/);
+
+    await show(machines.out);
+    assert.equal(label().textContent, "Not signed in");
+    assert.equal(line(), "Codex on Lab out is not signed in.");
+    assert.ok(section().querySelector('[data-sign-in="open"]'), "signing in stays the user's choice");
+
+    await show(machines.silent);
+    assert.equal(label().textContent, "Unknown");
+    assert.equal(line(), "Whether Codex is signed in couldn't be read: the machine didn't answer the read.");
+    shown = await facts();
+    assert.deepEqual([shown.Plan, shown["Week left"]], ["Unknown", "Unknown"], "unread is unknown, never signed out");
+
+    await show(machines.nolimits);
+    assert.equal(line(), "Signed in with ChatGPT · Pro · week unknown (Codex didn't give its limits)");
+    await show(machines.past);
+    assert.equal(line(), "Signed in with ChatGPT · plan unknown · the week has reset since this check");
+
+    // In Chinese, and in New agent: the machine named, no details.
+    await show(machines.plus, "create", "zh-Hans");
+    assert.equal(line(), "已用 ChatGPT 登录 · Plus · 本周剩余 64% · Lab plus");
+    assert.equal(label().textContent, "ChatGPT 订阅 · Plus");
+    assert.equal([...section().querySelectorAll("button")].some((b) => /登录明细/.test(b.textContent)), false);
+    await show(machines.key, "create", "zh-Hans");
+    assert.match(line(), /^已用 API key 登录，不是 ChatGPT 订阅/);
+
+    // Showing what a check read starts nothing: only reads of each machine's running sign-in.
+    assert.ok(page.calls.length > 0);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), [], "no sign-in is started by showing a login");
+    assert.ok(page.calls.every((c) => /^\/api\/machines\/[a-z]+\/sign-in$/.test(c.url)), JSON.stringify(page.calls));
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();

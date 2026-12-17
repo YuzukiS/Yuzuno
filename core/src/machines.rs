@@ -39,6 +39,61 @@ pub struct HarnessCheck {
     /// check's own probe). None where it was not asked or did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
+    /// Codex (YN-283): its login as this check read it there; None where it
+    /// was not read (Codex not found, or a contained machine, where Codex
+    /// doesn't run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<CodexAccount>,
+}
+
+/// A machine's Codex login as its check read it (YN-283): Codex's own
+/// `account/read` and, for a ChatGPT login, its `codex` limit's week, asked
+/// of a model-less app-server in that machine's environment as routing asks
+/// it (YN-175): `routing_readings::quota::codex_login` on the Core host, the
+/// helper's `quota` on an SSH machine. A read, never a sign-in. How it is
+/// signed in, the plan Codex named and the week; never an email, account ID
+/// or token. What could not be read is said with why, never taken for
+/// signed out, and an API key never has a plan or week.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAccount {
+    /// `signedIn`, `signedOut` or `unknown`.
+    pub state: String,
+    /// Codex's account type: `chatgpt`, `apiKey`, ...; None when it didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// A ChatGPT login's plan, as Codex named it; None when it didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// A ChatGPT login's week, as routing reads it: `{leftPct, resetsAt}`,
+    /// each null when Codex didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<serde_json::Value>,
+    /// Why the login, or a ChatGPT login's week, is unknown, as a code
+    /// (`codexTimeout`, `codexUnreadable`, `codexMissing`, `limitsUnreadable`,
+    /// `machineUnreachable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A Codex login's answer (`codex_login`, or a machine helper's `quota`), as
+/// a CodexAccount.
+pub fn codex_account_of(answer: &serde_json::Value) -> CodexAccount {
+    let code = answer["error"].as_str().filter(|code| !code.is_empty() && code.len() <= 40
+        && code.chars().all(|c| c.is_ascii_alphanumeric())).map(str::to_owned);
+    match answer["signedIn"].as_bool() {
+        Some(false) => CodexAccount { state: "signedOut".into(), ..Default::default() },
+        Some(true) => {
+            let method = short_name(&answer["accountType"]);
+            if method.as_deref() != Some("chatgpt") {
+                return CodexAccount { state: "signedIn".into(), method, ..Default::default() };
+            }
+            let week = Some(crate::routing_readings::quota::codex_windows(&answer["limits"])["week"].clone()).filter(|week| week.is_object());
+            let detail = week.is_none().then(|| code.unwrap_or_else(|| "limitsUnreadable".into()));
+            CodexAccount { state: "signedIn".into(), method, plan: crate::routing_readings::quota::codex_plan(&answer["plan"]), week, detail }
+        }
+        None => CodexAccount { state: "unknown".into(), detail: Some(code.unwrap_or_else(|| "codexUnreadable".into())), ..Default::default() },
+    }
 }
 
 /// One answer of `claude auth status --json`, and nothing of the account:
@@ -305,7 +360,12 @@ async fn check_local(ws: &Workspace) -> (HostFacts, Vec<HarnessCheck>, FolderChe
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
         user: local_user(),
     };
-    let codex = version_of("codex", ws.codex_program(), "Codex was not found on Core's PATH").await;
+    let mut codex = version_of("codex", ws.codex_program(), "Codex was not found on Core's PATH").await;
+    if codex.found {
+        // Its login, as routing reads the host's own (YN-283): a read only.
+        let answer = crate::routing_readings::quota::codex_login(ws.codex_program(), &[]).await;
+        codex.account = Some(codex_account_of(&answer));
+    }
     let mut claude = version_of("claude", "claude", "Claude Code was not found on Core's PATH").await;
     // The Claude harness also runs Yuzuno's Node bridge on this host.
     let node = std::env::var("YUZUNO_NODE").unwrap_or_else(|_| "node".into());
@@ -450,10 +510,10 @@ fn ssh_harnesses(info: &remote::RemoteInfo) -> Vec<HarnessCheck> {
     })));
     vec![HarnessCheck {
         harness: "codex".into(), supported: true, found: info.codex_error.is_none() && info.codex.is_some(),
-        executable: info.codex.clone(), version: info.codex_version.clone(), error: info.codex_error.clone(), sign_in: None,
+        executable: info.codex.clone(), version: info.codex_version.clone(), error: info.codex_error.clone(), sign_in: None, account: None,
     }, HarnessCheck {
         harness: "claude".into(), supported: true, found: claude_error.is_none() && info.claude.is_some(),
-        executable: info.claude.clone(), version: info.claude_version.clone(), error: claude_error, sign_in: ssh_sign_in,
+        executable: info.claude.clone(), version: info.claude_version.clone(), error: claude_error, sign_in: ssh_sign_in, account: None,
     }]
 }
 
@@ -494,6 +554,15 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
                 let gpu = ws.stored(move |store| store.remote_gpu_sample(&id)).await.ok().flatten();
                 result.first_run = crate::machine_first_run::items(&machine, &info, &preflight, gpu.as_ref());
                 result.harnesses = ssh_harnesses(&info);
+                // Its Codex login, as routing reads a machine's (YN-283): a read
+                // only, of the Codex its Agents run, as SSH signs in there.
+                // Codex doesn't run on a contained machine, so none is read.
+                if let Some(codex) = result.harnesses.iter_mut().find(|h| h.harness == "codex" && h.found).filter(|_| !machine.contained) {
+                    codex.account = Some(match remote::quota(&machine, false, Some(&machine.codex)).await {
+                        Ok(answer) => codex_account_of(&answer["codex"]),
+                        Err(_) => CodexAccount { state: "unknown".into(), detail: Some("machineUnreachable".into()), ..Default::default() },
+                    });
+                }
                 result.default_folder = Some(FolderCheck {
                     path: machine.default_cwd.clone(), resolved: info.default_cwd, error: info.default_cwd_error });
                 result.host = Some(HostFacts { hostname: info.hostname, platform: info.platform, home: info.home,
@@ -567,6 +636,148 @@ fn upsert_check(db: &Connection, check: &MachineCheck, started_ms: i64) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Codex login's answer read as the machine's page says it (YN-283):
+    /// signed out, an API key (no plan or week), ChatGPT with its plan and
+    /// week, and each thing it could not read as unknown with why; nothing of
+    /// the account beyond that.
+    #[test]
+    fn a_codex_login_is_read_as_how_it_is_signed_in_its_plan_and_week() {
+        let limits = serde_json::json!({"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 90, "windowDurationMins": 300, "resetsAt": 1794120000},
+            "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}});
+        let plus = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "plus",
+            "email": "someone@example.invalid", "accountId": "acct-1", "limits": limits}));
+        assert_eq!((plus.state.as_str(), plus.method.as_deref(), plus.plan.as_deref(), plus.detail.as_deref()),
+            ("signedIn", Some("chatgpt"), Some("plus"), None));
+        assert_eq!(plus.week, Some(serde_json::json!({"leftPct": 64.0, "resetsAt": "2026-11-12T16:13:20+00:00"})), "the week, not the 5 hours");
+        let shown = serde_json::to_string(&plus).unwrap();
+        assert!(!shown.contains('@') && !shown.contains("acct-1"), "{shown}");
+        let key = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "apiKey", "plan": "plus", "limits": limits}));
+        assert_eq!(key, CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() },
+            "an API key has no plan or week to show");
+        assert_eq!(codex_account_of(&serde_json::json!({"signedIn": false})), CodexAccount { state: "signedOut".into(), ..Default::default() });
+        let no_week = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "pro", "error": "limitsUnreadable"}));
+        assert_eq!((no_week.plan.as_deref(), no_week.week.is_none(), no_week.detail.as_deref()), (Some("pro"), true, Some("limitsUnreadable")));
+        let unsaid = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "<b>plus</b>", "limits": {}}));
+        assert_eq!((unsaid.plan, unsaid.week, unsaid.detail.as_deref()), (None, None, Some("limitsUnreadable")), "no plan or week said: unknown");
+        for (answer, code) in [(serde_json::json!({"error": "codexTimeout", "seconds": 15}), "codexTimeout"),
+            (serde_json::json!({"error": "codexMissing"}), "codexMissing"), (serde_json::json!({}), "codexUnreadable"),
+            (serde_json::json!(null), "codexUnreadable"), (serde_json::json!({"error": "a b"}), "codexUnreadable")] {
+            assert_eq!(codex_account_of(&answer), CodexAccount { state: "unknown".into(), detail: Some(code.into()), ..Default::default() }, "{answer}");
+        }
+    }
+
+    /// The Core host's Codex login, read as routing reads it (YN-283): an
+    /// app-server stand-in for a ChatGPT login, an API key and none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_core_hosts_codex_login_is_read_as_routing_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codex");
+        std::fs::write(&program, r#"#!/usr/bin/env python3
+import json, os, sys
+mode = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode")).read().strip()
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a") as asked:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        asked.write(msg.get("method", "") + "\n"); asked.flush()
+        m = msg.get("method")
+        if m == "account/read":
+            account = {"chatgpt": {"type": "chatgpt", "email": "someone@example.invalid", "planType": "plus"},
+                       "apikey": {"type": "apiKey"}, "out": None}[mode]
+            result = {"account": account, "requiresOpenaiAuth": True}
+        elif m == "account/rateLimits/read":
+            result = {"rateLimits": {"limitId": "codex", "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}
+        else:
+            result = {}
+        print(json.dumps({"id": msg["id"], "result": result}), flush=True)
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let read = |mode: &str| {
+            std::fs::write(dir.path().join("mode"), mode).unwrap();
+            let program = program.to_string_lossy().into_owned();
+            async move { codex_account_of(&crate::routing_readings::quota::codex_login(&program, &[]).await) }
+        };
+        let plus = read("chatgpt").await;
+        assert_eq!((plus.method.as_deref(), plus.plan.as_deref(), plus.week.as_ref().map(|w| w["leftPct"].clone())),
+            (Some("chatgpt"), Some("plus"), Some(serde_json::json!(64.0))));
+        assert_eq!(read("apikey").await, CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() });
+        assert_eq!(read("out").await.state, "signedOut");
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        assert!(asked.lines().all(|method| matches!(method, "initialize" | "account/read" | "account/rateLimits/read")),
+            "a read, never a sign-in: {asked}");
+        let missing = codex_account_of(&crate::routing_readings::quota::codex_login(&dir.path().join("gone").to_string_lossy(), &[]).await);
+        assert_eq!((missing.state.as_str(), missing.detail.as_deref()), ("unknown", Some("codexUnreadable")));
+    }
+
+    /// Each SSH machine's check reads that machine's own Codex login with
+    /// the helper's `quota`, as routing does, and nothing else: two machines
+    /// in different states read apart, an unanswered read is unknown, and a
+    /// contained machine (no Codex runs there) has none read. A check never
+    /// asks for a sign-in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_machines_check_reads_its_own_codex_login_and_never_signs_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let ws = Workspace::new(tmp.path().join("data"), cwd.to_string_lossy().into_owned(), "/nonexistent/codex".into()).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let plus = serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "plus", "limits": {"rateLimits": {
+            "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}});
+        let key = serde_json::json!({"signedIn": true, "accountType": "apiKey"});
+        let machines = [("codex-plus", false, Some(plus)), ("codex-key", false, Some(key)),
+            ("codex-out", false, Some(serde_json::json!({"signedIn": false}))), ("codex-silent", false, None),
+            ("codex-boxed", true, Some(serde_json::json!({"signedIn": false})))];
+        for (id, contained, answer) in machines.clone() {
+            ws.store.add_machine(&RemoteMachine { id: id.into(), name: id.into(), target: "tester@192.0.2.10".into(),
+                codex: format!("/opt/{id}/codex"), contained, ..Default::default() }).unwrap();
+            let asked = asked.clone();
+            crate::remote::STAND_INS.lock().unwrap().push((id.into(), crate::remote::StandIn { program: String::new(),
+                answer: std::sync::Arc::new(move |request: &serde_json::Value| {
+                    let action = request["action"].as_str().unwrap_or_default().to_owned();
+                    asked.lock().unwrap().push(format!("{id} {action} {}", request["codex"]));
+                    match action.as_str() {
+                        "probe" => Ok(serde_json::json!({"hostname": id, "platform": "Linux", "home": "/home/tester",
+                            "codex": format!("/opt/{id}/codex"), "codexVersion": "codex-cli 0.177.4"})),
+                        "quota" => answer.clone().map(|codex| serde_json::json!({"codex": codex}))
+                            .ok_or_else(|| anyhow::anyhow!("this machine doesn't answer its quota")),
+                        other => Err(anyhow::anyhow!("not asked of a check: {other}")),
+                    }
+                }) }));
+        }
+        let mut read = HashMap::new();
+        for (id, ..) in &machines {
+            let check = check(&ws, id).await.unwrap();
+            let codex = check.harnesses.iter().find(|h| h.harness == "codex").unwrap();
+            assert!(codex.found, "{id}: {codex:?}");
+            read.insert(*id, codex.account.clone());
+        }
+        let plus = read["codex-plus"].clone().unwrap();
+        assert_eq!((plus.method.as_deref(), plus.plan.as_deref(), plus.week.as_ref().map(|w| w["leftPct"].clone())),
+            (Some("chatgpt"), Some("plus"), Some(serde_json::json!(64.0))));
+        assert_eq!(read["codex-key"], Some(CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() }));
+        assert_eq!(read["codex-out"], Some(CodexAccount { state: "signedOut".into(), ..Default::default() }));
+        assert_eq!(read["codex-silent"], Some(CodexAccount { state: "unknown".into(), detail: Some("machineUnreachable".into()), ..Default::default() }));
+        assert_eq!(read["codex-boxed"], None, "Codex doesn't run on a contained machine: none is read");
+        // Stored with the check, as the machine's page reads it.
+        let stored = ws.stored(|store| store.machine_checks()).await.unwrap().remove("codex-plus").unwrap();
+        assert_eq!(stored.harnesses.iter().find(|h| h.harness == "codex").and_then(|h| h.account.clone()).and_then(|a| a.plan), Some("plus".into()));
+        let asked = asked.lock().unwrap().clone();
+        for (id, contained, _) in &machines {
+            let quota: Vec<_> = asked.iter().filter(|line| line.starts_with(&format!("{id} quota"))).collect();
+            if *contained {
+                assert!(quota.is_empty(), "{asked:?}");
+            } else {
+                assert_eq!(quota, [&format!("{id} quota \"/opt/{id}/codex\"")], "its own Codex, read once: {asked:?}");
+            }
+        }
+        assert!(asked.iter().all(|line| !line.contains("login")), "a check never asks for a sign-in: {asked:?}");
+        crate::remote::STAND_INS.lock().unwrap().retain(|(id, _)| !id.starts_with("codex-"));
+    }
 
     /// The Core host's dsh (YN-119 S4b), as each start judges its version:
     /// found with it; newer than the verified one, with that note; too old or

@@ -276,8 +276,20 @@ pub fn codex_windows(limits: &Value) -> Value {
     out
 }
 
-/// Reads one Codex home's quota: `env` is its CODEX_HOME, empty for the host's own login.
-async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
+/// A plan as Codex named it (`planType`): kept only when it looks like one.
+pub(crate) fn codex_plan(value: &Value) -> Option<String> {
+    value.as_str().filter(|plan| !plan.is_empty() && plan.len() <= 40
+        && plan.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))).map(str::to_owned)
+}
+
+/// One Codex login on this host, answered as remote_helper.py `codex_quota`
+/// answers a machine's (YN-175; YN-283 adds the plan): `{signedIn,
+/// accountType, plan, limits}`, or `{error}`. Codex's `account/read` and, for
+/// a ChatGPT login, `account/rateLimits/read`, asked of a model-less
+/// app-server: a read, never a sign-in. Only the account's type, the plan
+/// Codex named and the `codex` limit's windows; never an email or account ID.
+/// `env` is a CODEX_HOME, empty for the host's own login.
+pub(crate) async fn codex_login(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
     let read = async {
         let session = crate::codex_sessions::ReadSession::open_with(program, env).await?;
         let account = session.0.request_within("account/read", json!({"refreshToken": false}), Duration::from_secs(10)).await;
@@ -288,13 +300,48 @@ async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)
         let _ = session.close().await;
         anyhow::Ok((account?, limits))
     };
-    match tokio::time::timeout(CODEX_TIMEOUT, read).await {
-        Err(_) => json!({"unknown": codex_unknown("codexTimeout")}),
-        Ok(Err(_)) => json!({"unknown": codex_unknown("codexUnreadable")}),
-        Ok(Ok((account, None))) if account["account"].is_object() => json!({"unknown": codex_unknown("notSubscription")}),
-        Ok(Ok((_, None))) => json!({"unknown": codex_unknown("notSignedIn")}),
-        Ok(Ok((_, Some(Err(_))))) => json!({"unknown": codex_unknown("limitsUnreadable")}),
-        Ok(Ok((_, Some(Ok(limits))))) => codex_windows(&limits),
+    let (account, limits) = match tokio::time::timeout(CODEX_TIMEOUT, read).await {
+        Err(_) => return json!({"error": "codexTimeout", "seconds": CODEX_TIMEOUT.as_secs()}),
+        Ok(Err(_)) => return json!({"error": "codexUnreadable"}),
+        Ok(Ok(read)) => read,
+    };
+    let account = &account["account"];
+    if !account.is_object() {
+        return json!({"signedIn": false});
+    }
+    let kind = account["type"].as_str().filter(|kind| kind.len() <= 40);
+    let mut out = json!({"signedIn": true, "accountType": kind});
+    if kind == Some("chatgpt") {
+        if let Some(plan) = codex_plan(&account["planType"]) {
+            out["plan"] = plan.into();
+        }
+        match limits {
+            Some(Ok(limits)) => out["limits"] = json!({"rateLimits": limits["rateLimits"],
+                "rateLimitsByLimitId": {"codex": limits["rateLimitsByLimitId"]["codex"]}}),
+            _ => out["error"] = "limitsUnreadable".into(),
+        }
+    }
+    out
+}
+
+/// Why a Codex login's answer (`codex_login`, or a machine's helper) has no
+/// week to read, as a code; None when its limits were read.
+fn codex_answer_code(answer: &Value) -> Option<&str> {
+    match answer["error"].as_str() {
+        Some(code) => Some(code),
+        None if !answer.is_object() => Some("codexUnreadable"),
+        None if answer["signedIn"] != true => Some("notSignedIn"),
+        None if answer["accountType"] != "chatgpt" => Some("notSubscription"),
+        None => None,
+    }
+}
+
+/// Reads one Codex home's quota: `env` is its CODEX_HOME, empty for the host's own login.
+async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
+    let answer = codex_login(program, env).await;
+    match codex_answer_code(&answer) {
+        Some(code) => json!({"unknown": codex_unknown(code)}),
+        None => codex_windows(&answer["limits"]),
     }
 }
 
@@ -364,14 +411,7 @@ pub(crate) fn machine_claude(name: &str, answer: &Value) -> Value {
 /// (remote_helper.py `codex_quota`), as a reading keeps it: its week, or why
 /// it is unknown, in the words `codex_quota` has for this host's.
 pub(crate) fn machine_codex(name: &str, answer: &Value) -> Value {
-    let code = match answer["error"].as_str() {
-        Some(code) => Some(code),
-        None if !answer.is_object() => Some("codexUnreadable"),
-        None if answer["signedIn"] != true => Some("notSignedIn"),
-        None if answer["accountType"] != "chatgpt" => Some("notSubscription"),
-        None => None,
-    };
-    match code {
+    match codex_answer_code(answer) {
         Some("notSignedIn") => json!({"unknown": unknown("notSignedIn", format!("{name}: Codex is not signed in"), format!("{name}：Codex 没有登录")),
             "source": "codex"}),
         Some(code) => json!({"unknown": on_machine(name, codex_unknown(code)), "source": "codex"}),

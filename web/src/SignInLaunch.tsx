@@ -6,8 +6,10 @@
  * the button says the sign-in goes on and opens it again. Nothing here is a
  * field for a code, password or token. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { BadgeCheck, CircleAlert, Copy, ExternalLink, KeyRound, LoaderCircle, ShieldCheck } from "lucide-react";
+import { BadgeCheck, ChevronDown, ChevronRight, CircleAlert, Copy, ExternalLink, KeyRound, LoaderCircle, ShieldCheck } from "lucide-react";
 import { errorText } from "./api";
+import { moment } from "./claude-sign-in";
+import { codexView, codexWords } from "./codex-account";
 import { Modal } from "./components";
 import type { Language } from "./i18n";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
@@ -24,6 +26,7 @@ import {
   type Launch,
   type SignInHarness,
 } from "./sign-in-launch";
+import { Tip, TipText } from "./Tip";
 import "./claude-sign-in.css";
 
 type Held = { subject: string; launch: Launch | null; error: string };
@@ -293,25 +296,70 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   );
 }
 
-/** A machine's Codex sign-in, where its check found Codex: on the machine's
- * page and in New agent for Codex. Contained machines run no Codex. */
-export function CodexSignIn({ machine, language, onChanged }: { machine: WorkspaceMachine; language: Language; onChanged?: () => void }) {
+/** A machine's Codex login, where its check found Codex: on the machine's
+ * page with its details, in New agent without. What its last check read
+ * (YN-283): how it is signed in, the plan and week of a ChatGPT login, or
+ * why that is unknown; showing it starts nothing. Contained machines run no
+ * Codex. */
+type CodexProps = {
+  machine: WorkspaceMachine;
+  place?: "detail" | "create";
+  language: Language;
+  now?: number;
+  onChanged?: () => void;
+};
+
+export function CodexSignIn(props: CodexProps) {
+  // Another machine starts closed, as its sign-in starts from nothing.
+  return <CodexSection key={props.machine.id} {...props} />;
+}
+
+function CodexSection({ machine, place = "detail", language, now = Date.now(), onChanged }: CodexProps) {
   const t = launchWords(language);
+  const w = codexWords(language);
+  const [open, setOpen] = useState(false);
   const check = machine.lastCheck;
   const codex = check?.harnesses.find((h) => h.harness === "codex");
   if (!check?.reachable || !codex?.found || !codex.version) return null;
   const who = [machine.name, check.host?.user].filter(Boolean).join(" · ");
+  const view = codexView(check, machine.name, language, now);
   return (
-    <section className="claude-sign-in" data-sign-in="codex" aria-label={t.codexTitle}>
+    <section className="claude-sign-in" data-sign-in="codex" data-codex-account={codex.account?.state ?? "unread"} aria-label={t.codexTitle}>
       <div className="claude-sign-in-summary">
-        <div><strong><KeyRound size={15} aria-hidden="true" /> {t.codexTitle}</strong></div>
+        <div>
+          <strong><KeyRound size={15} aria-hidden="true" /> {t.codexTitle}</strong>
+          {!machine.contained && <span className={`claude-sign-in-label ${view.tone}`}>{view.label}</span>}
+        </div>
+        {!machine.contained && view.read && view.checkedAt && (
+          <time className="claude-sign-in-seen" dateTime={view.checkedAt}>{w.checkedAt(moment(view.checkedAt, now))}</time>
+        )}
       </div>
       {machine.contained ? <p>{t.codexContained}</p> : (
         <>
-          <p>{t.codexLine(codex.version)}</p>
+          <p>{view.line}{place === "create" ? ` · ${machine.name}` : ""}</p>
           <div className="claude-sign-in-buttons">
             <SignInLaunch machineId={machine.id} machineName={machine.name} harness="codex" who={who} language={language} onSignedIn={onChanged} />
           </div>
+          {place === "detail" && (
+            <>
+              <button type="button" className="quiet-button claude-sign-in-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+                {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                {w.more}
+              </button>
+              {open && (
+                <dl className="machine-facts claude-sign-in-facts">
+                  {view.facts.map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <Tip content={<TipText value={value} />} size="wide" cut>
+                        <dd>{value}</dd>
+                      </Tip>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </>
+          )}
         </>
       )}
     </section>

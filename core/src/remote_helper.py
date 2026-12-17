@@ -519,9 +519,10 @@ def windows(limit):
 
 
 def codex_quota(program):
-    """This account's Codex login's limits: a model-less `codex app-server` on
-    stdio is asked `account/read` and, for a ChatGPT login,
-    `account/rateLimits/read`, then ended."""
+    """This account's Codex login: a model-less `codex app-server` on stdio is
+    asked `account/read` and, for a ChatGPT login, `account/rateLimits/read`,
+    then ended. Its type, and for ChatGPT the plan Codex named (YN-283) and the
+    limits' windows; never an email or account ID. A read, never a sign-in."""
     try:
         codex = executable(program)
     except ValueError:
@@ -579,6 +580,9 @@ def codex_quota(program):
         kind = account.get("type") if isinstance(account.get("type"), str) else None
         out = {"signedIn": True, "accountType": kind}
         if kind == "chatgpt":
+            plan = account.get("planType")
+            if isinstance(plan, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", plan):
+                out["plan"] = plan
             send({"id": 3, "method": "account/rateLimits/read"})
             limits = reply(3)
             given = limits.get("result")

@@ -140,7 +140,6 @@ export const launchWords = strings({
   } as Record<string, (machine: string, code?: number, host?: string) => string>,
   replaced: "A new sign-in started elsewhere replaced this one.",
   codexTitle: "Codex sign-in",
-  codexLine: (version: string) => `Codex ${version}. The machine check doesn't read Codex's sign-in; a sign-in here reports it when it ends.`,
   codexContained: "Codex doesn't run on this contained machine, so it isn't signed in here.",
 }, {
   open: { claude: "登录 Claude 订阅", codex: "用 ChatGPT 登录 Codex" },
@@ -211,7 +210,6 @@ export const launchWords = strings({
   },
   replaced: "另一个新开始的登录取代了这一个。",
   codexTitle: "Codex 登录",
-  codexLine: (version: string) => `Codex ${version}。机器检查不读取 Codex 的登录状态；在此登录结束时会报告结果。`,
   codexContained: "这台隔离机器不运行 Codex，因此不在这里登录。",
 });
 

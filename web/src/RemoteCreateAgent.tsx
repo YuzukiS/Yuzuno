@@ -748,7 +748,7 @@ export function RemoteCreateAgent({
             {!adding && harness === "claude" && (
               <ClaudeSignInSection machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
             )}
-            {!adding && harness === "codex" && <CodexSignIn machine={machine} language={language} />}
+            {!adding && harness === "codex" && <CodexSignIn machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />}
             <label>
               {t.folder}
               <div className="input-with-icon">

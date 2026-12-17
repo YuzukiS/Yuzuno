@@ -1826,7 +1826,7 @@ while True:
         };
         assert_eq!(ask(json!({"action": "quota", "root": DEFAULT_ROOT, "cswap": true, "codex": codex})), json!({
             "cswap": {"schemaVersion": 1, "active": {"usageStatus": "ok", "sevenDay": {"pct": 30, "resetsAt": "2026-11-20T09:00:00+00:00"}}},
-            "codex": {"signedIn": true, "accountType": "chatgpt", "limits": {
+            "codex": {"signedIn": true, "accountType": "chatgpt", "plan": "pro", "limits": {
                 "rateLimits": {"secondary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 1794500000}},
                 "rateLimitsByLimitId": {"codex": {"secondary": {"usedPercent": 20, "windowDurationMins": 10080, "resetsAt": 1794500000}}}}}}));
         // No claude-swap there, and no such Codex.

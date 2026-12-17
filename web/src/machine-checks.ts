@@ -1,6 +1,7 @@
 import { post } from "./api";
 import { DSH_NAME } from "./dsh";
 import { strings, type Language } from "./i18n";
+import type { CodexAccount } from "./codex-account";
 import type { FirstRunItem } from "./machine-first-run";
 
 /** Whether a Harness CLI answered `--version`, and for Claude Code what its
@@ -29,6 +30,9 @@ export interface HarnessCheck {
     /** A stored login's latest expected end, as Claude Code reported it. */
     expiresAt?: string;
   };
+  /** Codex (YN-283): its login as the check read it there; absent where it
+   * wasn't read (not found, a contained machine, or a check from before). */
+  account?: CodexAccount;
 }
 
 // A check's harness words, in the interface language where a page passes it
