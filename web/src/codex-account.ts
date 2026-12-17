@@ -28,12 +28,12 @@ const words = strings({
   notRead: "Not read",
   signedInAs: (method: string) => `Signed in (${method})`,
   lineChatgpt: (plan: string, week: string) => `Signed in with ChatGPT · ${plan} · ${week}`,
-  lineApiKey: "Signed in with an API key, not a ChatGPT subscription: Turns there are billed to that key, with no plan or week.",
-  lineOther: (method: string) => `Signed in as Codex calls it "${method}": no ChatGPT plan or week to show.`,
-  lineNoMethod: "Signed in, but Codex didn't say how: no plan or week to show.",
+  lineApiKey: (machine: string) => `Codex on ${machine} is signed in with an API key, not a ChatGPT subscription: Turns there are billed to that key, with no plan or week.`,
+  lineOther: (machine: string, method: string) => `Codex on ${machine} is signed in as Codex calls it "${method}": no ChatGPT plan or week to show.`,
+  lineNoMethod: (machine: string) => `Codex on ${machine} is signed in, but didn't say how: no plan or week to show.`,
   lineOut: (machine: string) => `Codex on ${machine} is not signed in.`,
-  lineUnknown: (why: string) => `Whether Codex is signed in couldn't be read: ${why}.`,
-  lineNotRead: "This check didn't read Codex's sign-in. Check the machine again to read it.",
+  lineUnknown: (machine: string, why: string) => `Whether Codex on ${machine} is signed in couldn't be read: ${why}.`,
+  lineNotRead: (machine: string) => `This check of ${machine} didn't read Codex's sign-in. Check the machine again to read it.`,
   weekLeft: (left: string) => `${left} of the week left`,
   weekUnknown: (why: string) => `week unknown (${why})`,
   weekPast: "the week has reset since this check",
@@ -66,12 +66,12 @@ const words = strings({
   notRead: "未读取",
   signedInAs: (method) => `已登录（${method}）`,
   lineChatgpt: (plan, week) => `已用 ChatGPT 登录 · ${plan} · ${week}`,
-  lineApiKey: "已用 API key 登录，不是 ChatGPT 订阅：那里的回合按该 key 计费，没有套餐和周额度。",
-  lineOther: (method) => `已登录，Codex 称其方式为「${method}」：没有可显示的 ChatGPT 套餐和周额度。`,
-  lineNoMethod: "已登录，但 Codex 没有说明方式：没有可显示的套餐和周额度。",
+  lineApiKey: (machine) => `${machine} 的 Codex 已用 API key 登录，不是 ChatGPT 订阅：那里的回合按该 key 计费，没有套餐和周额度。`,
+  lineOther: (machine, method) => `${machine} 的 Codex 已登录，Codex 称其方式为「${method}」：没有可显示的 ChatGPT 套餐和周额度。`,
+  lineNoMethod: (machine) => `${machine} 的 Codex 已登录，但没有说明方式：没有可显示的套餐和周额度。`,
   lineOut: (machine) => `${machine} 的 Codex 未登录。`,
-  lineUnknown: (why) => `读不到 Codex 是否已登录：${why}。`,
-  lineNotRead: "这次检查没有读取 Codex 的登录。重新检查这台机器即可读取。",
+  lineUnknown: (machine, why) => `读不到 ${machine} 的 Codex 是否已登录：${why}。`,
+  lineNotRead: (machine) => `这次检查没有读取 ${machine} 的 Codex 登录。重新检查这台机器即可读取。`,
   weekLeft: (left) => `本周剩余 ${left}`,
   weekUnknown: (why) => `周额度未知（${why}）`,
   weekPast: "本周额度在这次检查后已重置",
@@ -122,14 +122,14 @@ export function codexView(check: MachineCheck | null | undefined, machineName: s
   let line: string;
   if (!account) {
     label = t.notRead;
-    line = t.lineNotRead;
+    line = t.lineNotRead(machineName);
   } else if (account.state === "signedOut") {
     tone = "warn";
     label = t.signedOut;
     line = t.lineOut(machineName);
   } else if (account.state === "unknown") {
     label = t.unknown;
-    line = t.lineUnknown(why(account.detail));
+    line = t.lineUnknown(machineName, why(account.detail));
   } else if (chatgpt) {
     tone = "ok";
     label = [t.chatgpt, plan].filter(Boolean).join(" · ");
@@ -137,13 +137,13 @@ export function codexView(check: MachineCheck | null | undefined, machineName: s
   } else if (account.method === "apiKey") {
     tone = "warn";
     label = t.apiKey;
-    line = t.lineApiKey;
+    line = t.lineApiKey(machineName);
   } else if (account.method) {
     label = t.signedInAs(account.method);
-    line = t.lineOther(account.method);
+    line = t.lineOther(machineName, account.method);
   } else {
     label = t.signedInAs("?");
-    line = t.lineNoMethod;
+    line = t.lineNoMethod(machineName);
   }
 
   // Nothing to have: signed out, or signed in some other way than ChatGPT.
@@ -157,5 +157,6 @@ export function codexView(check: MachineCheck | null | undefined, machineName: s
     [t.reset, na ? t.na : week?.resetsAt ? moment(week.resetsAt, now) : t.unknown],
     [t.read, check?.checkedAt && account ? t.readAt(moment(check.checkedAt, now)) : t.notRead],
   ];
-  return { tone, label, line, facts, checkedAt: check?.checkedAt, read: !!account };
+  // Every line names the machine but ChatGPT's, a line of parts: New agent adds it there.
+  return { tone, label, line, named: !chatgpt, facts, checkedAt: check?.checkedAt, read: !!account };
 }

@@ -336,7 +336,7 @@ function CodexSection({ machine, place = "detail", language, now = Date.now(), o
       </div>
       {machine.contained ? <p>{t.codexContained}</p> : (
         <>
-          <p>{view.line}{place === "create" ? ` · ${machine.name}` : ""}</p>
+          <p>{view.line}{place === "create" && !view.named ? ` · ${machine.name}` : ""}</p>
           <div className="claude-sign-in-buttons">
             <SignInLaunch machineId={machine.id} machineName={machine.name} harness="codex" who={who} language={language} onSignedIn={onChanged} />
           </div>

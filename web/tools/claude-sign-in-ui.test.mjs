@@ -365,7 +365,7 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
     page.window.renderCodex({ machine: mini, language: "zh-Hans", onChanged: () => changed++ });
     const section = () => page.document.querySelector('[data-sign-in="codex"]');
     await until(() => section()?.querySelector('[data-sign-in="open"]'), "the Codex section");
-    assert.match(section().textContent, /Codex 登录未读取这次检查没有读取 Codex 的登录。重新检查这台机器即可读取。/, "a check from before says it didn't read it");
+    assert.match(section().textContent, /Codex 登录未读取这次检查没有读取 Lab mini 的 Codex 登录。重新检查这台机器即可读取。/, "a check from before says it didn't read it");
     section().querySelector('[data-sign-in="open"]').click();
     await until(() => dialog(page), "the dialog");
     assert.match(box(page).textContent, /在 Lab mini 用 ChatGPT 登录 Codex/);
@@ -580,7 +580,7 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     await show(machines.key);
     assert.equal(section().dataset.codexAccount, "signedIn");
     assert.equal(label().textContent, "API key");
-    assert.match(line(), /^Signed in with an API key, not a ChatGPT subscription/);
+    assert.match(line(), /^Codex on Lab key is signed in with an API key, not a ChatGPT subscription/);
     shown = await facts();
     assert.deepEqual([shown.Plan, shown["Week left"], shown["Week resets"]], ["Not applicable", "Not applicable", "Not applicable"]);
     assert.doesNotMatch(section().textContent, /ChatGPT subscription ·|Plus/);
@@ -592,7 +592,7 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
 
     await show(machines.silent);
     assert.equal(label().textContent, "Unknown");
-    assert.equal(line(), "Whether Codex is signed in couldn't be read: the machine didn't answer the read.");
+    assert.equal(line(), "Whether Codex on Lab silent is signed in couldn't be read: the machine didn't answer the read.");
     shown = await facts();
     assert.deepEqual([shown.Plan, shown["Week left"]], ["Unknown", "Unknown"], "unread is unknown, never signed out");
 
@@ -607,7 +607,9 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     assert.equal(label().textContent, "ChatGPT 订阅 · Plus");
     assert.equal([...section().querySelectorAll("button")].some((b) => /登录明细/.test(b.textContent)), false);
     await show(machines.key, "create", "zh-Hans");
-    assert.match(line(), /^已用 API key 登录，不是 ChatGPT 订阅/);
+    assert.match(line(), /^Lab key 的 Codex 已用 API key 登录，不是 ChatGPT 订阅：.*周额度。$/, "a sentence naming the machine, not named twice");
+    await show(machines.out, "create", "zh-Hans");
+    assert.equal(line(), "Lab out 的 Codex 未登录。");
 
     // Showing what a check read starts nothing: only reads of each machine's running sign-in.
     assert.ok(page.calls.length > 0);

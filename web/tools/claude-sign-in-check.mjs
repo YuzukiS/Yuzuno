@@ -285,7 +285,8 @@ try {
       await codexShown(created, t.codex.local, `${label} New agent on local`, " · Core host");
       await form.locator('label.choice-chip[data-value="mini"]').click();
       await form.locator('[data-sign-in="codex"][data-codex-account="signedOut"]').waitFor({ timeout: 10_000 });
-      await codexShown(created, t.codex.mini, `${label} New agent on mini`, " · Lab mini");
+      // Its line already names the machine: not named twice.
+      await codexShown(created, t.codex.mini, `${label} New agent on mini`);
       await created.scrollIntoViewIfNeeded();
       await noOverflow(created, `${label} New agent`);
       await page.locator('[role="dialog"]').first().screenshot({ path: resolve(output, `${language}-${width}-new-agent.png`) });
