@@ -15,7 +15,8 @@ import {
 } from "lucide-react";
 import { api, errorText, post } from "./api";
 import { langTag, useLanguage } from "./i18n";
-import { newAgentText } from "./new-agent-text";
+import { folderText, newAgentText } from "./new-agent-text";
+import { FolderPicker } from "./FolderPicker";
 import { Modal } from "./components";
 import { useSurfaceIn } from "./surface";
 import { ChoiceChips } from "./ChoiceChips";
@@ -99,7 +100,7 @@ type Harness = "codex" | "claude" | "opencode" | "dsh";
 /** New agent, or the source of a session to continue. */
 type Pane = "new" | "existing" | "claude" | "opencode";
 /** Where the folder shown came from, said under it (R-102). */
-type FolderSource = "project" | "machine" | "core" | "agent" | "typed";
+type FolderSource = "project" | "machine" | "core" | "agent" | "typed" | "picked";
 
 /**
  * New agent (R-102, YN-284): the dialog opens on a form whose usual path is a
@@ -146,6 +147,7 @@ export function RemoteCreateAgent({
 }) {
   const language = useLanguage();
   const t = newAgentText(language);
+  const fx = folderText(language);
   const localMachine: WorkspaceMachine = {
     id: "local",
     name: "Core host",
@@ -204,10 +206,14 @@ export function RemoteCreateAgent({
   const [projectId, setProjectId] = useState(initialProjectId);
   const [saveDefault, setSaveDefault] = useState(false);
   const activeProjectList = activeProjects(projects);
-  // A folder the user typed survives closing and reopening the dialog; only
-  // a changed machine fills in a default again (R-102: a project doesn't).
+  // A folder the user typed or chose by browsing survives closing and
+  // reopening the dialog; only a changed machine fills in a default again
+  // (R-102: a project doesn't).
   const cwdTyped = useRef(false);
   const [folderSource, setFolderSource] = useState<FolderSource>("core");
+  // The folder picker over the form, for the machine chosen (R-102 follow-up #2).
+  const [browsing, setBrowsing] = useState(false);
+  const browseButton = useRef<HTMLButtonElement>(null);
   const project = activeProjectList.find((p) => p.id === projectId);
   const projectDefault = project?.defaultDirs[machineId] || "";
   /** A project's default folder pre-fills; it never restricts the folder. */
@@ -512,6 +518,7 @@ export function RemoteCreateAgent({
       harnessChosen.current = false;
       setPermission("");
       setAdding(false);
+      setBrowsing(false);
       setVisited(new Set());
       setAdvancedOpen(false);
       setMoreAsked(false);
@@ -620,7 +627,9 @@ export function RemoteCreateAgent({
           ? t.folderFromCore
           : folderSource === "agent" && fromAgent
             ? t.folderFromAgent(fromAgent)
-            : "";
+            : folderSource === "picked"
+              ? fx.picked(here)
+              : "";
   const modelSummary = (() => {
     if (isOpenCode) return t.harnessModel("OpenCode");
     if (remote) return model.trim() || t.modelOn(harnessName(harness), machine.name);
@@ -827,8 +836,10 @@ export function RemoteCreateAgent({
                 onChange={(value) => {
                   setProjectId(value);
                   setSaveDefault(false);
-                  // A folder typed is the user's: a project's default doesn't replace it.
-                  if (!cwdTyped.current || folderSource !== "typed") fillCwd(folderFor(machine, value));
+                  // A folder typed or chosen by browsing is the user's: a
+                  // project's default doesn't replace it.
+                  if (!cwdTyped.current || (folderSource !== "typed" && folderSource !== "picked"))
+                    fillCwd(folderFor(machine, value));
                 }}
                 choices={[
                   { value: "", label: t.noProject },
@@ -999,28 +1010,67 @@ export function RemoteCreateAgent({
               </div>
             )}
 
-            <label>
-              {t.folder}
-              <div className="input-with-icon">
-                <Folder size={15} />
-                <input
-                  value={cwd}
-                  onChange={(e) => {
-                    cwdTyped.current = true;
-                    setFolderSource("typed");
-                    setCwd(e.target.value);
-                  }}
-                  placeholder={
-                    remote ? "/Users/you/projects" : "/path/to/your/project"
-                  }
-                  required
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                />
+            {/* Browse… beside the field opens the chosen machine's folders;
+                typing or pasting a path still works (R-102 follow-up #2). */}
+            <div className="create-folder-field">
+              <div className="create-folder-row">
+                {/* The label still holds its input, so tests and screen
+                    readers find it by name; Browse… sits on the input's line. */}
+                <label>
+                  {t.folder}
+                  <div className="input-with-icon">
+                    <Folder size={15} />
+                    <input
+                      value={cwd}
+                      onChange={(e) => {
+                        cwdTyped.current = true;
+                        setFolderSource("typed");
+                        setCwd(e.target.value);
+                      }}
+                      placeholder={
+                        remote ? "/Users/you/projects" : "/path/to/your/project"
+                      }
+                      required
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                    />
+                  </div>
+                </label>
+                <button
+                  ref={browseButton}
+                  type="button"
+                  className="secondary-button create-browse"
+                  aria-label={fx.browseLabel(here)}
+                  aria-haspopup="dialog"
+                  disabled={disabled || adding}
+                  onClick={() => setBrowsing(true)}
+                >
+                  {fx.browse}
+                </button>
               </div>
               {folderNote && <span className="field-hint create-folder-source">{folderNote}</span>}
-            </label>
+            </div>
+            <FolderPicker
+              open={browsing}
+              machineId={machine.id}
+              machineName={here}
+              remote={remote}
+              language={language}
+              returnFocus={browseButton}
+              start={[
+                { path: cwd.trim(), label: "" },
+                { path: projectDefault, label: fx.fromProject },
+                { path: machine.defaultCwd || (remote ? "" : defaultCwd), label: fx.fromMachine },
+              ]}
+              onCancel={() => setBrowsing(false)}
+              onChoose={(path) => {
+                cwdTyped.current = true;
+                setCwd(path);
+                setFolderSource("picked");
+                setBrowsing(false);
+              }}
+            />
             {project && cwd.trim() && cwd.trim() !== projectDefault && (
               <label className="create-project-default">
                 <input

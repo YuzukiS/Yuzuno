@@ -460,3 +460,384 @@
     padding: 14px 21px calc(21px + var(--safe-bottom, 0px));
   }
 }
+
+/* ---- New agent (R-102 follow-up #2, YN-284): the working folder, with Browse… beside it ---- */
+.create-folder-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.create-folder-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.create-folder-row > label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* As tall as the input beside it, on its line: the input's padding, border
+   and line box (styles.css `.create-form input`). */
+.remote-create .create-browse {
+  flex: none;
+  min-height: 0;
+  padding: 10px 12px;
+  border-width: 1px;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  line-height: calc(1.5 * (11px + var(--font-adjust, 3px)));
+  white-space: nowrap;
+}
+
+/* The picker: a box over the form, for the machine chosen. */
+.modal.folder-picker {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, calc(var(--safe-vw) - 32px));
+}
+.folder-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 14px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-soft);
+}
+.folder-picker .folder-up {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  min-height: 32px;
+  padding: 0;
+}
+.folder-crumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.folder-crumbs::-webkit-scrollbar {
+  display: none;
+}
+.folder-crumb {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+.folder-crumb-sep {
+  color: var(--text-quiet);
+  padding: 0 1px;
+}
+.folder-crumb-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--green);
+  font: inherit;
+  cursor: pointer;
+}
+.folder-crumb-button:hover:not(:disabled) {
+  background: var(--paper);
+}
+.folder-crumb-button:disabled {
+  color: var(--ink);
+  cursor: default;
+  font-weight: 600;
+}
+.folder-crumb-button:focus-visible,
+.folder-row:focus-visible,
+.folder-region:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+.folder-crumb-pending {
+  color: var(--text-quiet);
+  padding: 0 6px;
+}
+.folder-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 10px 0 0;
+  color: var(--text-secondary);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.folder-notice > svg {
+  flex: none;
+  margin-top: 3px;
+  color: var(--text-quiet);
+}
+.folder-region {
+  position: relative;
+  min-height: 168px;
+  max-height: min(360px, 46vh);
+  margin-top: 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.folder-list {
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  transition: opacity var(--motion-micro) var(--ease-standard);
+}
+.folder-list[data-dim] {
+  opacity: 0.55;
+}
+.folder-picker .folder-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  cursor: pointer;
+}
+.folder-picker .folder-row > svg:first-child {
+  color: var(--green);
+}
+.folder-picker .folder-row:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+.folder-picker .folder-row:disabled {
+  cursor: default;
+}
+.folder-list[data-dim] .folder-row:disabled {
+  opacity: 1;
+}
+.folder-picker .folder-row[data-hidden] .folder-name {
+  color: var(--text-secondary);
+}
+.folder-picker .folder-row:disabled > svg:first-child,
+.folder-picker .folder-row:disabled .folder-name {
+  color: var(--text-quiet);
+}
+.folder-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.folder-tag-icon,
+.folder-chevron {
+  color: var(--text-quiet);
+}
+.folder-tag {
+  color: var(--text-quiet);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.folder-loading,
+.folder-empty {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--text-secondary);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  line-height: 1.6;
+}
+.folder-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.folder-list + .folder-loading,
+.folder-loading + .folder-list {
+  border-top: 1px solid var(--line);
+}
+.folder-loading:has(+ .folder-list) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+}
+/* Show more: the last line of the list, a row's height, read as one. */
+.folder-more {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.folder-picker .folder-more-button:not(.quiet-button) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--green);
+  font: inherit;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+  cursor: pointer;
+}
+.folder-picker .folder-more-button:not(.quiet-button):hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+.folder-picker .folder-more-button:disabled {
+  color: var(--text-secondary);
+  cursor: default;
+}
+.folder-more-button:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+.folder-more-problem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  color: var(--text-secondary);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.folder-more-problem > svg {
+  color: var(--coral);
+}
+.folder-more-problem small {
+  display: block;
+  color: var(--text-quiet);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.folder-problem {
+  display: flex;
+  gap: 10px;
+  padding: 16px 14px;
+  color: var(--text-secondary);
+}
+.folder-problem > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--coral);
+}
+.folder-problem[data-code="denied"] > svg,
+.folder-problem[data-code="missing"] > svg {
+  color: var(--text-quiet);
+}
+.folder-problem-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.folder-problem-detail {
+  margin: 4px 0 0;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.folder-problem-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 8px;
+  margin-left: -6px;
+}
+.folder-problem-actions .quiet-button {
+  color: var(--green);
+}
+.folder-options {
+  display: flex;
+  min-height: 8px;
+}
+.folder-hidden-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  cursor: pointer;
+}
+.folder-hidden-toggle > input {
+  flex: none;
+  width: auto;
+  margin: 0;
+  padding: 0;
+}
+.folder-actions {
+  margin-top: 10px;
+}
+.folder-chosen {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.folder-chosen code {
+  color: var(--ink);
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.folder-actions > .modal-actions {
+  margin-top: 10px;
+}
+
+/* A phone: the picker takes the screen, the list scrolls, the buttons stay. */
+@media (max-width: 520px) {
+  .remote-create .create-browse {
+    min-height: 44px;
+  }
+  .create-folder-row > label .input-with-icon > input {
+    min-height: 44px;
+  }
+  .modal.folder-picker {
+    top: calc(var(--safe-top) + 12px);
+    height: calc(var(--safe-dvh) - 24px);
+    max-height: calc(var(--safe-dvh) - 24px);
+    padding: 21px 21px calc(21px + var(--safe-bottom, 0px));
+    overflow: hidden;
+  }
+  .folder-picker .folder-region {
+    flex: 1 1 auto;
+    max-height: none;
+    min-height: 0;
+  }
+  .folder-picker .folder-row,
+  .folder-picker .folder-more-button:not(.quiet-button) {
+    min-height: 46px;
+  }
+  .folder-more-problem .folder-more-button {
+    min-height: 44px;
+  }
+  .folder-picker .folder-up,
+  .folder-crumb-button {
+    min-height: 36px;
+  }
+  .folder-picker .folder-up {
+    width: 36px;
+  }
+  .folder-actions > .modal-actions {
+    display: grid;
+    grid-template-columns: 1fr 1.4fr;
+  }
+}

@@ -1198,6 +1198,179 @@ def read_request():
     return json.loads(line.decode("utf-8")), rest
 
 
+# ---- Browse… in New agent: a folder's subfolders (folder_list.rs, YN-284) ----
+# The same rules as the Core host's listing there: the folder resolved as
+# this account resolves it, only subfolders (a link counts when it leads to
+# one), sorted by name case folded then by the name, a page cut at `page`
+# folders or `pageBytes` of entries and continued after a name, dot names
+# only when asked for, names that aren't UTF-8 counted and left out. A
+# refusal is an answer ({"ok": false, "code"}), not a failure of the helper.
+FOLDER_REASONS = ("missing", "denied", "notFolder")
+
+
+class FolderRefused(Exception):
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+
+
+def folder_said(path):
+    return path if len(path) <= 300 else path[:300] + "\u2026"
+
+
+def folder_os_refusal(error, said):
+    if isinstance(error, PermissionError):
+        return FolderRefused("denied", "No permission to open " + folder_said(said))
+    if isinstance(error, (FileNotFoundError, NotADirectoryError)):
+        return FolderRefused("missing", folder_said(said) + " isn\u2019t there")
+    return FolderRefused("failed", folder_said(said) + ": " + str(error))
+
+
+def folder_expand(raw):
+    if raw == "~":
+        return os.fsencode(str(Path.home()))
+    if raw.startswith("~/"):
+        return os.fsencode(str(Path.home())) + raw[1:].encode("utf-8")
+    return raw.encode("utf-8")
+
+
+def folder_resolve(path, said):
+    path = os.path.realpath(path)
+    try:
+        info = os.stat(path)
+    except OSError as error:
+        raise folder_os_refusal(error, said)
+    if not stat.S_ISDIR(info.st_mode):
+        raise FolderRefused("notFolder", folder_said(said) + " isn\u2019t a folder")
+    return path
+
+
+def folder_text(path):
+    try:
+        return path.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FolderRefused("badPath", "This folder\u2019s path isn\u2019t UTF-8: " + path.decode("utf-8", "replace"))
+
+
+def folder_scan(path, said):
+    found, unreadable = [], 0
+    try:
+        entries = list(os.scandir(path))
+    except OSError as error:
+        raise folder_os_refusal(error, said)
+    for entry in entries:
+        try:
+            if entry.is_dir(follow_symlinks=False):
+                link = False
+            elif entry.is_symlink() and entry.is_dir(follow_symlinks=True):
+                link = True
+            else:
+                continue
+        except OSError:
+            continue
+        try:
+            name = entry.name.decode("utf-8")
+        except UnicodeDecodeError:
+            unreadable += 1
+            continue
+        found.append((name, link))
+    return found, unreadable
+
+
+def folder_page(found, hidden, after, through, limits):
+    size, budget, extra = limits
+    hidden_count = sum(1 for name, _ in found if name.startswith("."))
+    if not hidden:
+        found = [item for item in found if not item[0].startswith(".")]
+    found.sort(key=lambda item: (item[0].lower(), item[0]))
+    total = len(found)
+    start = 0
+    if after is not None:
+        mark = (after.lower(), after)
+        start = next((i for i, item in enumerate(found) if (item[0].lower(), item[0]) > mark), total)
+    until = min(total, start + size)
+    if through is not None:
+        at = next((i for i, item in enumerate(found) if item[0] == through), None)
+        if at is not None and at >= until:
+            until = at + 1
+    end, spent = start, 0
+    while end < until:
+        spent += len(json.dumps(found[end][0], ensure_ascii=False).encode("utf-8")) + extra
+        if spent > budget and end > start:
+            break
+        end += 1
+    following = found[end - 1][0] if start < end < total else None
+    return found[start:end], total, hidden_count, following
+
+
+def folder_list(path, said, hidden, after, through, limits):
+    text = folder_text(path)
+    found, unreadable = folder_scan(path, said)
+    shown, total, hidden_count, following = folder_page(found, hidden, after, through, limits)
+    entries = []
+    for name, link in shown:
+        entry = {"name": name}
+        if name.startswith("."):
+            entry["hidden"] = True
+        if link:
+            entry["link"] = True
+        if not os.access(os.path.join(path, name.encode("utf-8")), os.R_OK | os.X_OK):
+            entry["readable"] = False
+        entries.append(entry)
+    try:
+        home = str(Path.home())
+    except Exception:
+        home = None
+    return {"path": text, "home": home, "entries": entries, "total": total,
+            "hiddenCount": hidden_count, "next": following, "unreadableNames": unreadable}
+
+
+def folder_answer(ask, limits):
+    hidden = ask.get("hidden") is True
+    path, fallbacks = ask.get("path"), ask.get("fallbacks")
+    child, after, through = ask.get("child"), ask.get("after"), ask.get("through")
+    for name in (child, after, through):
+        if name is not None and (not isinstance(name, str) or not name or "/" in name
+                                 or "\0" in name or name in (".", "..")):
+            raise FolderRefused("badName", "child, after and through are one folder name each, not a path")
+
+    def opened(raw, after=None, through=None):
+        return folder_list(folder_resolve(folder_expand(raw), raw), raw, hidden, after, through, limits)
+
+    if child is not None:
+        base = folder_resolve(folder_expand(path), path)
+        target = os.path.join(base, child.encode("utf-8"))
+        said = target.decode("utf-8", "replace")
+        return folder_list(folder_resolve(target, said), said, hidden, None, None, limits)
+    if fallbacks is None and (after is not None or through is not None or path):
+        return opened(path, after, through)
+    skipped = []
+    candidates = ([(path, "path")] if path else []) + [(raw, "fallback") for raw in (fallbacks or []) if raw]
+    for raw, start in candidates:
+        try:
+            listed = opened(raw)
+        except FolderRefused as refused:
+            if refused.code not in FOLDER_REASONS:
+                raise
+            skipped.append({"path": raw, "reason": refused.code})
+            continue
+        listed.update({"startedFrom": start, "skipped": skipped})
+        return listed
+    listed = opened("~")
+    listed.update({"startedFrom": "home", "skipped": skipped})
+    return listed
+
+
+def folders(request):
+    limits = (int(request["page"]), int(request["pageBytes"]), int(request["entryExtra"]))
+    try:
+        listed = folder_answer(request.get("ask") or {}, limits)
+    except FolderRefused as refused:
+        return {"ok": False, "code": refused.code, "message": str(refused)[:2000]}
+    listed["ok"] = True
+    return listed
+
+
 def main():
     request, rest = read_request()
     action = request["action"]
@@ -1210,6 +1383,10 @@ def main():
         return
     if action == "read":
         sys.stdout.buffer.write(read_artifact(request["cwd"], request["path"]))
+        return
+    if action == "folders":
+        # Names as they are, not \u-escaped: a page stays within its byte budget.
+        sys.stdout.buffer.write(json.dumps(folders(request), ensure_ascii=False).encode("utf-8"))
         return
     if action == "canonicalize":
         response = str(canonical(request["path"]))

@@ -340,6 +340,10 @@ impl Workspace {
                 if let Err(error) = ws.deliver_update_notices().await {
                     eprintln!("Update pause delivery: {error:#}");
                 }
+                // Claude bridges' lists of their Agents' unfinished Jobs, as
+                // they changed (YN-285): before mail, so a Job's outcome mail
+                // follows the list without it.
+                ws.sync_claude_job_waits().await;
                 // After an update ends, before mail: the continue it owes
                 // an Agent it paused starts that Agent's next Turn (YN-131).
                 if let Err(error) = ws.resume_after_update().await {

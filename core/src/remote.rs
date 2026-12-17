@@ -610,6 +610,14 @@ pub async fn canonicalize(machine: &RemoteMachine, path: &str) -> Result<String>
     )?)
 }
 
+/// A page of a folder's subfolders there, as its SSH account lists them
+/// (folder_list.rs, YN-284): the helper's `folders`, with the page's limits.
+/// A refusal (no permission, not there) is the helper's answer, not a
+/// failure; an error here is the connection or the helper failing.
+pub async fn folders(machine: &RemoteMachine, ask: &crate::folder_list::Ask) -> Result<Vec<u8>> {
+    helper(machine, crate::folder_list::helper_request(ask), crate::folder_list::ANSWER_LIMIT).await
+}
+
 pub async fn ensure_runtime(
     machine: &RemoteMachine,
     workspace_key: &str,

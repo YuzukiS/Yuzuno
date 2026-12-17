@@ -214,6 +214,8 @@ fn browser_routes(assets: PathBuf, updates: Option<Arc<crate::updates::controlle
         .merge(crate::github::router())
         .merge(crate::workspace_backup::online::router())
         .merge(crate::web_push::router())
+        // Browse… in New agent: a machine's folders, for the user's page only (YN-284).
+        .merge(crate::folder_list::router())
         .route("/api/health",get(health))
         .route("/api/workspace",get(workspace))
         .route("/api/backlog",get(backlog))
