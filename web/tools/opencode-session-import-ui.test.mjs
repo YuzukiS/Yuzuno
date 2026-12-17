@@ -246,10 +246,13 @@ test("each OpenCode entry of the dialog is marked experimental, in English and i
   try {
     page.window.renderCreate({ open: true, close() {}, defaultCwd: "/workspace", disabled: false, onCreated() {}, projects: [], opencode: true });
     await tick();
-    // Behind More… until asked for (R-102).
+    // Behind More… until asked for (R-102), which waits, as the harness
+    // choices do, until the defaults for new Agents are read.
     assert.equal(chip(), undefined, "OpenCode waits behind More…");
+    for (let i = 0; i < 40 && page.document.querySelector('fieldset[aria-label="Harness"]')?.disabled !== false; i++) await tick();
     button(page, "More…").click();
     await tick();
+    assert.deepEqual(page.errors, []);
     assert.equal(chip(), "OpenCode (stops at 2.2.5)Experimental", "the harness of a new Agent, where its support stops (YN-127)");
     assert.match(page.document.querySelector(".create-continue-entry").textContent, /From Claude Code, Codex or an OpenCode export/);
     const source = () => page.document.querySelector('.create-sources .choice-chip[data-value="opencode"]')?.textContent.trim();
@@ -273,9 +276,12 @@ test("the tab is offered only while Core creates OpenCode Agents", async () => {
     page.window.renderCreate({ open: true, close() {}, defaultCwd: "/workspace", disabled: false, onCreated() {}, opencode: false });
     await tick();
     assert.equal(page.document.querySelector(".create-continue-entry small").textContent, "From Claude Code or Codex");
-    await continueFrom(page, "claude");
-    assert.equal(page.document.querySelector('input[name="continue-source"][value="opencode"]'), null, "no OpenCode export");
-    assert.ok(page.document.querySelector('input[name="continue-source"][value="existing"]'), "the other sources stay");
+    // The entry starts on the form's harness, Codex here.
+    page.document.querySelector(".create-continue-entry").click();
+    await tick();
+    const sources = [...page.document.querySelectorAll('input[name="continue-source"]')].map((input) => [input.value, input.checked]);
+    assert.deepEqual(sources, [["claude", false], ["existing", true]], "no OpenCode export; the other sources stay");
+    assert.deepEqual(page.errors, []);
     assert.deepEqual(uploads(page), []);
   } finally {
     page.close();

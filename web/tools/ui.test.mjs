@@ -4266,9 +4266,10 @@ test("desktop presentation keeps requests, events, and artifacts on the configur
     page.document.querySelector('[aria-label="Close dialog"]').click();
     page.document.querySelector('[aria-label="Create agent"]').click();
     await pause();
+    // The Core host, named as such, with the login a new Agent uses there.
     assert.match(
       page.document.querySelector('[role="dialog"]').textContent,
-      /machine running your workspace Core/,
+      /Core host.*Uses the Codex login on your Core host/,
     );
   } finally {
     page.close();

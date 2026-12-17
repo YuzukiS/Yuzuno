@@ -4,7 +4,7 @@
 // comes last, so no chip moves under the pointer when it goes.
 // - Agent settings for Mori: the Custom chip is shown, checked and disabled; choosing Ask for approval leaves
 //   every other chip where it was (within 0.5 px); Save writes what was chosen, as before.
-// - Import Codex (New agent, Existing Codex session): a new Agent starts at Ask for approval, so there is no
+// - Import Codex (New agent, Continue a session from Codex): a new Agent starts at Ask for approval, so there is no
 //   Custom chip; choosing Approve for me leaves every chip where it was.
 // Desktop 1280×860 with a click, phone 390×844 with a tap, each also with the keyboard (Space on the focused
 // choice). Writes: the one settings save each run asks for; anything else is refused and counted.
@@ -14,6 +14,14 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { launchBrowser } from "./browser-engine.mjs";
 import { emptyHome, idleJobsBudget, noCiRuns, noConversationInputs, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+
+/** Continue a session (R-102): the last row of New agent's More options, then the session's source. */
+async function continueFrom(dialog, source) {
+  const toggle = dialog.locator(".create-advanced-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await dialog.locator(".create-continue-entry").click();
+  await dialog.locator(`.create-sources .choice-chip[data-value="${source}"]`).click();
+}
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -213,7 +221,7 @@ for (const run of runs) {
       await page.locator(".phone-back").click().catch(() => {});
     const add = page.locator(".add-agent");
     await (run.touch ? add.tap() : add.click());
-    await dialog.getByRole("button", { name: "Existing Codex session", exact: true }).click();
+    await continueFrom(dialog, "existing");
     await dialog.getByLabel("Codex session ID").fill(THREAD);
     await dialog.getByRole("button", { name: "Preview session", exact: true }).click();
     await dialog.locator(".session-preview").waitFor();

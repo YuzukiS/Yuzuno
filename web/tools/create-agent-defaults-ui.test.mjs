@@ -158,7 +158,9 @@ test("Codex offers Follow Codex config beside Yuzuno's choices; a choice is the 
   assert.equal(picked(page, "Harness"), "codex");
   assert.match(group(page, "Permissions").textContent, /Default · Follow Codex config/);
   assert.equal(group(page, "Harness").querySelector('[data-value="codex"] small').textContent, "default", "the default harness");
-  assert.match(page.document.body.textContent, /Built in/, "the default came from the built-in behaviour");
+  // Where the default came from is the chip's tooltip; no line under the
+  // chips repeats it (R-102).
+  assert.doesNotMatch(page.document.body.textContent, /for new Agents\./);
   await pick(page, "Permissions", "full");
   await pick(page, "Harness", "claude");
   assert.equal(picked(page, "Permissions"), "", "Codex's choice does not carry over to Claude Code");
