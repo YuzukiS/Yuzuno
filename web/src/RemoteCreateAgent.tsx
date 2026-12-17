@@ -238,6 +238,7 @@ export function RemoteCreateAgent({
   // follows, to Back on the way in and to the entry on the way out.
   const continueEntry = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
   const focusAfterSwitch = useRef<"back" | "entry" | null>(null);
   function switchTo(next: Pane) {
     if (next === mode) return;
@@ -255,8 +256,12 @@ export function RemoteCreateAgent({
       backButton.current?.scrollIntoView?.({ block: "nearest" });
     }
     if (target === "entry") {
-      continueEntry.current?.focus();
-      continueEntry.current?.scrollIntoView?.({ block: "nearest" });
+      // /resume opened the dialog here, with More options closed: the entry
+      // is hidden, so focus goes to the form's first field instead.
+      const entry = continueEntry.current;
+      const to = entry && !entry.closest("[hidden]") ? entry : nameInput.current;
+      to?.focus();
+      to?.scrollIntoView?.({ block: "nearest" });
     }
   }, [mode]);
   const [importBusy, setImportBusy] = useState(false);
@@ -791,6 +796,7 @@ export function RemoteCreateAgent({
             <label>
               {t.name}
               <input
+                ref={nameInput}
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}

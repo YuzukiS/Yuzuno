@@ -230,6 +230,8 @@ test("/resume opens on the session's source, and Back shows the form; /new names
     await click(q(page, ".create-back"));
     assert.equal(q(page, ".create-continue-head"), null);
     assert.ok(shown(nameInput(page)));
+    assert.equal(fold(page).getAttribute("aria-expanded"), "false");
+    assert.equal(page.document.activeElement, nameInput(page), "the entry is folded away: focus goes to Name");
     assert.equal(picked(page, "Harness"), "claude", "the harness /resume asked for");
     await page.render({ open: false });
 
