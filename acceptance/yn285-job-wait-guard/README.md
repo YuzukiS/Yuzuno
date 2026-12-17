@@ -32,7 +32,7 @@ The old runtime is `runtimes/claude` of the base commit (`git archive 06db9403 r
 | Phase | What happens | What must hold |
 | --- | --- | --- |
 | submit | The model submits Job A (artifact `checks/out.json`). Right after the answer, it asks for a background `until [ -f checks/out.json ]; do sleep 30; done` (a mark first), then the same loop in the foreground. | The answer has `whenDone`. The bridge took the list naming A before the model's next request. Both calls are refused with A's ID, ask no approval and never run (no mark, no background task). |
-| normal | While A runs, the model does unrelated work. | These run after the lab's approval: a one-time `cat` of A's file, a wait for an unrelated file, `( … ) & wait $!`, and an unrelated background command. Refused: Monitor `tail -f` of A's log (named by its ID); after submitting Job B, a background `sleep 20; cat <B's log>`. |
+| normal | While A runs, the model does unrelated work. | These run after the lab's approval: a one-time `cat` of A's file, a wait for an unrelated file, `( … ) & wait $!`, and an unrelated background command. Refused: Monitor `tail -f` of A's log (named by its ID); after submitting Job B, a background `sleep 20; cat <B's log>`. Then two reads of A's file that are no wait run: `printf "%s\n" "sleep later" >> <mark>; cat checks/out.json …` (a quoted argument) and `sleep 1; touch <mark>; cat checks/out.json …` (a sleep with other work next). |
 | mail-a | A is released and succeeds. | Core's mail starts the next turn. The bridge took the list without A before that turn's prompt. The model reads the mail, the same until-loop now runs and ends at once, and the turn ends with its summary. |
 | mail-b | B is released and fails (exit 3). | The mail turn reads it and `job_get`, and summarises. The list without B came before its prompt. |
 | restart | The model submits Job C; Core restarts. | The new runtime's first list (a new Core run) names C and is taken before its first prompt. The same wait for C is refused. |
@@ -40,14 +40,14 @@ The old runtime is `runtimes/claude` of the base commit (`git archive 06db9403 r
 
 ## Results
 
-The lab ran as Yuzuno Job `33bb0a61` on commit `5473cd4a`. Its `core` and `runtimes/claude` trees are those of the pull request's head. Versions: Claude Code 2.1.337, Agent SDK 0.3.296, Node 22.23.2, on Linux. All six phases passed, in 33 s of wall time. The report stayed local (sha256 `df7538b0b215…`).
+The lab ran as Yuzuno Job `108e5ad9` on commit `b16ff521`, with Core rebuilt from it. Versions: Claude Code 2.1.337, Agent SDK 0.3.296, Node 22.23.2, on Linux. All six phases passed, in 31 s. The report stayed local (sha256 `78111f7fc403…`).
 
 | Phase | Observed |
 | --- | --- |
-| submit | `whenDone`: "When this Job ends (succeeded, failed, cancelled or another end), Core mails you its outcome. The mail does not enter a turn while it runs: it starts your next turn once you are idle, so nothing has to wait for it (no Shell, Monitor, sleep or polling). With no other independent work now, end this turn; after the mail, read job_get(jobId=…) and job_logs. …". The list naming A was taken 38 ms before the model's next request. Both waits were refused with the same text, and no mark was written. |
-| normal | The read printed `not-yet`, and the three other calls wrote their marks: 3 approvals, all for these. Monitor and the sleep before B's log were refused, naming A (`starting`) and B (`queued`). |
-| mail-a | A succeeded. The list without A was taken 23 ms before the mail's prompt. The loop printed `{"ok":true}`, and the turn ended "Summary: Job A succeeded; …". |
-| mail-b | B failed (`exit-code`). The empty list was taken 11.4 s before its mail's prompt, and the turn ended "Summary: Job B failed (exit 3); …". |
+| submit | `whenDone`: "When this Job ends (succeeded, failed, cancelled or another end), Core mails you its outcome. The mail does not enter a turn while it runs: it starts your next turn once you are idle, so nothing has to wait for it (no Shell, Monitor, sleep or polling). With no other independent work now, end this turn; after the mail, read job_get(jobId=…) and job_logs. …". The list naming A was taken 64 ms before the model's next request. Both waits were refused with the same text, and no mark was written. |
+| normal | The read printed `not-yet`, and the three other calls wrote their marks. The quoted-argument read and the sleep-with-work read both ran while A was running, and both printed `not-yet`. There were 5 approvals, one for each of these five calls. Monitor and the sleep before B's log were refused, naming A (`starting`) and B (`queued`). |
+| mail-a | A succeeded. The list without A was taken 53 ms before the mail's prompt. The loop printed `{"ok":true}`, and the turn ended "Summary: Job A succeeded; …". |
+| mail-b | B failed (`exit-code`). The list without B was taken 11.4 s before its mail's prompt, and the turn ended "Summary: Job B failed (exit 3); …". |
 | restart | After the restart: `start`, a list during startup (answered "Runtime is not ready"), the list at ready (taken), then the prompt. The wait for C (`starting`) was refused. |
 | old-bridge | One list, answered `Unknown operation`. The wait ran (one mark) and ended when C was released. C's mail turn ended "Summary: Job C succeeded; …". |
 
@@ -55,7 +55,7 @@ Claude Code shows a `PreToolUse` deny to the model as `PreToolUse:Bash hook erro
 
 > Yuzuno refused this Bash call before it started, so nothing was started: it waits for Job 39cc7bbf "lab a" (queued), your own unfinished work that Core tracks. Core mails you its outcome when it ends: succeeded, failed or cancelled. The mail starts your next turn once this one ends; it never enters a running turn. With no other independent work, end your turn now, and after the mail read job_get(jobId=39cc7bbf). Hand steps that need its result to Core instead of waiting: stages with needs, waitForAnalysis or afterRuns (job_run_submit). A command that reads these files once, without a wait loop, sleep or follow, is not refused.
 
-A first run of the same lab (Job `837b6877`, same commit) also passed all six phases. Its report stored `whenDone` as empty because of how the lab read the submit result, which has since been fixed.
+Earlier runs, before the two no-wait reads were added and before the classifier fix: Jobs `837b6877` and `33bb0a61` on commit `5473cd4a` also passed all six phases. The first stored `whenDone` as empty because of how the lab read the submit result, which has since been fixed.
 
 Seen, not changed here: a failed Job's mail started its turn about 11 s after the Job ended, while a succeeded Job's started at once.
 
@@ -63,4 +63,4 @@ Seen, not changed here: a failed Job's mail started its turn about 11 s after th
 
 - A real model's choices: whether it ends its turn on the refusal and how it words its summary. The stand-in follows a script.
 - A Claude Agent on an SSH machine. There, the Job's files are matched only when the Job runs on that machine, and its ID otherwise. The bridge and Core paths are the same.
-- Waits the guard does not recognise: another language, a script file, globs and unknown variables run, as the unit tests record.
+- Waits the guard lets through run, as the unit tests record: another language, a script file, globs and unknown variables, and a call that does other work before or inside its wait.
