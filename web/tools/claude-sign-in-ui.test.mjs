@@ -441,6 +441,101 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
   }
 });
 
+test("another machine's sign-in starts from nothing: late answers for the one before reach neither its page, code nor buttons", async () => {
+  const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
+  const lab = (id, name) => ({ id, name, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab",
+    lastCheck: check([codex], { machineId: id }) });
+  const A = lab("ma", "Lab A");
+  const B = lab("mb", "Lab B");
+  const PAGE = "https://auth.openai.com/codex/device";
+  const keys = { ma: "c".repeat(64), mb: "d".repeat(64) };
+  const codes = { ma: "AAAA-1111", mb: "BBBB-2222" };
+  const launchOf = (machine, phase, extra = {}) => ({ id: `${machine}-1`, machineId: machine, harness: "codex", phase,
+    startedAt: at(0), deadline: new Date(Date.now() + 900e3).toISOString(), ...extra });
+  const waitingWithCode = (machine) => launchOf(machine, "waiting", { device: { verificationUrl: PAGE, userCode: codes[machine] } });
+  // Each machine's launch as Core has it; a request named in `holding` is answered only when let go, with what the test gives.
+  const now = { ma: null, mb: null };
+  const holding = new Set();
+  const held = [];
+  const answer = (machine, method, init) => {
+    if (method === "POST") {
+      now[machine] = waitingWithCode(machine);
+      return { launch: launchOf(machine, "starting"), key: keys[machine] };
+    }
+    if (method === "DELETE") {
+      now[machine] = launchOf(machine, "cancelled", { reason: "cancelled", endedAt: at(0) });
+      return { launch: now[machine] };
+    }
+    if (!now[machine]) return { launches: [] };
+    const { device, ...rest } = now[machine];
+    return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === keys[machine] && device ? now[machine] : rest] };
+  };
+  const page = mount((url, init) => {
+    const machine = url.match(/\/api\/machines\/([^/]+)\/sign-in/)?.[1];
+    if (!machine) return undefined;
+    const method = init.method || "GET";
+    if (holding.has(`${method} ${machine}`)) return new Promise((resolve) => held.push({ machine, method, let: resolve }));
+    return answer(machine, method, init);
+  });
+  const section = () => page.document.querySelector('[data-sign-in="codex"]');
+  const writes = () => page.calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.url}`);
+  try {
+    // A's first read is slow, and the page moves on to B before it comes back with A's running sign-in and code.
+    holding.add("GET ma");
+    page.window.renderCodex({ machine: A, language: "en" });
+    await until(() => held.length === 1, "A's first read asked");
+    page.window.renderCodex({ machine: B, language: "en" });
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "B's sign-in button");
+    holding.clear();
+    held.shift().let({ launches: [waitingWithCode("ma")] });
+    await tick(150);
+    assert.ok(section().querySelector('[data-sign-in="open"]'), "B is not shown A's sign-in");
+    assert.equal(section().querySelector('[data-sign-in="going"]'), null);
+    assert.doesNotMatch(page.document.body.textContent, /AAAA-1111/);
+
+    // B's own sign-in: its dialog names B, its start goes to B, the code is B's.
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "B's consent");
+    assert.match(box(page).textContent, /Sign in to Codex with ChatGPT on Lab B/);
+    press(box(page), "Authorize and start");
+    await until(() => box(page)?.querySelector('[data-sign-in="code"] strong')?.textContent === codes.mb, "B's code", 8000);
+    assert.deepEqual(writes(), ["POST /api/machines/mb/sign-in"]);
+
+    // B's next read and its cancel are slow; meanwhile the page moves to A, where a sign-in another page started runs.
+    holding.add("GET mb");
+    holding.add("DELETE mb");
+    await until(() => held.some((h) => h.method === "GET"), "B's next read asked", 8000);
+    press(box(page), "Cancel sign-in");
+    await until(() => held.some((h) => h.method === "DELETE"), "B's cancel asked");
+    now.ma = waitingWithCode("ma");
+    page.window.renderCodex({ machine: A, language: "en" });
+    await until(() => !dialog(page), "B's dialog closed with B");
+    await until(() => section()?.querySelector('[data-sign-in="going"]'), "A's sign-in in progress");
+    holding.clear();
+    for (const h of held.splice(0)) {
+      h.let(h.method === "DELETE" ? { launch: launchOf("mb", "cancelled", { reason: "cancelled", endedAt: at(0) }) }
+        : { launches: [waitingWithCode("mb")] });
+    }
+    await tick(150);
+    assert.equal(dialog(page), null, "B's late answers open nothing on A");
+    assert.ok(section().querySelector('[data-sign-in="going"]'), "A's own state stands");
+    assert.doesNotMatch(page.document.body.textContent, /BBBB-2222/);
+
+    // A's View and Cancel are A's: another page started it, so its code isn't shown here.
+    press(section().querySelector('[data-sign-in="going"]'), "View");
+    await until(() => dialog(page)?.dataset.phase === "waiting", "A's dialog");
+    assert.match(box(page).textContent, /Sign in to Codex with ChatGPT on Lab A/);
+    assert.equal(box(page).querySelector('[data-sign-in="code"]'), null);
+    assert.doesNotMatch(box(page).textContent, /AAAA-1111|BBBB-2222/);
+    press(box(page), "Cancel sign-in");
+    await until(() => dialog(page)?.dataset.phase === "cancelled", "A cancelled");
+    assert.deepEqual(writes(), ["POST /api/machines/mb/sign-in", "DELETE /api/machines/mb/sign-in/mb-1", "DELETE /api/machines/ma/sign-in/ma-1"]);
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
 test("a contained machine runs no Codex, so none is signed in there", async () => {
   const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
   const page = mount(() => ({ launches: [] }));

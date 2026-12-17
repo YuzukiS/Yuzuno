@@ -5,7 +5,7 @@
  * then the result as the CLI reported it. Closing the dialog doesn't cancel:
  * the button says the sign-in goes on and opens it again. Nothing here is a
  * field for a code, password or token. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BadgeCheck, CircleAlert, Copy, ExternalLink, KeyRound, LoaderCircle, ShieldCheck } from "lucide-react";
 import { errorText } from "./api";
 import { Modal } from "./components";
@@ -26,29 +26,50 @@ import {
 } from "./sign-in-launch";
 import "./claude-sign-in.css";
 
-/** This machine's latest launch of `harness`, read again while it runs. */
+type Held = { subject: string; launch: Launch | null; error: string };
+/** A request's place: the machine and CLI it was made for, and its turn. */
+export type Ticket = { subject: string; n: number };
+
+/**
+ * This machine's latest launch of `harness`, read again while it runs. What
+ * it holds belongs to that machine and CLI: given another, it starts from
+ * nothing at once, and an answer that comes back for the one before is
+ * dropped. Of answers for the same one, a later request's wins.
+ */
 export function useLaunch(machineId: string, harness: SignInHarness, every = 2000) {
-  const [launch, setLaunch] = useState<Launch | null>(null);
-  const [error, setError] = useState("");
-  const live = useRef(true);
+  const subject = `${harness}:${machineId}`;
+  const [held, setHeld] = useState<Held>(() => ({ subject, launch: null, error: "" }));
+  const current = useRef(subject);
+  const asked = useRef(0);
+  const applied = useRef(0);
+  useLayoutEffect(() => {
+    current.current = subject;
+    return () => { current.current = ""; };
+  }, [subject]);
+  /** A ticket for a request made now, for the machine and CLI shown now. */
+  const ticket = useCallback((): Ticket => ({ subject, n: ++asked.current }), [subject]);
+  /** Takes in a request's answer, if it is still for what is shown and no later one was. */
+  const put = useCallback((ticket: Ticket, change: Partial<Omit<Held, "subject">>) => {
+    if (current.current !== ticket.subject || ticket.n < applied.current) return false;
+    applied.current = ticket.n;
+    setHeld((was) => current.current !== ticket.subject ? was
+      : { ...(was.subject === ticket.subject ? was : { launch: null, error: "" }), ...change, subject: ticket.subject });
+    return true;
+  }, []);
   const refresh = useCallback(async (id?: string) => {
+    const mine = ticket();
     try {
       const next = await readLaunch(machineId, harness, id);
-      if (live.current) {
-        setLaunch(next);
-        setError("");
-      }
-      return next;
+      return put(mine, { launch: next, error: "" }) ? next : null;
     } catch (e) {
-      if (live.current) setError(errorText(e));
+      put(mine, { error: errorText(e) });
       return null;
     }
-  }, [machineId, harness]);
-  useEffect(() => {
-    live.current = true;
-    void refresh();
-    return () => { live.current = false; };
-  }, [refresh]);
+  }, [machineId, harness, ticket, put]);
+  useEffect(() => { void refresh(); }, [refresh]);
+  const shown = held.subject === subject;
+  const launch = shown ? held.launch : null;
+  const error = shown ? held.error : "";
   const id = launch?.id;
   const going = running(launch);
   useEffect(() => {
@@ -56,32 +77,37 @@ export function useLaunch(machineId: string, harness: SignInHarness, every = 200
     const timer = setInterval(() => void refresh(id), every);
     return () => clearInterval(timer);
   }, [going, id, every, refresh]);
-  return { launch, setLaunch, error, setError, refresh };
+  /** This page's own words for what is shown now; no request's answer is dropped for them. */
+  const setError = useCallback((text: string) => {
+    setHeld((was) => (was.subject === current.current ? { ...was, error: text } : was));
+  }, []);
+  return { launch, error, setError, refresh, ticket, put };
 }
 
-/**
- * The button that opens the sign-in for a machine, and the dialog. `who` is
- * the machine's name, its system user and the CLI's folder as its check
- * found them. `onSignedIn` is told once a sign-in ended signed in (the
- * machine was checked again then).
- */
-export function SignInLaunch({
-  machineId,
-  machineName,
-  harness,
-  who,
-  language,
-  onSignedIn,
-}: {
+type LaunchProps = {
   machineId: string;
   machineName: string;
   harness: SignInHarness;
   who: string;
   language: Language;
   onSignedIn?: () => void;
-}) {
+};
+
+/**
+ * The button that opens the sign-in for a machine, and the dialog. `who` is
+ * the machine's name, its system user and the CLI's folder as its check
+ * found them. `onSignedIn` is told once a sign-in ended signed in (the
+ * machine was checked again then). Another machine or CLI (New agent's
+ * machine changed, say) is a new one: the dialog closes and nothing shown,
+ * asked or answered for the one before carries over.
+ */
+export function SignInLaunch(props: LaunchProps) {
+  return <MachineSignIn key={`${props.harness}:${props.machineId}`} {...props} />;
+}
+
+function MachineSignIn({ machineId, machineName, harness, who, language, onSignedIn }: LaunchProps) {
   const t = launchWords(language);
-  const { launch, setLaunch, error, setError, refresh } = useLaunch(machineId, harness);
+  const { launch, error, setError, refresh, ticket, put } = useLaunch(machineId, harness);
   const [open, setOpen] = useState(false);
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -104,13 +130,15 @@ export function SignInLaunch({
     if (busy) return;
     setBusy(true);
     setError("");
+    const mine = ticket();
     try {
       const { launch: started } = await startLaunch(machineId, harness);
-      setLaunch(started);
-      setConsent(false);
-      void refresh(started.id);
+      if (put(mine, { launch: started, error: "" })) {
+        setConsent(false);
+        void refresh(started.id);
+      }
     } catch (e) {
-      setError(errorText(e));
+      put(mine, { error: errorText(e) });
     } finally {
       setBusy(false);
     }
@@ -118,10 +146,11 @@ export function SignInLaunch({
   async function stop() {
     if (!launch || busy) return;
     setBusy(true);
+    const mine = ticket();
     try {
-      setLaunch(await cancelLaunch(machineId, launch.id));
+      put(mine, { launch: await cancelLaunch(machineId, launch.id) });
     } catch (e) {
-      setError(errorText(e));
+      put(mine, { error: errorText(e) });
     } finally {
       setBusy(false);
     }
