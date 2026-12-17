@@ -207,3 +207,256 @@
     justify-items: start;
   }
 }
+
+/* ---- New agent (R-102, YN-284): the usual path short ----
+   Only what the dialog adds; its fields, chips, notes and errors keep their
+   styles. */
+/* OpenCode and DeepSeek Harness: one line, their long note one click away. */
+.create-about {
+  margin-top: 8px;
+  color: var(--text-secondary);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.65;
+}
+.create-about > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.create-about > summary::-webkit-details-marker {
+  display: none;
+}
+.create-about-link {
+  color: var(--green);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--green) 35%, transparent);
+  text-underline-offset: 2px;
+}
+.create-about[open] .create-about-link {
+  text-decoration: none;
+}
+.create-about > p {
+  margin: 6px 0 0;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: var(--surface-soft);
+  overflow-wrap: anywhere;
+}
+/* Under the machine: its connection when it matters, then its sign-in. */
+.create-machine-state {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.create-machine-state > .remote-machine-status,
+.create-machine-state > .remote-field-note {
+  margin-top: 0;
+}
+.create-auth {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  line-height: 1.5;
+}
+.create-auth[data-state="quiet"] {
+  border-color: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+.create-auth-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-quiet);
+}
+.create-auth[data-state="ok"] .create-auth-icon {
+  color: var(--green);
+}
+.create-auth-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.create-folder-source {
+  margin-top: -1px;
+}
+/* "Make it the project's default folder": the checkbox at its own size, the
+   words beside it. A later `.create-form input` rule (styles.css: width 100%,
+   padding) wins over projects.css's `width: auto`, which squeezed this row
+   whenever the folder differed from the project's default. */
+.remote-create .create-project-default {
+  margin-top: 10px;
+  font-weight: 400;
+}
+.remote-create .create-project-default input {
+  flex: none;
+  width: auto;
+  padding: 0;
+}
+/* More options: one line saying what this Agent gets and from where. */
+.create-advanced {
+  margin-top: 18px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+}
+.create-advanced[data-attention] {
+  border-color: color-mix(in srgb, var(--coral) 45%, var(--line));
+}
+.create-dialog .create-advanced-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.create-advanced-toggle:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+.create-advanced-title {
+  color: var(--text-secondary);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 500;
+  white-space: nowrap;
+}
+.create-advanced-summary {
+  display: grid;
+  min-width: 0;
+  justify-items: end;
+  text-align: right;
+}
+.create-advanced-values {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.create-advanced-values > svg {
+  flex: none;
+  color: var(--coral);
+}
+.create-advanced-summary > small {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-quiet);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.create-advanced[data-attention] .create-advanced-summary > small {
+  color: var(--coral);
+}
+.create-advanced-chevron {
+  color: var(--text-quiet);
+  transition: rotate var(--motion-micro) var(--ease-standard);
+}
+.create-advanced[data-open] .create-advanced-chevron {
+  rotate: 180deg;
+}
+.create-advanced-body {
+  padding: 0 12px 14px;
+  border-top: 1px solid var(--line);
+}
+.create-advanced-body > .choice-chips:first-child,
+.create-advanced-body > label:first-child,
+.create-advanced-body > .remote-field-note:first-child {
+  margin-top: 12px;
+}
+/* Continue a session: last in the fold, the fold's width, below a hairline. */
+.create-dialog .create-continue-entry {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% + 24px);
+  min-height: 48px;
+  margin: 14px -12px -14px;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 9px 9px;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-micro) var(--ease-standard);
+}
+.create-dialog .create-continue-entry:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+.create-continue-entry:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+.create-continue-icon,
+.create-continue-chevron {
+  color: var(--text-quiet);
+}
+.create-continue-text {
+  display: grid;
+  min-width: 0;
+  font-size: calc(10px + var(--font-adjust, 3px));
+}
+.create-continue-text > small {
+  color: var(--text-quiet);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  overflow-wrap: anywhere;
+}
+/* Create stays in reach at every size: the row sticks to the box's bottom
+   edge, so it never moves under the pointer, and an error scrolls into view
+   just above it. */
+.create-dialog .create-actions {
+  position: sticky;
+  bottom: -25px;
+  margin: 25px -25px -25px;
+  padding: 16px 25px 25px;
+  background: inherit;
+  z-index: 1;
+}
+.create-dialog > div:has(> .remote-create),
+.create-dialog .remote-create {
+  background: inherit;
+}
+.create-dialog .kept-error {
+  scroll-margin-bottom: 96px;
+}
+/* A phone: the summary goes under its title. */
+@media (max-width: 520px) {
+  .create-dialog .create-advanced-toggle {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .create-advanced-summary {
+    grid-column: 1;
+    grid-row: 2;
+    justify-items: start;
+    text-align: left;
+  }
+  .create-advanced-chevron {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+  .create-dialog .create-actions {
+    bottom: -21px;
+    margin: 21px -21px -21px;
+    padding: 14px 21px calc(21px + var(--safe-bottom, 0px));
+  }
+}

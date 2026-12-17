@@ -1,8 +1,12 @@
 import { strings, type Language } from "./i18n";
 
+/** "gpu-box 上的", "Core 主机上的": a space only where a Latin name meets Chinese. */
+const zhAfter = (name: string) => (/[A-Za-z0-9)]$/.test(name) ? `${name} ` : name);
+const zhBefore = (name: string) => (/^[A-Za-z0-9(]/.test(name) ? ` ${name}` : name);
+
 /**
- * New agent and its Existing Codex/Claude session and OpenCode export tabs
- * in the interface language (T-189). Agent, project and machine names,
+ * New agent and Continue a session (an existing Codex or Claude Code session,
+ * or an OpenCode export) in the interface language (T-189, R-102). Agent, project and machine names,
  * folders, session IDs, model names and descriptions, branch names, what a
  * saved session holds (titles, prompts, messages), and Codex's or Core's
  * warnings and errors are shown as they came. The default Agent names "Codex
@@ -14,16 +18,13 @@ export const newAgentText = strings({
   // The dialog.
   newTitle: "A new little teammate",
   existingTitle: "Welcome back to your work",
-  newDescription: "Choose a name and a place to work. Send the first task in the conversation.",
+  newDescription: "A name is all it needs. Everything else follows your defaults until you change it.",
+  /** /new from an Agent (R-102): the form starts from that Agent's choices. */
+  fromAgent: (name: string) => `Filled in from ${name}: harness, machine, folder and project.`,
   claudeDescription: "Continue a Claude Code session saved on this machine in Yuzuno.",
   openCodeDescription: "Continue an OpenCode 2.x session in Yuzuno from the file it was exported to.",
   codexDescription: "Continue an existing Codex session in Yuzuno.",
   close: "Close dialog",
-  setup: "Agent setup",
-  newAgent: "New agent",
-  existingCodex: "Existing Codex session",
-  existingClaude: "Existing Claude session",
-  existingOpenCode: "OpenCode export",
   // A new Agent.
   name: "Name",
   namePlaceholder: "Mikan, Mori, or something entirely you",
@@ -31,9 +32,23 @@ export const newAgentText = strings({
   experimental: "Experimental",
   /** Where Yuzuno's OpenCode support stops: Core's `opencode::VERIFIED` (YN-119). */
   openCodeName: "OpenCode (stops at 2.2.5)",
-  defaultHarness: (source: string, harness: string) => `${source}: ${harness} for new Agents.`,
+  // Continue a session: last in More options, and the way back (R-102 follow-up #1).
+  continueEntry: "Continue a session",
+  continueHint: (opencode: boolean): string =>
+    opencode ? "From Claude Code, Codex or an OpenCode export" : "From Claude Code or Codex",
+  backToNew: "Back to New agent",
+  draftKept: (name: string) => `Your draft “${name}” is kept`,
+  sessionFrom: "Session from",
+  openCodeFile: "OpenCode export",
+  // What the form says of its defaults (R-102).
+  moreHarnesses: "More…",
+  projectDefaultNote: "project default",
+  agentNote: (name: string) => `as ${name}`,
+  hostOnly: "Runs on the Core host only.",
+  aboutOpenCode: "What an OpenCode Agent can do",
+  aboutDsh: "What a DeepSeek Harness Agent can do",
   whereToWork: "Where to work",
-  local: "Local",
+  coreHostName: "Core host",
   coreMachine: "The machine running your workspace Core",
   openCodeLocal: "OpenCode Agents run only on the Core host for now",
   addMachine: "Add SSH machine",
@@ -44,15 +59,27 @@ export const newAgentText = strings({
   checking: "Checking…",
   testConnection: "Test connection",
   folder: "Working folder",
-  /** `machine` null: the Core host. */
-  folderOn: (machine: string | null, project: string | null) =>
-    `A folder on ${machine ?? "the machine running your workspace Core"}${project ? `. ${project}’s default here is filled in; any folder works, such as a worktree.` : "."}`,
+  /** Where the folder shown came from, said under it until it is typed (R-102). */
+  folderFromProject: (project: string, machine: string) => `${project}’s default folder on ${machine}.`,
+  folderFromMachine: (machine: string) => `${machine}’s default folder.`,
+  folderFromCore: "The Core’s default folder.",
+  folderFromAgent: (name: string) => `${name}’s folder.`,
   project: "Project",
   noProject: "No project",
   makeDefault: (project: string, machine: string) => `Make this ${project}’s default folder on ${machine}`,
   saveDefault: (project: string, machine: string) => `Save as ${project}’s default folder on ${machine}`,
   openCodeNote:
     "Uses OpenCode’s own default model and permission rules on your Core host; OpenCode may download or update its own dependencies when it starts. Log in to a provider in the Agent’s settings, unless OpenCode’s config or environment gives it a key; a model can be chosen there too. Experimental: rewind, OpenCode’s slash commands and messages sent while it works are supported; images need a chosen model that reads them, and a sub-agent’s own conversation isn’t shown.",
+  // More options: model, effort and permissions, folded into what this Agent gets (R-102).
+  advanced: "More options",
+  harnessModel: (harness: string) => `${harness}’s own model`,
+  modelOn: (harness: string, machine: string) => `${harness}’s default on ${machine}`,
+  modelsUnread: "Models couldn’t be read: the default is used",
+  sourcePair: (model: string, permission: string) => `Model: ${model} · Permissions: ${permission}`,
+  effortShort: (effort: string) => `${effort} effort`,
+  needsChoice: "Choose this Agent’s permissions",
+  permissionPending: "permissions to choose",
+  remoteModelHint: (harness: string, machine: string) => `Empty: ${harness}’s default on ${machine}.`,
   model: "Model",
   harnessDefault: "Harness default",
   defaultIs: (value: string) => `Default · ${value}`,
@@ -63,10 +90,6 @@ export const newAgentText = strings({
   noModels: "No model choices were returned. The harness default is still available.",
   effort: "Reasoning effort",
   modelsOwn: (effort: string | null) => `Model’s own${effort ? ` · ${effort}` : ""}`,
-  effortWith: (effort: string | null) =>
-    `Reasoning effort with it: ${effort || "the model’s own"}. Choose a model to choose this Agent’s own.`,
-  remoteModel: (harness: string, machine: string, localOnly: boolean) =>
-    `Leave the model empty to use ${harness}’s default on ${machine}.${localOnly ? " The default model for new Agents applies only on the Core host." : ""}`,
   permissions: "Permissions",
   unreported: "Not reported by this Core",
   notForModel: "not available for this model",
@@ -79,7 +102,7 @@ export const newAgentText = strings({
   dshNote: (label: string | null) =>
     `Runs DeepSeek Harness on your Core host in a home folder of its own, so your own ~/.dsh settings aren’t used, and its session log isn’t uploaded with its requests. Each step shows once it finishes, not word by word; nothing can be added to a turn while it runs; rewind, manual compaction and session import aren’t offered.${label ? ` ${label}` : ""}`,
   dshKey: "DeepSeek key",
-  dshKeyNote: "DeepSeek Harness has no login of its own here: it runs with this key from Settings → Accounts & keys.",
+  dshKeyRow: (id: string) => `Runs with the DeepSeek key ${id}`,
   dshKeysReading: "Reading the DeepSeek keys…",
   dshKeysError: (reason: string) => `Couldn’t read the keys: ${reason}`,
   dshNoKey: "DeepSeek Harness needs a DeepSeek key: add one in Settings → Accounts & keys.",
@@ -89,6 +112,7 @@ export const newAgentText = strings({
     "Ask you first and Auto-approve keep DeepSeek Harness in its sandbox, which limits writing files only: anything beyond it asks you, or is refused without asking. Its network isn’t limited at any level, so Read only isn’t offered.",
   /** `machine` null: the Core host. */
   login: (harness: string, machine: string | null) => `Uses the ${harness} login on ${machine ?? "your Core host"}.`,
+  openCodeLogin: "Sign in to a provider in the Agent’s settings",
   createDisabled: "Creation is disabled in the read-only design preview.",
   cancel: "Cancel",
   creating: "Creating…",
@@ -189,23 +213,30 @@ export const newAgentText = strings({
 }, {
   newTitle: "一位新的小伙伴",
   existingTitle: "欢迎回到你的工作",
-  newDescription: "选一个名字和工作的地方，然后在会话中发送第一个任务。",
+  newDescription: "取个名字就能创建，其余沿用默认，需要时再改。",
+  fromAgent: (name) => `已按 ${name} 填好运行方式、机器、文件夹和项目。`,
   claudeDescription: "在 Yuzuno 中继续此机器上保存的 Claude Code 会话。",
   openCodeDescription: "用 OpenCode 2.x 导出的文件，在 Yuzuno 中继续那个会话。",
   codexDescription: "在 Yuzuno 中继续已有的 Codex 会话。",
   close: "关闭对话框",
-  setup: "Agent 设置",
-  newAgent: "新建 Agent",
-  existingCodex: "已有的 Codex 会话",
-  existingClaude: "已有的 Claude 会话",
-  existingOpenCode: "OpenCode 导出文件",
   name: "名称",
   namePlaceholder: "Mikan、Mori，或完全属于你的名字",
   experimental: "实验性",
   openCodeName: "OpenCode（停在 2.2.5）",
-  defaultHarness: (source, harness) => `${source}：新 Agent 使用 ${harness}。`,
+  continueEntry: "从已有会话继续",
+  continueHint: (opencode) => (opencode ? "来自 Claude Code、Codex 或 OpenCode 导出文件" : "来自 Claude Code 或 Codex"),
+  backToNew: "返回新建 Agent",
+  draftKept: (name) => `草稿「${name}」已保留`,
+  sessionFrom: "会话来自",
+  openCodeFile: "OpenCode 导出文件",
+  moreHarnesses: "更多…",
+  projectDefaultNote: "项目默认",
+  agentNote: (name) => `同 ${name}`,
+  hostOnly: "只在 Core 主机上运行。",
+  aboutOpenCode: "OpenCode Agent 能做什么",
+  aboutDsh: "DeepSeek Harness Agent 能做什么",
   whereToWork: "工作位置",
-  local: "本地",
+  coreHostName: "Core 主机",
   coreMachine: "运行你的 Workspace Core 的机器",
   openCodeLocal: "OpenCode Agent 目前只在 Core 主机上运行",
   addMachine: "添加 SSH 机器",
@@ -216,14 +247,25 @@ export const newAgentText = strings({
   checking: "正在检查…",
   testConnection: "测试连接",
   folder: "工作文件夹",
-  folderOn: (machine, project) =>
-    `${machine ? `${machine} 上` : "运行你的 Workspace Core 的机器上"}的一个文件夹${project ? `。已填入 ${project} 在这里的默认文件夹；任何文件夹都可以，例如一个 worktree。` : "。"}`,
+  folderFromProject: (project, machine) => `${project} 在${zhBefore(zhAfter(machine))}上的默认文件夹。`,
+  folderFromMachine: (machine) => `${zhAfter(machine)}的默认文件夹。`,
+  folderFromCore: "Core 的默认文件夹。",
+  folderFromAgent: (name) => `${name} 的文件夹。`,
   project: "项目",
   noProject: "无项目",
   makeDefault: (project, machine) => `将它设为 ${project} 在 ${machine} 上的默认文件夹`,
   saveDefault: (project, machine) => `保存为 ${project} 在 ${machine} 上的默认文件夹`,
   openCodeNote:
     "使用你的 Core 主机上 OpenCode 自己的默认模型和权限规则；OpenCode 启动时可能会下载或更新它自己的依赖。除非 OpenCode 的配置或环境变量已提供密钥，请在 Agent 的设置中登录提供方；也可以在那里选择模型。实验性：支持回退、OpenCode 的斜杠命令和在它工作时发送消息；图片需要选定能读图片的模型，子 Agent 自己的对话不会显示。",
+  advanced: "更多选项",
+  harnessModel: (harness) => `${harness} 自己的模型`,
+  modelOn: (harness, machine) => `${zhAfter(machine)}上 ${harness} 的默认模型`,
+  modelsUnread: "读不到模型列表：使用默认模型",
+  sourcePair: (model, permission) => `模型：${model} · 权限：${permission}`,
+  effortShort: (effort) => `推理 ${effort}`,
+  needsChoice: "请为此 Agent 选择权限",
+  permissionPending: "权限待选",
+  remoteModelHint: (harness, machine) => `留空即${zhBefore(zhAfter(machine))}上 ${harness} 的默认值。`,
   model: "模型",
   harnessDefault: "Harness 默认值",
   defaultIs: (value) => `默认 · ${value}`,
@@ -234,9 +276,6 @@ export const newAgentText = strings({
   noModels: "没有返回可选模型。Harness 默认值仍然可用。",
   effort: "推理强度",
   modelsOwn: (effort) => `模型自己的${effort ? ` · ${effort}` : ""}`,
-  effortWith: (effort) => `随之使用的推理强度：${effort || "模型自己的"}。选择一个模型即可为此 Agent 单独选择。`,
-  remoteModel: (harness, machine, localOnly) =>
-    `留空模型即使用 ${machine} 上 ${harness} 的默认值。${localOnly ? "新 Agent 的默认模型只适用于 Core 主机。" : ""}`,
   permissions: "权限",
   unreported: "此 Core 未报告",
   notForModel: "此模型不可用",
@@ -247,7 +286,7 @@ export const newAgentText = strings({
   dshNote: (label) =>
     `在你的 Core 主机上运行 DeepSeek Harness，用它自己的 home 文件夹，所以不会用到你自己的 ~/.dsh 设置，请求里也不附带会话日志。每一步做完才整块显示，不逐字出现；一轮进行中不能追加消息；不提供回退、手动压缩和会话导入。${label ? ` ${label}` : ""}`,
   dshKey: "DeepSeek key",
-  dshKeyNote: "DeepSeek Harness 在这里没有自己的登录：它用「设置 → 账号与密钥」里的这个 key 运行。",
+  dshKeyRow: (id) => `用 DeepSeek key「${id}」运行`,
   dshKeysReading: "正在读取 DeepSeek 的 key…",
   dshKeysError: (reason) => `无法读取 key：${reason}`,
   dshNoKey: "DeepSeek Harness 需要一个 DeepSeek 的 key：在「设置 → 账号与密钥」里添加。",
@@ -255,6 +294,7 @@ export const newAgentText = strings({
   dshModelsUnread: "Core 现在还读不到 DeepSeek Harness 的模型，所以这个 Agent 先用它自己的默认模型。",
   dshPermissionNote: "先问你和自动审批都让 DeepSeek Harness 待在它的沙箱里，沙箱只限制写文件：越出沙箱的先问你，或不问你直接拒绝。它在任何级别都不限网络，所以不提供只读。",
   login: (harness, machine) => `使用${machine ? ` ${machine} ` : "你的 Core 主机"}上的 ${harness} 登录。`,
+  openCodeLogin: "在 Agent 设置里登录提供方",
   createDisabled: "在只读的设计预览中无法创建。",
   cancel: "取消",
   creating: "正在创建…",

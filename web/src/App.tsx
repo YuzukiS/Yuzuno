@@ -3441,7 +3441,7 @@ export function App() {
         const claudeAgent = agent.harness === "claude";
         setCreateInitial(control.command === "new"
           ? { nonce: Date.now(), mode: "new", harness: claudeAgent ? "claude" : agent.harness === "dsh" ? "dsh" : "codex", machineId: agent.remote?.machine.id || "local",
-            cwd: agent.cwd, projectId: agent.projectId || "" }
+            cwd: agent.cwd, projectId: agent.projectId || "", fromAgent: agent.name }
           : { nonce: Date.now(), mode: claudeAgent ? "claude" : "existing" });
         setCreateOpen(true);
         return;

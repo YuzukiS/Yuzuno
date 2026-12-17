@@ -103,12 +103,18 @@ async function create(page, opencode) {
   page.window.renderCreate({ open: true, close() {}, defaultCwd: "/workspace", disabled: false, onCreated() {}, opencode });
   await tick(); await tick();
 }
+/** More… beside the harnesses: OpenCode waits behind it (R-102). */
+async function more(page) {
+  [...page.document.querySelectorAll("button")].find((b) => b.textContent.trim() === "More…")?.click();
+  await tick();
+}
 
 test("OpenCode is offered only when Core creates it, on the Core host, with OpenCode's own model", async () => {
   const off = mount();
   try {
     await create(off, false);
     assert.ok(choice(off, "Harness", "claude"));
+    await more(off);
     assert.equal(choice(off, "Harness", "opencode"), null, "a Core without the switch offers no OpenCode");
   } finally { off.close(); }
 
@@ -119,6 +125,8 @@ test("OpenCode is offered only when Core creates it, on the Core host, with Open
     await create(page, true);
     assert.match(page.document.body.textContent, /Loading Codex models/);
     choice(page, "Where to work", "mini").click(); await tick();
+    assert.equal(choice(page, "Harness", "opencode"), null, "behind More… until asked for");
+    await more(page);
     choice(page, "Harness", "opencode").click(); await tick();
     assert.equal(group(page, "Where to work").querySelector("input:checked").value, "local", "an SSH machine is left");
     assert.equal(choice(page, "Where to work", "mini").disabled, true);
@@ -151,6 +159,7 @@ test("a machine added while OpenCode is chosen is kept, and the Core host stays 
     await create(page, true);
     // The form was opened for Codex, then OpenCode was chosen.
     button(page, "Add SSH machine").click(); await tick();
+    await more(page);
     choice(page, "Harness", "opencode").click(); await tick();
     await value(page, field("Machine name"), "Garden mini");
     await value(page, field("SSH destination"), "mini-alias");

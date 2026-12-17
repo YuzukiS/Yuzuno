@@ -314,8 +314,9 @@ test("a late connection check cannot mark a newly selected machine as connected"
       durationMs: 5, reachable: true, host: { hostname: "mini-host", platform: "Darwin", home: "/Users/test" },
       harnesses: [{ harness: "codex", supported: true, found: true, version: "test-version" }] });
     await tick();
-    // The late result belongs to the Mac mini; the Core host stays unchecked.
-    assert.match(page.document.querySelector(".last-check").textContent, /Not checked yet/);
+    // The late result belongs to the Mac mini; the Core host stays unchecked,
+    // which New agent doesn't line up as a problem (R-102).
+    assert.equal(page.document.querySelector(".last-check"), null);
     assert.doesNotMatch(page.document.body.textContent, /mini-host/);
     assert.equal(input(page, "Working folder").value, "/workspace");
     await pick(page, "Where to work", "mini");
@@ -326,11 +327,28 @@ test("a late connection check cannot mark a newly selected machine as connected"
   }
 });
 
-test("New agent shows the stored last check the Machines page shows, and can test the Core host", async () => {
+test("New agent shows the stored last check the Machines page shows: an SSH machine's always, the Core host's when it found a problem, which can be tested again", async () => {
   const checkedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const coreCheck = (harnesses) => ({ machineId: "local", startedAt: checkedAt, checkedAt, durationMs: 20, reachable: true,
+    host: { hostname: "wsl-box", platform: "Linux", home: "/home/me" }, harnesses });
+  const codexFound = { harness: "codex", supported: true, found: true, version: "codex-cli 0.162.0" };
+  // A Core host whose stored check found nothing wrong shows no connection line.
+  const fine = mount((url) => url.endsWith("/machines") ? { machines: [{ ...local, lastCheck: coreCheck([codexFound]) }, remote] } : undefined);
+  try {
+    await createDialog(fine);
+    assert.equal(fine.document.querySelector(".last-check"), null, "the Core host is where Core runs");
+    assert.equal(button(fine, "Test connection"), undefined);
+    await pick(fine, "Where to work", "mini");
+    assert.match(fine.document.querySelector(".last-check").textContent, /Not checked yet/, "an SSH machine's line is always shown");
+    assert.deepEqual(fine.errors, []);
+  } finally {
+    fine.close();
+  }
   const page = mount((url) =>
     url.endsWith("/machines")
-      ? { machines: [local, { ...remote, lastCheck: { machineId: "mini", startedAt: checkedAt, checkedAt,
+      ? { machines: [{ ...local, lastCheck: coreCheck([codexFound,
+          { harness: "claude", supported: true, found: false, error: "Claude Code was not found on Core's PATH" }]) },
+        { ...remote, lastCheck: { machineId: "mini", startedAt: checkedAt, checkedAt,
           durationMs: 900, reachable: false, error: "ssh: connect timed out",
           harnesses: [{ harness: "claude", supported: false, found: false }] } }] }
       : url.endsWith("/machines/local/check")
@@ -342,7 +360,7 @@ test("New agent shows the stored last check the Machines page shows, and can tes
   );
   try {
     await createDialog(page);
-    assert.match(page.document.querySelector(".last-check").textContent, /Not checked yet/);
+    assert.match(page.document.querySelector(".last-check").textContent, /Claude Code unavailable/, "a problem on the Core host is shown");
     await pick(page, "Where to work", "mini");
     const stored = page.document.querySelector(".last-check").textContent;
     assert.match(stored, /Couldn’t reach/);
@@ -500,8 +518,9 @@ test("with the SSH machine editor kept open in the hidden New pane, Escape in an
     button(page, "Add SSH machine").click();
     await tick();
     assert.equal(!!page.document.querySelector("#new-ssh-machine"), true, "the editor is open in New");
-    button(page, "Existing Codex session").click();
+    page.document.querySelector(".create-continue-entry").click();
     await tick();
+    assert.equal(page.document.querySelector('input[name="continue-source"]:checked').value, "existing");
     const field = page.document.querySelector("#import-session-id");
     field.focus();
     field.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));

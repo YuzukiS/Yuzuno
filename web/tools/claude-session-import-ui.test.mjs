@@ -150,10 +150,14 @@ function mount(handler) {
     close: () => window.close(),
   };
 }
+// What the user can see: a source visited before (Codex, where Continue a
+// session starts for a Codex form) stays mounted but hidden (R-102).
+const shown = (node) => !node.closest("[hidden]");
 const buttons = (page, label) =>
   [...page.document.querySelectorAll("button")].filter((node) =>
-    node.textContent.trim().startsWith(label),
+    shown(node) && node.textContent.trim().startsWith(label),
   );
+const alert = (page) => [...page.document.querySelectorAll('[role="alert"]')].find(shown);
 const button = (page, label) => buttons(page, label)[0];
 async function value(page, node, text) {
   Object.getOwnPropertyDescriptor(
@@ -169,6 +173,18 @@ async function value(page, node, text) {
   );
   await tick();
 }
+/** Continue a session (R-102): its entry, last in More options, then the session's source. */
+async function continueFrom(page, source) {
+  if (!page.document.querySelector('input[name="continue-source"]')) {
+    page.document.querySelector(".create-continue-entry").click();
+    await tick();
+  }
+  const radio = page.document.querySelector(`input[name="continue-source"][value="${source}"]`);
+  if (!radio.checked) {
+    radio.click();
+    await tick();
+  }
+}
 async function open(page, props = {}) {
   page.window.renderCreate({
     open: true,
@@ -181,8 +197,7 @@ async function open(page, props = {}) {
     ...props,
   });
   await tick();
-  button(page, "Existing Claude session").click();
-  await tick();
+  await continueFrom(page, "claude");
   await tick();
 }
 const listCalls = (page) =>
@@ -348,7 +363,7 @@ test("a pasted ID is checked before any read; errors are shown; the filter reads
     button(page, "Preview session").click();
     await tick();
     assert.match(
-      page.document.querySelector('[role="alert"]').textContent,
+      alert(page).textContent,
       /Paste a Claude Code session ID/,
     );
     assert.equal(
@@ -360,7 +375,7 @@ test("a pasted ID is checked before any read; errors are shown; the filter reads
     await tick();
     assert.deepEqual(page.calls.at(-1).body, { sessionId: C });
     assert.match(
-      page.document.querySelector('[role="alert"]').textContent,
+      alert(page).textContent,
       /找不到这个会话/,
     );
 

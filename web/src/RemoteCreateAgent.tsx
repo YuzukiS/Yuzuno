@@ -1,6 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
   Folder,
+  History,
+  KeyRound,
   LoaderCircle,
   Monitor,
   Plus,
@@ -27,6 +33,7 @@ import {
   CLAUDE_MODES,
   CODEX_PRESETS,
   type AgentDefaultsView,
+  type DefaultSource,
   claudeModeText,
   claudeModelText,
   codexModelText,
@@ -38,6 +45,7 @@ import {
 /** The dialog's choice of the harness's own default model, sent as `model: null` (T-190). */
 const OWN_MODEL = "(the harness’s own default)";
 import "./remote.css";
+import "./session-import.css";
 import { Tip, TipText } from "./Tip";
 import { FieldLength } from "./FieldLength";
 import { coreLimits, overLimit } from "./core-limits";
@@ -68,8 +76,9 @@ export interface WorkspaceMachine {
   lastCheck?: MachineCheck | null;
 }
 
-/** How the dialog opens for /new and /resume (T-29): the tab, and for a
- * new Agent the machine, folder, harness and project to start from. */
+/** How the dialog opens for /new and /resume (T-29): New agent or a session
+ * to continue, and for a new Agent the machine, folder, harness and project
+ * to start from, and the Agent they came from (R-102). */
 export type CreateInitial = {
   nonce: number;
   mode: "new" | "existing" | "claude";
@@ -77,8 +86,24 @@ export type CreateInitial = {
   machineId?: string;
   cwd?: string;
   projectId?: string;
+  /** /new: the Agent whose choices fill the form, named in its description. */
+  fromAgent?: string;
 };
 
+type Harness = "codex" | "claude" | "opencode" | "dsh";
+/** New agent, or the source of a session to continue. */
+type Pane = "new" | "existing" | "claude" | "opencode";
+/** Where the folder shown came from, said under it (R-102). */
+type FolderSource = "project" | "machine" | "core" | "agent" | "typed";
+
+/**
+ * New agent (R-102, YN-284): the dialog opens on a form whose usual path is a
+ * name. Project, harness, machine and folder come filled in, each saying where
+ * its value came from; model, effort and permissions fold into More options,
+ * whose summary says what this Agent gets. Continue a session is the fold's
+ * last row: chosen, it shows the session's source and a way back to the
+ * draft, which stays as it was. /resume opens there directly.
+ */
 export function RemoteCreateAgent({
   open,
   initial = null,
@@ -134,7 +159,7 @@ export function RemoteCreateAgent({
   const [model, setModel] = useState("");
   /** This Agent's own reasoning effort ("" is the default), for Codex on the Core host. */
   const [effort, setEffort] = useState("");
-  const [harness, setHarness] = useState<"codex" | "claude" | "opencode" | "dsh">("codex");
+  const [harness, setHarness] = useState<Harness>("codex");
   // OpenCode is offered only while Core says it creates such Agents, and
   // only on the Core host, with OpenCode's own default model.
   const isOpenCode = harness === "opencode";
@@ -150,6 +175,10 @@ export function RemoteCreateAgent({
   // Both run on the Core host only.
   const hostOnly = isOpenCode || isDsh;
   const hostOnlyNote = isDsh ? t.dshLocal : t.openCodeLocal;
+  // OpenCode and DeepSeek Harness wait behind More… until asked for (R-102);
+  // one that is chosen or the default is never hidden there.
+  const [moreAsked, setMoreAsked] = useState(false);
+  const moreHarnesses = moreAsked || hostOnly;
   // A DeepSeek Harness Agent's key: the Workspace's DeepSeek keys, read for it.
   const [dshKeys, setDshKeys] = useState<RoutingKey[] | null>(null);
   const [keysError, setKeysError] = useState("");
@@ -171,25 +200,32 @@ export function RemoteCreateAgent({
   const [saveDefault, setSaveDefault] = useState(false);
   const activeProjectList = activeProjects(projects);
   // A folder the user typed survives closing and reopening the dialog; only
-  // a changed project or machine fills in that project's default again.
+  // a changed machine fills in a default again (R-102: a project doesn't).
   const cwdTyped = useRef(false);
-  const fillCwd = (folder: string) => {
-    cwdTyped.current = false;
-    setCwd(folder);
-  };
+  const [folderSource, setFolderSource] = useState<FolderSource>("core");
   const project = activeProjectList.find((p) => p.id === projectId);
   const projectDefault = project?.defaultDirs[machineId] || "";
   /** A project's default folder pre-fills; it never restricts the folder. */
-  const folderFor = (target: WorkspaceMachine, id: string) =>
-    activeProjectList.find((p) => p.id === id)?.defaultDirs[target.id] ||
-    target.defaultCwd ||
-    (target.kind === "local" ? defaultCwd : "");
+  const folderFor = (target: WorkspaceMachine, id: string): [string, FolderSource] => {
+    const fromProject = activeProjectList.find((p) => p.id === id)?.defaultDirs[target.id];
+    if (fromProject) return [fromProject, "project"];
+    if (target.defaultCwd) return [target.defaultCwd, target.kind === "local" ? "core" : "machine"];
+    return target.kind === "local" ? [defaultCwd, "core"] : ["", "machine"];
+  };
+  const fillCwd = ([folder, source]: [string, FolderSource]) => {
+    cwdTyped.current = false;
+    setCwd(folder);
+    setFolderSource(source);
+  };
   const [models, setModels] = useState<Model[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelError, setModelError] = useState("");
   const [modelReload, setModelReload] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<"new" | "existing" | "claude" | "opencode">("new");
+  const [mode, setMode] = useState<Pane>("new");
+  // The session source last chosen in Continue a session, or by /resume, in
+  // this opening: shown again on the way back in (R-102 follow-up #1).
+  const [lastSource, setLastSource] = useState<Exclude<Pane, "new"> | null>(null);
   // A pane shown once in this opening stays, hidden, so a session ID, its
   // preview and a name typed there survive a switch; the one switched to
   // fades in over small (T-19 ST:SX-02). The New form is never remounted.
@@ -197,19 +233,48 @@ export function RemoteCreateAgent({
   const [switches, setSwitches] = useState(0);
   const shownPane = useRef<HTMLDivElement>(null);
   useSurfaceIn(shownPane, switches, "small", switches > 0);
-  const kept = (pane: typeof mode) => pane === mode || visited.has(pane);
-  function switchTo(next: typeof mode) {
+  const kept = (pane: Pane) => pane === mode || visited.has(pane);
+  // Continue a session is entered from the fold and left by Back; focus
+  // follows, to Back on the way in and to the entry on the way out.
+  const continueEntry = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const nameInput = useRef<HTMLInputElement>(null);
+  const focusAfterSwitch = useRef<"back" | "entry" | null>(null);
+  function switchTo(next: Pane) {
     if (next === mode) return;
     setVisited((panes) => new Set(panes).add(mode));
+    if (mode === "new" && next !== "new") focusAfterSwitch.current = "back";
+    if (mode !== "new" && next === "new") focusAfterSwitch.current = "entry";
     setMode(next);
     setSwitches((n) => n + 1);
   }
+  useLayoutEffect(() => {
+    const target = focusAfterSwitch.current;
+    focusAfterSwitch.current = null;
+    if (target === "back") {
+      backButton.current?.focus();
+      backButton.current?.scrollIntoView?.({ block: "nearest" });
+    }
+    if (target === "entry") {
+      // /resume opened the dialog here, with More options closed: the entry
+      // is hidden, so focus goes to the form's first field instead.
+      const entry = continueEntry.current;
+      const to = entry && !entry.closest("[hidden]") ? entry : nameInput.current;
+      to?.focus();
+      to?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [mode]);
   const [importBusy, setImportBusy] = useState(false);
-  // The OpenCode export tab, as OpenCode Agents, only while Core creates them.
+  // The OpenCode export, as OpenCode Agents, only while Core creates them.
   useEffect(() => {
     if (!opencode && mode === "opencode" && !importBusy) setMode("new");
   }, [opencode, mode, importBusy]);
   const [error, setError] = useState("");
+  // Create sticks to the box's bottom; its error is brought into view above it.
+  const errorLine = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (error) errorLine.current?.scrollIntoView?.({ block: "nearest" });
+  }, [error]);
   const [adding, setAdding] = useState(false);
   // Escape with the machine editor open closes the editor, not the dialog,
   // and gives focus back to its button (T-19 ST:SX-50).
@@ -226,6 +291,9 @@ export function RemoteCreateAgent({
   const [checkError, setCheckError] = useState("");
   const checkRequest = useRef(0);
   const locked = busy || savingMachine || importBusy;
+  // Model, effort and permissions, folded until asked for or needed (R-102).
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [fromAgent, setFromAgent] = useState<string | null>(null);
 
   useEffect(() => {
     if (open && machineId === "local")
@@ -242,6 +310,13 @@ export function RemoteCreateAgent({
     setProjectId(id);
   }, [open, initialProjectId]);
 
+  // An entry that names no mode (the rail, a project's +, ⌘/Ctrl+N, the
+  // welcome button) always opens on New agent, even after a session was
+  // continued last time (R-102 follow-up #1).
+  useEffect(() => {
+    if (open && !initial) setMode("new");
+  }, [open]);
+
   // After the effects above, so what /new or /resume asked for wins over
   // the usual start: a folder given counts as one the user typed.
   const startedFrom = useRef<number | null>(null);
@@ -249,6 +324,8 @@ export function RemoteCreateAgent({
     if (!open || !initial || startedFrom.current === initial.nonce) return;
     startedFrom.current = initial.nonce;
     setMode(initial.mode);
+    if (initial.mode !== "new") setLastSource(initial.mode);
+    setFromAgent(initial.mode === "new" ? initial.fromAgent ?? null : null);
     if (initial.harness || initial.machineId) {
       // As choosing them does: a model or a machine check of an earlier
       // opening is not this harness's or machine's.
@@ -270,6 +347,7 @@ export function RemoteCreateAgent({
     if (initial.cwd) {
       cwdTyped.current = true;
       setCwd(initial.cwd);
+      setFolderSource(initial.fromAgent ? "agent" : "typed");
     }
   }, [open, initial?.nonce]);
 
@@ -399,6 +477,8 @@ export function RemoteCreateAgent({
     setEffort("");
     if (!localCodex && !localClaude && model === OWN_MODEL) setModel("");
   }, [model, localCodex, localClaude]);
+  const defaultPermissionValue =
+    harness === "claude" ? known?.effective.claudePermissionMode : known?.effective.codexPermissionPreset;
   const defaultPermission =
     harness === "claude"
       ? known && { text: claudeModeText(known.effective.claudePermissionMode.value, language), source: known.effective.claudePermissionMode.source }
@@ -413,6 +493,10 @@ export function RemoteCreateAgent({
   useEffect(() => {
     if (autoUnavailable && permission === "auto") setPermission("");
   }, [autoUnavailable, permission]);
+  // A choice the Agent can't be created without opens the fold itself.
+  useEffect(() => {
+    if (permissionConflict) setAdvancedOpen(true);
+  }, [permissionConflict]);
 
   useEffect(() => {
     if (!open) {
@@ -424,6 +508,10 @@ export function RemoteCreateAgent({
       setPermission("");
       setAdding(false);
       setVisited(new Set());
+      setAdvancedOpen(false);
+      setMoreAsked(false);
+      setFromAgent(null);
+      setLastSource(null);
     }
   }, [open]);
 
@@ -510,6 +598,103 @@ export function RemoteCreateAgent({
     }
   }
 
+  // ---- What the notes and the fold say (R-102) ----
+  const shownName = (m: WorkspaceMachine) => (m.kind === "local" ? t.coreHostName : m.name);
+  const here = shownName(machine);
+  const harnessDefault = known?.effective.harness;
+  const defaultHarnessNote = (value: string) =>
+    harnessDefault && harnessDefault.value === value
+      ? harnessDefault.source === "project" ? t.projectDefaultNote : t.defaultNote
+      : undefined;
+  const folderNote =
+    folderSource === "project" && project
+      ? t.folderFromProject(project.name, here)
+      : folderSource === "machine"
+        ? t.folderFromMachine(here)
+        : folderSource === "core"
+          ? t.folderFromCore
+          : folderSource === "agent" && fromAgent
+            ? t.folderFromAgent(fromAgent)
+            : "";
+  const modelSummary = (() => {
+    if (isOpenCode) return t.harnessModel("OpenCode");
+    if (remote) return model.trim() || t.modelOn(harnessName(harness), machine.name);
+    if (model === OWN_MODEL) return modelText(null, language);
+    if (model) return models.find((m) => (m.model || m.id) === model)?.displayName || model;
+    if (defaultModel) return modelText(defaultModel.value, language);
+    if (isDsh) return t.harnessModel(DSH_NAME);
+    return t.harnessDefault;
+  })();
+  const effortSummary = localCodex
+    ? effort && namedModel
+      ? t.effortShort(effort)
+      : !model && defaultModel?.value && known?.effective.codexReasoningEffort?.value
+        ? t.effortShort(known.effective.codexReasoningEffort.value)
+        : null
+    : null;
+  const permissionSummary = permissionConflict
+    ? t.permissionPending
+    : isOpenCode
+      ? null
+      : isDsh
+        ? dshLevelName((permission || "ask") as (typeof DSH_LEVELS)[number], language)
+        : permission
+          ? harness === "claude"
+            ? claudeModeText(permission, language)
+            : codexPermissionText(permission, language)
+          : defaultPermission?.text ?? t.unreported;
+  const modelSource: DefaultSource | undefined = model || remote ? (model ? "request" : undefined) : defaultModel?.source;
+  const permissionSource: DefaultSource | undefined = permission ? "request" : isDsh || isOpenCode ? undefined : defaultPermissionValue?.source;
+  const sourceSummary = (() => {
+    if (permissionConflict) return t.needsChoice;
+    const sources = [modelSource, permissionSource].filter(Boolean) as DefaultSource[];
+    if (!sources.length) return "";
+    if (modelSource && permissionSource && modelSource !== permissionSource)
+      return t.sourcePair(sourceText(modelSource, language), sourceText(permissionSource, language));
+    return sourceText(sources[0], language);
+  })();
+
+  // ---- The machine's sign-in: one row under the machine ----
+  // Codex and Claude Code say whose login the Agent uses there; OpenCode
+  // where it signs in; DeepSeek Harness the key it runs with.
+  const authRow = isOpenCode
+    ? { state: "quiet", icon: <Server size={13} />, text: t.openCodeLogin }
+    : isDsh
+      ? dshKey
+        ? { state: "ok", icon: <KeyRound size={13} />, text: t.dshKeyRow(dshKey.id) }
+        : null
+      : { state: "quiet", icon: <Server size={13} />, text: t.login(harnessName(harness), remote ? machine.name : null) };
+  // The connection line shows for an SSH machine; for the Core host only once
+  // a check has something to say (it is where Core itself runs).
+  const showConnection =
+    remote ||
+    checking ||
+    !!checkError ||
+    (!!machine.lastCheck && (!machine.lastCheck.reachable || machine.lastCheck.harnesses.some((h) => h.supported && !h.found)));
+
+  const harnessChoices = [
+    {
+      value: "codex",
+      label: "Codex",
+      note: defaultHarnessNote("codex") ?? (fromAgent && harness === "codex" && harnessChosen.current ? t.agentNote(fromAgent) : undefined),
+      title: harnessDefault?.value === "codex" ? sourceText(harnessDefault.source, language) : undefined,
+    },
+    {
+      value: "claude",
+      label: "Claude Code",
+      note: defaultHarnessNote("claude") ?? (fromAgent && harness === "claude" && harnessChosen.current ? t.agentNote(fromAgent) : undefined),
+      title: harnessDefault?.value === "claude" ? sourceText(harnessDefault.source, language) : undefined,
+    },
+    ...(moreHarnesses && opencode ? [{ value: "opencode", label: t.openCodeName, note: t.experimental }] : []),
+    ...(moreHarnesses && offerDsh ? [{ value: "dsh", label: DSH_NAME, note: dsh?.version || undefined }] : []),
+  ];
+  const canShowMore = !moreHarnesses && (opencode || offerDsh);
+  // The source Continue a session starts on: the one last chosen, else the
+  // harness the form has now (DeepSeek Harness has no sessions to bring: Codex).
+  const continueSource: Exclude<Pane, "new"> =
+    lastSource ?? (harness === "claude" ? "claude" : harness === "opencode" && opencode ? "opencode" : "existing");
+  const draftName = name.trim();
+
   return (
     <Modal
       open={open}
@@ -526,7 +711,7 @@ export function RemoteCreateAgent({
       title={mode === "new" ? t.newTitle : t.existingTitle}
       description={
         mode === "new"
-          ? t.newDescription
+          ? fromAgent ? t.fromAgent(fromAgent) : t.newDescription
           : mode === "claude"
             ? t.claudeDescription
             : mode === "opencode"
@@ -535,44 +720,41 @@ export function RemoteCreateAgent({
       }
       lang={langTag(language)}
       closeLabel={t.close}
+      className="create-dialog"
     >
-      <div className="agent-create-modes" role="group" aria-label={t.setup}>
-        <button
-          type="button"
-          aria-pressed={mode === "new"}
-          disabled={locked}
-          onClick={() => switchTo("new")}
-        >
-          {t.newAgent}
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === "existing"}
-          disabled={locked}
-          onClick={() => switchTo("existing")}
-        >
-          {t.existingCodex}
-        </button>
-        <button
-          type="button"
-          aria-pressed={mode === "claude"}
-          disabled={locked}
-          onClick={() => switchTo("claude")}
-        >
-          {t.existingClaude}
-        </button>
-        {opencode && (
-          <button
-            type="button"
-            aria-pressed={mode === "opencode"}
+      {mode !== "new" && (
+        <div className="create-continue-head">
+          <div className="create-back-row">
+            <button
+              ref={backButton}
+              type="button"
+              className="quiet-button create-back"
+              disabled={locked}
+              onClick={() => switchTo("new")}
+            >
+              <ArrowLeft size={14} aria-hidden="true" />
+              {t.backToNew}
+            </button>
+            {draftName && <small className="create-draft-kept">{t.draftKept(draftName)}</small>}
+          </div>
+          <ChoiceChips
+            label={t.sessionFrom}
+            name="continue-source"
+            className="create-sources"
+            value={mode}
             disabled={locked}
-            onClick={() => switchTo("opencode")}
-          >
-            {t.existingOpenCode}{" "}
-            <small className="agent-create-mode-note">{t.experimental}</small>
-          </button>
-        )}
-      </div>
+            onChange={(value) => {
+              setLastSource(value as Exclude<Pane, "new">);
+              switchTo(value as Pane);
+            }}
+            choices={[
+              { value: "claude", label: "Claude Code" },
+              { value: "existing", label: "Codex" },
+              ...(opencode ? [{ value: "opencode", label: t.openCodeFile, note: t.experimental }] : []),
+            ]}
+          />
+        </div>
+      )}
       {kept("existing") && (
         <div ref={mode === "existing" ? shownPane : undefined} hidden={mode !== "existing"}>
           <ImportCodexSession
@@ -614,6 +796,7 @@ export function RemoteCreateAgent({
             <label>
               {t.name}
               <input
+                ref={nameInput}
                 autoFocus
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -623,6 +806,26 @@ export function RemoteCreateAgent({
               />
             </label>
             <FieldLength value={name} limit={coreLimits.agentName} />
+
+            {/* The project first: its defaults decide the rest. */}
+            {activeProjectList.length > 0 && (
+              <ChoiceChips
+                label={t.project}
+                name="create-project"
+                value={projectId}
+                onChange={(value) => {
+                  setProjectId(value);
+                  setSaveDefault(false);
+                  // A folder typed is the user's: a project's default doesn't replace it.
+                  if (!cwdTyped.current || folderSource !== "typed") fillCwd(folderFor(machine, value));
+                }}
+                choices={[
+                  { value: "", label: t.noProject },
+                  ...activeProjectList.map((p) => ({ value: p.id, label: p.name })),
+                ]}
+              />
+            )}
+
             <ChoiceChips
               label={t.harness}
               name="create-harness"
@@ -630,29 +833,43 @@ export function RemoteCreateAgent({
               disabled={defaultsReading}
               onChange={(value) => {
                 harnessChosen.current = true;
-                setHarness(value as "codex" | "claude" | "opencode" | "dsh");
+                setHarness(value as Harness);
                 setPermission("");
                 setModel("");
                 if ((value === "opencode" || value === "dsh") && remote)
                   selectMachine(machines.find((m) => m.kind === "local") || localMachine);
               }}
-              choices={[
-                { value: "codex", label: "Codex" },
-                { value: "claude", label: "Claude Code" },
-                ...(opencode ? [{ value: "opencode", label: t.openCodeName, note: t.experimental }] : []),
-                ...(offerDsh ? [{ value: "dsh", label: DSH_NAME, note: dsh?.version || undefined }] : []),
-              ]}
+              choices={harnessChoices}
+              after={
+                canShowMore ? (
+                  <button
+                    type="button"
+                    className="choice-chip-action"
+                    aria-expanded={false}
+                    onClick={() => setMoreAsked(true)}
+                  >
+                    {t.moreHarnesses}
+                  </button>
+                ) : null
+              }
             />
             {defaultsReading && (
               <p className="remote-field-note" role="status">
                 {t.readingDefaults}
               </p>
             )}
-            {known && !defaultsReading && (
-              <p className="remote-field-note create-default-source" data-source={known.effective.harness.source}>
-                {t.defaultHarness(sourceText(known.effective.harness.source, language), harnessName(known.effective.harness.value))}
-              </p>
+            {hostOnly && (
+              <details className="create-about">
+                <summary>
+                  <span>{t.hostOnly}</span>{" "}
+                  <span className="create-about-link">{isDsh ? t.aboutDsh : t.aboutOpenCode}</span>
+                </summary>
+                <p className={isDsh ? "create-dsh-note" : "create-opencode-note"}>
+                  {isDsh ? t.dshNote(dsh?.label || null) : t.openCodeNote}
+                </p>
+              </details>
             )}
+
             <ChoiceChips
               label={t.whereToWork}
               name="create-machine"
@@ -665,8 +882,8 @@ export function RemoteCreateAgent({
               }}
               choices={(machines.length ? machines : [localMachine]).map((m) => ({
                 value: m.id,
-                label: m.name,
-                note: m.kind === "ssh" ? "SSH" : t.local,
+                label: shownName(m),
+                note: m.kind === "ssh" ? "SSH" : undefined,
                 icon: m.kind === "ssh" ? <Server size={13} /> : <Monitor size={13} />,
                 title: m.kind === "ssh" ? hostOnly ? hostOnlyNote : m.target : t.coreMachine,
                 disabled: hostOnly && m.kind === "ssh",
@@ -717,28 +934,53 @@ export function RemoteCreateAgent({
                 language={language}
               />
             ) : (
-              <div className="remote-machine-status">
-                <LastCheck check={machine.lastCheck} checking={checking} compact language={language} />
-                <button
-                  type="button"
-                  className="quiet-button"
-                  disabled={disabled || checking}
-                  onClick={() => void checkConnection()}
-                >
-                  {checking ? (
-                    <LoaderCircle size={14} className="spin" />
-                  ) : (
-                    <Wifi size={14} />
-                  )}
-                  {checking ? t.checking : t.testConnection}
-                </button>
+              <div className="create-machine-state">
+                {showConnection && (
+                  <div className="remote-machine-status">
+                    <LastCheck check={machine.lastCheck} checking={checking} compact language={language} />
+                    <button
+                      type="button"
+                      className="quiet-button"
+                      disabled={disabled || checking}
+                      onClick={() => void checkConnection()}
+                    >
+                      {checking ? (
+                        <LoaderCircle size={14} className="spin" />
+                      ) : (
+                        <Wifi size={14} />
+                      )}
+                      {checking ? t.checking : t.testConnection}
+                    </button>
+                  </div>
+                )}
+                {!checking && checkError && (
+                  <p className="remote-field-error" role="alert">
+                    {checkError}
+                  </p>
+                )}
+                {authRow && (
+                  <p className="create-auth" data-state={authRow.state}>
+                    <span className="create-auth-icon">{authRow.icon}</span>
+                    <span className="create-auth-text">{authRow.text}</span>
+                  </p>
+                )}
+                {isDsh && !dshKeys && !keysError && (
+                  <p className="remote-field-note" role="status">{t.dshKeysReading}</p>
+                )}
+                {isDsh && keysError && (
+                  <div className="remote-field-error" role="alert">
+                    <span>{t.dshKeysError(keysError)}</span>
+                    <button type="button" className="quiet-button" onClick={() => setKeysReload((n) => n + 1)}>
+                      {t.tryAgain}
+                    </button>
+                  </div>
+                )}
+                {isDsh && dshKeys && !dshKeys.some((k) => k.set) && (
+                  <p className="remote-field-error create-dsh-no-key" role="alert">{t.dshNoKey}</p>
+                )}
               </div>
             )}
-            {!adding && checkError && (
-              <p className="remote-field-error" role="alert">
-                {checkError}
-              </p>
-            )}
+
             <label>
               {t.folder}
               <div className="input-with-icon">
@@ -747,6 +989,7 @@ export function RemoteCreateAgent({
                   value={cwd}
                   onChange={(e) => {
                     cwdTyped.current = true;
+                    setFolderSource("typed");
                     setCwd(e.target.value);
                   }}
                   placeholder={
@@ -758,24 +1001,8 @@ export function RemoteCreateAgent({
                   autoCorrect="off"
                 />
               </div>
-              <span className="field-hint">
-                {t.folderOn(remote ? machine.name : null, project && projectDefault ? project.name : null)}
-              </span>
+              {folderNote && <span className="field-hint create-folder-source">{folderNote}</span>}
             </label>
-            <ChoiceChips
-              label={t.project}
-              name="create-project"
-              value={projectId}
-              onChange={(value) => {
-                setProjectId(value);
-                setSaveDefault(false);
-                fillCwd(folderFor(machine, value));
-              }}
-              choices={[
-                { value: "", label: t.noProject },
-                ...activeProjectList.map((p) => ({ value: p.id, label: p.name })),
-              ]}
-            />
             {project && cwd.trim() && cwd.trim() !== projectDefault && (
               <label className="create-project-default">
                 <input
@@ -783,204 +1010,189 @@ export function RemoteCreateAgent({
                   checked={saveDefault}
                   onChange={(e) => setSaveDefault(e.target.checked)}
                 />
-                {projectDefault ? t.makeDefault(project.name, machine.name) : t.saveDefault(project.name, machine.name)}
+                {projectDefault ? t.makeDefault(project.name, here) : t.saveDefault(project.name, here)}
               </label>
             )}
-            {isDsh && <p className="remote-field-note create-dsh-note">{t.dshNote(dsh?.label || null)}</p>}
-            {isOpenCode ? (
-              <p className="remote-field-note">{t.openCodeNote}</p>
-            ) : remote ? (
-              <label>
-                {t.model}
-                <input
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder={t.harnessDefault}
-                  spellCheck={false}
-                  autoCapitalize="none"
-                  autoCorrect="off"
-                />
-              </label>
-            ) : (
-              <ChoiceChips
-                label={t.model}
-                name="create-model"
-                value={model}
-                disabled={loadingModels || defaultsReading}
-                onChange={setModel}
-                choices={[
-                  defaultModel
-                    ? { value: "", label: t.defaultIs(modelText(defaultModel.value, language)), note: sourceText(defaultModel.source, language) }
-                    : { value: "", label: t.harnessDefault },
-                  // Only where it differs from the default: Codex's own, whatever is inherited.
-                  ...(defaultModel?.value ? [{ value: OWN_MODEL, label: modelText(null, language) }] : []),
-                  ...models.map((m) => ({
-                    value: m.model || m.id,
-                    label: m.displayName,
-                    note: m.isDefault ? t.defaultNote : undefined,
-                    title: m.description || undefined,
-                  })),
-                ]}
-              />
-            )}
-            {!remote && loadingModels && (
-              <p className="remote-field-note" role="status">
-                <LoaderCircle size={13} className="spin" /> {t.loadingModels(harnessName(harness))}
-              </p>
-            )}
-            {!remote && modelError && !isDsh && (
-              <div
-                className="remote-field-error model-catalog-error"
-                role="alert"
+
+            <div
+              className="create-advanced"
+              data-open={advancedOpen || undefined}
+              data-attention={permissionConflict || undefined}
+            >
+              <button
+                type="button"
+                className="create-advanced-toggle"
+                aria-expanded={advancedOpen}
+                aria-controls="create-advanced-body"
+                onClick={() => setAdvancedOpen((value) => !value)}
               >
-                <span>{t.modelsError(modelError)}</span>
-                <button
-                  className="quiet-button"
-                  type="button"
-                  onClick={() => setModelReload((n) => n + 1)}
-                >
-                  {t.retryModels}
-                </button>
-              </div>
-            )}
-            {/* DeepSeek Harness's catalog isn't Core's to read yet (S2b part 2): a note, not an error. */}
-            {!remote && isDsh && !loadingModels && modelError && (
-              <p className="remote-field-note create-dsh-models">{t.dshModelsUnread}</p>
-            )}
-            {!remote &&
-              !isOpenCode &&
-              !loadingModels &&
-              !modelError &&
-              models.length === 0 && (
-                <p className="remote-field-note">{t.noModels}</p>
-              )}
-            {!remote &&
-              models.find((m) => (m.model || m.id) === model)?.description && (
-                <p className="remote-field-note">
-                  {models.find((m) => (m.model || m.id) === model)?.description}
-                </p>
-              )}
-            {localCodex && namedModel && !!namedModel.supportedReasoningEfforts?.length && (
-              <ChoiceChips
-                label={t.effort}
-                name="create-effort"
-                value={effort}
-                onChange={setEffort}
-                choices={[
-                  { value: "", label: t.modelsOwn(namedModel.defaultReasoningEffort ?? null) },
-                  ...(namedModel.supportedReasoningEfforts ?? []).map((e) => ({ value: e.reasoningEffort, label: e.reasoningEffort, title: e.description || undefined })),
-                ]}
-              />
-            )}
-            {localCodex && !model && defaultModel?.value && (
-              <p className="remote-field-note create-default-source" data-source={defaultModel.source}>
-                {t.effortWith(known?.effective.codexReasoningEffort?.value || null)}
-              </p>
-            )}
-            {remote && (
-              <p className="remote-field-note">
-                {t.remoteModel(
-                  harnessName(harness),
-                  machine.name,
-                  !!(harness === "codex" ? known?.effective.codexModel?.value : harness === "claude" ? known?.effective.claudeModel?.value : null),
+                <span className="create-advanced-title">{t.advanced}</span>
+                <span className="create-advanced-summary">
+                  <span className="create-advanced-values">
+                    {[modelSummary, effortSummary, permissionSummary].filter(Boolean).join(" · ")}
+                    {!remote && modelError && !isDsh && <CircleAlert size={12} aria-label={t.modelsUnread} />}
+                  </span>
+                  {sourceSummary && <small>{sourceSummary}</small>}
+                </span>
+                <ChevronDown size={15} className="create-advanced-chevron" aria-hidden="true" />
+              </button>
+              <div id="create-advanced-body" className="create-advanced-body" hidden={!advancedOpen}>
+                {isOpenCode ? (
+                  <p className="remote-field-note">{t.openCodeNote}</p>
+                ) : remote ? (
+                  <label>
+                    {t.model}
+                    <input
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      placeholder={t.harnessDefault}
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                    />
+                    <span className="field-hint">{t.remoteModelHint(harnessName(harness), machine.name)}</span>
+                  </label>
+                ) : (
+                  <ChoiceChips
+                    label={t.model}
+                    name="create-model"
+                    value={model}
+                    disabled={loadingModels || defaultsReading}
+                    onChange={setModel}
+                    choices={[
+                      defaultModel
+                        ? { value: "", label: t.defaultIs(modelText(defaultModel.value, language)), note: sourceText(defaultModel.source, language) }
+                        : { value: "", label: t.harnessDefault },
+                      // Only where it differs from the default: Codex's own, whatever is inherited.
+                      ...(defaultModel?.value ? [{ value: OWN_MODEL, label: modelText(null, language) }] : []),
+                      ...models.map((m) => ({
+                        value: m.model || m.id,
+                        label: m.displayName,
+                        note: m.isDefault ? t.defaultNote : undefined,
+                        title: m.description || undefined,
+                      })),
+                    ]}
+                  />
                 )}
-              </p>
-            )}
-            {isDsh && (
-              <ChoiceChips
-                label={t.permissions}
-                name="create-permissions"
-                value={permission || "ask"}
-                onChange={setPermission}
-                // The three levels it keeps; never Read only (YN-119 §3.6).
-                choices={DSH_LEVELS.map((level) => ({ value: level, label: dshLevelName(level, language) }))}
-              />
-            )}
-            {!isOpenCode && !isDsh && (
-              <ChoiceChips
-                label={t.permissions}
-                name="create-permissions"
-                value={permission}
-                onChange={setPermission}
-                choices={[
-                  {
-                    value: "",
-                    label: t.defaultIs(defaultPermission ? defaultPermission.text : t.unreported),
-                    note: defaultPermission ? sourceText(defaultPermission.source, language) : undefined,
-                  },
-                  ...(harness === "claude"
-                    ? CLAUDE_MODES.map((mode) => ({
-                        value: mode,
-                        label: claudeModeText(mode, language),
-                        disabled: mode === "auto" && autoUnavailable,
-                        note: mode === "auto" && autoUnavailable ? t.notForModel : undefined,
-                      }))
-                    : CODEX_PRESETS.map((preset) => ({ value: preset, label: codexPermissionText(preset, language) }))),
-                ]}
-              />
-            )}
-            {permissionConflict && (
-              <p className="remote-field-error" role="alert">
-                {t.autoConflict}
-              </p>
-            )}
-            {!isOpenCode && (
-              <p className="remote-field-note">
-                {harness === "codex" ? t.codexPermissionNote : isDsh ? t.dshPermissionNote : t.claudePermissionNote}
-              </p>
-            )}
-            {isDsh && (dshKeys?.length ? (
-              <ChoiceChips
-                label={t.dshKey}
-                name="create-dsh-key"
-                className="create-dsh-key"
-                value={dshKey?.id ?? ""}
-                onChange={setKeyId}
-                choices={dshKeys.map((k) => ({
-                  value: k.id,
-                  label: k.id,
-                  note: !k.set ? t.dshKeyUnset : k.source === "1password" ? "1Password" : undefined,
-                  disabled: !k.set,
-                }))}
-              />
-            ) : null)}
-            {isDsh && !dshKeys && !keysError && (
-              <p className="remote-field-note" role="status">{t.dshKeysReading}</p>
-            )}
-            {isDsh && keysError && (
-              <div className="remote-field-error" role="alert">
-                <span>{t.dshKeysError(keysError)}</span>
-                <button type="button" className="quiet-button" onClick={() => setKeysReload((n) => n + 1)}>
-                  {t.tryAgain}
+                {!remote && loadingModels && (
+                  <p className="remote-field-note" role="status">
+                    <LoaderCircle size={13} className="spin" /> {t.loadingModels(harnessName(harness))}
+                  </p>
+                )}
+                {!remote && modelError && !isDsh && (
+                  <div className="remote-field-error model-catalog-error" role="alert">
+                    <span>{t.modelsError(modelError)}</span>
+                    <button className="quiet-button" type="button" onClick={() => setModelReload((n) => n + 1)}>
+                      {t.retryModels}
+                    </button>
+                  </div>
+                )}
+                {/* DeepSeek Harness's catalog isn't Core's to read yet (S2b part 2): a note, not an error. */}
+                {!remote && isDsh && !loadingModels && modelError && (
+                  <p className="remote-field-note create-dsh-models">{t.dshModelsUnread}</p>
+                )}
+                {!remote && !isOpenCode && !loadingModels && !modelError && models.length === 0 && (
+                  <p className="remote-field-note">{t.noModels}</p>
+                )}
+                {localCodex && namedModel && !!namedModel.supportedReasoningEfforts?.length && (
+                  <ChoiceChips
+                    label={t.effort}
+                    name="create-effort"
+                    value={effort}
+                    onChange={setEffort}
+                    choices={[
+                      { value: "", label: t.modelsOwn(namedModel.defaultReasoningEffort ?? null) },
+                      ...(namedModel.supportedReasoningEfforts ?? []).map((e) => ({ value: e.reasoningEffort, label: e.reasoningEffort, title: e.description || undefined })),
+                    ]}
+                  />
+                )}
+                {isDsh && (
+                  <ChoiceChips
+                    label={t.permissions}
+                    name="create-permissions"
+                    value={permission || "ask"}
+                    onChange={setPermission}
+                    // The three levels it keeps; never Read only (YN-119 §3.6).
+                    choices={DSH_LEVELS.map((level) => ({ value: level, label: dshLevelName(level, language) }))}
+                  />
+                )}
+                {!isOpenCode && !isDsh && (
+                  <ChoiceChips
+                    label={t.permissions}
+                    name="create-permissions"
+                    value={permission}
+                    onChange={setPermission}
+                    choices={[
+                      {
+                        value: "",
+                        label: t.defaultIs(defaultPermission ? defaultPermission.text : t.unreported),
+                        note: defaultPermission ? sourceText(defaultPermission.source, language) : undefined,
+                      },
+                      ...(harness === "claude"
+                        ? CLAUDE_MODES.map((mode) => ({
+                            value: mode,
+                            label: claudeModeText(mode, language),
+                            disabled: mode === "auto" && autoUnavailable,
+                            note: mode === "auto" && autoUnavailable ? t.notForModel : undefined,
+                          }))
+                        : CODEX_PRESETS.map((preset) => ({ value: preset, label: codexPermissionText(preset, language) }))),
+                    ]}
+                  />
+                )}
+                {permissionConflict && (
+                  <p className="remote-field-error" role="alert">
+                    {t.autoConflict}
+                  </p>
+                )}
+                {!isOpenCode && (
+                  <p className="remote-field-note">
+                    {harness === "codex" ? t.codexPermissionNote : isDsh ? t.dshPermissionNote : t.claudePermissionNote}
+                  </p>
+                )}
+                {/* One DeepSeek key set: the row under the machine names it; more: choose here. */}
+                {isDsh && dshKeys && dshKeys.filter((k) => k.set).length > 1 && (
+                  <ChoiceChips
+                    label={t.dshKey}
+                    name="create-dsh-key"
+                    className="create-dsh-key"
+                    value={dshKey?.id ?? ""}
+                    onChange={setKeyId}
+                    choices={dshKeys.map((k) => ({
+                      value: k.id,
+                      label: k.id,
+                      note: !k.set ? t.dshKeyUnset : k.source === "1password" ? "1Password" : undefined,
+                      disabled: !k.set,
+                    }))}
+                  />
+                )}
+                {/* The occasional other way in, last in the fold (R-102 follow-up #1). */}
+                <button
+                  ref={continueEntry}
+                  type="button"
+                  className="create-continue-entry"
+                  disabled={locked}
+                  onClick={() => switchTo(continueSource)}
+                >
+                  <History size={15} className="create-continue-icon" aria-hidden="true" />
+                  <span className="create-continue-text">
+                    <span>{t.continueEntry}</span>
+                    <small>{t.continueHint(opencode)}</small>
+                  </span>
+                  <ChevronRight size={15} className="create-continue-chevron" aria-hidden="true" />
                 </button>
               </div>
-            )}
-            {isDsh && dshKeys && !dshKeys.some((k) => k.set) && (
-              <p className="remote-field-error create-dsh-no-key" role="alert">{t.dshNoKey}</p>
-            )}
-            {isDsh && dshKey && (
-              <p className="remote-login-note">
-                <Server size={13} />
-                <span>{t.dshKeyNote}</span>
-              </p>
-            )}
-            {!isOpenCode && !isDsh && (
-              <p className="remote-login-note">
-                <Server size={13} />
-                <span>{t.login(harnessName(harness), remote ? machine.name : null)}</span>
-              </p>
-            )}
+            </div>
           </fieldset>
           {disabled && (
             <p className="field-hint">{t.createDisabled}</p>
           )}
           {/* The error's two lines are kept while empty: a failure fills them instead of
               pushing the buttons down under the pointer. Below them it could fall out of this
-              dialog's scrolled view (T-19 SX-25). */}
+              dialog's scrolled view (T-19 SX-25); the sticky actions keep it in view above them. */}
           {error ? (
             // The whole error, when its one line cuts it.
             <Tip key="error" content={<TipText body={error} />} size="wide" cut>
-              <p role="alert" className="inline-error kept-error">
+              <p ref={errorLine} role="alert" className="inline-error kept-error">
                 <span>{error}</span>
               </p>
             </Tip>
@@ -989,7 +1201,7 @@ export function RemoteCreateAgent({
               <span>&nbsp;</span>
             </p>
           )}
-          <div className="modal-actions">
+          <div className="modal-actions create-actions">
             <button
               className="secondary-button"
               type="button"
