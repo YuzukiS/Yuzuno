@@ -132,6 +132,65 @@ test('without a list, after a Job ends, or for a Job whose files are elsewhere, 
   } finally { done(); }
 });
 
+test('quoted text is one word, delays wait only when tied to the Job, and the G0 wait is still refused', () => {
+  const { work, done } = lab();
+  const SPACED = '5d5d5d5d-6e6e-4f7f-8a8a-9b9b9b9b9b9b';
+  const list = jobWaitsList({ version: 2, jobs: [
+    { id: JOB, name: 'train', status: 'running', cwd: work, files: [join(work, 'checks/out.json'), join(work, 'logs/train.log')] },
+    { id: STAGE, runId: RUN, stage: 'g0', name: 'test_r52', status: 'queued', cwd: work, files: [join(work, 'checks/test_r52.json')] },
+    { id: SPACED, name: 'report', status: 'running', cwd: work, files: [join(work, 'reports/final out.json')] },
+  ] });
+  try {
+    const refused = [
+      // G0 as the lab runs it, and as a background shell would.
+      [`echo ran >> /home/someone/marks/g0; until [ -f checks/test_r52.json ]; do sleep 30; done; cat checks/test_r52.json`, [STAGE]],
+      ["nohup bash -lc 'until [ -f checks/out.json ]; do sleep 30; done; python3 summarize.py checks/out.json' > wait.log 2>&1 &", [JOB]],
+      // What follows a wait is part of it: read, summarize, commit.
+      ['sleep 600; cat checks/out.json; python3 summarize.py checks/out.json; git commit -am "sleep later"', [JOB]],
+      // A quoted or escaped path with a space is one path.
+      ['until [ -f "reports/final out.json" ]; do sleep 5; done', [SPACED]],
+      ["tail -f 'reports/final out.json'", [SPACED]],
+      ['until [ -f reports/final\\ out.json ]; do sleep 5; done', [SPACED]],
+      // `done` inside a substitution closes no loop.
+      ['until [ "$(jq -r .state checks/out.json)" = done ]; do sleep 5; done; echo finished', [JOB]],
+      ["watch -n 10 'ls -l checks/out.json'", [JOB]],
+    ];
+    for (const [command, expected] of refused) {
+      assert.deepEqual(ids(waitedJobs(list, command, work, '/home/someone')), ids(expected.map(id => ({ id }))), command);
+    }
+    const allowed = [
+      // Quoted arguments are no commands (YN-285 review and lead check).
+      'printf "%s" "sleep later"; cat checks/out.json',
+      'git commit -m "sleep later"; cat checks/out.json',
+      'echo "until done"; sleep 1 && npm test && cat checks/out.json',
+      'sleep 2 && git commit -m "Update checks/out.json"',
+      // A delay with other work next, or work before or inside the wait.
+      'sleep 1; npm test; cat checks/out.json',
+      'npm test; sleep 600; cat checks/out.json',
+      'make && until [ -f checks/out.json ]; do sleep 5; done',
+      'until [ -f checks/out.json ]; do ./step.sh; sleep 60; done',
+      'tail -f logs/train.log & npm test',
+      // A for loop over the Job's files iterates; it waits for nothing.
+      'for f in checks/out.json logs/train.log; do wc -l "$f"; sleep 1; done',
+      'sleep 600 & cat checks/out.json',
+      // One read of a quoted path, or a path that is not the Job's.
+      'cat "reports/final out.json"',
+      'until [ -f "reports/final" ]; do sleep 5; done',
+      // A here-document's text is data, a script it feeds is not read.
+      "cat > notes.md <<'EOF'\nuntil the job ends:\nsleep 600\ncat checks/out.json\nEOF\ngit add notes.md",
+      'python3 - <<EOF\nimport os, time\nwhile not os.path.exists("checks/out.json"):\n    time.sleep(5)\nEOF',
+      // Not read with certainty: an unclosed quote, a script from elsewhere, nesting too deep.
+      'until [ -f checks/out.json ]; do sleep 5; done; echo "oops',
+      'bash -c "$(cat wait.sh)"',
+      `${'$('.repeat(15000)}sleep 1; cat checks/out.json${')'.repeat(15000)}`,
+    ];
+    for (const command of allowed) {
+      assert.deepEqual(waitedJobs(list, command, work, '/home/someone'), [], command.slice(0, 120));
+      assert.deepEqual(decide(list, command, work), {}, command.slice(0, 120));
+    }
+  } finally { done(); }
+});
+
 test('a list that is not Core\'s shape is refused whole', () => {
   const job = { id: JOB, name: 'x', status: 'running', cwd: '/w', files: ['/w/out.json'] };
   for (const bad of [

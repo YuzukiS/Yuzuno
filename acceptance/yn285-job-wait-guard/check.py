@@ -20,7 +20,9 @@ Phases:
 - normal: while A runs, a one-time read of A's file, a wait for an unrelated
   file, a wait for a subprocess and an unrelated background command run, each
   after the approval the lab grants. Following A's log (named by its ID) is
-  refused. Job B is submitted; a sleep before reading its log is refused.
+  refused. Job B is submitted; a sleep before reading its log is refused. Then
+  two reads of A's file that are no wait run: one after a quoted argument
+  reading "sleep later", one after a sleep and other work (YN-285 lead check).
 - mail-a: A is released and succeeds. Core's mail starts the next turn: the
   model reads it, runs the same until-loop (A has ended: it runs and ends at
   once) and writes its summary.
@@ -176,6 +178,8 @@ def script(kind, prompt, tools, results):
                 follow,
                 ("submitB",) + submit("b", "release-b", "echo 'B stops here'; exit 3"),
                 ("sleepB",) + bash(f"sleep 20; cat {log_path('b')}", True, "Read the evaluation log later"),
+                ("quotedArg",) + bash(f'printf "%s\\n" "sleep later" >> {MARKS}/quoted-arg; cat checks/out.json 2>/dev/null || echo not-yet'),
+                ("sleepWork",) + bash(f"sleep 1; touch {MARKS}/sleep-work; cat checks/out.json 2>/dev/null || echo not-yet"),
                 "Unrelated work is done; B and A will mail me."]
     if kind == "mail":
         mail = next((r for r in results if r["label"].startswith("peerRead")), None)
@@ -545,9 +549,13 @@ def main():
             wait_for("the unrelated waits to finish", lambda: marks("other-file") and marks("child") and marks("other-bg"), 30)
             follow = refused("followA")
             sleep_b = refused("sleepB")
+            quoted, work = ran("quotedArg"), ran("sleepWork")
+            assert "not-yet" in quoted and "not-yet" in work, (quoted, work)
+            assert marks("quoted-arg") == ["sleep later"] and (MARKS / "sleep-work").exists(), "both ran"
             return {"turn": turn_id, "jobB": MODEL.jobs["b"], "whenDoneB": MODEL.when_done.get("b"),
                     "allowed": {"readA": read.strip()[:200], "otherFile": marks("other-file"), "child": marks("child"),
-                                "otherBg": marks("other-bg")},
+                                "otherBg": marks("other-bg"), "quotedArg": quoted.strip()[:200],
+                                "sleepWork": work.strip()[:200]},
                     "approvals": [a["command"] for a in APPROVED],
                     "followTool": next(r["tool"] for r in MODEL.requests if r["kind"] == "normal" and r["step"] == 4),
                     "refusedFollow": follow, "refusedSleepThenLog": sleep_b, "jobAStatus": job("a")["status"]}
