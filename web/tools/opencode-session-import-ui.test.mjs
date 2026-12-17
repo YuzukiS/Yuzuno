@@ -144,6 +144,18 @@ async function value(page, node, text) {
   node.dispatchEvent(new page.window.Event("input", { bubbles: true }));
   await tick();
 }
+/** Continue a session (R-102): its entry, last in More options, then the session's source. */
+async function continueFrom(page, source) {
+  if (!page.document.querySelector('input[name="continue-source"]')) {
+    page.document.querySelector(".create-continue-entry").click();
+    await tick();
+  }
+  const radio = page.document.querySelector(`input[name="continue-source"][value="${source}"]`);
+  if (!radio.checked) {
+    radio.click();
+    await tick();
+  }
+}
 async function open(page, props = {}) {
   page.window.renderCreate({
     open: true,
@@ -156,8 +168,7 @@ async function open(page, props = {}) {
     ...props,
   });
   await tick();
-  button(page, "OpenCode export").click();
-  await tick();
+  await continueFrom(page, "opencode");
 }
 /** Chooses `file` in the tab's file field, as the browser's chooser does. */
 async function choose(page, file) {
@@ -235,10 +246,19 @@ test("each OpenCode entry of the dialog is marked experimental, in English and i
   try {
     page.window.renderCreate({ open: true, close() {}, defaultCwd: "/workspace", disabled: false, onCreated() {}, projects: [], opencode: true });
     await tick();
-    assert.equal(button(page, "OpenCode export").textContent.trim(), "OpenCode export Experimental", "the import tab");
+    // Behind More… until asked for (R-102).
+    assert.equal(chip(), undefined, "OpenCode waits behind More…");
+    button(page, "More…").click();
+    await tick();
     assert.equal(chip(), "OpenCode (stops at 2.2.5)Experimental", "the harness of a new Agent, where its support stops (YN-127)");
+    assert.match(page.document.querySelector(".create-continue-entry").textContent, /From Claude Code, Codex or an OpenCode export/);
+    const source = () => page.document.querySelector('.create-sources .choice-chip[data-value="opencode"]')?.textContent.trim();
+    await continueFrom(page, "opencode");
+    assert.equal(source(), "OpenCode exportExperimental", "the export as a session's source");
     await language("zh-Hans");
-    assert.equal(button(page, "OpenCode 导出文件").textContent.trim(), "OpenCode 导出文件 实验性");
+    assert.equal(source(), "OpenCode 导出文件实验性");
+    button(page, "返回新建 Agent").click();
+    await tick();
     assert.equal(chip(), "OpenCode（停在 2.2.5）实验性");
     assert.deepEqual(uploads(page), []);
     assert.deepEqual(page.errors, []);
@@ -252,8 +272,10 @@ test("the tab is offered only while Core creates OpenCode Agents", async () => {
   try {
     page.window.renderCreate({ open: true, close() {}, defaultCwd: "/workspace", disabled: false, onCreated() {}, opencode: false });
     await tick();
-    assert.equal(button(page, "OpenCode export"), undefined);
-    assert.ok(button(page, "Existing Claude session"), "the other tabs stay");
+    assert.equal(page.document.querySelector(".create-continue-entry small").textContent, "From Claude Code or Codex");
+    await continueFrom(page, "claude");
+    assert.equal(page.document.querySelector('input[name="continue-source"][value="opencode"]'), null, "no OpenCode export");
+    assert.ok(page.document.querySelector('input[name="continue-source"][value="existing"]'), "the other sources stay");
     assert.deepEqual(uploads(page), []);
   } finally {
     page.close();

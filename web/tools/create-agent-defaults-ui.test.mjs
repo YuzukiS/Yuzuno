@@ -157,7 +157,8 @@ test("Codex offers Follow Codex config beside Yuzuno's choices; a choice is the 
   await until(() => group(page, "Permissions"), "the permission choice");
   assert.equal(picked(page, "Harness"), "codex");
   assert.match(group(page, "Permissions").textContent, /Default · Follow Codex config/);
-  assert.match(page.document.body.textContent, /Built in/, "the harness came from the built-in behaviour");
+  assert.equal(group(page, "Harness").querySelector('[data-value="codex"] small').textContent, "default", "the default harness");
+  assert.match(page.document.body.textContent, /Built in/, "the default came from the built-in behaviour");
   await pick(page, "Permissions", "full");
   await pick(page, "Harness", "claude");
   assert.equal(picked(page, "Permissions"), "", "Codex's choice does not carry over to Claude Code");
@@ -230,7 +231,9 @@ test("a project's overrides come in when it is chosen: the harness follows unles
   await pick(page, "Project", "p1");
   await until(() => picked(page, "Harness") === "codex", "the project's harness");
   assert.ok(page.calls.some((c) => c.url.includes("/agent-defaults?projectId=p1")), "read for that project");
-  assert.match(page.document.body.textContent, /Set for this project: Codex for new/);
+  // The default harness says where it came from in its chip (R-102).
+  assert.equal(group(page, "Harness").querySelector('[data-value="codex"] small').textContent, "project default");
+  assert.equal(group(page, "Harness").querySelector('[data-value="claude"] small'), null);
   assert.match(group(page, "Permissions").textContent, /Default · /);
   await type(page, "Name", "Lab agent");
   const inLab = await submit(page);
@@ -277,7 +280,8 @@ test("Codex on the Core host: the default model shows with its source; Codex's o
   await until(() => group(inherit, "Model")?.querySelectorAll("input").length === 4, "the model choices");
   assert.match(labels(inherit, "Model")[0], /^Default · m-big.*Set for this Workspace/);
   assert.equal(labels(inherit, "Model")[1], "Codex’s own default");
-  assert.match(inherit.document.body.textContent, /Reasoning effort with it: high/);
+  // More options says the effort that comes with the default model (R-102).
+  assert.match(inherit.document.querySelector(".create-advanced-values").textContent, /^m-big · high effort · /);
   assert.equal(group(inherit, "Reasoning effort"), null, "an effort is chosen with a model");
   await type(inherit, "Name", "Inherit");
   const inherited = await submit(inherit);

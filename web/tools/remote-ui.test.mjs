@@ -500,8 +500,9 @@ test("with the SSH machine editor kept open in the hidden New pane, Escape in an
     button(page, "Add SSH machine").click();
     await tick();
     assert.equal(!!page.document.querySelector("#new-ssh-machine"), true, "the editor is open in New");
-    button(page, "Existing Codex session").click();
+    page.document.querySelector(".create-continue-entry").click();
     await tick();
+    assert.equal(page.document.querySelector('input[name="continue-source"]:checked').value, "existing");
     const field = page.document.querySelector("#import-session-id");
     field.focus();
     field.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));

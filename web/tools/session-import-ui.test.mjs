@@ -154,6 +154,18 @@ async function value(page, node, text) {
   );
   await tick();
 }
+/** Continue a session (R-102): its entry, last in More options, then the session's source. */
+async function continueFrom(page, source) {
+  if (!page.document.querySelector('input[name="continue-source"]')) {
+    page.document.querySelector(".create-continue-entry").click();
+    await tick();
+  }
+  const radio = page.document.querySelector(`input[name="continue-source"][value="${source}"]`);
+  if (!radio.checked) {
+    radio.click();
+    await tick();
+  }
+}
 async function open(page, props = {}) {
   page.window.renderCreate({
     open: true,
@@ -164,8 +176,7 @@ async function open(page, props = {}) {
     ...props,
   });
   await tick();
-  button(page, "Existing Codex session").click();
-  await tick();
+  await continueFrom(page, "existing");
 }
 async function read(page, session = id) {
   await value(page, page.document.querySelector("#import-session-id"), session);
@@ -369,7 +380,7 @@ test("closing import during an in-flight operation is guarded", async () => {
     await read(page);
     button(page, "Add to workspace").click();
     await tick();
-    assert.equal(button(page, "New agent").disabled, true);
+    assert.equal(button(page, "Back to New agent").disabled, true);
     assert.equal(button(page, "Cancel").disabled, true);
     page.document.querySelector('[aria-label="Close dialog"]').click();
     await tick();
@@ -769,13 +780,12 @@ test("a pane switched away from keeps what was typed and previewed there, and th
     assert.equal(!!newForm, true, "the New form stays in the dialog");
     assert.equal(!!newForm.closest("[hidden]"), true, "hidden while another pane shows");
     await read(page);
-    button(page, "New agent").click();
+    button(page, "Back to New agent").click();
     await tick();
     assert.equal(page.document.querySelector("form.remote-create") === newForm, true, "the same New form, not remounted");
     assert.equal(!!newForm.closest("[hidden]"), false);
     assert.equal(!!page.document.querySelector(".session-import").closest("[hidden]"), true, "the Codex pane waits, hidden");
-    button(page, "Existing Codex session").click();
-    await tick();
+    await continueFrom(page, "existing");
     assert.equal(page.document.querySelector("#import-session-id").value, id, "the ID typed there is kept");
     assert.equal(!!page.document.querySelector(".session-preview"), true, "and its preview");
     assert.equal(page.calls.filter((call) => call.url.endsWith("/preview")).length, 1, "read once");

@@ -169,6 +169,18 @@ async function value(page, node, text) {
   );
   await tick();
 }
+/** Continue a session (R-102): its entry, last in More options, then the session's source. */
+async function continueFrom(page, source) {
+  if (!page.document.querySelector('input[name="continue-source"]')) {
+    page.document.querySelector(".create-continue-entry").click();
+    await tick();
+  }
+  const radio = page.document.querySelector(`input[name="continue-source"][value="${source}"]`);
+  if (!radio.checked) {
+    radio.click();
+    await tick();
+  }
+}
 async function open(page, props = {}) {
   page.window.renderCreate({
     open: true,
@@ -181,8 +193,7 @@ async function open(page, props = {}) {
     ...props,
   });
   await tick();
-  button(page, "Existing Claude session").click();
-  await tick();
+  await continueFrom(page, "claude");
   await tick();
 }
 const listCalls = (page) =>
