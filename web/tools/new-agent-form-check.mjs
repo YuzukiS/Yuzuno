@@ -129,7 +129,9 @@ try {
     const projectChip = dialog.locator(`[role="radiogroup"][aria-label="Project"] input[value="${app.id}"]`);
     if (work && (await projectChip.count())) {
       await projectChip.check({ force: true });
-      const folder = dialog.getByLabel("Working folder", { exact: true });
+      // By its label's first words: a note under the field (where the folder
+      // came from) is part of the label, and so of the field's name.
+      const folder = dialog.locator("label", { hasText: /^Working folder/ }).locator("input");
       await page.waitForFunction((want) => document.querySelector('[role="dialog"] input[value="' + want + '"]') !== null, join(work, "app"), { timeout: 5000 }).catch(() => {});
       const filled = await folder.inputValue();
       await folder.fill(join(work, "app-hotfix"));
@@ -204,7 +206,11 @@ try {
         folder: [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest("label")?.textContent?.startsWith("Working folder"))?.value ?? null,
         connection: document.querySelector('[role="dialog"] .last-check')?.textContent ?? null,
       }));
-      ok(`${label}: back on the Core host, its folder comes back and no connection line shows`, home.folder === work && home.connection === null, home);
+      // The Core host's connection line shows only when its own check has something to say.
+      const check = (await api("/machines")).machines.find((m) => m.id === "local")?.lastCheck ?? null;
+      const problem = !!check && (!check.reachable || !!check.harnesses?.some((h) => h.supported && !h.found));
+      ok(`${label}: back on the Core host, its folder comes back, and its connection line only if its check found a problem`,
+        home.folder === work && (problem ? home.connection !== null : home.connection === null), { ...home, problem });
     }
 
     // ---- An ordinary opening starts on the form again ----
