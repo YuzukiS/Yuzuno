@@ -277,7 +277,16 @@ function press(root, text) {
 }
 const fields = (root) => root.querySelectorAll("input, textarea, select, [contenteditable]").length;
 
-test("a machine's Claude sign-in starts only on consent, runs its fixed command, takes no code and goes on when closed", async () => {
+const LINK = "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq";
+const CODE = "SyntheticCode0123#SyntheticState4567";
+/** Types into a React field as a user would. */
+function type(page, input, value) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, "value").set.call(input, value);
+  input.dispatchEvent(new page.window.Event("input", { bubbles: true }));
+}
+const codeField = (page) => box(page)?.querySelector('[data-sign-in="claude-code"] input');
+
+test("a machine's Claude sign-in starts only on consent, shows Anthropic's page to the page that started it, and passes its code on once", async () => {
   const hint = "Claude Code is installed there but not logged in for SSH sessions.";
   const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
     lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" }, { error: hint })], { machineId: "mini" }),
@@ -285,18 +294,25 @@ test("a machine's Claude sign-in starts only on consent, runs its fixed command,
   const KEY = "a".repeat(64);
   const launch = (phase, extra = {}) => ({ id: "l1", machineId: "mini", harness: "claude", phase, startedAt: at(0),
     deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
+  const asking = (extra = {}) => launch("waiting", { authorize: { url: LINK }, ...extra });
   let current = null;
+  let post = () => { current = asking(); return { launch: launch("starting"), key: KEY }; };
+  let given = () => { current = launch("verifying"); return { launch: current }; };
   const page = mount((url, init) => {
-    if (url.endsWith("/api/machines/mini/sign-in") && init.method === "POST") {
-      current = launch("waiting");
-      return { launch: launch("starting"), key: KEY };
+    if (url.endsWith("/api/machines/mini/sign-in") && init.method === "POST") return post();
+    if (url.endsWith("/api/machines/mini/sign-in")) {
+      if (!current) return { launches: [] };
+      const { authorize, ...rest } = current;
+      return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === KEY ? current : rest] };
     }
-    if (url.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [] };
-    if (url.endsWith("/api/machines/mini/sign-in/l1") && init.method === "DELETE") {
-      current = launch("cancelled", { reason: "cancelled", exitCode: 143, endedAt: at(0) });
+    if (/\/api\/machines\/mini\/sign-in\/[^/]+\/code$/.test(url)) return given();
+    const cancelled = url.match(/\/api\/machines\/mini\/sign-in\/([^/]+)$/);
+    if (cancelled && init.method === "DELETE") {
+      current = launch("cancelled", { id: cancelled[1], reason: "cancelled", exitCode: 143, endedAt: at(0) });
       return { launch: current };
     }
   });
+  const sent = () => page.calls.filter((c) => c.url.endsWith("/code")).map((c) => [c.url, c.body, c.key]);
   try {
     page.window.renderSection({ place: "detail", machine: mini, language: "en", now: NOW });
     const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
@@ -308,34 +324,191 @@ test("a machine's Claude sign-in starts only on consent, runs its fixed command,
     assert.match(box(page).textContent, /Sign in to Claude subscription on Lab mini/);
     assert.match(box(page).textContent, /Lab mini · lab · \/Users\/lab\/\.claude/);
     assert.match(box(page).textContent, /Let Yuzuno start one official Claude Code sign-in on this machine for you\?/);
-    assert.match(box(page).textContent, /entering one from another device is not offered/);
+    assert.match(box(page).textContent, /Paste it here and Yuzuno types it once into that same Claude Code, which finishes the sign-in and keeps it\. Yuzuno doesn't keep the code\./);
     assert.equal(box(page).querySelector("code").textContent, "claude auth login --claudeai");
-    assert.equal(fields(box(page)), 0, "no field takes a code");
+    assert.equal(fields(box(page)), 0, "nothing is asked for before consent");
     assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), [], "nothing starts before consent");
 
     press(box(page), "Authorize and start");
-    await until(() => dialog(page)?.dataset.phase === "waiting", "the CLI waiting", 8000);
+    await until(() => box(page)?.querySelector('[data-sign-in="claude-page"]'), "Anthropic's page", 8000);
     assert.deepEqual(page.calls.filter((c) => c.method === "POST").map((c) => [c.url, c.body]), [["/api/machines/mini/sign-in", { harness: "claude" }]]);
     assert.ok(page.calls.some((c) => c.method === "GET" && c.url.endsWith("/mini/sign-in") && c.key === KEY), "read back with its own key");
-    assert.match(box(page).textContent, /Finish the sign-in in the browser it opened on Lab mini/);
-    assert.match(box(page).textContent, /If that machine has no desktop browser open to you, this sign-in will time out\./);
-    assert.equal(fields(box(page)), 0);
+    const link = box(page).querySelector('[data-sign-in="claude-page"]');
+    assert.equal(link.getAttribute("href"), LINK);
+    assert.equal(link.getAttribute("target"), "_blank");
+    assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(link.textContent, "Open Anthropic's sign-in pageclaude.ai");
+    assert.match(box(page).textContent, /1\. Open Anthropic's sign-in page and sign in\.Open Anthropic's sign-in pageclaude\.ai2\. Paste the code Anthropic's page shows, before /);
+    assert.match(box(page).textContent, /The code goes once to Claude Code on Lab mini; Yuzuno doesn't keep it\./);
+    assert.equal(fields(box(page)), 1, "one field: the code");
+    const field = codeField(page);
+    assert.deepEqual([field.type, field.getAttribute("autocomplete"), field.getAttribute("spellcheck"), field.getAttribute("name")],
+      ["text", "off", "false", null]);
 
-    // Closing doesn't cancel: the section says it goes on, and opens it again.
+    // Closing doesn't cancel: the section says it goes on, and opens it again with its link.
     press(box(page), "Close (the sign-in goes on)");
     await until(() => !dialog(page), "the dialog closed");
     await until(() => section().querySelector('[data-sign-in="going"]'), "in progress");
     assert.match(section().querySelector('[data-sign-in="going"]').textContent, /^Sign-in in progress/);
     assert.equal(page.calls.filter((c) => c.method === "DELETE").length, 0);
     press(section().querySelector('[data-sign-in="going"]'), "View");
-    await until(() => dialog(page)?.dataset.phase === "waiting", "the dialog again, still waiting");
+    await until(() => box(page)?.querySelector('[data-sign-in="claude-page"]'), "the dialog again, its link shown");
+
+    // Not the whole code: said here, and nothing is sent.
+    type(page, codeField(page), "SyntheticCode0123");
+    press(box(page), "Finish sign-in");
+    await until(() => box(page).querySelector('[data-sign-in="code-hint"]'), "the hint");
+    assert.match(box(page).querySelector('[data-sign-in="code-hint"]').textContent, /That isn't the whole code: copy all of it, including the # in the middle\./);
+    assert.deepEqual(sent(), []);
+
+    // The whole code, pasted with a line end: sent once, trimmed, with this page's key, the field emptied at once.
+    type(page, codeField(page), `  ${CODE}\n`);
+    assert.equal(box(page).querySelector('[data-sign-in="code-hint"]'), null, "typing again clears the hint");
+    press(box(page), "Finish sign-in");
+    await until(() => dialog(page)?.dataset.phase === "verifying", "verifying", 8000);
+    assert.deepEqual(sent(), [["/api/machines/mini/sign-in/l1/code", { code: CODE }, KEY]]);
+    assert.match(box(page).textContent, /Checking that the CLI is signed in…/);
+    assert.doesNotMatch(page.document.body.innerHTML, /SyntheticCode0123|SyntheticState4567/, "the code is nowhere on the page");
+
+    // Claude Code asked again: the dialog waits for another, saying why, its field empty.
+    current = asking({ reason: "claudeCodeIncomplete" });
+    await until(() => box(page)?.querySelector('[data-sign-in="code-hint"]'), "asked again", 8000);
+    assert.match(box(page).querySelector('[data-sign-in="code-hint"]').textContent, /Claude Code asked for the whole code again/);
+    assert.equal(codeField(page).value, "");
+
+    // Core refuses a code it isn't waiting for: said in this page's words.
+    given = () => ({ __status: 409, error: "This sign-in is not waiting for a code", code: "sign_in_not_asking" });
+    type(page, codeField(page), CODE);
+    press(box(page), "Finish sign-in");
+    await until(() => box(page).querySelector('[role="alert"].inline-error'), "the refusal");
+    assert.equal(box(page).querySelector('[role="alert"].inline-error').textContent, "This sign-in isn't waiting for a code any more.");
+    assert.equal(codeField(page).value, "", "a sent code isn't kept, even when refused");
+
+    // Signed in: then the machine is checked again.
+    given = () => { current = launch("verifying"); return { launch: current }; };
+    type(page, codeField(page), CODE);
+    press(box(page), "Finish sign-in");
+    await until(() => dialog(page)?.dataset.phase === "verifying", "verifying again", 8000);
+    current = launch("signedIn", { account: { signedIn: true, method: "claude.ai", provider: "firstParty" }, endedAt: at(0), checked: true });
+    await until(() => /The machine was checked again\./.test(box(page).textContent), "signed in and checked", 8000);
+    assert.match(box(page).textContent, /Claude Code on Lab mini reports it is signed in \(claude\.ai\)\./);
+    assert.equal(sent().length, 3);
+    press(box(page), "Back to the page");
+    await until(() => !dialog(page), "closed");
+
+    // Refused by Anthropic, expired, or a link not Anthropic's: said so, nothing shown or asked for.
+    for (const [id, ended, words] of [
+      ["l2", { phase: "failed", reason: "claudeLoginFailed", message: "Invalid authorization code …" },
+        /Anthropic didn't accept that code, so Claude Code on Lab mini isn't signed in\. Start again for a new link and code\.The CLI said: Invalid authorization code …/],
+      ["l3", { phase: "expired", reason: "claudeCodeExpired", message: "Authorization code … has expired" }, /This sign-in expired.*The code is no longer valid/],
+      ["l4", { phase: "failed", reason: "claudeUnverifiedPage", unverifiedHost: "claude.example.test" },
+        /Claude Code on Lab mini gave a sign-in link on claude\.example\.test, not Anthropic's own page \(claude\.ai\)\. Yuzuno didn't show it, and stopped this sign-in\./],
+      ["l5", { phase: "failed", reason: "claudeUnreadable" }, /asked for a code without a sign-in link Yuzuno could read/],
+    ]) {
+      post = () => { current = launch(ended.phase, { id, ...ended, endedAt: at(0) }); return { launch: launch("starting", { id }), key: KEY }; };
+      section().querySelector('[data-sign-in="open"]').click();
+      await until(() => dialog(page)?.dataset.phase === "consent", `consent for ${id}`);
+      press(box(page), "Authorize and start");
+      await until(() => words.test(box(page)?.textContent ?? ""), `${id} said`, 8000);
+      assert.equal(box(page).querySelector('[data-sign-in="claude-page"]'), null);
+      assert.equal(fields(box(page)), 0);
+      press(box(page), "Start again");
+      await until(() => dialog(page)?.dataset.phase === "consent", "consent again");
+      press(box(page), "Cancel");
+      await until(() => !dialog(page), "closed");
+    }
+
+    // One already running, started on another page: neither its link nor a field here.
+    post = () => { current = asking({ id: "l6" });
+      return { __status: 409, error: "A sign-in is already running", code: "sign_in_running", launch: launch("waiting", { id: "l6" }) }; };
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent");
+    press(box(page), "Authorize and start");
+    await until(() => box(page)?.querySelector('[data-sign-in="elsewhere"]'), "another page's sign-in", 8000);
+    assert.match(box(page).textContent, /This sign-in was started on another page, or before this page reloaded/);
+    assert.equal(box(page).querySelector('[data-sign-in="claude-page"]'), null);
+    assert.equal(fields(box(page)), 0);
     press(box(page), "Cancel sign-in");
     await until(() => dialog(page)?.dataset.phase === "cancelled", "cancelled");
-    assert.deepEqual(page.calls.filter((c) => c.method === "DELETE").map((c) => c.url), ["/api/machines/mini/sign-in/l1"]);
-    assert.match(box(page).textContent, /Sign-in cancelled/);
-    press(box(page), "Start again");
-    await until(() => dialog(page)?.dataset.phase === "consent", "consent again");
-    assert.equal(page.calls.filter((c) => c.method === "POST").length, 1, "a new sign-in asks for consent again");
+    assert.equal(sent().length, 3, "no code went to a sign-in another page started");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+test("a Claude code typed for one machine reaches that machine's sign-in only, and never another's", async () => {
+  const lab = (id, name) => ({ id, name, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab",
+    lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/home/lab/.claude" })], { machineId: id }), claudeAuth: auth() });
+  const A = lab("ma", "Lab A");
+  const B = lab("mb", "Lab B");
+  const keys = { ma: "e".repeat(64), mb: "f".repeat(64) };
+  const codes = { ma: "CodeForMachineA#StateA0001", mb: "CodeForMachineB#StateB0002" };
+  const launchOf = (machine, phase, extra = {}) => ({ id: `${machine}-1`, machineId: machine, harness: "claude", phase,
+    startedAt: at(0), deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
+  const now = { ma: null, mb: null };
+  const holding = new Set();
+  const held = [];
+  const answer = (machine, kind, init) => {
+    if (kind === "start") {
+      now[machine] = launchOf(machine, "waiting", { authorize: { url: LINK } });
+      return { launch: launchOf(machine, "starting"), key: keys[machine] };
+    }
+    if (kind === "code") {
+      now[machine] = launchOf(machine, "verifying");
+      return { launch: now[machine] };
+    }
+    if (!now[machine]) return { launches: [] };
+    const { authorize, ...rest } = now[machine];
+    return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === keys[machine] ? now[machine] : rest] };
+  };
+  const page = mount((url, init) => {
+    const [, machine, tail] = url.match(/\/api\/machines\/([^/]+)\/sign-in(.*)$/) ?? [];
+    if (!machine) return undefined;
+    const kind = tail.endsWith("/code") ? "code" : init.method === "POST" ? "start" : "read";
+    if (holding.has(`${kind} ${machine}`)) return new Promise((resolve) => held.push({ machine, kind, let: resolve }));
+    return answer(machine, kind, init);
+  });
+  const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
+  const sent = () => page.calls.filter((c) => c.url.endsWith("/code")).map((c) => [c.url, c.body.code, c.key]);
+  const begin = async (machine) => {
+    page.window.renderSection({ place: "detail", machine, language: "en", now: NOW });
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), `${machine.name}'s button`);
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", `${machine.name}'s consent`);
+    press(box(page), "Authorize and start");
+    await until(() => codeField(page), `${machine.name}'s field`, 8000);
+  };
+  try {
+    // A code typed for A, not sent, doesn't follow the page to B, nor come back with A.
+    await begin(A);
+    type(page, codeField(page), codes.ma);
+    page.window.renderSection({ place: "detail", machine: B, language: "en", now: NOW });
+    await until(() => !dialog(page), "A's dialog closed with A");
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "B's button");
+    assert.doesNotMatch(page.document.body.innerHTML, /CodeForMachineA/);
+    page.window.renderSection({ place: "detail", machine: A, language: "en", now: NOW });
+    await until(() => section()?.querySelector('[data-sign-in="going"]'), "A's sign-in in progress");
+    press(section().querySelector('[data-sign-in="going"]'), "View");
+    await until(() => codeField(page), "A's field again", 8000);
+    assert.equal(codeField(page).value, "", "the code typed before isn't kept");
+
+    // A's code, sent and slow to answer; the page moves to B meanwhile. It went to A's launch with A's key only.
+    holding.add("code ma");
+    type(page, codeField(page), codes.ma);
+    press(box(page), "Finish sign-in");
+    await until(() => held.length === 1, "A's code sent");
+    await begin(B);
+    holding.clear();
+    held.shift().let({ launch: launchOf("ma", "verifying") });
+    await tick(150);
+    assert.equal(dialog(page)?.dataset.phase, "waiting", "A's late answer doesn't move B's dialog");
+    assert.equal(codeField(page).value, "");
+    type(page, codeField(page), codes.mb);
+    press(box(page), "Finish sign-in");
+    await until(() => dialog(page)?.dataset.phase === "verifying", "B verifying", 8000);
+    assert.deepEqual(sent(), [["/api/machines/ma/sign-in/ma-1/code", codes.ma, keys.ma], ["/api/machines/mb/sign-in/mb-1/code", codes.mb, keys.mb]]);
+    assert.doesNotMatch(page.document.body.innerHTML, /CodeForMachine/);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
@@ -434,7 +607,7 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
     press(box(page), "授权并开始登录");
     await until(() => dialog(page)?.dataset.phase === "waiting", "the running one", 8000);
     assert.equal(box(page).querySelector('[data-sign-in="code"]'), null, "another page's code is not shown");
-    assert.match(box(page).textContent, /登录进行中/);
+    assert.match(box(page).textContent, /这次登录是在另一个页面（或本页刷新前）开始的，它要求的内容只在那里显示。/);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();

@@ -10,27 +10,38 @@
 //!   there: `claude auth login --claudeai` (its subscription sign-in), or Codex's `app-server` asked for a ChatGPT
 //!   device sign-in (`account/login/start` with `chatgptDeviceCode`). Never an
 //!   API key, a token, another way to sign in or a fallback.
-//! - Core takes in no code, password or token and has no route that does. A
-//!   Claude sign-in completes in a browser on that machine, and the CLI's
-//!   output is never passed on. A Codex device sign-in's official page and
-//!   short code are shown to the browser that started it (its `key`), where
-//!   the user enters the code on OpenAI's page; Codex keeps what it is given.
-//!   Core checks that page where it takes it in, from this host or a
-//!   machine's helper (`apply`): only OpenAI's own
-//!   (`sign_in_drivers::OFFICIAL_DEVICE_PAGE`) is shown; any other ends the
-//!   launch, naming its host, and its sign-in is cancelled.
+//! - What the CLI asks the user for is shown only to the browser that
+//!   started the launch (its `key`), and only on the service's own page,
+//!   checked where Core takes it in, from this host or a machine's helper
+//!   (`apply`); any other page ends the launch, naming its host, and its
+//!   sign-in is stopped.
+//!   - Claude: the link Claude Code prints under its prompt for a code, if it
+//!     is Anthropic's page (`sign_in_drivers::claude_page_of`). Signed in
+//!     there, Anthropic's page shows the user a one-time code, which they
+//!     give back in the same dialog: the one thing Core takes in (`code`),
+//!     from that browser only, while that CLI asks for it, and only in the
+//!     form Anthropic gives it. Core types it at that same CLI's prompt, as
+//!     the user would at its terminal, and keeps, logs and shows it nowhere;
+//!     the CLI's output, which repeats it, is never passed on. The CLI
+//!     redeems it with Anthropic itself and keeps what it is given: Core
+//!     exchanges and holds no token. Where Claude Code can open its page in
+//!     a browser on its machine, a sign-in there returns to it without a code.
+//!   - Codex: its device sign-in's page and short code, if the page is
+//!     OpenAI's own (`sign_in_drivers::OFFICIAL_DEVICE_PAGE`); the user
+//!     enters the code on that page, and Codex keeps what it is given. Core
+//!     takes in nothing.
 //! - A launch lives in memory only, one at a time per machine and CLI, and
 //!   nothing of it is logged or stored. After it, the CLI is asked whether
 //!   it is signed in, and the machine is checked again.
-pub use crate::sign_in_drivers::{Device, OFFICIAL_DEVICE_PAGE};
-use crate::sign_in_drivers::{device_of, local_claude, local_codex, over_ssh, ClaudeHost, NotShown};
+pub use crate::sign_in_drivers::{Authorize, Device, OFFICIAL_DEVICE_PAGE};
+use crate::sign_in_drivers::{claude_code_ok, claude_page_of, device_of, local_claude, local_codex, over_ssh, ClaudeHost, NotShown};
 use crate::{remote::RemoteMachine, server::ApiError, workspace::Workspace};
 use anyhow::{bail, Context, Result};
 use axum::{
     extract::{Path, State as ApiState},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{delete, get},
+    routing::{delete, get, post},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -58,10 +69,12 @@ pub enum Harness {
 #[serde(rename_all = "camelCase")]
 pub enum Phase {
     Starting,
-    /// Waiting for the user: in a browser on the machine (Claude), or on
-    /// OpenAI's page with the device code (Codex).
+    /// Waiting for the user: on Anthropic's page, for the code it shows them
+    /// (or in a browser on the machine, which returns by itself) for Claude;
+    /// on OpenAI's page with the device code for Codex.
     Waiting,
-    /// The CLI finished; asking it whether it is signed in now.
+    /// The CLI has what it waited for (its sign-in returned, or the user's
+    /// code); waiting for it to finish, then asking whether it is signed in.
     Verifying,
     SignedIn,
     Failed,
@@ -110,8 +123,11 @@ pub struct Launch {
     /// Only in answers to the browser that started it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
-    /// Why it ended, as a code (`claudeMissing`, `noBrowser`, `exit`,
-    /// `denied`, ...).
+    /// Claude's sign-in link; only in answers to the browser that started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorize: Option<Authorize>,
+    /// Why it ended, as a code (`claudeMissing`, `exit`, `claudeLoginFailed`,
+    /// `denied`, ...); while it waits again, why (`claudeCodeIncomplete`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The CLI's own words for a refusal, bounded.
@@ -119,8 +135,8 @@ pub struct Launch {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    /// The host of a page Codex gave that is not OpenAI's
-    /// (`codexUnverifiedPage`); neither that page nor its code is shown.
+    /// The host of a page the CLI gave that is not the service's own
+    /// (`claudeUnverifiedPage`, `codexUnverifiedPage`); it is not shown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unverified_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +151,8 @@ struct Entry {
     /// SHA-256 of the key handed to the browser that started it.
     holder: String,
     cancel: watch::Sender<bool>,
+    /// To its Claude CLI's prompt: a code the user gave, passed on once.
+    code: mpsc::Sender<String>,
 }
 
 /// The launches of this Core, in memory only.
@@ -154,6 +172,51 @@ impl std::fmt::Display for Running {
 }
 
 impl std::error::Error for Running {}
+
+/// Why a code was not passed on to a launch's CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeRefused {
+    NoSuchLaunch,
+    /// Not the browser that started it.
+    NotYours,
+    /// Its CLI is not asking for a code now (or it is Codex's).
+    NotAsked,
+    /// Not in the form Anthropic's page shows a code.
+    NotACode,
+}
+
+impl CodeRefused {
+    fn status(self) -> StatusCode {
+        match self {
+            Self::NoSuchLaunch => StatusCode::NOT_FOUND,
+            Self::NotYours => StatusCode::FORBIDDEN,
+            Self::NotAsked => StatusCode::CONFLICT,
+            Self::NotACode => StatusCode::BAD_REQUEST,
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::NoSuchLaunch => "sign_in_not_found",
+            Self::NotYours => "sign_in_not_yours",
+            Self::NotAsked => "sign_in_not_asking",
+            Self::NotACode => "sign_in_not_a_code",
+        }
+    }
+}
+
+impl std::fmt::Display for CodeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoSuchLaunch => "No such sign-in on this machine",
+            Self::NotYours => "Only the page that started this sign-in can finish it",
+            Self::NotAsked => "This sign-in is not waiting for a code",
+            Self::NotACode => "That is not a whole code: copy all of it, including the # in the middle",
+        })
+    }
+}
+
+impl std::error::Error for CodeRefused {}
 
 fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
@@ -218,6 +281,35 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
             }
             Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "codexUnreadable"),
         },
+        // The one place a Claude sign-in's link is taken in, from this host or
+        // a machine's helper; a link not shown ends the launch.
+        "authorize" => match claude_page_of(&event["url"]) {
+            Ok(page) => {
+                launch.authorize = Some(page);
+                launch.phase = Phase::Waiting;
+            }
+            Err(NotShown::Unverified(host)) => {
+                launch.unverified_host = host;
+                ended(launch, Phase::Failed, "claudeUnverifiedPage");
+            }
+            Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "claudeUnreadable"),
+        },
+        // Claude Code took the code as not whole and asks again.
+        "codeIncomplete" if launch.authorize.is_some() => {
+            launch.phase = Phase::Waiting;
+            launch.reason = Some("claudeCodeIncomplete".into());
+        }
+        // Claude Code refused the code: its own words, without the code.
+        "loginFailed" => {
+            let message = words(&event["message"]);
+            let expired = message.as_deref().is_some_and(|message| message.to_lowercase().contains("expired"));
+            launch.message = message;
+            if expired {
+                ended(launch, Phase::Expired, "claudeCodeExpired");
+            } else {
+                ended(launch, Phase::Failed, "claudeLoginFailed");
+            }
+        }
         "exited" => {
             let code = event["code"].as_i64().and_then(|code| i32::try_from(code).ok());
             launch.exit_code = code;
@@ -320,27 +412,28 @@ impl Workspace {
             phase: Phase::Starting,
             started_at: stamp(now),
             deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
-            ended_at: None, device: None, reason: None, message: None, exit_code: None, unverified_host: None,
-            account: None, checked: None,
+            ended_at: None, device: None, authorize: None, reason: None, message: None, exit_code: None,
+            unverified_host: None, account: None, checked: None,
         };
         let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let (cancel, cancelled) = watch::channel(false);
+        let (code, codes) = mpsc::channel(1);
         {
             let mut entries = self.sign_in.entries.lock().unwrap();
             let slot = (machine_id.to_owned(), harness);
             if let Some(entry) = entries.get(&slot).filter(|entry| entry.launch.ended_at.is_none()) {
                 return Err(Running(entry.launch.clone()).into());
             }
-            entries.insert(slot, Entry { launch: launch.clone(), holder: digest(&key), cancel });
+            entries.insert(slot, Entry { launch: launch.clone(), holder: digest(&key), cancel, code });
         }
         let ws = self.clone();
         let started = launch.clone();
-        tokio::spawn(async move { ws.sign_in_run(started, target, seconds, cancelled).await });
+        tokio::spawn(async move { ws.sign_in_run(started, target, seconds, cancelled, codes).await });
         Ok((launch, key))
     }
 
-    /// This machine's launches, the device code only for the browser whose
-    /// key started that one.
+    /// This machine's launches, the device code and the sign-in link only for
+    /// the browser whose key started that one.
     pub fn sign_in_launches(&self, machine_id: &str, key: Option<&str>) -> Vec<Launch> {
         let held = key.map(digest);
         let entries = self.sign_in.entries.lock().unwrap();
@@ -350,6 +443,7 @@ impl Workspace {
                 let mut launch = entry.launch.clone();
                 if held.as_deref() != Some(entry.holder.as_str()) {
                     launch.device = None;
+                    launch.authorize = None;
                 }
                 launch
             })
@@ -370,7 +464,33 @@ impl Workspace {
         }
         let mut launch = entry.launch.clone();
         launch.device = None;
+        launch.authorize = None;
         Ok(launch)
+    }
+
+    /// Passes a code the user gave on to the Claude CLI of their launch, if
+    /// it is asking for one; then the launch waits on that CLI. The code is
+    /// kept nowhere: it goes from here to that CLI's prompt only.
+    pub fn sign_in_code(&self, machine_id: &str, launch_id: &str, key: Option<&str>, code: &str) -> Result<Launch, CodeRefused> {
+        let mut entries = self.sign_in.entries.lock().unwrap();
+        let entry = entries.iter_mut()
+            .find(|((machine, _), entry)| machine == machine_id && entry.launch.id == launch_id)
+            .map(|(_, entry)| entry)
+            .ok_or(CodeRefused::NoSuchLaunch)?;
+        if key.map(digest).as_deref() != Some(entry.holder.as_str()) {
+            return Err(CodeRefused::NotYours);
+        }
+        let launch = &mut entry.launch;
+        if launch.harness != Harness::Claude || launch.phase != Phase::Waiting || launch.authorize.is_none() {
+            return Err(CodeRefused::NotAsked);
+        }
+        if !claude_code_ok(code) {
+            return Err(CodeRefused::NotACode);
+        }
+        entry.code.try_send(code.to_owned()).map_err(|_| CodeRefused::NotAsked)?;
+        launch.phase = Phase::Verifying;
+        launch.reason = None;
+        Ok(launch.clone())
     }
 
     /// Asks this launch's CLI to stop; nothing else of the launch changes.
@@ -389,7 +509,8 @@ impl Workspace {
         Some(entry.launch.clone())
     }
 
-    async fn sign_in_run(self: Arc<Self>, launch: Launch, target: Target, seconds: u64, cancelled: watch::Receiver<bool>) {
+    async fn sign_in_run(self: Arc<Self>, launch: Launch, target: Target, seconds: u64, cancelled: watch::Receiver<bool>,
+        codes: mpsc::Receiver<String>) {
         let (tx, mut rx) = mpsc::channel::<Value>(16);
         let driver = {
             let ws = self.clone();
@@ -397,10 +518,10 @@ impl Workspace {
             let cancelled = cancelled.clone();
             tokio::spawn(async move {
                 let result = match (target, harness) {
-                    (Target::Local, Harness::Claude) => local_claude(&ClaudeHost::here(), &tx, cancelled, seconds).await,
+                    (Target::Local, Harness::Claude) => local_claude(&ClaudeHost::here(), &tx, codes, cancelled, seconds).await,
                     (Target::Local, Harness::Codex) => local_codex(ws.codex_program(), &tx, cancelled, seconds).await,
-                    (Target::Ssh(machine), Harness::Claude) => over_ssh(&machine, "claude_login", &tx, cancelled, seconds).await,
-                    (Target::Ssh(machine), Harness::Codex) => over_ssh(&machine, "codex_login", &tx, cancelled, seconds).await,
+                    (Target::Ssh(machine), Harness::Claude) => over_ssh(&machine, "claude_login", &tx, codes, cancelled, seconds).await,
+                    (Target::Ssh(machine), Harness::Codex) => over_ssh(&machine, "codex_login", &tx, codes, cancelled, seconds).await,
                 };
                 if let Err(error) = result {
                     // Its kind only: what a CLI or SSH said may name the account.
@@ -425,6 +546,7 @@ impl Workspace {
                 launch.reason = Some(if asked { "cancelled" } else { "helperEnded" }.into());
             }
             launch.device = None;
+            launch.authorize = None;
         });
         // Signed in: the machine as Turns will find it, for its page and the
         // New agent dialog. The launch ends once that check is stored, so a
@@ -459,6 +581,7 @@ async fn start(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, J
                 let message = running.to_string();
                 let mut launch = running.0;
                 launch.device = None;
+                launch.authorize = None;
                 Ok((StatusCode::CONFLICT, Json(json!({"error": message, "code": "sign_in_running", "launch": launch}))).into_response())
             }
             Err(error) => Err(error.into()),
@@ -474,12 +597,28 @@ async fn cancel(ApiState(ws): ApiState<Arc<Workspace>>, Path((id, launch)): Path
     Ok(Json(json!({"launch": ws.sign_in_cancel(&id, &launch)?})))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Code {
+    code: String,
+}
+
+/// A code from Anthropic's page, for the launch this browser started.
+async fn code(ApiState(ws): ApiState<Arc<Workspace>>, Path((id, launch)): Path<(String, String)>, headers: HeaderMap,
+    Json(request): Json<Code>) -> Response {
+    match ws.sign_in_code(&id, &launch, key_of(&headers), request.code.trim()) {
+        Ok(launch) => Json(json!({"launch": launch})).into_response(),
+        Err(refused) => (refused.status(), Json(json!({"error": refused.to_string(), "code": refused.code()}))).into_response(),
+    }
+}
+
 /// The sign-in routes: in `server::settings_routes`, so no Agent credential
 /// reaches them, on Core's own port and on the phone entry.
 pub fn router() -> Router<Arc<Workspace>> {
     Router::new()
         .route("/api/machines/{id}/sign-in", get(read).post(start))
         .route("/api/machines/{id}/sign-in/{launch}", delete(cancel))
+        .route("/api/machines/{id}/sign-in/{launch}/code", post(code))
 }
 
 #[cfg(test)]

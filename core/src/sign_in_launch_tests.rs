@@ -2,9 +2,10 @@
 //! (tests/fixtures/claude_login.sh) and a Codex app-server fixture
 //! (tests/fixtures/codex_device_login.py), run by Core itself and by the
 //! machine helper on this host in place of SSH. No real CLI, account or
-//! network; synthetic machines, paths and values.
+//! network; synthetic machines, paths, links and codes.
 use super::*;
 use crate::remote::RemoteMachine;
+use crate::sign_in_drivers::ClaudeScreen;
 use axum::{
     body::{to_bytes, Body},
     http::Request,
@@ -15,11 +16,16 @@ use tower::ServiceExt;
 const CLAUDE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude_login.sh");
 const CODEX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codex_device_login.py");
 const EMAIL: &str = "someone@example.invalid";
+/// The link the Claude stand-in prints, and codes in the form Anthropic's
+/// page shows them.
+const LINK: &str = "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq";
+const GOOD: &str = "SyntheticCode0123#SyntheticState4567";
+const BAD: &str = "OtherCode0123#OtherState4567";
 
 fn launch(harness: Harness) -> Launch {
     Launch {
         id: "l-1".into(), machine_id: "lab".into(), harness, phase: Phase::Starting,
-        started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, reason: None,
+        started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, authorize: None, reason: None,
         message: None, exit_code: None, unverified_host: None, account: None, checked: None,
     }
 }
@@ -62,9 +68,28 @@ fn a_launchs_events_read_as_what_the_user_is_told() {
         let ended = applied(Harness::Claude, &[started.clone(), json!({"event": "exited", "code": 143, "stopped": stopped})]);
         assert_eq!((ended.phase, ended.exit_code), (phase, Some(143)), "{stopped}");
     }
-    for reason in ["claudeMissing", "noBrowser", "cswap"] {
+    for reason in ["claudeMissing", "cswap"] {
         assert_eq!(summary(&applied(Harness::Claude, &[json!({"event": "ended", "reason": reason})])), (Phase::Failed, Some(reason)));
     }
+    let asked = json!({"event": "authorize", "url": LINK});
+    let shown = applied(Harness::Claude, &[started.clone(), asked.clone()]);
+    assert_eq!((summary(&shown), shown.authorize.clone()), ((Phase::Waiting, None), Some(Authorize { url: LINK.into() })));
+    let again = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "codeIncomplete"})]);
+    assert_eq!(summary(&again), (Phase::Waiting, Some("claudeCodeIncomplete")), "asked again, it waits again");
+    let refused = applied(Harness::Claude, &[started.clone(), asked.clone(),
+        json!({"event": "loginFailed", "message": "Invalid authorization code …"}), json!({"event": "exited", "code": 1})]);
+    assert_eq!((summary(&refused), refused.message.as_deref()), ((Phase::Failed, Some("claudeLoginFailed")), Some("Invalid authorization code …")));
+    let expired = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "loginFailed", "message": "Authorization code … has expired"})]);
+    assert_eq!(summary(&expired), (Phase::Expired, Some("claudeCodeExpired")));
+    let silent = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "loginFailed", "message": ""})]);
+    assert_eq!((summary(&silent), silent.message.as_deref()), ((Phase::Failed, Some("claudeLoginFailed")), None));
+    let elsewhere = applied(Harness::Claude, &[started.clone(), json!({"event": "authorize", "url": "https://claude.example.test/oauth/authorize?z-SyntheticChallenge0123456789"})]);
+    assert_eq!((summary(&elsewhere), elsewhere.authorize.clone(), elsewhere.unverified_host.as_deref()),
+        ((Phase::Failed, Some("claudeUnverifiedPage")), None, Some("claude.example.test")));
+    let unread = applied(Harness::Claude, &[started.clone(), json!({"event": "authorize", "url": null})]);
+    assert_eq!(summary(&unread), (Phase::Failed, Some("claudeUnreadable")));
+    assert_eq!(summary(&applied(Harness::Claude, &[started.clone(), json!({"event": "codeIncomplete"})])), (Phase::Waiting, None),
+        "no link shown, no code asked for");
 
     let device = json!({"event": "device", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "ABCD-1234"});
     let waiting = applied(Harness::Codex, &[device.clone()]);
@@ -140,6 +165,105 @@ fn only_openais_own_device_page_is_shown() {
     }
 }
 
+/// Only Anthropic's own page is shown as a Claude sign-in link: the short
+/// link 2.1.337 prints, or the whole one whose code goes to Anthropic's code
+/// page; passed on as parsed. Any other is named by its host, if it has one;
+/// none, or one too long, is unreadable.
+#[test]
+fn only_anthropics_own_sign_in_page_is_shown() {
+    let whole = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code\
+        &redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference\
+        &code_challenge=SyntheticChallenge&code_challenge_method=S256&state=SyntheticState";
+    for (given, shown) in [(LINK, LINK), ("HTTPS://Claude.AI/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq", LINK),
+        ("https://claude.ai:443/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq", LINK), (whole, whole)] {
+        assert_eq!(claude_page_of(&json!(given)), Ok(Authorize { url: shown.into() }), "{given}");
+    }
+    let elsewhere = |link: &str| whole.replace("platform.claude.com%2Foauth%2Fcode%2Fcallback", link);
+    for (given, host) in [
+        ("http://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789".to_owned(), Some("claude.ai")),
+        ("https://claude.ai.example.test/oauth/authorize?z-SyntheticChallenge0123456789".into(), Some("claude.ai.example.test")),
+        ("https://claude.ai@example.test/oauth/authorize?z-SyntheticChallenge0123456789".into(), Some("example.test")),
+        ("https://someone@claude.ai/oauth/authorize?z-SyntheticChallenge0123456789".into(), Some("claude.ai")),
+        ("https://claude.ai:8443/oauth/authorize?z-SyntheticChallenge0123456789".into(), Some("claude.ai")),
+        ("https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789#x".into(), Some("claude.ai")),
+        ("https://claude.ai/oauth/authorize?z-short".into(), Some("claude.ai")),
+        ("https://claude.ai/oauth/authorize?z-Synthetic%20Challenge0123456789".into(), Some("claude.ai")),
+        ("https://claude.ai/logout?z-SyntheticChallenge0123456789".into(), Some("claude.ai")),
+        ("https://claude.example.test/oauth/authorize?z-SyntheticChallenge0123456789".into(), Some("claude.example.test")),
+        (elsewhere("localhost%3A54545%2Fcallback"), Some("claude.com")),
+        (elsewhere("example.test%2Fcallback"), Some("claude.com")),
+        (whole.replace("response_type=code", "response_type=token"), Some("claude.com")),
+        (format!("{whole}&redirect_uri=https%3A%2F%2Fexample.test%2F"), Some("claude.com")),
+        (whole.replace("claude.com/cai/", "example.test/cai/"), Some("example.test")),
+        ("javascript:alert(1)".into(), None),
+        ("claude.ai/oauth/authorize?z-SyntheticChallenge0123456789".into(), None),
+    ] {
+        assert_eq!(claude_page_of(&json!(given)), Err(NotShown::Unverified(host.map(str::to_owned))), "{given}");
+    }
+    for given in [json!(null), json!(42), json!(format!("{LINK}{}", "a".repeat(2048)))] {
+        assert_eq!(claude_page_of(&given), Err(NotShown::Unreadable));
+    }
+}
+
+/// Only a code in the form Anthropic's page shows it is typed at the CLI's
+/// prompt: one line of printable ASCII with one `#` inside.
+#[test]
+fn only_a_whole_code_is_typed_at_the_prompt() {
+    for code in [GOOD, "abcd#efgh", &format!("{}#{}", "a".repeat(500), "b".repeat(500))] {
+        assert!(claude_code_ok(code), "{code}");
+    }
+    for code in ["", "abc#def", "SyntheticCode0123", "#SyntheticState4567", "SyntheticCode0123#", "Synthetic#Code#0123",
+        "Synthetic Code#0123", "SyntheticCode#0123\r", "SyntheticCode#0123\u{3}", "SyntheticCode#0123\n\u{1b}[A", "Synthetic\u{e9}Code#0123",
+        &format!("{}#{}", "a".repeat(600), "b".repeat(600))] {
+        assert!(!claude_code_ok(code), "{code:?}");
+    }
+}
+
+/// Claude Code 2.1.337's output, its link and the code as synthetic values.
+fn printed(link: &str) -> Vec<u8> {
+    format!("Opening browser to sign in\u{2026}\r\nIf the browser didn't open, visit:\r\n\u{1b}]8;;{link}\u{7}\u{1b}[94m{link}\u{1b}[39m\u{1b}]8;;\u{7}\r\nPaste code here if prompted > ").into_bytes()
+}
+
+/// Read as Claude Code prints it, in chunks of any size: its link once it
+/// asks for a code, from its hyperlink or else its text; then how a code
+/// went, the code itself never in what is passed on. Nothing else of its
+/// output is.
+#[test]
+fn claude_codes_screen_gives_its_link_and_how_a_code_went() {
+    let read_all = |screen: &mut ClaudeScreen, bytes: &[u8], step: usize| -> Vec<Value> {
+        bytes.chunks(step).filter_map(|chunk| screen.read(chunk)).collect()
+    };
+    let refused = format!("{GOOD}\r\r\nSigning in\u{2026}\r\nCouldn't log in: Invalid authorization code {GOOD} (SyntheticState4567)\r\n");
+    for step in [1, 7, 4096] {
+        let mut screen = ClaudeScreen::default();
+        assert_eq!(read_all(&mut screen, &printed(LINK), step), [json!({"event": "authorize", "url": LINK})], "{step}");
+        screen.sent(GOOD);
+        let again = format!("{GOOD}\r\r\nThat doesn't look like the full code. Copy all of it, including the # in the middle.\r\nPaste code here if prompted > ");
+        assert_eq!(read_all(&mut screen, again.as_bytes(), step), [json!({"event": "codeIncomplete"})]);
+        screen.sent(GOOD);
+        let failed = read_all(&mut screen, refused.as_bytes(), step);
+        assert_eq!(failed, [json!({"event": "loginFailed", "message": " Invalid authorization code \u{2026} (\u{2026})"})], "{step}");
+        assert_eq!(screen.finish(), None);
+    }
+    // The link as text only, a refusal without a line end, a success.
+    let mut screen = ClaudeScreen::default();
+    let plain = format!("Opening browser to sign in\r\n\u{1b}[94m{LINK}\u{1b}[39m\r\nPaste code here if prompted > ");
+    assert_eq!(screen.read(plain.as_bytes()), Some(json!({"event": "authorize", "url": LINK})));
+    screen.sent(BAD);
+    assert_eq!(screen.read(format!("{BAD}\r\nCouldn't log in: ").as_bytes()), None);
+    assert_eq!(screen.finish(), Some(json!({"event": "loginFailed", "message": " "})));
+    let mut screen = ClaudeScreen::default();
+    screen.read(&printed(LINK));
+    screen.sent(GOOD);
+    assert_eq!(screen.read(format!("{GOOD}\r\nSigning in\u{2026}\r\nLogin successful.\r\n").as_bytes()), None);
+    assert_eq!(screen.finish(), None);
+    // No link at its prompt; nothing before it; the prompt only once.
+    let mut screen = ClaudeScreen::default();
+    assert_eq!(screen.read(b"Opening browser to sign in\r\n"), None);
+    assert_eq!(screen.read(b"Paste code here if prompted > "), Some(json!({"event": "authorize", "url": null})));
+    assert_eq!(screen.read(&printed(LINK)), None);
+}
+
 /// A temporary folder with one CLI stand-in linked in as `name`, and its mode.
 #[cfg(unix)]
 fn stand_in(fixture: &str, name: &str, mode: &str) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -169,21 +293,26 @@ async fn until_noted(file: &std::path::Path) {
 
 /// Runs a local driver to its end. With `cancel`, it is cancelled once it
 /// started and the stand-in has written that file (it then waits, its
-/// SIGTERM handler set).
+/// SIGTERM handler set). With `code`, that code is given once the CLI
+/// shows its link.
 #[cfg(unix)]
-async fn drive<F, Fut>(cancel: Option<std::path::PathBuf>, run: F) -> Vec<Value>
+async fn drive<F, Fut>(cancel: Option<std::path::PathBuf>, code: Option<&str>, run: F) -> Vec<Value>
 where
-    F: FnOnce(mpsc::Sender<Value>, watch::Receiver<bool>) -> Fut,
+    F: FnOnce(mpsc::Sender<Value>, mpsc::Receiver<String>, watch::Receiver<bool>) -> Fut,
     Fut: std::future::Future<Output = Result<()>> + Send + 'static,
 {
     let (tx, mut rx) = mpsc::channel(32);
+    let (give, codes) = mpsc::channel(1);
     let (asked, cancelled) = watch::channel(false);
-    let task = tokio::spawn(run(tx, cancelled));
+    let task = tokio::spawn(run(tx, codes, cancelled));
     let mut events = Vec::new();
     while let Some(event) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("the driver went quiet") {
         if let Some(ready) = cancel.as_deref().filter(|_| matches!(event["event"].as_str(), Some("started" | "device"))) {
             until_noted(ready).await;
             asked.send(true).unwrap();
+        }
+        if let Some(code) = code.filter(|_| event["event"] == "authorize") {
+            give.send(code.to_owned()).await.unwrap();
         }
         events.push(event);
     }
@@ -196,47 +325,74 @@ fn kinds(events: &[Value]) -> Vec<&str> {
 }
 
 /// On the Core host, Claude Code's sign-in runs under a terminal of its own:
-/// signed in, it is asked its status (whose email is not passed on); a
+/// its link is passed on once it asks for a code, and signed in (by a
+/// browser there), it is asked its status (whose email is not passed on); a
 /// failed sign-in says its exit; a cancel or Yuzuno's own time limit ends it
-/// with SIGTERM. Missing, claude-swap and no browser start nothing.
+/// with SIGTERM. Missing or claude-swap start nothing; no browser there is
+/// no reason not to start, as the code is given here.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn the_core_hosts_claude_sign_in_runs_under_a_terminal_and_ends_as_asked() {
-    let host = |bin: &std::path::Path| ClaudeHost { executable: Some(bin.join("claude").to_string_lossy().into_owned()), swapped: false, no_browser: false };
+    let host = |bin: &std::path::Path| ClaudeHost { executable: Some(bin.join("claude").to_string_lossy().into_owned()), swapped: false };
     let (_dir, bin) = stand_in(CLAUDE, "claude", "ok");
     let at = host(&bin);
-    let events = drive(None, move |tx, cancelled| async move { local_claude(&at, &tx, cancelled, 20).await }).await;
-    assert_eq!(kinds(&events), ["started", "exited", "status"], "{events:?}");
-    assert_eq!((events[1]["code"].clone(), events[2]["claudeLoggedIn"].clone(), events[2]["claudeAuthMethod"].clone()),
-        (json!(0), json!(true), json!("claude.ai")));
+    let events = drive(None, None, move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    assert_eq!(kinds(&events), ["started", "authorize", "exited", "status"], "{events:?}");
+    assert_eq!((events[1]["url"].clone(), events[2]["code"].clone(), events[3]["claudeLoggedIn"].clone(), events[3]["claudeAuthMethod"].clone()),
+        (json!(LINK), json!(0), json!(true), json!("claude.ai")));
     assert!(!serde_json::to_string(&events).unwrap().contains(EMAIL));
     assert_eq!(noted(&bin, "terminal").trim(), "tty");
 
     let (_dir, bin) = stand_in(CLAUDE, "claude", "fail");
     let at = host(&bin);
-    let events = drive(None, move |tx, cancelled| async move { local_claude(&at, &tx, cancelled, 20).await }).await;
-    assert_eq!((kinds(&events), events[1]["code"].clone()), (vec!["started", "exited"], json!(1)));
+    let events = drive(None, None, move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    assert_eq!((kinds(&events), events[2]["code"].clone()), (vec!["started", "authorize", "exited"], json!(1)));
 
     let (_dir, bin) = stand_in(CLAUDE, "claude", "wait");
     let at = host(&bin);
     let waiting = bin.join("waiting");
-    let events = drive(Some(waiting), move |tx, cancelled| async move { local_claude(&at, &tx, cancelled, 20).await }).await;
-    assert_eq!(events[1], json!({"event": "exited", "code": 143, "stopped": "cancelled"}));
+    let events = drive(Some(waiting), None, move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    assert_eq!(events.last().unwrap(), &json!({"event": "exited", "code": 143, "stopped": "cancelled"}));
     assert_eq!(noted(&bin, "stopped").trim(), "term");
 
     let (_dir, bin) = stand_in(CLAUDE, "claude", "wait");
     let at = host(&bin);
     let clock = std::time::Instant::now();
-    let events = drive(None, move |tx, cancelled| async move { local_claude(&at, &tx, cancelled, 1).await }).await;
-    assert_eq!(events[1], json!({"event": "exited", "code": 143, "stopped": "timedOut"}));
+    let events = drive(None, None, move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 1).await }).await;
+    assert_eq!(events.last().unwrap(), &json!({"event": "exited", "code": 143, "stopped": "timedOut"}));
     assert!(clock.elapsed() < Duration::from_secs(10));
 
-    for (host, reason) in [(ClaudeHost { executable: None, swapped: false, no_browser: false }, "claudeMissing"),
-        (ClaudeHost { executable: Some("/nonexistent/claude".into()), swapped: true, no_browser: false }, "cswap"),
-        (ClaudeHost { executable: Some("/nonexistent/claude".into()), swapped: false, no_browser: true }, "noBrowser")] {
-        let events = drive(None, move |tx, cancelled| async move { local_claude(&host, &tx, cancelled, 20).await }).await;
+    for (host, reason) in [(ClaudeHost { executable: None, swapped: false }, "claudeMissing"),
+        (ClaudeHost { executable: Some("/nonexistent/claude".into()), swapped: true }, "cswap")] {
+        let events = drive(None, None, move |tx, codes, cancelled| async move { local_claude(&host, &tx, codes, cancelled, 20).await }).await;
         assert_eq!(events, [json!({"event": "ended", "reason": reason})]);
     }
+}
+
+/// On the Core host, a code the user gave is typed at Claude Code's own
+/// prompt, whole, and the CLI redeems it: accepted, it is signed in; refused,
+/// its words are passed on without the code, which nothing passed on holds.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_core_hosts_claude_takes_the_users_code_at_its_own_prompt() {
+    let host = |bin: &std::path::Path| ClaudeHost { executable: Some(bin.join("claude").to_string_lossy().into_owned()), swapped: false };
+    let (_dir, bin) = stand_in(CLAUDE, "claude", "code");
+    std::fs::write(bin.join("accept"), GOOD).unwrap();
+    let at = host(&bin);
+    let events = drive(None, Some(GOOD), move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    assert_eq!(kinds(&events), ["started", "authorize", "exited", "status"], "{events:?}");
+    assert_eq!((events[2]["code"].clone(), events[3]["claudeLoggedIn"].clone()), (json!(0), json!(true)));
+    assert_eq!(noted(&bin, "code").trim(), GOOD, "typed whole, at its prompt");
+
+    let (_dir, bin) = stand_in(CLAUDE, "claude", "code");
+    std::fs::write(bin.join("accept"), GOOD).unwrap();
+    let at = host(&bin);
+    let events = drive(None, Some(BAD), move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    assert_eq!(kinds(&events), ["started", "authorize", "loginFailed", "exited"], "{events:?}");
+    assert_eq!((events[2]["message"].clone(), events[3]["code"].clone()), (json!(" Invalid authorization code \u{2026}"), json!(1)));
+    let passed = serde_json::to_string(&events).unwrap();
+    assert!(!passed.contains("OtherCode0123") && !passed.contains("OtherState4567"), "{passed}");
+    assert!(!bin.join("signed-in").exists());
 }
 
 /// On the Core host, Codex is asked for a ChatGPT device sign-in only, and
@@ -248,7 +404,7 @@ async fn the_core_hosts_claude_sign_in_runs_under_a_terminal_and_ends_as_asked()
 async fn the_core_hosts_codex_device_sign_in_asks_for_nothing_else_and_ends_as_asked() {
     let run = |bin: &std::path::Path, cancel: bool, seconds: u64| {
         let program = bin.join("codex").to_string_lossy().into_owned();
-        drive(cancel.then(|| bin.join("calls")), move |tx, cancelled| async move { local_codex(&program, &tx, cancelled, seconds).await })
+        drive(cancel.then(|| bin.join("calls")), None, move |tx, _, cancelled| async move { local_codex(&program, &tx, cancelled, seconds).await })
     };
     let (_dir, bin) = stand_in(CODEX, "codex", "success");
     let events = run(&bin, false, 20).await;
@@ -286,7 +442,7 @@ async fn the_core_hosts_codex_device_sign_in_asks_for_nothing_else_and_ends_as_a
     assert_eq!(events[1], json!({"event": "ended", "reason": "timedOut", "cancel": "canceled"}));
     assert!(noted(&bin, "calls").contains("account/login/cancel login-1\n"));
 
-    let events = drive(None, |tx, cancelled| async move { local_codex("/nonexistent/codex", &tx, cancelled, 20).await }).await;
+    let events = drive(None, None, |tx, _, cancelled| async move { local_codex("/nonexistent/codex", &tx, cancelled, 20).await }).await;
     assert_eq!(events, [json!({"event": "ended", "reason": "codexMissing"})]);
 }
 
@@ -410,9 +566,9 @@ async fn a_device_page_not_openais_is_not_shown_and_its_sign_in_is_cancelled() {
 }
 
 /// Over SSH, Claude Code's sign-in runs under the helper's terminal, in the
-/// machine's own session environment: signed in, then its status; a cancel
-/// ends it with SIGTERM; a Linux session with no display and no BROWSER
-/// starts nothing, as no browser could open there.
+/// machine's own session environment: signed in (by a browser there), then
+/// its status; a cancel ends it with SIGTERM. A machine with no display and
+/// no BROWSER starts it too: its link is shown here and its code given here.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
@@ -426,8 +582,9 @@ async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
 
     std::fs::write(bin.join("mode"), "wait").unwrap();
     let (running, key) = ws.sign_in_start("sign-in-claude", Harness::Claude).await.unwrap();
-    reach(&ws, "sign-in-claude", Harness::Claude, Some(&key), Phase::Waiting).await;
+    let waiting = reach(&ws, "sign-in-claude", Harness::Claude, Some(&key), Phase::Waiting).await;
     until_noted(&bin.join("waiting")).await;
+    assert_eq!(waiting.authorize.map(|page| page.url), Some(LINK.into()));
     ws.sign_in_cancel("sign-in-claude", &running.id).unwrap();
     // Not reach(): a sign-in that doesn't end says whether its CLI was sent SIGTERM.
     let clock = std::time::Instant::now();
@@ -440,24 +597,121 @@ async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert_eq!(cancelled.exit_code, Some(143));
+    assert_eq!((cancelled.exit_code, cancelled.authorize), (Some(143), None));
     assert_eq!(noted(&bin, "stopped").trim(), "term");
 
-    let (_b, headless) = stand_in(CLAUDE, "claude", "ok");
+    let (_b, headless) = stand_in(CLAUDE, "claude", "code");
+    std::fs::write(headless.join("accept"), GOOD).unwrap();
     machine(&ws, "sign-in-headless", &headless, false, false);
-    let (_, key) = ws.sign_in_start("sign-in-headless", Harness::Claude).await.unwrap();
-    if cfg!(target_os = "linux") {
-        let refused = reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::Failed).await;
-        assert_eq!(refused.reason.as_deref(), Some("noBrowser"));
-        assert!(noted(&headless, "terminal").is_empty(), "the CLI was not started");
-    } else {
-        reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::SignedIn).await;
-    }
+    let (started, key) = ws.sign_in_start("sign-in-headless", Harness::Claude).await.unwrap();
+    reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::Waiting).await;
+    let given = ws.sign_in_code("sign-in-headless", &started.id, Some(&key), GOOD).unwrap();
+    assert_eq!(given.phase, Phase::Verifying);
+    reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    assert_eq!(noted(&headless, "code").trim(), GOOD);
 
     // The helper's own deadline, given a short one here.
     let machine = ws.stored(|store| store.machine("sign-in-claude")).await.unwrap();
-    let events = drive(None, move |tx, cancelled| async move { over_ssh(&machine, "claude_login", &tx, cancelled, 1).await }).await;
-    assert_eq!(events[1], json!({"event": "exited", "code": 143, "stopped": "timedOut"}));
+    let events = drive(None, None, move |tx, codes, cancelled| async move { over_ssh(&machine, "claude_login", &tx, codes, cancelled, 1).await }).await;
+    assert_eq!(events.last().unwrap(), &json!({"event": "exited", "code": 143, "stopped": "timedOut"}));
+}
+
+/// A Claude sign-in's code, over SSH: taken only from the browser that
+/// started it, only while that machine's CLI asks for one and only whole;
+/// typed at that machine's CLI and no other. Asked again, it waits for
+/// another; refused or expired, it ends saying so, the code in no answer.
+/// Another machine's launch, key or route takes none of it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_code_reaches_only_the_cli_of_the_launch_that_asked() {
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    let (_a, bin_a) = stand_in(CLAUDE, "claude", "code");
+    let (_b, bin_b) = stand_in(CLAUDE, "claude", "code");
+    for bin in [&bin_a, &bin_b] {
+        std::fs::write(bin.join("accept"), GOOD).unwrap();
+    }
+    std::fs::write(bin_a.join("incomplete"), "").unwrap();
+    machine(&ws, "code-a", &bin_a, false, false);
+    machine(&ws, "code-b", &bin_b, false, false);
+    let (a, key_a) = ws.sign_in_start("code-a", Harness::Claude).await.unwrap();
+    let (b, key_b) = ws.sign_in_start("code-b", Harness::Claude).await.unwrap();
+    for (machine, key) in [("code-a", &key_a), ("code-b", &key_b)] {
+        reach(&ws, machine, Harness::Claude, Some(key), Phase::Waiting).await;
+        assert!(ws.sign_in_launches(machine, None)[0].authorize.is_none(), "no key, no link");
+    }
+    assert!(ws.sign_in_launches("code-a", Some(&key_b))[0].authorize.is_none(), "another launch's key, no link");
+    for (machine, launch, key, code, refused) in [
+        ("code-a", &a.id, None, GOOD, CodeRefused::NotYours),
+        ("code-a", &a.id, Some(key_b.as_str()), GOOD, CodeRefused::NotYours),
+        ("code-b", &a.id, Some(key_a.as_str()), GOOD, CodeRefused::NoSuchLaunch),
+        ("code-a", &b.id, Some(key_a.as_str()), GOOD, CodeRefused::NoSuchLaunch),
+        ("code-a", &a.id, Some(key_a.as_str()), "SyntheticCode0123", CodeRefused::NotACode),
+        ("code-a", &a.id, Some(key_a.as_str()), "Synthetic#Code\rcancel", CodeRefused::NotACode),
+    ] {
+        assert_eq!(ws.sign_in_code(machine, launch, key, code).map(|launch| launch.phase), Err(refused), "{machine} {code:?}");
+    }
+    assert!(noted(&bin_a, "code").is_empty() && noted(&bin_b, "code").is_empty(), "no refused code was typed");
+
+    // Asked again for a whole code: the launch waits for another.
+    ws.sign_in_code("code-a", &a.id, Some(&key_a), BAD).unwrap();
+    assert_eq!(ws.sign_in_code("code-a", &a.id, Some(&key_a), GOOD), Err(CodeRefused::NotAsked), "one code at a time");
+    let again = reach(&ws, "code-a", Harness::Claude, Some(&key_a), Phase::Waiting).await;
+    assert_eq!(again.reason.as_deref(), Some("claudeCodeIncomplete"));
+    assert!(noted(&bin_b, "code").is_empty(), "machine b's CLI was given nothing");
+    ws.sign_in_code("code-a", &a.id, Some(&key_a), GOOD).unwrap();
+    let done = reach(&ws, "code-a", Harness::Claude, Some(&key_a), Phase::SignedIn).await;
+    assert_eq!((noted(&bin_a, "code").trim(), done.authorize), (GOOD, None));
+    assert_eq!(ws.sign_in_code("code-a", &a.id, Some(&key_a), GOOD), Err(CodeRefused::NotAsked), "ended");
+    assert_eq!(reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Waiting).await.phase, Phase::Waiting, "b still waits");
+
+    // Refused: its words without the code.
+    ws.sign_in_code("code-b", &b.id, Some(&key_b), BAD).unwrap();
+    let refused = reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Failed).await;
+    assert_eq!((refused.reason.as_deref(), refused.message.as_deref()), (Some("claudeLoginFailed"), Some("Invalid authorization code \u{2026}")));
+    let answers = serde_json::to_string(&(ws.sign_in_launches("code-b", Some(&key_b)), ws.sign_in_launches("code-a", Some(&key_a)))).unwrap();
+    for part in BAD.split('#').chain(GOOD.split('#')) {
+        assert!(!answers.contains(part), "{answers}");
+    }
+
+    // Expired.
+    std::fs::write(bin_b.join("expired"), BAD).unwrap();
+    let (b, key_b) = ws.sign_in_start("code-b", Harness::Claude).await.unwrap();
+    reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Waiting).await;
+    ws.sign_in_code("code-b", &b.id, Some(&key_b), BAD).unwrap();
+    let expired = reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Expired).await;
+    assert_eq!(expired.reason.as_deref(), Some("claudeCodeExpired"));
+}
+
+/// A Claude Code whose link is not Anthropic's page, on the Core host and
+/// over SSH alike: Core shows no link, says whose host it was, and stops
+/// that CLI at once; it takes no code for it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claude_link_not_anthropics_is_not_shown_and_its_cli_is_stopped() {
+    let elsewhere = |bin: &std::path::Path| std::fs::write(bin.join("page"), "https://claude.example.test/oauth/authorize?z-SyntheticChallenge0123456789").unwrap();
+    let (_host, local_bin) = stand_in(CLAUDE, "claude", "wait");
+    elsewhere(&local_bin);
+    let at = ClaudeHost { executable: Some(local_bin.join("claude").to_string_lossy().into_owned()), swapped: false };
+    let events = drive(None, None, move |tx, codes, cancelled| async move { local_claude(&at, &tx, codes, cancelled, 20).await }).await;
+    let mut launch = launch(Harness::Claude);
+    for event in &events {
+        apply(&mut launch, event);
+    }
+    assert_eq!((summary(&launch), launch.unverified_host.as_deref()), ((Phase::Failed, Some("claudeUnverifiedPage")), Some("claude.example.test")));
+
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    let (_ssh, ssh_bin) = stand_in(CLAUDE, "claude", "wait");
+    elsewhere(&ssh_bin);
+    machine(&ws, "claude-elsewhere", &ssh_bin, false, false);
+    let clock = std::time::Instant::now();
+    let (started, key) = ws.sign_in_start("claude-elsewhere", Harness::Claude).await.unwrap();
+    let refused = reach(&ws, "claude-elsewhere", Harness::Claude, Some(&key), Phase::Failed).await;
+    assert_eq!((refused.reason.as_deref(), refused.unverified_host.as_deref(), refused.authorize.as_ref()),
+        (Some("claudeUnverifiedPage"), Some("claude.example.test"), None));
+    assert!(!serde_json::to_string(&refused).unwrap().contains("/oauth/authorize"));
+    assert_eq!(ws.sign_in_code("claude-elsewhere", &started.id, Some(&key), GOOD), Err(CodeRefused::NotAsked));
+    until_noted(&ssh_bin.join("stopped")).await;
+    assert!(clock.elapsed() < Duration::from_secs(15), "stopped at once, not at its time limit");
 }
 
 async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, extra: &[(&str, &str)]) -> (StatusCode, Value) {
@@ -472,9 +726,11 @@ async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, 
 }
 
 /// Through Core's routes: the user's page starts, reads and cancels a
-/// sign-in; no Agent credential and no request without the page's header
-/// does; the device code is in no answer but those for the key that
-/// started it; a second start while one runs is a conflict naming it.
+/// sign-in, and gives a Claude sign-in its code; no Agent credential and no
+/// request without the page's header does; the device code and the sign-in
+/// link are in no answer but those for the key that started it, and a code
+/// is taken with that key only, and in no answer; a second start while one
+/// runs is a conflict naming it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_users_page_starts_reads_and_cancels_a_sign_in() {
@@ -511,4 +767,43 @@ async fn only_the_users_page_starts_reads_and_cancels_a_sign_in() {
     assert_eq!(status, StatusCode::OK);
     reach(&ws, "local", Harness::Codex, None, Phase::Cancelled).await;
     assert!(noted(&bin, "calls").contains("account/login/cancel login-1\n"));
+    let (status, refused) = call(&app, "POST", &format!("/api/machines/local/sign-in/{id}/code"), Some(json!({"code": GOOD})), &[page, (KEY_HEADER, &key)]).await;
+    assert_eq!((status, refused["code"].clone()), (StatusCode::CONFLICT, json!("sign_in_not_asking")), "Codex takes no code");
+
+    // A Claude sign-in's code: only from the page, only with its key, only whole.
+    let (_c, claude) = stand_in(CLAUDE, "claude", "code");
+    std::fs::write(claude.join("accept"), GOOD).unwrap();
+    machine(&ws, "route-claude", &claude, false, false);
+    let (status, started) = call(&app, "POST", "/api/machines/route-claude/sign-in", Some(json!({"harness": "claude"})), &[page]).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let key = started["key"].as_str().unwrap().to_owned();
+    let id = started["launch"]["id"].as_str().unwrap().to_owned();
+    reach(&ws, "route-claude", Harness::Claude, Some(&key), Phase::Waiting).await;
+    let (_, mine) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[(KEY_HEADER, &key)]).await;
+    assert_eq!(mine["launches"][0]["authorize"]["url"], LINK);
+    let (_, theirs) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[]).await;
+    assert_eq!(theirs["launches"][0].get("authorize"), None);
+    let uri = format!("/api/machines/route-claude/sign-in/{id}/code");
+    let given = json!({"code": format!("  {GOOD}\n")});
+    for (headers, expected) in [
+        (vec![(KEY_HEADER, key.as_str())], StatusCode::FORBIDDEN),
+        (vec![page, (KEY_HEADER, key.as_str()), ("authorization", "Bearer agent-token")], StatusCode::FORBIDDEN),
+        (vec![page], StatusCode::FORBIDDEN),
+        (vec![page, (KEY_HEADER, &"0".repeat(64))], StatusCode::FORBIDDEN),
+    ] {
+        let (status, answer) = call(&app, "POST", &uri, Some(given.clone()), &headers).await;
+        assert_eq!(status, expected, "{headers:?}: {answer}");
+    }
+    let (status, _) = call(&app, "POST", &uri, Some(json!({"code": GOOD, "token": "x"})), &[page, (KEY_HEADER, &key)]).await;
+    assert!(status.is_client_error(), "a code only");
+    let (status, refused) = call(&app, "POST", &uri, Some(json!({"code": "SyntheticCode0123"})), &[page, (KEY_HEADER, &key)]).await;
+    assert_eq!((status, refused["code"].clone()), (StatusCode::BAD_REQUEST, json!("sign_in_not_a_code")));
+    assert!(noted(&claude, "code").is_empty());
+    let (status, answer) = call(&app, "POST", &uri, Some(given), &[page, (KEY_HEADER, &key)]).await;
+    assert_eq!((status, answer["launch"]["phase"].clone()), (StatusCode::OK, json!("verifying")), "{answer}");
+    assert!(!answer.to_string().contains("SyntheticCode0123"));
+    let done = reach(&ws, "route-claude", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    assert_eq!((noted(&claude, "code").trim(), done.authorize), (GOOD, None));
+    let (_, read) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[(KEY_HEADER, &key)]).await;
+    assert!(!read.to_string().contains("SyntheticCode0123") && !read.to_string().contains("SyntheticState4567"), "{read}");
 }

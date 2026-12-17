@@ -1,8 +1,11 @@
 /** A machine's Claude Code or Codex sign-in, started by the user (YN-283;
- * Core's sign_in_launch.rs). Core runs the machine's own CLI; this page takes
- * in no code, password or token. A Codex device sign-in's official page and
- * short code are shown only to the page that started it: its key is kept
- * here, in memory, and sent back to read them. */
+ * Core's sign_in_launch.rs). Core runs the machine's own CLI. What it asks of
+ * the user is shown only to the page that started it: Claude Code's link to
+ * Anthropic's page, or a Codex device sign-in's official page and short code.
+ * That page's key is kept here, in memory, and sent back to read them. The one
+ * thing this page passes on is the code Anthropic's page shows after a Claude
+ * sign-in, once, for that launch: Core types it into that same Claude Code. No
+ * password or token is taken. */
 import { api, HttpError } from "./api";
 import { strings, type Language } from "./i18n";
 
@@ -19,10 +22,13 @@ export type Launch = {
   deadline: string;
   endedAt?: string;
   device?: { verificationUrl: string; userCode: string };
+  /** Claude Code's link to Anthropic's sign-in page, once it asks for the code that page shows. */
+  authorize?: { url: string };
+  /** Why it ended; while it waits again, why (`claudeCodeIncomplete`). */
   reason?: string;
   message?: string;
   exitCode?: number;
-  /** The host of a page Codex gave that isn't OpenAI's: neither it nor its code is shown. */
+  /** The host of a page the CLI gave that isn't the service's own: it isn't shown. */
   unverifiedHost?: string;
   account?: { signedIn: boolean; method?: string; provider?: string; plan?: string };
   checked?: boolean;
@@ -65,6 +71,34 @@ export async function cancelLaunch(machineId: string, launchId: string): Promise
   return (await api<{ launch: Launch }>(`${path(machineId)}/${encodeURIComponent(launchId)}`, { method: "DELETE" })).launch;
 }
 
+/** Whether this page started that launch (and so sees what it asks for). */
+export const holds = (launchId: string | undefined) => !!launchId && keys.has(launchId);
+
+/** A code as Anthropic's page shows it, `<code>#<state>`: one line of printable ASCII with one `#`
+ * inside (Core's claude_code_ok). */
+export function wholeCode(code: string) {
+  return code.length >= 8 && code.length <= 1024 && /^[!-~]+$/.test(code)
+    && code.split("#").length === 2 && !code.startsWith("#") && !code.endsWith("#");
+}
+
+/** Gives the Claude sign-in this page started the code Anthropic's page showed. Core types it into
+ * that launch's Claude Code, on its machine, and keeps it nowhere. */
+export async function sendCode(machineId: string, launchId: string, code: string): Promise<Launch> {
+  const key = keys.get(launchId);
+  const headers: Record<string, string> = key ? { "X-Yuzuno-Sign-In-Key": key } : {};
+  return (await api<{ launch: Launch }>(`${path(machineId)}/${encodeURIComponent(launchId)}/code`,
+    { method: "POST", headers, body: JSON.stringify({ code }) })).launch;
+}
+
+/** The host a sign-in link opens, as shown beside it. */
+export function pageHost(url: string) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return "";
+  }
+}
+
 /** The fixed command each sign-in runs, as the consent shows it. */
 export const COMMANDS: Record<SignInHarness, string> = {
   claude: "claude auth login --claudeai",
@@ -90,14 +124,28 @@ export const launchWords = strings({
     codex: "Let Yuzuno start one official Codex device sign-in on this machine for you?",
   },
   how: {
-    claude: (machine: string) => `Claude Code opens its sign-in page in a browser on ${machine}, and the sign-in completes there. Yuzuno never takes or passes on a sign-in code, and entering one from another device is not offered.`,
+    claude: (machine: string) => `Claude Code on ${machine} gives a link to Anthropic's sign-in page. Open it on this device and sign in; Anthropic's page then shows a code. Paste it here and Yuzuno types it once into that same Claude Code, which finishes the sign-in and keeps it. Yuzuno doesn't keep the code.`,
     codex: "Codex gives an official OpenAI page and a short device code. You enter the code on OpenAI's page; Codex keeps the sign-in itself. If this Codex is signed in already, the new sign-in replaces it.",
   },
   showCommand: "Show command",
   authorize: "Authorize and start",
   starting: "Starting the official CLI…",
-  waitingClaude: (machine: string, until: string) => `The official CLI is running. Finish the sign-in in the browser it opened on ${machine} (before ${until}).`,
-  browserNote: (machine: string) => `The sign-in page opens on ${machine}. If that machine has no desktop browser open to you, this sign-in will time out.`,
+  gettingLink: "Starting Claude Code and getting its sign-in link…",
+  linkStep: "1. Open Anthropic's sign-in page and sign in.",
+  openPage: "Open Anthropic's sign-in page",
+  codeStep: (until: string) => `2. Paste the code Anthropic's page shows, before ${until}.`,
+  claudeCodeLabel: "Code from Anthropic's page",
+  finish: "Finish sign-in",
+  codeKept: (machine: string) => `The code goes once to Claude Code on ${machine}; Yuzuno doesn't keep it. If Claude Code also opened this page in a browser on ${machine} and you sign in there, this finishes by itself.`,
+  notWhole: "That isn't the whole code: copy all of it, including the # in the middle.",
+  askedAgain: "Claude Code asked for the whole code again: copy all of it, including the # in the middle.",
+  elsewhere: "This sign-in was started on another page, or before this page reloaded, so what it asks for shows only there. Cancel it to start again here.",
+  codeRefused: {
+    sign_in_not_a_code: "That isn't the whole code: copy all of it, including the # in the middle.",
+    sign_in_not_asking: "This sign-in isn't waiting for a code any more.",
+    sign_in_not_yours: "This sign-in was started on another page, so it takes its code only there.",
+    sign_in_not_found: "This sign-in has ended.",
+  } as Record<string, string>,
   waitingCodex: (until: string) => `Open OpenAI's page and enter this code before ${until}. This updates by itself once you confirm there.`,
   codeLabel: "Device code",
   copy: "Copy",
@@ -124,7 +172,10 @@ export const launchWords = strings({
   reasons: {
     claudeMissing: (machine: string) => `Claude Code was not found on ${machine}.`,
     codexMissing: (machine: string) => `Codex was not found on ${machine}.`,
-    noBrowser: (machine: string) => `${machine} has no display or BROWSER for this session, so Claude Code's sign-in page can't open there. Sign in at that machine's own desktop instead.`,
+    claudeLoginFailed: (machine: string) => `Anthropic didn't accept that code, so Claude Code on ${machine} isn't signed in. Start again for a new link and code.`,
+    claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
+      `Claude Code on ${machine} gave a sign-in link ${host ? `on ${host}` : "that couldn't be read"}, not Anthropic's own page (claude.ai). Yuzuno didn't show it, and stopped this sign-in. That Claude Code may be set to another sign-in server.`,
+    claudeUnreadable: (machine: string) => `Claude Code on ${machine} asked for a code without a sign-in link Yuzuno could read, so nothing was shown and the sign-in was stopped.`,
     cswap: () => "claude-swap manages Claude Code's logins on this computer: add or switch the account in claude-swap.",
     contained: () => "Codex doesn't run on contained machines, so it isn't signed in there.",
     exit: (_machine: string, code?: number) => `The CLI's sign-in ended without signing in${code == null ? "" : ` (exit ${code})`}.`,
@@ -160,14 +211,28 @@ export const launchWords = strings({
     codex: "允许 Yuzuno 在这台机器上为你启动一次官方 Codex 设备码登录？",
   },
   how: {
-    claude: (machine: string) => `Claude Code 会在 ${machine} 的浏览器里打开登录页，并在那里完成登录。Yuzuno 不接收也不转交登录码，不提供从其他设备输入登录码。`,
+    claude: (machine: string) => `${machine} 上的 Claude Code 会给出 Anthropic 登录页的链接。在这台设备上打开并登录后，Anthropic 页面会显示一段代码。把它粘贴到这里，Yuzuno 会把它输入同一个 Claude Code 一次，由它完成登录并自行保存。Yuzuno 不保存这段代码。`,
     codex: "Codex 会给出 OpenAI 官方网址和一次性设备码。你在 OpenAI 页面输入设备码，登录由 Codex 自行保存。若这台机器的 Codex 已登录，新的登录会替换它。",
   },
   showCommand: "查看命令",
   authorize: "授权并开始登录",
   starting: "正在启动官方 CLI…",
-  waitingClaude: (machine: string, until: string) => `官方 CLI 已启动。请在它于 ${machine} 打开的浏览器里完成授权（${until} 前）。`,
-  browserNote: (machine: string) => `登录页在 ${machine} 上打开。若你用不到那台机器上的桌面浏览器，此次登录会超时。`,
+  gettingLink: "正在启动 Claude Code 并获取登录链接…",
+  linkStep: "1. 打开 Anthropic 登录页并登录。",
+  openPage: "打开 Anthropic 登录页",
+  codeStep: (until: string) => `2. 在 ${until} 前粘贴 Anthropic 页面显示的代码。`,
+  claudeCodeLabel: "Anthropic 页面上的代码",
+  finish: "完成登录",
+  codeKept: (machine: string) => `代码只交给 ${machine} 上的 Claude Code 一次，Yuzuno 不保存。若 Claude Code 也在 ${machine} 的浏览器里打开了这个页面，你在那里登录也会自动完成。`,
+  notWhole: "这不是完整的代码：请完整复制，包括中间的 #。",
+  askedAgain: "Claude Code 要求输入完整代码：请完整复制，包括中间的 #。",
+  elsewhere: "这次登录是在另一个页面（或本页刷新前）开始的，它要求的内容只在那里显示。取消后可在这里重新开始。",
+  codeRefused: {
+    sign_in_not_a_code: "这不是完整的代码：请完整复制，包括中间的 #。",
+    sign_in_not_asking: "这次登录已不在等待代码。",
+    sign_in_not_yours: "这次登录是在另一个页面开始的，只能在那里输入代码。",
+    sign_in_not_found: "这次登录已结束。",
+  },
   waitingCodex: (until: string) => `打开 OpenAI 页面，在 ${until} 前输入此设备码。你在那里确认后，这里会自动更新。`,
   codeLabel: "设备码",
   copy: "复制",
@@ -194,7 +259,10 @@ export const launchWords = strings({
   reasons: {
     claudeMissing: (machine: string) => `${machine} 上找不到 Claude Code。`,
     codexMissing: (machine: string) => `${machine} 上找不到 Codex。`,
-    noBrowser: (machine: string) => `${machine} 的这个会话没有显示器或 BROWSER，Claude Code 的登录页无法在那里打开。请在那台机器自己的桌面上登录。`,
+    claudeLoginFailed: (machine: string) => `Anthropic 没有接受这段代码，${machine} 上的 Claude Code 未登录。重新开始可获得新的链接和代码。`,
+    claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
+      `${machine} 的 Claude Code 给出的登录链接${host ? `位于 ${host}` : "无法解析"}，不是 Anthropic 官方页面（claude.ai）。Yuzuno 没有显示它，并已停止此次登录。那台机器的 Claude Code 可能被设为其他登录服务器。`,
+    claudeUnreadable: (machine: string) => `${machine} 的 Claude Code 要求输入代码，但给出的登录链接无法读取，因此没有显示任何内容，登录已停止。`,
     cswap: () => "这台电脑的 Claude Code 登录由 claude-swap 管理：请在 claude-swap 中添加或切换账号。",
     contained: () => "隔离机器不运行 Codex，因此不在那里登录。",
     exit: (_machine: string, code?: number) => `CLI 的登录未完成就结束了${code == null ? "" : `（退出码 ${code}）`}。`,

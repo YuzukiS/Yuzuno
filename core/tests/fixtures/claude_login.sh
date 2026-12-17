@@ -1,11 +1,23 @@
 #!/bin/sh
-# A stand-in for Claude Code's sign-in (sign_in_launch_tests.rs). The file
-# `mode` beside it says how `auth login` ends: ok, fail, stillout or wait.
-# It notes whether it ran under a terminal (`terminal`), that it waits with
-# its SIGTERM handler set (`waiting`) and a SIGTERM (`stopped`). Synthetic
-# answers only.
+# A stand-in for Claude Code's sign-in (sign_in_launch_tests.rs), printing
+# what 2.1.337 prints: its link as a hyperlink, then its prompt for a code.
+# The file `mode` beside it says how `auth login` goes:
+# - ok: signed in at once, as by a browser on this machine; stillout: ends
+#   still signed out; fail: exit 1; wait: waits for a SIGTERM;
+# - code: takes a code typed at its prompt, as 2.1.337 does. One without a
+#   `#` is asked for again, as is the first one while `incomplete` exists.
+#   The code in `accept` signs in; the one in `expired` is refused as
+#   expired; any other is refused. Each refusal repeats the code, so a test
+#   sees it is not passed on.
+# `page` replaces its link. It notes whether it ran under a terminal
+# (`terminal`), that it waits with its SIGTERM handler set (`waiting`), the
+# code it was given (`code`) and a SIGTERM (`stopped`). Synthetic answers.
 here=$(dirname "$0")
 mode=$(cat "$here/mode" 2>/dev/null)
+page=$(cat "$here/page" 2>/dev/null || echo "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq")
+again() {
+  printf "That doesn't look like the full code. Copy all of it, including the # in the middle.\r\nPaste code here if prompted > "
+}
 case "$1 $2" in
   "auth status")
     if [ -f "$here/signed-in" ]; then
@@ -16,11 +28,42 @@ case "$1 $2" in
     exit 0;;
   "auth login")
     if [ -t 0 ] && [ -t 1 ]; then echo tty > "$here/terminal"; else echo none > "$here/terminal"; fi
-    printf 'Opening browser to sign in...\nPaste code here if prompted > '
+    printf 'Opening browser to sign in\342\200\246\r\nIf the browser didn'"'"'t open, visit:\r\n'
+    printf '\033]8;;%s\007\033[94m%s\033[39m\033]8;;\007\r\n' "$page" "$page"
+    printf 'Paste code here if prompted > '
     case "$mode" in
-      ok) touch "$here/signed-in"; exit 0;;
+      ok) touch "$here/signed-in"; printf '\r\nLogin successful.\r\n'; exit 0;;
       fail) exit 1;;
       stillout) exit 0;;
+      code)
+        trap 'echo term > "$here/stopped"; exit 143' TERM
+        touch "$here/waiting"
+        while IFS= read -r line; do
+          line=$(printf '%s' "$line" | tr -d '\r')
+          case "$line" in
+            *'#'*) ;;
+            *) again; continue;;
+          esac
+          if [ -f "$here/incomplete" ]; then
+            rm -f "$here/incomplete"
+            again
+            continue
+          fi
+          printf '%s\n' "$line" > "$here/code"
+          printf 'Signing in\342\200\246\r\n'
+          if [ "$line" = "$(cat "$here/accept" 2>/dev/null)" ]; then
+            touch "$here/signed-in"
+            printf 'Login successful.\r\n'
+            exit 0
+          fi
+          if [ "$line" = "$(cat "$here/expired" 2>/dev/null)" ]; then
+            printf "Couldn't log in: Authorization code %s has expired\r\n" "$line"
+          else
+            printf "Couldn't log in: Invalid authorization code %s\r\n" "$line"
+          fi
+          exit 1
+        done
+        exit 1;;
       *) trap 'echo term > "$here/stopped"; exit 143' TERM
          touch "$here/waiting"
          while :; do sleep 0.1; done;;

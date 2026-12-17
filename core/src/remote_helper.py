@@ -645,7 +645,8 @@ def auth_facts(status):
 # Sign-in launches (YN-283, sign_in_launch.rs): run only on the user's own
 # consent in Yuzuno, one at a time. Each prints event lines only, never the
 # CLI's own output, and ends on a `cancel` line, its stdin closing (Core's end
-# of SSH gone), a hang-up or its time limit.
+# of SSH gone), a hang-up or its time limit. A Claude sign-in also takes a
+# `{"code": ...}` line: a code the user gave, typed at the CLI's prompt.
 LOGIN_SECONDS = (1, 1200)
 # How long Codex's own steps may take before the sign-in waits on the user.
 CODEX_STEP_SECONDS = 30
@@ -671,12 +672,21 @@ def login_seconds(request):
     return min(max(float(seconds), LOGIN_SECONDS[0]), LOGIN_SECONDS[1])
 
 
+def claude_code_ok(code):
+    """A code as Anthropic's page shows it, `<code>#<state>`: one line of
+    printable ASCII with one `#` inside (sign_in_drivers.rs claude_code_ok)."""
+    return (isinstance(code, str) and 8 <= len(code) <= 1024 and all("!" <= c <= "~" for c in code)
+            and code.count("#") == 1 and not code.startswith("#") and not code.endswith("#"))
+
+
 class Stop:
-    """Whether Core asked this sign-in to end."""
+    """What Core said after the request, one line each: `cancel`, or a code
+    for a Claude sign-in's prompt."""
 
     def __init__(self, rest):
         self.asked = False
-        self.seen = b""
+        self.pending = b""
+        self.codes = []
         signal.signal(signal.SIGHUP, self.hang_up)
         signal.signal(signal.SIGTERM, self.hang_up)
         self.take(rest, False)
@@ -685,9 +695,26 @@ class Stop:
         self.asked = True
 
     def take(self, chunk, closed):
-        self.seen = (self.seen + chunk)[-32:]
-        if closed or b"cancel" in self.seen:
+        self.pending += chunk
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            self.line(line.strip())
+        if len(self.pending) > 4096:
+            self.pending = b""
+        if closed:
             self.asked = True
+
+    def line(self, line):
+        if line == b"cancel":
+            self.asked = True
+            return
+        try:
+            said = json.loads(line.decode("utf-8"))
+        except ValueError:
+            return
+        code = said.get("code") if isinstance(said, dict) else None
+        if claude_code_ok(code):
+            self.codes.append(code)
 
     def read(self):
         try:
@@ -735,26 +762,120 @@ def end_group(pid, fd):
     return None
 
 
-def browser_missing(env):
-    """A Linux session with nowhere to open a browser: no display and no
-    BROWSER. Claude Code's sign-in opens one on this machine; its link is
-    never passed on."""
-    return platform.system() == "Linux" and not any(env.get(name) for name in ("DISPLAY", "WAYLAND_DISPLAY", "BROWSER"))
+OSC = re.compile(rb"\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)")
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+ESCAPE = re.compile(rb"\x1b[ -/]*[0-~]?")
+CONTROL = re.compile(rb"[\x00-\x09\x0b-\x1f\x7f]")
+FAILED = ("Couldn't log in:", "Couldn\u2019t log in:")
+
+
+class ClaudeScreen:
+    """What Claude Code's sign-in prints, read for the few things Core is
+    told (sign_in_drivers.rs ClaudeScreen): its link once it asks for a code
+    (`authorize`), and how a code it was given went (`codeIncomplete`,
+    `loginFailed`). Its output itself is never passed on: given a code, the
+    CLI prints it back. Kept only since the last step, bounded."""
+
+    def __init__(self):
+        self.raw = b""
+        self.stage = "starting"
+        self.code = None
+
+    def mark(self, stage):
+        self.raw = b""
+        self.stage = stage
+
+    def screen(self):
+        """The text a terminal shows, and its hyperlinks' targets (OSC 8)."""
+        links = []
+        for body in OSC.findall(self.raw):
+            parts = body.split(b";", 2)
+            if len(parts) == 3 and parts[0] == b"8" and parts[2]:
+                links.append(parts[2].decode("utf-8", "replace"))
+        text = CSI.sub(b"", OSC.sub(b"", self.raw))
+        text = CONTROL.sub(b"", ESCAPE.sub(b"", text.replace(b"\r", b"\n")))
+        return text.decode("utf-8", "replace"), links
+
+    def read(self, chunk):
+        self.raw = (self.raw + chunk)[-65536:]
+        text, links = self.screen()
+        if self.stage == "starting":
+            at = text.find("Paste code here")
+            if at < 0:
+                return None
+            shown = [word for word in text[:at].split() if word.startswith("https://")]
+            link = links[-1] if links else (shown[-1] if shown else None)
+            self.mark("asking")
+            return {"event": "authorize", "url": link if link and len(link) <= 2048 else None}
+        if self.stage == "sent":
+            if "look like the full code" in text:
+                self.mark("asking")
+                return {"event": "codeIncomplete"}
+            return self.failure(text, False)
+        return None
+
+    def sent(self, code):
+        self.code = code
+        self.mark("sent")
+
+    def finish(self):
+        """Once it exited: a refusal it printed last without a line end."""
+        return self.failure(self.screen()[0], True) if self.stage == "sent" else None
+
+    def failure(self, text, ended):
+        for said in FAILED:
+            at = text.find(said)
+            if at < 0:
+                continue
+            rest = text[at + len(said):]
+            if "\n" not in rest and not ended:
+                return None
+            message = rest.split("\n", 1)[0]
+            code, self.code = self.code or "", None
+            for part in [code] + code.split("#"):
+                if len(part) >= 4:
+                    message = message.replace(part, "\u2026")
+            self.mark("done")
+            return {"event": "loginFailed", "message": words(message)}
+        return None
+
+
+def last_words(fd, screen):
+    """What the CLI printed last, read once it exited (why a code was
+    refused, say): its events, until its terminal is closed or quiet."""
+    events = []
+    end = time.monotonic() + 1
+    while time.monotonic() < end:
+        try:
+            if not select.select([fd], [], [], 0.2)[0]:
+                break
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        event = screen.read(chunk)
+        if event:
+            events.append(event)
+    event = screen.finish()
+    if event:
+        events.append(event)
+    return events
 
 
 def claude_login(request, rest):
     """`claude auth login --claudeai` (its subscription sign-in), unmodified,
     under a terminal of its own, with the environment Agents here run Claude
-    with; then `claude auth status` in it."""
+    with; then `claude auth status` in it. Its link goes to Core once it asks
+    for a code, and a code from Core is typed at its prompt; nothing else of
+    its output is passed on. Where it can, it also opens its page in a
+    browser here itself, and a sign-in there returns to it without a code."""
     stop = Stop(rest)
     seconds = login_seconds(request)
     env = session_env(request)
     found = shutil.which("claude")
     if not found:
         emit({"event": "ended", "reason": "claudeMissing"})
-        return
-    if browser_missing(env):
-        emit({"event": "ended", "reason": "noBrowser"})
         return
     child_env = dict(env)
     child_env.setdefault("TERM", "xterm-256color")
@@ -766,6 +887,7 @@ def claude_login(request, rest):
         finally:
             os._exit(127)
     emit({"event": "started"})
+    screen = ClaudeScreen()
     deadline = time.monotonic() + seconds
     status, why = None, None
     while status is None:
@@ -779,16 +901,29 @@ def claude_login(request, rest):
         ready = select.select([fd, 0], [], [], min(left, 0.5))[0]
         if fd in ready:
             try:
-                os.read(fd, 65536)
+                event = screen.read(os.read(fd, 65536))
             except OSError:
+                event = None
                 time.sleep(0.05)
+            if event:
+                emit(event)
         if 0 in ready:
             stop.read()
+        while stop.codes:
+            code = stop.codes.pop(0)
+            screen.sent(code)
+            try:
+                os.write(fd, code.encode("ascii") + b"\r")
+            except OSError:
+                pass
         done, waited = os.waitpid(pid, os.WNOHANG)
         if done:
             status = waited
     if status is None:
         status = end_group(pid, fd)
+    else:
+        for event in last_words(fd, screen):
+            emit(event)
     if status is None:
         code = None
     elif os.WIFEXITED(status):

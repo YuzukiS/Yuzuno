@@ -5,8 +5,9 @@
 // Every request is answered by synthetic fixtures; no Core, Claude Code,
 // Codex, account or real storage. What the jsdom tests cannot see: that these
 // lay out at 1440 and 390 px in English and Chinese without sideways
-// overflow, and that nothing reaches Core but reads and the sign-ins the
-// user started and cancelled here. Screenshots and a report go to
+// overflow, and that nothing reaches Core but reads, the sign-ins the user
+// started and cancelled here, and the one code given to the Claude sign-in
+// this page started. Screenshots and a report go to
 // YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/claude-sign-in-check.mjs
 import assert from "node:assert/strict";
@@ -22,6 +23,9 @@ await mkdir(output, { recursive: true });
 const origin = "http://claude-sign-in.test";
 const report = { task: "YN-283 (R-100)", checks: [], writes: [], signIn: [], errors: [] };
 const KEY = "f".repeat(64);
+// Claude Code's link and a code as Anthropic's page shows one: synthetic.
+const LINK = "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq";
+const CODE = "SyntheticCode0123#SyntheticState4567";
 const check = (name) => {
   report.checks.push({ name });
   console.log(`PASS ${name}`);
@@ -77,12 +81,18 @@ const expect = {
   en: { local: "Claude subscription · Max · 64% of the week left", mini: "Claude · Needs sign-in", gpu: "Claude · API key",
     title: "Claude sign-in", more: "Subscription details", card: "Claude Code couldn’t sign in",
     authorize: "Authorize and start", closeKeeps: "Close (the sign-in goes on)", stop: "Cancel sign-in", close: "Close", cancel: "Cancel",
+    view: "View", finish: "Finish sign-in", openPage: "Open Anthropic's sign-in pageclaude.ai", back: "Back to the page",
+    notWhole: "That isn't the whole code: copy all of it, including the # in the middle.",
+    signedIn: "Claude Code on Lab mini reports it is signed in (claude.ai). The next message you send yourself confirms it works.",
     create: "Create agent", codexPlan: "Plus", notApplicable: "Not applicable",
     codex: { local: ["signedIn", "ChatGPT subscription · Plus", "Signed in with ChatGPT · Plus · 37% of the week left"],
       mini: ["signedOut", "Not signed in", "Codex on Lab mini is not signed in."] } },
   "zh-Hans": { local: "Claude 订阅 · Max · 本周剩余 64%", mini: "Claude · 需登录", gpu: "Claude · API Key",
     title: "Claude 认证", more: "订阅明细", card: "Claude Code 登录失效",
     authorize: "授权并开始登录", closeKeeps: "关闭（登录继续）", stop: "取消登录", close: "关闭", cancel: "取消",
+    view: "查看", finish: "完成登录", openPage: "打开 Anthropic 登录页claude.ai", back: "返回原页面",
+    notWhole: "这不是完整的代码：请完整复制，包括中间的 #。",
+    signedIn: "Lab mini 的 Claude Code 报告已登录（claude.ai）。下一次手动发送成功后可确认实际可用。",
     create: "新建 Agent", codexPlan: "Plus", notApplicable: "不适用",
     codex: { local: ["signedIn", "ChatGPT 订阅 · Plus", "已用 ChatGPT 登录 · Plus · 本周剩余 37%"],
       mini: ["signedOut", "未登录", "Lab mini 的 Codex 未登录。"] } },
@@ -114,27 +124,41 @@ async function open({ language, width, selected }) {
       catch { return route.fulfill({ status: 404, body: "" }); }
     }
     const respond = (value) => route.fulfill({ contentType: "application/json", body: JSON.stringify(value) });
-    const signIn = url.pathname.match(/^\/api\/machines\/([^/]+)\/sign-in(?:\/([^/]+))?$/);
+    const signIn = url.pathname.match(/^\/api\/machines\/([^/]+)\/sign-in(?:\/([^/]+))?(\/code)?$/);
     if (signIn) {
-      const [, machineId, launchId] = signIn;
+      const [, machineId, launchId, code] = signIn;
+      const mine = request.headers()["x-yuzuno-sign-in-key"] === KEY;
+      if (code) {
+        // Only from the page that started it, only whole: then Claude Code finishes, and the machine is checked again.
+        assert.ok(mine && request.method() === "POST", "a code comes with its sign-in's key");
+        assert.deepEqual(JSON.parse(request.postData()), { code: CODE }, "the whole code, trimmed, and nothing else");
+        report.signIn.push(`POST ${url.pathname} (the synthetic code, with its key)`);
+        for (const [slot, launch] of signIns)
+          if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "verifying", authorize: undefined });
+        return respond({ launch: [...signIns.values()].find((launch) => launch.id === launchId) });
+      }
       if (request.method() === "POST") {
         report.signIn.push(`POST ${url.pathname} ${request.postData()}`);
         const { harness } = JSON.parse(request.postData());
         const launch = { id: `${harness}-${signIns.size + 1}`, machineId, harness, phase: "waiting", startedAt: new Date().toISOString(),
           deadline: new Date(Date.now() + (harness === "codex" ? 960e3 : 600e3)).toISOString(),
-          ...(harness === "codex" ? { device: { verificationUrl: "https://auth.openai.com/codex/device", userCode: "WXYZ-2468" } } : {}) };
+          ...(harness === "codex" ? { device: { verificationUrl: "https://auth.openai.com/codex/device", userCode: "WXYZ-2468" } }
+            : { authorize: { url: LINK } }) };
         signIns.set(`${machineId}/${harness}`, launch);
-        return respond({ launch: { ...launch, phase: "starting", device: undefined }, key: KEY });
+        return respond({ launch: { ...launch, phase: "starting", device: undefined, authorize: undefined }, key: KEY });
       }
       if (request.method() === "DELETE") {
         report.signIn.push(`DELETE ${url.pathname}`);
         for (const [slot, launch] of signIns)
-          if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "cancelled", reason: "cancelled", device: undefined, endedAt: new Date().toISOString() });
+          if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "cancelled", reason: "cancelled", device: undefined, authorize: undefined, endedAt: new Date().toISOString() });
         return respond({ launch: [...signIns.values()].find((launch) => launch.id === launchId) });
       }
-      const mine = request.headers()["x-yuzuno-sign-in-key"] === KEY;
+      // A code given: Claude Code signed in, and the machine was checked again.
+      for (const [slot, launch] of signIns)
+        if (launch.phase === "verifying") signIns.set(slot, { ...launch, phase: "signedIn", endedAt: new Date().toISOString(), checked: true,
+          account: { signedIn: true, method: "claude.ai", provider: "firstParty" } });
       return respond({ launches: [...signIns.values()].filter((launch) => launch.machineId === machineId)
-        .map((launch) => (mine ? launch : { ...launch, device: undefined })) });
+        .map((launch) => (mine ? launch : { ...launch, device: undefined, authorize: undefined })) });
     }
     // Only display here: anything else but a read is recorded, and must not happen.
     if (request.method() !== "GET" && !url.pathname.includes("/reading") && !url.pathname.includes("/collaboration/"))
@@ -176,10 +200,6 @@ async function noOverflow(locator, label) {
   }
 }
 
-/** The sign-in dialog from a machine's page: Claude's consent and its wait
- * for a browser on the machine (closing keeps it going), then Codex's device
- * code shown to this page, cancelled; then Claude's cancelled from its line.
- * No field takes a code in any of them. */
 // A Codex section as its machine's check read it: the account, its label and its line.
 async function codexShown(codexSection, [state, label, line], what, after = "") {
   await codexSection.waitFor({ timeout: 10_000 });
@@ -188,11 +208,18 @@ async function codexShown(codexSection, [state, label, line], what, after = "") 
   assert.equal((await codexSection.locator(":scope > p").textContent()).trim(), line + after, `${what}: Codex line`);
 }
 
+/** The sign-in dialog from a machine's page: Claude's consent, then its link
+ * to Anthropic's page and the one field for the code that page shows (a part
+ * of a code is said here and not sent); closing keeps it going. Then Codex's
+ * device code shown to this page, cancelled. Then Claude's again, given the
+ * whole code: it finishes, and the machine is checked again. Only the Claude
+ * code step has a field. */
 async function signInDialogs(page, settings, section, t, label, name) {
   const box = page.locator(".sign-in-dialog");
   const phase = (value) => box.locator(`[data-sign-in="dialog"][data-phase="${value}"]`);
-  const shot = async (what) => {
-    assert.equal(await box.locator("input, textarea, select, [contenteditable]").count(), 0, `${label} ${what}: no field takes a code`);
+  const field = box.locator('[data-sign-in="claude-code"] input');
+  const shot = async (what, fields = 0) => {
+    assert.equal(await box.locator("input, textarea, select, [contenteditable]").count(), fields, `${label} ${what}: ${fields} field(s)`);
     await noOverflow(box, `${label} ${what}`);
     await box.screenshot({ path: resolve(output, `${name}-${what}.png`) });
   };
@@ -202,8 +229,17 @@ async function signInDialogs(page, settings, section, t, label, name) {
   assert.equal((await box.locator("code").textContent()).trim(), "claude auth login --claudeai");
   await shot("sign-in-consent");
   await box.locator("button", { hasText: t.authorize }).click();
-  await phase("waiting").waitFor({ timeout: 10_000 });
-  await shot("sign-in-claude-waiting");
+  const link = box.locator('[data-sign-in="claude-page"]');
+  await link.waitFor({ timeout: 10_000 });
+  assert.deepEqual([await link.getAttribute("href"), await link.getAttribute("target"), await link.getAttribute("rel"), (await link.textContent()).trim()],
+    [LINK, "_blank", "noopener noreferrer", t.openPage], `${label}: Anthropic's page, opened apart from Yuzuno`);
+  const linkBox = await link.boundingBox(), fieldBox = await field.boundingBox();
+  assert.ok(linkBox.height >= 32 && fieldBox.height >= 32, `${label}: the link and the field are big enough to tap`);
+  await shot("sign-in-claude-link", 1);
+  await field.fill("SyntheticCode0123");
+  await box.locator("button", { hasText: t.finish }).click();
+  assert.equal((await box.locator('[data-sign-in="code-hint"]').textContent()).trim(), t.notWhole);
+  await shot("sign-in-claude-not-whole", 1);
   await box.locator("button", { hasText: t.closeKeeps }).click();
   await section.locator('[data-sign-in="going"]').waitFor();
   const codex = settings.locator('article[data-machine-id="mini"] [data-sign-in="codex"]');
@@ -218,7 +254,18 @@ async function signInDialogs(page, settings, section, t, label, name) {
   await phase("cancelled").waitFor({ timeout: 10_000 });
   await box.locator(".sign-in-buttons button", { hasText: t.close }).click();
   await box.waitFor({ state: "detached" });
-  await section.locator('[data-sign-in="going"] button', { hasText: t.cancel }).click();
+  // Back to Claude's: the code typed before isn't kept; the whole one, pasted with spaces, finishes it.
+  await section.locator('[data-sign-in="going"] button', { hasText: t.view }).click();
+  await field.waitFor({ timeout: 10_000 });
+  assert.equal(await field.inputValue(), "");
+  await field.fill(`  ${CODE} `);
+  await box.locator("button", { hasText: t.finish }).click();
+  await box.locator(".sign-in-result.ok").waitFor({ timeout: 10_000 });
+  assert.equal((await box.locator(".sign-in-result.ok").textContent()).trim(), t.signedIn);
+  assert.doesNotMatch(await page.content(), /SyntheticCode0123|SyntheticState4567/, `${label}: the code is nowhere on the page`);
+  await shot("sign-in-claude-done");
+  await box.locator("button", { hasText: t.back }).click();
+  await box.waitFor({ state: "detached" });
   await section.locator('[data-sign-in="open"]').waitFor({ timeout: 10_000 });
 }
 
@@ -295,10 +342,11 @@ try {
     }
   }
   assert.deepEqual(report.writes, [], "nothing written to Core but the sign-ins started here");
-  // Each run: Claude and Codex started on consent, each cancelled.
+  // Each run: Claude and Codex started on consent; Codex cancelled, Claude given its code once.
   assert.equal(report.signIn.length, 16, report.signIn.join("\n"));
   for (const call of report.signIn)
-    assert.match(call, /^(POST \/api\/machines\/mini\/sign-in \{"harness":"(claude|codex)"\}|DELETE \/api\/machines\/mini\/sign-in\/(claude|codex)-\d+)$/);
+    assert.match(call, /^(POST \/api\/machines\/mini\/sign-in \{"harness":"(claude|codex)"\}|DELETE \/api\/machines\/mini\/sign-in\/codex-\d+|POST \/api\/machines\/mini\/sign-in\/claude-\d+\/code \(the synthetic code, with its key\))$/);
+  assert.equal(report.signIn.filter((call) => call.endsWith("/code (the synthetic code, with its key)")).length, 4, "one code each run");
   assert.deepEqual(report.errors, [], "no page errors");
   await writeFile(resolve(output, "claude-sign-in-check.json"), JSON.stringify(report, null, 2) + "\n");
   console.log(`PASS ${report.checks.length} checks; screenshots in ${output}`);

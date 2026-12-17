@@ -256,3 +256,46 @@
     justify-content: flex-start;
   }
 }
+/* A Claude sign-in's link and the one field for the code Anthropic's page
+   shows (SignInLaunch.tsx). */
+.sign-in-open {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+.sign-in-open small {
+  color: var(--muted);
+  font-weight: 400;
+}
+.sign-in-give {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0;
+}
+.sign-in-give label {
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+.sign-in-give > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sign-in-give input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--input);
+  color: var(--ink);
+  /* The code in a fixed-width face; its Chinese placeholder in Yuzuno Han. */
+  font-family: var(--mono, ui-monospace), "SFMono-Regular", Consolas, "Yuzuno Han", monospace;
+  font-size: 0.9rem;
+}
+.sign-in-give .sign-in-result {
+  margin: 0;
+}

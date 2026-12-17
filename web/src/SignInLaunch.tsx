@@ -1,13 +1,15 @@
 /** Signing a machine's Claude Code or Codex in, on the user's consent
  * (YN-283): a button where the machine's login is shown, and the dialog it
  * opens. Consent first, with the fixed command; then what the CLI asks of
- * the user (a browser on the machine, or OpenAI's page and a device code);
- * then the result as the CLI reported it. Closing the dialog doesn't cancel:
- * the button says the sign-in goes on and opens it again. Nothing here is a
- * field for a code, password or token. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+ * the user (Anthropic's page and the code it shows, or OpenAI's page and a
+ * device code); then the result as the CLI reported it. Closing the dialog
+ * doesn't cancel: the button says the sign-in goes on and opens it again.
+ * The one field is for the code Anthropic's page shows: it is sent once, for
+ * that machine's launch, and emptied at once, or when the dialog closes.
+ * No password or token. */
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BadgeCheck, ChevronDown, ChevronRight, CircleAlert, Copy, ExternalLink, KeyRound, LoaderCircle, ShieldCheck } from "lucide-react";
-import { errorText } from "./api";
+import { errorText, HttpError } from "./api";
 import { moment } from "./claude-sign-in";
 import { codexView, codexWords } from "./codex-account";
 import { Modal } from "./components";
@@ -16,13 +18,17 @@ import type { WorkspaceMachine } from "./RemoteCreateAgent";
 import {
   cancelLaunch,
   COMMANDS,
+  holds,
   launchWords,
+  pageHost,
   readLaunch,
   reasonText,
   running,
+  sendCode,
   startLaunch,
   untilText,
   waiting as cliWaiting,
+  wholeCode,
   type Launch,
   type SignInHarness,
 } from "./sign-in-launch";
@@ -115,6 +121,17 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
+  // The code from Anthropic's page, until it is sent or the dialog closes;
+  // and why it wasn't sent.
+  const [code, setCode] = useState("");
+  const [hint, setHint] = useState("");
+  const showing = useCallback((next: boolean) => {
+    if (!next) {
+      setCode("");
+      setHint("");
+    }
+    setOpen(next);
+  }, []);
   // The launches seen running here: only their end is told, once.
   const watched = useRef(new Set<string>());
   const going = running(launch);
@@ -158,6 +175,28 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
       setBusy(false);
     }
   }
+  async function give(event: FormEvent) {
+    event.preventDefault();
+    if (!launch || busy) return;
+    const given = code.trim();
+    if (!wholeCode(given)) {
+      setHint(t.notWhole);
+      return;
+    }
+    // Emptied before it is sent: the field never holds a code it gave.
+    setCode("");
+    setHint("");
+    setError("");
+    setBusy(true);
+    const mine = ticket();
+    try {
+      put(mine, { launch: await sendCode(machineId, launch.id, given), error: "" });
+    } catch (e) {
+      put(mine, { error: e instanceof HttpError && e.code && t.codeRefused[e.code] || errorText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
   async function copy(code: string) {
     try {
       await navigator.clipboard?.writeText(code);
@@ -174,7 +213,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   const words = launch?.message && <p className="sign-in-cli-words"><span>{t.cliWords}: </span>{launch.message}</p>;
   const again = (
     <div className="sign-in-buttons">
-      <button type="button" className={secondary} onClick={() => setOpen(false)}>{t.close}</button>
+      <button type="button" className={secondary} onClick={() => showing(false)}>{t.close}</button>
       <button type="button" className={primary} onClick={() => { setConsent(true); setError(""); }}>{t.restart}</button>
     </div>
   );
@@ -190,7 +229,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
           <code>{COMMANDS[harness]}</code>
         </details>
         <div className="sign-in-buttons">
-          <button type="button" className={secondary} onClick={() => setOpen(false)}>{t.cancel}</button>
+          <button type="button" className={secondary} onClick={() => showing(false)}>{t.cancel}</button>
           <button type="button" className={primary} disabled={busy} onClick={() => void start()}>
             {busy && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
             {t.authorize}
@@ -200,14 +239,42 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
     );
   } else if (cliWaiting(launch)) {
     const waiting = launch.phase === "waiting";
+    const mine = holds(launch.id);
+    const page = launch.authorize;
     body = (
       <>
         {launch.phase === "starting" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.starting}</p>}
         {launch.phase === "verifying" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.verifying}</p>}
-        {waiting && harness === "claude" && (
+        {waiting && !mine && <p data-sign-in="elsewhere">{t.elsewhere}</p>}
+        {waiting && mine && harness === "claude" && !page && (
+          <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.gettingLink}</p>
+        )}
+        {waiting && harness === "claude" && page && (
           <>
-            <p>{t.waitingClaude(machineName, until)}</p>
-            <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" /><span>{t.browserNote(machineName)}</span></div>
+            <p>{t.linkStep}</p>
+            <a className="sign-in-page sign-in-open" data-sign-in="claude-page" href={page.url} target="_blank" rel="noopener noreferrer">
+              <ExternalLink size={14} aria-hidden="true" />
+              {t.openPage}
+              <small translate="no">{pageHost(page.url)}</small>
+            </a>
+            <form className="sign-in-give" data-sign-in="claude-code" onSubmit={(event) => void give(event)}>
+              <label htmlFor={`sign-in-code-${launch.id}`}>{t.codeStep(until)}</label>
+              <div>
+                <input id={`sign-in-code-${launch.id}`} value={code} placeholder={t.claudeCodeLabel} aria-label={t.claudeCodeLabel}
+                  autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} translate="no" enterKeyHint="done"
+                  disabled={busy} onChange={(event) => { setCode(event.target.value); setHint(""); }} />
+                <button type="submit" className={primary} disabled={busy || !code.trim()}>
+                  {busy && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+                  {t.finish}
+                </button>
+              </div>
+              {(hint || launch.reason === "claudeCodeIncomplete") && (
+                <p className="sign-in-result warn" data-sign-in="code-hint" role="alert">
+                  <CircleAlert size={16} aria-hidden="true" />{hint || t.askedAgain}
+                </p>
+              )}
+            </form>
+            <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" /><span>{t.codeKept(machineName)}</span></div>
           </>
         )}
         {waiting && harness === "codex" && launch.device && (
@@ -227,9 +294,9 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
             <p className="sign-in-how">{t.deviceNote}</p>
           </>
         )}
-        {waiting && harness === "codex" && !launch.device && <p role="status">{t.inProgress}</p>}
+        {waiting && mine && harness === "codex" && !launch.device && <p role="status">{t.inProgress}</p>}
         <div className="sign-in-buttons">
-          <button type="button" className={secondary} onClick={() => setOpen(false)}>{t.closeKeeps}</button>
+          <button type="button" className={secondary} onClick={() => showing(false)}>{t.closeKeeps}</button>
           <button type="button" className={secondary} disabled={busy} onClick={() => void stop()}>{t.stop}</button>
         </div>
       </>
@@ -251,7 +318,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
         {launch.endedAt ? launch.checked && <p className="sign-in-how">{t.checkedNote}</p>
           : <p className="sign-in-how" role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.checkingNote}</p>}
         <div className="sign-in-buttons">
-          <button type="button" className={primary} onClick={() => setOpen(false)}>{t.done}</button>
+          <button type="button" className={primary} onClick={() => showing(false)}>{t.done}</button>
         </div>
       </>
     );
@@ -286,7 +353,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
           {t.open[harness]}
         </button>
       )}
-      <Modal open={open} onOpenChange={setOpen} title={title} description={who} closeLabel={t.close} className="sign-in-dialog">
+      <Modal open={open} onOpenChange={showing} title={title} description={who} closeLabel={t.close} className="sign-in-dialog">
         <div data-sign-in="dialog" data-phase={consent || !launch ? "consent" : launch.phase}>
           {body}
           {error && <p className="inline-error" role="alert">{error}</p>}
