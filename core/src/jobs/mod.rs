@@ -83,6 +83,9 @@ mod remote_tests;
 #[cfg(test)]
 mod mac_tests;
 mod runs;
+mod waits;
+#[cfg(test)]
+mod waits_tests;
 /// A run of stages as a Brief's Live Reference shows it (YN-7); None for an unknown id.
 pub(crate) fn run_live_ref(db: &rusqlite::Connection, id: &str) -> anyhow::Result<Option<serde_json::Value>> {
     runs::live_ref(db, id)
@@ -1465,6 +1468,25 @@ fn with_notice(mut answer: Value, notice: Option<String>) -> Value {
     }
     answer
 }
+/// A job_submit answer, new or replayed, with what its mail will be and
+/// what to do meanwhile (YN-285, waits.rs). A Claude Agent's bridge has its
+/// list of unfinished Jobs before the answer reaches the model, whose next
+/// call may already wait for this Job (claude_job_waits.rs).
+async fn when_done_job(ws: &Arc<Workspace>, mut answer: Value, actor: Option<&str>) -> Value {
+    answer["whenDone"] = json!(waits::when_done_job(&answer, actor));
+    if let Some(agent) = actor {
+        ws.sync_claude_job_waits_of(agent).await;
+    }
+    answer
+}
+/// A job_run_submit answer, new or replayed, likewise.
+async fn when_done_run(ws: &Arc<Workspace>, mut answer: Value, actor: Option<&str>) -> Value {
+    answer["whenDone"] = json!(waits::when_done_run(&answer, actor));
+    if let Some(agent) = actor {
+        ws.sync_claude_job_waits_of(agent).await;
+    }
+    answer
+}
 
 /// A read-only executor reads only its own task's Jobs (YN-74 ④b, Lead mail
 /// 10783): job_get and job_logs refuse it any other, before anything of
@@ -1522,7 +1544,7 @@ pub async fn call(
                 .stored(move |s| s.previous_job(author.as_deref(), &prior))
                 .await?
             {
-                return Ok(suggestion::beside(&ws, job, query).await);
+                return Ok(when_done_job(&ws, suggestion::beside(&ws, job, query).await, actor.as_deref()).await);
             }
             // A retry above named its Job however its alias resolves now. A
             // new one runs where the alias resolves now, from the submitting
@@ -1538,7 +1560,7 @@ pub async fn call(
                 let job = create_remote(&ws, actor.clone(), input).await?;
                 // This Mac is this host: its files are Core's to look at.
                 let notice = command_notice(&job);
-                return Ok(with_notice(suggestion::beside(&ws, job, query).await, notice));
+                return Ok(when_done_job(&ws, with_notice(suggestion::beside(&ws, job, query).await, notice), actor.as_deref()).await);
             }
             // On a host that cannot run local Jobs, writing the helper is
             // refused (host::local_host): after the retry and the alias above,
@@ -1570,7 +1592,7 @@ pub async fn call(
             changed(&ws);
             ws.jobs.wake.notify_one();
             let notice = command_notice(&job);
-            Ok(with_notice(suggestion::beside(&ws, job, query).await, notice))
+            Ok(when_done_job(&ws, with_notice(suggestion::beside(&ws, job, query).await, notice), actor.as_deref()).await)
         }
         "job_list" => {
             let agent = actor.clone();
@@ -1734,7 +1756,7 @@ pub async fn call(
                 .stored(move |s| s.previous_run(author.as_deref(), &prior))
                 .await?
             {
-                return Ok(suggestion::beside_run(&ws, run, queries).await);
+                return Ok(when_done_run(&ws, suggestion::beside_run(&ws, run, queries).await, actor.as_deref()).await);
             }
             // A stage's machine as named, resolved now from the submitting
             // Agent's record as a Job's is (T-162), then checked again; a
@@ -1863,7 +1885,7 @@ pub async fn call(
                     *stage = with_notice(stage.take(), notice);
                 }
             }
-            Ok(answer)
+            Ok(when_done_run(&ws, answer, actor.as_deref()).await)
         }
         "job_run_get" => {
             let q: RunReference = serde_json::from_value(input)?;
@@ -1961,6 +1983,8 @@ pub async fn call(
 fn changed(ws: &Workspace) {
     ws.changes
         .publish(&json!({"type":"workspace.changed","scope":"jobs"}));
+    // Its Claude Agents' lists of unfinished Jobs, in the round this wakes (YN-285).
+    ws.claude_job_waits.mark();
     ws.collaboration_wakeup.notify_one();
     // A release may wait for a Job that just ended (T-36).
     ws.wake_archive_passes();

@@ -28,6 +28,7 @@ pub mod background_shells;
 pub mod backlog;
 mod brief_turns;
 pub mod claude;
+mod claude_job_waits;
 mod claude_remote;
 mod claude_permissions;
 mod claude_history;

@@ -129,6 +129,8 @@ pub struct Workspace {
     pub(crate) reads: crate::reads::Reads,
     pub(crate) rpcs: std::sync::Mutex<HashMap<String, Connection>>,
     pub(crate) claudes: std::sync::Mutex<HashMap<String, crate::claude::Connection>>,
+    /// What each Claude Agent's bridge was told of its unfinished Jobs (YN-285).
+    pub(crate) claude_job_waits: crate::claude_job_waits::JobWaits,
     /// Each Claude Agent's connection to its machine's host, and where a
     /// dropped one may be taken up again (YN-279, `claude_remote`).
     pub(crate) claude_hosts: crate::claude_remote::State,
@@ -260,6 +262,7 @@ impl Workspace {
             runtime: Mutex::new(json!({"connected":false})),
             rpcs: std::sync::Mutex::new(HashMap::new()),
             claudes: std::sync::Mutex::new(HashMap::new()),
+            claude_job_waits: Default::default(),
             claude_hosts: Default::default(),
             handoff: Default::default(),
             deferred_permissions: std::sync::Mutex::new(HashSet::new()),
