@@ -105,6 +105,9 @@ export function FolderPicker({
   // the folder just left when going up (as file managers do), or the first
   // row Show more added.
   const focusNext = useRef<{ row?: string; first?: boolean } | null>(null);
+  // A Show more that failed takes the button's place: focus goes to its Try
+  // again, and the line is brought into view whole.
+  const moreRetry = useRef<HTMLButtonElement>(null);
   const url = `/machines/${encodeURIComponent(machineId)}/folders`;
 
   async function ask(next: Ask, opts: { row?: string; opening?: boolean; focus?: { row?: string; first?: boolean } } = {}) {
@@ -200,6 +203,12 @@ export function FolderPicker({
   useLayoutEffect(() => {
     if (crumbBar.current) crumbBar.current.scrollLeft = crumbBar.current.scrollWidth;
   }, [listing?.path]);
+
+  useLayoutEffect(() => {
+    if (!more.problem) return;
+    moreRetry.current?.focus();
+    moreRetry.current?.closest("li")?.scrollIntoView?.({ block: "nearest" });
+  }, [more.problem]);
 
   const navigable = () => [
     ...(list.current?.querySelectorAll<HTMLButtonElement>("button.folder-row:not(:disabled), button.folder-more-button:not(:disabled)") ?? []),
@@ -384,7 +393,7 @@ export function FolderPicker({
                         <span>
                           {f.moreFailed} <small>{more.problem.message}</small>
                         </span>
-                        <button type="button" className="quiet-button folder-more-button" disabled={loading} onClick={() => void showMore()}>
+                        <button ref={moreRetry} type="button" className="quiet-button folder-more-button" disabled={loading} onClick={() => void showMore()}>
                           <RefreshCw size={13} aria-hidden="true" /> {f.retry}
                         </button>
                       </div>

@@ -668,9 +668,24 @@ async fn remote(machine: &RemoteMachine, ask: &Ask) -> Result<Listed, Refusal> {
                 format!("{} didn’t answer in time", machine.name),
             ))
         }
-        Err(error) => Err(Refusal::new("unreachable", format!("{error:#}"))),
+        Err(error) => Err(Refusal::new("unreachable", ssh_words(&error))),
     }
 }
+
+/// What ssh said when the helper couldn't run there. remote.rs puts its own
+/// words before it, in Core's language; the page already says which machine
+/// it couldn't reach, in the user's, so only ssh's own words go with it.
+fn ssh_words(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let words = text.strip_prefix(HELPER_FAILED).unwrap_or(&text).trim();
+    if words.is_empty() {
+        "ssh ended without saying why".into()
+    } else {
+        words.into()
+    }
+}
+/// remote.rs `helper`: how a failed helper run is said.
+const HELPER_FAILED: &str = "远程操作失败：";
 
 async fn folders_route(
     State(ws): State<Arc<Workspace>>,

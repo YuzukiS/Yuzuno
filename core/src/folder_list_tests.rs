@@ -1142,9 +1142,10 @@ async fn an_ssh_machines_folders_come_from_its_helper_and_its_failures_keep_thei
         "a request refused here never reaches the machine"
     );
 
+    // As remote.rs says a helper that couldn't run: its words, then ssh's.
     machine(&ws, "yn284-lab-away", |_| {
         Err(anyhow::anyhow!(
-            "ssh: connect to host 192.0.2.10 port 22: No route to host"
+            "远程操作失败：ssh: connect to host 192.0.2.10 port 22: No route to host"
         ))
     });
     let (status, answer) = call(
@@ -1160,10 +1161,11 @@ async fn an_ssh_machines_folders_come_from_its_helper_and_its_failures_keep_thei
         (StatusCode::BAD_GATEWAY, json!("unreachable")),
         "{answer}"
     );
-    assert!(answer["error"]
-        .as_str()
-        .unwrap()
-        .contains("No route to host"));
+    assert_eq!(
+        answer["error"],
+        json!("ssh: connect to host 192.0.2.10 port 22: No route to host"),
+        "ssh's own words, without Core's"
+    );
 
     machine(&ws, "yn284-lab-odd", |_| {
         Ok(json!({"ok":true,"path":"relative","entries":[],"total":0,"hiddenCount":0,"next":null}))

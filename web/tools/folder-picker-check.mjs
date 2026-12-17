@@ -243,10 +243,21 @@ try {
     failNextMore = true;
     await more.click();
     await picker.locator(".folder-more-problem").waitFor({ timeout: 10_000 });
-    const failed = { rows: await rows.count(), text: await picker.locator(".folder-more-problem").textContent(), choose: await choose.isEnabled() };
+    const failed = await page.evaluate(() => {
+      const line = document.querySelector(".folder-picker .folder-more-problem");
+      const region = document.querySelector(".folder-picker .folder-region").getBoundingClientRect();
+      const box = line.getBoundingClientRect();
+      return {
+        rows: document.querySelectorAll(".folder-picker .folder-row").length,
+        text: line.textContent,
+        choose: !document.querySelector(".folder-picker .folder-choose").disabled,
+        focus: document.activeElement === line.querySelector("button"),
+        inView: box.top >= region.top - 1 && box.bottom <= region.bottom + 1,
+      };
+    });
     await shot("4-more-failed");
-    ok(`${label}: a Show more that fails keeps the 1,000 listed and offers Try again; the folder shown can still be chosen`,
-      failed.rows === 1000 && /Couldn’t read more folders\./.test(failed.text) && failed.choose, failed);
+    ok(`${label}: a Show more that fails keeps the 1,000 listed and offers Try again, in view and focused; the folder shown can still be chosen`,
+      failed.rows === 1000 && /Couldn’t read more folders\./.test(failed.text) && failed.choose && failed.focus && failed.inView, failed);
     await picker.locator(".folder-more-problem button").click();
     await page.waitForFunction(() => document.querySelectorAll(".folder-picker .folder-row").length === 1240, null, { timeout: 70_000 });
     ok(`${label}: Try again reads the rest from Core; all 1,240 listed, Show more gone`, (await more.count()) === 0, { rows: await rows.count() });
@@ -358,7 +369,8 @@ try {
     const offline = { code: await picker.locator(".folder-problem").getAttribute("data-code"), text: await picker.locator(".folder-problem").textContent(), choose: await choose.isEnabled() };
     await shot("11-offline");
     ok(`${label}: an unreachable machine says so with ssh's reason and Try again; nothing to choose`,
-      offline.code === "unreachable" && /Can’t reach Gone box/.test(offline.text) && /Try again, or close this/.test(offline.text) && !offline.choose, offline);
+      offline.code === "unreachable" && /Can’t reach Gone box/.test(offline.text) && /Try again, or close this/.test(offline.text) &&
+      /Connection refused|port 22285/.test(offline.text) && !/远程/.test(offline.text) && !offline.choose, offline);
     await picker.getByRole("button", { name: "Try again" }).click();
     await picker.locator(".folder-problem").waitFor({ timeout: 70_000 });
     ok(`${label}: Try again asks the machine again`, (await picker.locator(".folder-problem").getAttribute("data-code")) === "unreachable");

@@ -344,6 +344,7 @@ test("past a page, Show more adds the rest below; a folder there opens and is ch
     await until(() => q(page, ".folder-more-problem"), "the failure");
     assert.match(q(page, ".folder-more-problem").textContent, /Couldn’t read more folders\..*took too long/);
     assert.equal(rows(page).length, 1000);
+    assert.equal(page.document.activeElement, pickerButton(page, "Try again"), "focus where Show more was");
     assert.equal(choose(page).disabled, false, "the folder shown can still be chosen");
     await click(pickerButton(page, "Try again"));
     await until(() => rows(page).length === 1240, "the last page");
