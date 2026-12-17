@@ -987,6 +987,26 @@ test('a session frame naming a prompt neither opens nor names a turn', async () 
   f.bridge.close(); await f.bridge.reader;
 });
 
+test('a /clear goes on in a new session: its reset reaches Core unchanged, its init and result stay its turn\'s', async () => {
+  // As Claude Code 2.1.296 sends them (YN-286): the reset names the session it
+  // ends and the prompt, then the same turn's init and result name the new
+  // session. Core switches sessions on that reset (claude.rs, cleared_into).
+  const f = await fixture();
+  const prompt = await sendPrompt(f, 'turn1');
+  const reset = { type: 'conversation_reset', new_conversation_id: 'conv-new', uuid: 'conv-new', trigger: 'clear',
+    user_message_uuid: prompt, session_id: SESSION };
+  await feed(f, lifecycle(prompt, 'queued'), lifecycle(prompt, 'started'), reset,
+    { ...init('init-new'), session_id: 'session2' },
+    result('result-new', { ...stamp(prompt), session_id: 'session2', num_turns: 0 }));
+  assert.deepEqual(routed(f), [[`queued-${prompt}`, null], [`started-${prompt}`, null], ['conv-new', null],
+    ['init-new', 'turn1'], ['result-new', 'turn1']]);
+  assert.deepEqual(f.events.find(e => e.event?.uuid === 'conv-new').event, reset);
+  assert.equal(f.bridge.turnId, null);
+  await f.bridge.handle({ id: 'status', op: 'status' });
+  assert.equal(f.response('status').result.sessionId, 'session2');
+  f.bridge.close(); await f.bridge.reader;
+});
+
 test('frames ahead of init and a repeated init stay in one turn', async () => {
   const f = await fixture();
   const prompt = await sendPrompt(f, 'turn1');
