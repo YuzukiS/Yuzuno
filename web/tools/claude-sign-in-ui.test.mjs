@@ -1058,14 +1058,20 @@ test("a contained machine not set up yet is signed in from its page at once; one
       ["folders", "Not usable", "Claude Code was found at the last check but can’t be used yet; the check says why", FOLDERS],
       ["node", "Not usable", "Claude Code was found at the last check but can’t be used yet; the check says why", "node (needed by Yuzuno's Claude bridge) was not"],
     ]) {
+      // Back to the list, then that machine's page.
+      page.document.querySelector(".settings-crumb").click();
+      await until(() => row(id), `${id}: the list`);
       row(id).click();
       await until(() => section(id), `${id}: its page`);
       assert.equal(section(id).querySelector(".claude-sign-in-label").textContent, method, id);
       assert.equal(section(id).querySelector("p").textContent, `${state} · SSH · no week reading for this login`, id);
       assert.equal(section(id).querySelector('[data-sign-in="open"]'), null, `${id}: no button`);
       assert.match(card(id).querySelector(".last-check-error").textContent, new RegExp(`^Claude Code: .*${error.replace(/[()]/g, "\\$&")}`), id);
-      assert.equal(row(id).querySelector(".claude-sign-in-row"), null, `${id}: no sign-in line in the list`);
     }
+    // In the list, a CLI missing or kept from running has no sign-in line.
+    page.document.querySelector(".settings-crumb").click();
+    await until(() => row("node"), "the list again");
+    for (const id of Object.keys(kept)) assert.equal(row(id).querySelector(".claude-sign-in-row"), null, `${id}: no sign-in line in the list`);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
