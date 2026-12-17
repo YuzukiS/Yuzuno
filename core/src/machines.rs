@@ -14,6 +14,10 @@ pub struct HostFacts {
     pub hostname: String,
     pub platform: String,
     pub home: String,
+    /// The user Core's commands run as there (YN-283): on the Core host
+    /// Core's own, on an SSH machine the one SSH signs in as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// Whether a Harness CLI was found and answered `--version`. Finding it does
@@ -35,17 +39,76 @@ pub struct HarnessCheck {
     /// check's own probe). None where it was not asked or did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in: Option<SignIn>,
+    /// Codex (YN-283): its login as this check read it there; None where it
+    /// was not read (Codex not found, or a contained machine, where Codex
+    /// doesn't run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<CodexAccount>,
+}
+
+/// A machine's Codex login as its check read it (YN-283): Codex's own
+/// `account/read` and, for a ChatGPT login, its `codex` limit's week, asked
+/// of a model-less app-server in that machine's environment as routing asks
+/// it (YN-175): `routing_readings::quota::codex_login` on the Core host, the
+/// helper's `quota` on an SSH machine. A read, never a sign-in. How it is
+/// signed in, the plan Codex named and the week; never an email, account ID
+/// or token. What could not be read is said with why, never taken for
+/// signed out, and an API key never has a plan or week.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexAccount {
+    /// `signedIn`, `signedOut` or `unknown`.
+    pub state: String,
+    /// Codex's account type: `chatgpt`, `apiKey`, ...; None when it didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// A ChatGPT login's plan, as Codex named it; None when it didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
+    /// A ChatGPT login's week, as routing reads it: `{leftPct, resetsAt}`,
+    /// each null when Codex didn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub week: Option<serde_json::Value>,
+    /// Why the login, or a ChatGPT login's week, is unknown, as a code
+    /// (`codexTimeout`, `codexUnreadable`, `codexMissing`, `limitsUnreadable`,
+    /// `machineUnreachable`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// A Codex login's answer (`codex_login`, or a machine helper's `quota`), as
+/// a CodexAccount.
+pub fn codex_account_of(answer: &serde_json::Value) -> CodexAccount {
+    let code = answer["error"].as_str().filter(|code| !code.is_empty() && code.len() <= 40
+        && code.chars().all(|c| c.is_ascii_alphanumeric())).map(str::to_owned);
+    match answer["signedIn"].as_bool() {
+        Some(false) => CodexAccount { state: "signedOut".into(), ..Default::default() },
+        Some(true) => {
+            let method = short_name(&answer["accountType"]);
+            if method.as_deref() != Some("chatgpt") {
+                return CodexAccount { state: "signedIn".into(), method, ..Default::default() };
+            }
+            let week = Some(crate::routing_readings::quota::codex_windows(&answer["limits"])["week"].clone()).filter(|week| week.is_object());
+            let detail = week.is_none().then(|| code.unwrap_or_else(|| "limitsUnreadable".into()));
+            CodexAccount { state: "signedIn".into(), method, plan: crate::routing_readings::quota::codex_plan(&answer["plan"]), week, detail }
+        }
+        None => CodexAccount { state: "unknown".into(), detail: Some(code.unwrap_or_else(|| "codexUnreadable".into())), ..Default::default() },
+    }
 }
 
 /// One answer of `claude auth status --json`, and nothing of the account:
-/// only whether it is signed in, the method's short name and the folder it
-/// uses. A failed,
-/// timed-out or unreadable answer is `unknown` with the reason, never taken
-/// for signed out.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// whether it is signed in, the method's short name, the folder it uses, and
+/// (YN-283) its API provider, an API key's source by name and when a stored
+/// login is expected to end. Never its email, organization or any token. A
+/// failed, timed-out or unreadable answer is `unknown` with the reason,
+/// never taken for signed out.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignIn {
-    /// `signedIn`, `signedOut` or `unknown`.
+    /// `signedIn`, `signedOut` or `unknown`; on an SSH machine that keeps
+    /// its Agents contained, `notSetUp` while the folders its sessions use
+    /// are not made yet (with `folder` the one Claude will use there): the
+    /// CLI was found, its login not asked, and a sign-in's start makes them.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
@@ -54,6 +117,50 @@ pub struct SignIn {
     pub folder: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// `apiProvider`: `firstParty`, or the cloud platform it runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// `apiKeySource` of an API key login: one of KEY_SOURCES, never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_source: Option<String>,
+    /// `loginExpiresAt` (Claude Code 2.1.318+): a stored login's latest
+    /// expected end, as RFC 3339; None when it gave none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+/// The `apiKeySource` names Claude Code reports; any other value is not kept.
+pub const KEY_SOURCES: &[&str] = &["ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key"];
+
+/// A short name it reported (a method or provider), kept only when it looks like one.
+fn short_name(value: &serde_json::Value) -> Option<String> {
+    value.as_str().filter(|name| !name.is_empty() && name.len() <= 40
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))).map(Into::into)
+}
+
+/// `loginExpiresAt` as RFC 3339, from a time string or epoch milliseconds.
+fn expiry(value: &serde_json::Value) -> Option<String> {
+    let at = match value {
+        serde_json::Value::String(text) if text.len() <= 64 => chrono::DateTime::parse_from_rfc3339(text).ok()?.with_timezone(&chrono::Utc),
+        serde_json::Value::Number(ms) => chrono::DateTime::from_timestamp_millis(ms.as_i64()?)?,
+        _ => return None,
+    };
+    Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// What `claude auth status --json` answered, as a SignIn; None when it did
+/// not say whether it is signed in.
+pub fn sign_in_of(status: &serde_json::Value) -> Option<SignIn> {
+    let signed_in = status.get("loggedIn")?.as_bool()?;
+    Some(SignIn {
+        state: if signed_in { "signedIn" } else { "signedOut" }.into(),
+        method: short_name(&status["authMethod"]),
+        folder: status["configDirectory"].as_str().filter(|folder| !folder.is_empty() && folder.len() <= 4096).map(Into::into),
+        detail: None,
+        provider: short_name(&status["apiProvider"]),
+        key_source: status["apiKeySource"].as_str().filter(|source| KEY_SOURCES.contains(source)).map(Into::into),
+        expires_at: expiry(&status["loginExpiresAt"]),
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -152,7 +259,7 @@ impl Store {
     }
 }
 
-fn find_executable(program: &str) -> Option<String> {
+pub(crate) fn find_executable(program: &str) -> Option<String> {
     let candidate = Path::new(program);
     let candidates: Vec<std::path::PathBuf> = if candidate.components().count() > 1 {
         vec![candidate.to_path_buf()]
@@ -209,6 +316,28 @@ fn local_hostname() -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// The account Core runs as, by its user ID's entry (`getpwuid_r`, where
+/// Core links libc: Linux with glibc and macOS, as `updates::start`'s
+/// `user_info`); USER when that has none, and elsewhere.
+fn local_user() -> Option<String> {
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    {
+        // getpwuid_r into a buffer of our own: no shared static entry.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let mut buffer = vec![0 as libc::c_char; 4096];
+        // SAFETY: every pointer refers to storage that outlives the call.
+        let status = unsafe { libc::getpwuid_r(libc::geteuid(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+        if status == 0 && !found.is_null() && !entry.pw_name.is_null() {
+            let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }.to_string_lossy().into_owned();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    std::env::var("USER").ok().filter(|name| !name.is_empty() && name.len() <= 256)
+}
+
 fn platform_name() -> String {
     // Same wording as Python's platform.system() on SSH machines.
     match std::env::consts::OS {
@@ -232,8 +361,14 @@ async fn check_local(ws: &Workspace) -> (HostFacts, Vec<HarnessCheck>, FolderChe
         hostname: local_hostname(),
         platform: platform_name(),
         home: dirs::home_dir().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default(),
+        user: local_user(),
     };
-    let codex = version_of("codex", ws.codex_program(), "Codex was not found on Core's PATH").await;
+    let mut codex = version_of("codex", ws.codex_program(), "Codex was not found on Core's PATH").await;
+    if codex.found {
+        // Its login, as routing reads the host's own (YN-283): a read only.
+        let answer = crate::routing_readings::quota::codex_login(ws.codex_program(), &[]).await;
+        codex.account = Some(codex_account_of(&answer));
+    }
     let mut claude = version_of("claude", "claude", "Claude Code was not found on Core's PATH").await;
     // The Claude harness also runs Yuzuno's Node bridge on this host.
     let node = std::env::var("YUZUNO_NODE").unwrap_or_else(|_| "node".into());
@@ -295,11 +430,11 @@ async fn dsh_check_of(program: &Path, data: &Path) -> HarnessCheck {
 /// `claude auth status --json` run as Core runs Claude: the executable the
 /// check found on Core's PATH, with Core's own environment (its
 /// CLAUDE_CONFIG_DIR, if any), which the Claude bridge inherits too. No model
-/// call. Only `loggedIn`, a short `authMethod` and the `configDirectory` it
-/// uses are kept; anything it prints about the account is not.
-async fn claude_sign_in(executable: &str, wait: Duration) -> SignIn {
+/// call. Only what `sign_in_of` keeps is kept; anything it prints about the
+/// account is not.
+pub(crate) async fn claude_sign_in(executable: &str, wait: Duration) -> SignIn {
     let unknown = |detail: String| SignIn {
-        state: "unknown".into(), method: None, folder: None, detail: Some(detail.chars().take(300).collect()) };
+        state: "unknown".into(), detail: Some(detail.chars().take(300).collect()), ..Default::default() };
     let run = Command::new(executable).args(["auth", "status", "--json"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).output();
     let output = match timeout(wait, run).await {
@@ -309,15 +444,8 @@ async fn claude_sign_in(executable: &str, wait: Duration) -> SignIn {
     };
     // It may exit non-zero when signed out; what it printed decides.
     let status: Option<serde_json::Value> = serde_json::from_slice(&output.stdout).ok();
-    match status.as_ref().and_then(|s| s.get("loggedIn")).and_then(serde_json::Value::as_bool) {
-        Some(signed_in) => SignIn {
-            state: if signed_in { "signedIn" } else { "signedOut" }.into(),
-            method: status.as_ref().and_then(|s| s.get("authMethod")).and_then(serde_json::Value::as_str)
-                .filter(|method| method.len() <= 40).map(Into::into),
-            folder: status.as_ref().and_then(|s| s.get("configDirectory")).and_then(serde_json::Value::as_str)
-                .filter(|folder| folder.len() <= 4096).map(Into::into),
-            detail: None,
-        },
+    match status.as_ref().and_then(sign_in_of) {
+        Some(sign_in) => sign_in,
         None => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let stderr = stderr.trim();
@@ -352,16 +480,29 @@ fn local_claude_login_hint(host: &str, executable: &str, config_dir: Option<&str
 
 /// Why Claude Code there cannot run a turn for Yuzuno, and where to sign in.
 /// What it reports is a fact; why is only a likely reason. Its login stays
-/// there: Yuzuno never copies one over or chooses a method for the user.
-fn claude_login_hint(method: Option<&str>) -> String {
-    format!(
-        "Claude Code is installed there but not logged in for SSH sessions: run over SSH, `claude auth status` reports not logged in (auth method: {}). \
-         One possible reason is a login kept in the macOS Keychain, which an SSH session may not be able to read. \
-         Sign in on that machine in a way its SSH sessions can use (for example `claude auth login` in an SSH session there; \
-         Claude Code then keeps the login in ~/.claude/.credentials.json when the Keychain is locked), or choose another method from \
-         Claude Code's authentication guide. Then check the machine again.",
-        method.unwrap_or("unknown")
-    )
+/// there: Yuzuno never copies one over or chooses a method for the user. On
+/// a contained machine its sessions use their own configuration folder under
+/// the data root (YN-283): a plain `claude auth login` there would sign in
+/// the account's own folder instead, so the hint names that folder.
+fn claude_login_hint(method: Option<&str>, contained_folder: Option<&str>) -> String {
+    let method = method.unwrap_or("unknown");
+    match contained_folder {
+        Some(folder) => format!(
+            "Claude Code is installed there but not logged in for Yuzuno's sessions on this machine: run over SSH with their \
+             configuration folder {folder}, `claude auth status` reports not logged in (auth method: {method}). Sign in with \
+             this machine's \"Sign in to Claude subscription\" on its Machines page, or in an SSH session there with \
+             `CLAUDE_CONFIG_DIR={} claude auth login`, so the login is kept for that folder (in {folder}/.credentials.json when \
+             the Keychain is locked) and not for the account's own ~/.claude. Then check the machine again.",
+            remote::shell_quote(folder)
+        ),
+        None => format!(
+            "Claude Code is installed there but not logged in for SSH sessions: run over SSH, `claude auth status` reports not logged in (auth method: {method}). \
+             One possible reason is a login kept in the macOS Keychain, which an SSH session may not be able to read. \
+             Sign in on that machine in a way its SSH sessions can use (for example `claude auth login` in an SSH session there; \
+             Claude Code then keeps the login in ~/.claude/.credentials.json when the Keychain is locked), or choose another method from \
+             Claude Code's authentication guide. Then check the machine again."
+        ),
+    }
 }
 
 /// An SSH machine's Harness CLIs as the check's probe found them. Claude there
@@ -370,25 +511,39 @@ fn claude_login_hint(method: Option<&str>) -> String {
 /// `claude auth status` said, run as SSH runs it: only whether it is signed in
 /// and the method's short name. A probe that didn't say (an older helper, or
 /// a CLI that didn't answer) leaves it unasked, never signed out.
-fn ssh_harnesses(info: &remote::RemoteInfo) -> Vec<HarnessCheck> {
-    let claude_error = info.claude_error.clone().or_else(|| {
-        info.node_error.as_ref().map(|_| "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not".to_owned())
-    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref())));
+fn ssh_harnesses(info: &remote::RemoteInfo, contained: bool) -> Vec<HarnessCheck> {
     // As on the Core host, sign-in is said only of a CLI that can run there:
     // with another error (no Node, say), that error is the one that counts.
     let runnable = info.claude_error.is_none() && info.node_error.is_none();
-    let ssh_sign_in = info.claude_logged_in.filter(|_| runnable).map(|signed_in| SignIn {
-        state: if signed_in { "signedIn" } else { "signedOut" }.into(),
-        method: info.claude_auth_method.clone().filter(|method| method.len() <= 40),
-        folder: None,
-        detail: None,
-    });
+    // A contained machine before its first Claude start: the CLI there runs,
+    // and only Yuzuno's folders for it are still to be made, by a sign-in's
+    // start. Said as such, so it can be signed in at once rather than read as
+    // a missing CLI; like a signed-out one it is not usable until then. A CLI
+    // that isn't there or can't run keeps its own error.
+    let not_set_up = info.claude_session_unset == Some(true) && runnable && info.claude.is_some();
+    let claude_error = info.claude_error.clone().or_else(|| {
+        info.node_error.as_ref().map(|_| "Claude Code was found, but node (needed by Yuzuno's Claude bridge) was not".to_owned())
+    }).or_else(|| (info.claude_logged_in == Some(false)).then(|| claude_login_hint(info.claude_auth_method.as_deref(),
+        info.claude_config_dir.as_deref().filter(|folder| contained && !folder.is_empty() && folder.len() <= 4096))))
+    .or_else(|| not_set_up.then(|| "Claude Code is installed there, but Yuzuno's folders for its sessions on this machine \
+        are not set up yet. Signing in from this machine's page sets them up.".to_owned()));
+    // What the helper passed on, filtered again here as the Core host's answer is.
+    let ssh_sign_in = info.claude_logged_in.filter(|_| runnable).and_then(|signed_in| sign_in_of(&serde_json::json!({
+        "loggedIn": signed_in, "authMethod": info.claude_auth_method, "configDirectory": info.claude_config_dir,
+        "apiProvider": info.claude_api_provider, "apiKeySource": info.claude_api_key_source,
+        "loginExpiresAt": info.claude_login_expires_at,
+    })));
+    let ssh_sign_in = ssh_sign_in.or_else(|| not_set_up.then(|| SignIn {
+        state: "notSetUp".into(),
+        folder: info.claude_config_dir.as_ref().filter(|folder| !folder.is_empty() && folder.len() <= 4096).cloned(),
+        ..Default::default()
+    }));
     vec![HarnessCheck {
         harness: "codex".into(), supported: true, found: info.codex_error.is_none() && info.codex.is_some(),
-        executable: info.codex.clone(), version: info.codex_version.clone(), error: info.codex_error.clone(), sign_in: None,
+        executable: info.codex.clone(), version: info.codex_version.clone(), error: info.codex_error.clone(), sign_in: None, account: None,
     }, HarnessCheck {
         harness: "claude".into(), supported: true, found: claude_error.is_none() && info.claude.is_some(),
-        executable: info.claude.clone(), version: info.claude_version.clone(), error: claude_error, sign_in: ssh_sign_in,
+        executable: info.claude.clone(), version: info.claude_version.clone(), error: claude_error, sign_in: ssh_sign_in, account: None,
     }]
 }
 
@@ -428,10 +583,20 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
                 let id = machine.id.clone();
                 let gpu = ws.stored(move |store| store.remote_gpu_sample(&id)).await.ok().flatten();
                 result.first_run = crate::machine_first_run::items(&machine, &info, &preflight, gpu.as_ref());
-                result.harnesses = ssh_harnesses(&info);
+                result.harnesses = ssh_harnesses(&info, machine.contained);
+                // Its Codex login, as routing reads a machine's (YN-283): a read
+                // only, of the Codex its Agents run, as SSH signs in there.
+                // Codex doesn't run on a contained machine, so none is read.
+                if let Some(codex) = result.harnesses.iter_mut().find(|h| h.harness == "codex" && h.found).filter(|_| !machine.contained) {
+                    codex.account = Some(match remote::quota(&machine, false, Some(&machine.codex)).await {
+                        Ok(answer) => codex_account_of(&answer["codex"]),
+                        Err(_) => CodexAccount { state: "unknown".into(), detail: Some("machineUnreachable".into()), ..Default::default() },
+                    });
+                }
                 result.default_folder = Some(FolderCheck {
                     path: machine.default_cwd.clone(), resolved: info.default_cwd, error: info.default_cwd_error });
-                result.host = Some(HostFacts { hostname: info.hostname, platform: info.platform, home: info.home });
+                result.host = Some(HostFacts { hostname: info.hostname, platform: info.platform, home: info.home,
+                    user: info.user.filter(|user| !user.is_empty() && user.len() <= 256) });
             }
             Err(error) => {
                 result.error = Some(error.to_string().chars().take(2000).collect());
@@ -502,6 +667,148 @@ fn upsert_check(db: &Connection, check: &MachineCheck, started_ms: i64) -> Resul
 mod tests {
     use super::*;
 
+    /// A Codex login's answer read as the machine's page says it (YN-283):
+    /// signed out, an API key (no plan or week), ChatGPT with its plan and
+    /// week, and each thing it could not read as unknown with why; nothing of
+    /// the account beyond that.
+    #[test]
+    fn a_codex_login_is_read_as_how_it_is_signed_in_its_plan_and_week() {
+        let limits = serde_json::json!({"rateLimitsByLimitId": {"codex": {
+            "primary": {"usedPercent": 90, "windowDurationMins": 300, "resetsAt": 1794120000},
+            "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}});
+        let plus = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "plus",
+            "email": "someone@example.invalid", "accountId": "acct-1", "limits": limits}));
+        assert_eq!((plus.state.as_str(), plus.method.as_deref(), plus.plan.as_deref(), plus.detail.as_deref()),
+            ("signedIn", Some("chatgpt"), Some("plus"), None));
+        assert_eq!(plus.week, Some(serde_json::json!({"leftPct": 64.0, "resetsAt": "2026-11-12T16:13:20+00:00"})), "the week, not the 5 hours");
+        let shown = serde_json::to_string(&plus).unwrap();
+        assert!(!shown.contains('@') && !shown.contains("acct-1"), "{shown}");
+        let key = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "apiKey", "plan": "plus", "limits": limits}));
+        assert_eq!(key, CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() },
+            "an API key has no plan or week to show");
+        assert_eq!(codex_account_of(&serde_json::json!({"signedIn": false})), CodexAccount { state: "signedOut".into(), ..Default::default() });
+        let no_week = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "pro", "error": "limitsUnreadable"}));
+        assert_eq!((no_week.plan.as_deref(), no_week.week.is_none(), no_week.detail.as_deref()), (Some("pro"), true, Some("limitsUnreadable")));
+        let unsaid = codex_account_of(&serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "<b>plus</b>", "limits": {}}));
+        assert_eq!((unsaid.plan, unsaid.week, unsaid.detail.as_deref()), (None, None, Some("limitsUnreadable")), "no plan or week said: unknown");
+        for (answer, code) in [(serde_json::json!({"error": "codexTimeout", "seconds": 15}), "codexTimeout"),
+            (serde_json::json!({"error": "codexMissing"}), "codexMissing"), (serde_json::json!({}), "codexUnreadable"),
+            (serde_json::json!(null), "codexUnreadable"), (serde_json::json!({"error": "a b"}), "codexUnreadable")] {
+            assert_eq!(codex_account_of(&answer), CodexAccount { state: "unknown".into(), detail: Some(code.into()), ..Default::default() }, "{answer}");
+        }
+    }
+
+    /// The Core host's Codex login, read as routing reads it (YN-283): an
+    /// app-server stand-in for a ChatGPT login, an API key and none.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_core_hosts_codex_login_is_read_as_routing_reads_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("codex");
+        std::fs::write(&program, r#"#!/usr/bin/env python3
+import json, os, sys
+mode = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mode")).read().strip()
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a") as asked:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" not in msg:
+            continue
+        asked.write(msg.get("method", "") + "\n"); asked.flush()
+        m = msg.get("method")
+        if m == "account/read":
+            account = {"chatgpt": {"type": "chatgpt", "email": "someone@example.invalid", "planType": "plus"},
+                       "apikey": {"type": "apiKey"}, "out": None}[mode]
+            result = {"account": account, "requiresOpenaiAuth": True}
+        elif m == "account/rateLimits/read":
+            result = {"rateLimits": {"limitId": "codex", "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}
+        else:
+            result = {}
+        print(json.dumps({"id": msg["id"], "result": result}), flush=True)
+"#).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let read = |mode: &str| {
+            std::fs::write(dir.path().join("mode"), mode).unwrap();
+            let program = program.to_string_lossy().into_owned();
+            async move { codex_account_of(&crate::routing_readings::quota::codex_login(&program, &[]).await) }
+        };
+        let plus = read("chatgpt").await;
+        assert_eq!((plus.method.as_deref(), plus.plan.as_deref(), plus.week.as_ref().map(|w| w["leftPct"].clone())),
+            (Some("chatgpt"), Some("plus"), Some(serde_json::json!(64.0))));
+        assert_eq!(read("apikey").await, CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() });
+        assert_eq!(read("out").await.state, "signedOut");
+        let asked = std::fs::read_to_string(dir.path().join("asked")).unwrap();
+        assert!(asked.lines().all(|method| matches!(method, "initialize" | "account/read" | "account/rateLimits/read")),
+            "a read, never a sign-in: {asked}");
+        let missing = codex_account_of(&crate::routing_readings::quota::codex_login(&dir.path().join("gone").to_string_lossy(), &[]).await);
+        assert_eq!((missing.state.as_str(), missing.detail.as_deref()), ("unknown", Some("codexUnreadable")));
+    }
+
+    /// Each SSH machine's check reads that machine's own Codex login with
+    /// the helper's `quota`, as routing does, and nothing else: two machines
+    /// in different states read apart, an unanswered read is unknown, and a
+    /// contained machine (no Codex runs there) has none read. A check never
+    /// asks for a sign-in.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn each_machines_check_reads_its_own_codex_login_and_never_signs_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("work");
+        std::fs::create_dir(&cwd).unwrap();
+        let ws = Workspace::new(tmp.path().join("data"), cwd.to_string_lossy().into_owned(), "/nonexistent/codex".into()).unwrap();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let plus = serde_json::json!({"signedIn": true, "accountType": "chatgpt", "plan": "plus", "limits": {"rateLimits": {
+            "secondary": {"usedPercent": 36, "windowDurationMins": 10080, "resetsAt": 1794500000}}}});
+        let key = serde_json::json!({"signedIn": true, "accountType": "apiKey"});
+        let machines = [("codex-plus", false, Some(plus)), ("codex-key", false, Some(key)),
+            ("codex-out", false, Some(serde_json::json!({"signedIn": false}))), ("codex-silent", false, None),
+            ("codex-boxed", true, Some(serde_json::json!({"signedIn": false})))];
+        for (id, contained, answer) in machines.clone() {
+            ws.store.add_machine(&RemoteMachine { id: id.into(), name: id.into(), target: "tester@192.0.2.10".into(),
+                codex: format!("/opt/{id}/codex"), contained, ..Default::default() }).unwrap();
+            let asked = asked.clone();
+            crate::remote::STAND_INS.lock().unwrap().push((id.into(), crate::remote::StandIn { program: String::new(),
+                answer: std::sync::Arc::new(move |request: &serde_json::Value| {
+                    let action = request["action"].as_str().unwrap_or_default().to_owned();
+                    asked.lock().unwrap().push(format!("{id} {action} {}", request["codex"]));
+                    match action.as_str() {
+                        "probe" => Ok(serde_json::json!({"hostname": id, "platform": "Linux", "home": "/home/tester",
+                            "codex": format!("/opt/{id}/codex"), "codexVersion": "codex-cli 0.177.4"})),
+                        "quota" => answer.clone().map(|codex| serde_json::json!({"codex": codex}))
+                            .ok_or_else(|| anyhow::anyhow!("this machine doesn't answer its quota")),
+                        other => Err(anyhow::anyhow!("not asked of a check: {other}")),
+                    }
+                }) }));
+        }
+        let mut read = HashMap::new();
+        for (id, ..) in &machines {
+            let check = check(&ws, id).await.unwrap();
+            let codex = check.harnesses.iter().find(|h| h.harness == "codex").unwrap();
+            assert!(codex.found, "{id}: {codex:?}");
+            read.insert(*id, codex.account.clone());
+        }
+        let plus = read["codex-plus"].clone().unwrap();
+        assert_eq!((plus.method.as_deref(), plus.plan.as_deref(), plus.week.as_ref().map(|w| w["leftPct"].clone())),
+            (Some("chatgpt"), Some("plus"), Some(serde_json::json!(64.0))));
+        assert_eq!(read["codex-key"], Some(CodexAccount { state: "signedIn".into(), method: Some("apiKey".into()), ..Default::default() }));
+        assert_eq!(read["codex-out"], Some(CodexAccount { state: "signedOut".into(), ..Default::default() }));
+        assert_eq!(read["codex-silent"], Some(CodexAccount { state: "unknown".into(), detail: Some("machineUnreachable".into()), ..Default::default() }));
+        assert_eq!(read["codex-boxed"], None, "Codex doesn't run on a contained machine: none is read");
+        // Stored with the check, as the machine's page reads it.
+        let stored = ws.stored(|store| store.machine_checks()).await.unwrap().remove("codex-plus").unwrap();
+        assert_eq!(stored.harnesses.iter().find(|h| h.harness == "codex").and_then(|h| h.account.clone()).and_then(|a| a.plan), Some("plus".into()));
+        let asked = asked.lock().unwrap().clone();
+        for (id, contained, _) in &machines {
+            let quota: Vec<_> = asked.iter().filter(|line| line.starts_with(&format!("{id} quota"))).collect();
+            if *contained {
+                assert!(quota.is_empty(), "{asked:?}");
+            } else {
+                assert_eq!(quota, [&format!("{id} quota \"/opt/{id}/codex\"")], "its own Codex, read once: {asked:?}");
+            }
+        }
+        assert!(asked.iter().all(|line| !line.contains("login")), "a check never asks for a sign-in: {asked:?}");
+        crate::remote::STAND_INS.lock().unwrap().retain(|(id, _)| !id.starts_with("codex-"));
+    }
+
     /// The Core host's dsh (YN-119 S4b), as each start judges its version:
     /// found with it; newer than the verified one, with that note; too old or
     /// unreadable, with why; not there, with where it was looked for.
@@ -553,7 +860,7 @@ mod tests {
         assert_eq!(known_platform(&moved, None, &attempts), None);
         let reached = MachineCheck { machine_id: "m1".into(), started_at: "s".into(), checked_at: "c".into(), duration_ms: 1,
             reachable: true, error: None, harnesses: vec![], default_folder: None, first_run: vec![],
-            host: Some(HostFacts { hostname: "box".into(), platform: "Linux".into(), home: "/home/u".into() }) };
+            host: Some(HostFacts { hostname: "box".into(), platform: "Linux".into(), home: "/home/u".into(), user: None }) };
         assert_eq!(known_platform(&machine, Some(&reached), &attempts).as_deref(), Some("Linux"));
         let unreached = MachineCheck { reachable: false, host: None, error: Some("refused".into()), ..reached.clone() };
         assert_eq!(known_platform(&machine, Some(&unreached), &attempts).as_deref(), Some("Darwin"));
@@ -578,12 +885,12 @@ mod tests {
         let out = fake_claude(tmp.path(), "out", r#"echo '{"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty",
   "analyticsDisabled": false, "projectsDirectory": "/p/claude-config/projects", "configDirectory": "/p/claude-config"}'; exit 1"#);
         assert_eq!(claude_sign_in(&out, wait).await, SignIn { state: "signedOut".into(), method: Some("none".into()),
-            folder: Some("/p/claude-config".into()), detail: None });
+            folder: Some("/p/claude-config".into()), provider: Some("firstParty".into()), ..Default::default() });
         // Signed in: nothing of the account is kept, only the method's short name.
         let signed = fake_claude(tmp.path(), "in",
             r#"echo '{"loggedIn":true,"authMethod":"claude.ai","email":"someone@example.com","orgName":"Org"}'"#);
         let answer = claude_sign_in(&signed, wait).await;
-        assert_eq!(answer, SignIn { state: "signedIn".into(), method: Some("claude.ai".into()), folder: None, detail: None });
+        assert_eq!(answer, SignIn { state: "signedIn".into(), method: Some("claude.ai".into()), ..Default::default() });
         assert!(!serde_json::to_string(&answer).unwrap().contains("example.com"));
         // A failure, an answer without loggedIn, a hang: unknown with the reason, never signed out.
         let failed = fake_claude(tmp.path(), "failed", "echo 'config folder unreadable' >&2; exit 2");
@@ -611,10 +918,10 @@ mod tests {
 
     #[test]
     fn an_ssh_check_keeps_what_claude_auth_status_said_there_and_nothing_it_did_not() {
-        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info).into_iter().find(|h| h.harness == "claude").unwrap();
+        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info, false).into_iter().find(|h| h.harness == "claude").unwrap();
         let signed_in = claude(&probed(serde_json::json!({"claudeLoggedIn": true, "claudeAuthMethod": "claude.ai"})));
         assert!(signed_in.found && signed_in.error.is_none(), "{signed_in:?}");
-        assert_eq!(signed_in.sign_in, Some(SignIn { state: "signedIn".into(), method: Some("claude.ai".into()), folder: None, detail: None }));
+        assert_eq!(signed_in.sign_in, Some(SignIn { state: "signedIn".into(), method: Some("claude.ai".into()), ..Default::default() }));
         let json = serde_json::to_value(&signed_in).unwrap();
         assert_eq!(json["signIn"], serde_json::json!({"state": "signedIn", "method": "claude.ai"}));
         // Signed out: not usable, with where to sign in, and said as signed out.
@@ -637,7 +944,56 @@ mod tests {
             assert!(no_node.error.as_deref().unwrap().contains("node (needed by Yuzuno's Claude bridge) was not"), "{no_node:?}");
         }
         // Codex there has no sign-in of its own in a machine check.
-        assert!(ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true}))).iter().all(|h| h.harness != "codex" || h.sign_in.is_none()));
+        assert!(ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true})), false).iter().all(|h| h.harness != "codex" || h.sign_in.is_none()));
+    }
+
+    /// YN-283 (Lead 15016): a contained machine before its first Claude
+    /// start, its CLI found and runnable, is said as not set up, with the
+    /// folder its sessions will use, so it can be signed in at once; like a
+    /// signed-out one it is not usable until then. With the CLI missing or
+    /// failing, or no Node, that error stays and no sign-in is offered.
+    #[test]
+    fn a_contained_machine_not_set_up_yet_is_offered_a_sign_in_only_when_its_cli_runs() {
+        let claude = |info: &remote::RemoteInfo| ssh_harnesses(info, false).into_iter().find(|h| h.harness == "claude").unwrap();
+        let unset = serde_json::json!({"claudeSessionUnset": true, "claudeConfigDir": "/home/u/.yuzuno/claude-config"});
+        let fresh = claude(&probed(unset.clone()));
+        assert_eq!(fresh.sign_in, Some(SignIn { state: "notSetUp".into(), folder: Some("/home/u/.yuzuno/claude-config".into()), ..Default::default() }));
+        assert!(!fresh.found && fresh.version.is_some(), "{fresh:?}");
+        assert!(fresh.error.as_deref().unwrap().contains("not set up yet"), "{fresh:?}");
+        assert_eq!(serde_json::to_value(&fresh).unwrap()["signIn"], serde_json::json!({"state": "notSetUp", "folder": "/home/u/.yuzuno/claude-config"}));
+        let with = |extra: serde_json::Value| {
+            let mut info = unset.clone();
+            info.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            claude(&probed(info))
+        };
+        // The CLI missing or failing, or no Node: its own error, no sign-in.
+        for (extra, why) in [
+            (serde_json::json!({"claude": null, "claudeVersion": null, "claudeError": "找不到 claude"}), "找不到 claude"),
+            (serde_json::json!({"claudeVersion": null, "claudeError": "Permission denied"}), "Permission denied"),
+            (serde_json::json!({"nodeError": "找不到 node"}), "node (needed by Yuzuno's Claude bridge) was not"),
+        ] {
+            let check = with(extra);
+            assert!(!check.found && check.sign_in.is_none(), "{why}: {check:?}");
+            assert!(check.error.as_deref().unwrap().contains(why), "{why}: {check:?}");
+        }
+        // A folder too long to keep: the state is still said, the folder not.
+        let long = with(serde_json::json!({"claudeConfigDir": "x".repeat(4097)}));
+        assert_eq!(long.sign_in.map(|s| (s.state, s.folder)), Some(("notSetUp".into(), None)));
+        // Something in the way of the folders (the helper's own error): not set up is not said.
+        let blocked = claude(&probed(serde_json::json!({"claudeError": "/home/u/.yuzuno 必须是当前用户独占的目录，且不能是符号链接"})));
+        assert!(!blocked.found && blocked.sign_in.is_none(), "{blocked:?}");
+        // Once its folders exist and it is signed out there, the hint names
+        // that folder, never a plain `claude auth login` into ~/.claude.
+        let signed_out = serde_json::json!({"claudeLoggedIn": false, "claudeAuthMethod": "none", "claudeConfigDir": "/home/u/lab root/claude-config"});
+        let contained = ssh_harnesses(&probed(signed_out.clone()), true).into_iter().find(|h| h.harness == "claude").unwrap();
+        let hint = contained.error.unwrap();
+        assert!(hint.contains("not logged in for Yuzuno's sessions on this machine"), "{hint}");
+        assert!(hint.contains("`CLAUDE_CONFIG_DIR='/home/u/lab root/claude-config' claude auth login`"), "{hint}");
+        assert!(hint.contains("in /home/u/lab root/claude-config/.credentials.json when the Keychain is locked"), "{hint}");
+        assert!(hint.contains("\"Sign in to Claude subscription\""), "{hint}");
+        assert!(!hint.contains("~/.claude/.credentials.json"), "{hint}");
+        let open = claude(&probed(signed_out)).error.unwrap();
+        assert!(open.contains("not logged in for SSH sessions") && open.contains("~/.claude/.credentials.json"), "{open}");
     }
 
     /// A check reports on the machine as it was probed. Its data root and
@@ -672,6 +1028,39 @@ mod tests {
         assert_eq!(store.record_ssh_machine_check(&current, 4, &boxed).unwrap(), current);
         assert_eq!(store.record_ssh_machine_check(&check("2026-11-10T00:00:03.000Z"), 3, &boxed).unwrap(), current);
         assert_eq!(store.machine_checks().unwrap()["m1"], current);
+    }
+
+    /// YN-283: the provider, an API key's source by name and a login's end
+    /// are kept; a source not among Claude Code's names, the account and
+    /// anything malformed are not, on the Core host and from a probe alike.
+    #[test]
+    fn a_sign_in_keeps_its_provider_key_source_and_end_and_nothing_of_the_account() {
+        let read = sign_in_of(&serde_json::json!({"loggedIn": true, "authMethod": "api_key", "apiProvider": "firstParty",
+            "apiKeySource": "ANTHROPIC_API_KEY", "loginExpiresAt": "2027-01-02T03:04:05.678+08:00",
+            "email": "someone@example.com", "orgName": "Org", "configDirectory": "/home/u/.claude"})).unwrap();
+        assert_eq!(read, SignIn { state: "signedIn".into(), method: Some("api_key".into()), folder: Some("/home/u/.claude".into()),
+            provider: Some("firstParty".into()), key_source: Some("ANTHROPIC_API_KEY".into()),
+            expires_at: Some("2027-01-01T19:04:05Z".into()), detail: None });
+        assert!(!serde_json::to_string(&read).unwrap().contains("example.com"));
+        let odd = sign_in_of(&serde_json::json!({"loggedIn": true, "authMethod": "claude.ai",
+            "apiKeySource": "sk-ant-not-a-source-name", "apiProvider": "first party!", "loginExpiresAt": "soon"})).unwrap();
+        assert_eq!((odd.key_source, odd.provider, odd.expires_at), (None, None, None));
+        let millis = sign_in_of(&serde_json::json!({"loggedIn": true, "loginExpiresAt": 1_800_000_000_000_i64})).unwrap();
+        assert_eq!(millis.expires_at.as_deref(), Some("2027-01-15T08:00:00Z"));
+        assert!(sign_in_of(&serde_json::json!({"authMethod": "claude.ai"})).is_none());
+        // A probe's fields go through the same filter.
+        let claude = ssh_harnesses(&probed(serde_json::json!({"claudeLoggedIn": true, "claudeAuthMethod": "oauth_token",
+            "claudeApiKeySource": "something-else", "claudeConfigDir": "/home/u/.claude", "claudeLoginExpiresAt": null})), false)
+            .into_iter().find(|h| h.harness == "claude").unwrap();
+        assert_eq!(claude.sign_in, Some(SignIn { state: "signedIn".into(), method: Some("oauth_token".into()),
+            folder: Some("/home/u/.claude".into()), ..Default::default() }));
+    }
+
+    #[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+    #[test]
+    fn the_core_hosts_user_is_named() {
+        let user = local_user().expect("a user name");
+        assert!(!user.is_empty() && !user.contains('\0'));
     }
 
     #[test]

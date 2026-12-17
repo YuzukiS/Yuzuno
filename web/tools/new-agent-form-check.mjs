@@ -195,7 +195,8 @@ try {
         folder: [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest("label")?.textContent?.startsWith("Working folder"))?.value ?? null,
         note: document.querySelector('[role="dialog"] .create-folder-source')?.textContent ?? null,
         connection: document.querySelector('[role="dialog"] .last-check')?.textContent ?? null,
-        auth: document.querySelector('[role="dialog"] .create-auth')?.textContent ?? null,
+        // The login it uses: the plain row, or, once the machine's check read it, that login (YN-283).
+        auth: document.querySelector('[role="dialog"] .create-machine-state :is(.create-auth, [data-sign-in="codex"], [data-claude-sign-in="create"])')?.textContent ?? null,
       }));
       await shot("6-ssh-machine");
       ok(`${label}: the SSH machine fills its own default folder, says so, and shows its connection line and the login it uses`,

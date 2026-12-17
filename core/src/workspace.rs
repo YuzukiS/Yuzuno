@@ -97,6 +97,8 @@ pub struct Workspace {
     /// How many executors run at once, and the queue (T-35); see `executor_slots`.
     pub(crate) executor_slots: crate::executor_slots::State,
     pub(crate) routing_quotas: crate::routing_readings::quota::State,
+    /// Sign-ins the user started on a machine (YN-283), in memory only.
+    pub(crate) sign_in: crate::sign_in_launch::State,
     /// Releases that wait for an executor's work to end (T-36); see `executor_archiving`.
     pub(crate) executor_archiving: crate::executor_archiving::State,
     /// Cleaning released executors' build output by the user's policy (YN-65).
@@ -231,6 +233,7 @@ impl Workspace {
             jobs: Default::default(),
             executor_slots: Default::default(),
             routing_quotas: Default::default(),
+            sign_in: Default::default(),
             executor_archiving: Default::default(),
             build_cleanup: Default::default(),
             cleanup: Default::default(),

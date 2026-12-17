@@ -62,7 +62,7 @@ async fn fixture() -> (tempfile::TempDir, Arc<Workspace>) {
         machine_id: "mini".into(), started_at: "2026-11-08T01:00:00Z".into(), checked_at: "2026-11-08T01:00:10Z".into(),
         duration_ms: 10_000, reachable: false,
         error: Some("ssh: connect to host 192.0.2.10 port 2222: Operation timed out".into()),
-        host: Some(HostFacts { hostname: "mini.synthetic".into(), platform: "Darwin".into(), home: "/srv/mini".into() }),
+        host: Some(HostFacts { hostname: "mini.synthetic".into(), platform: "Darwin".into(), home: "/srv/mini".into(), user: None }),
         harnesses: vec![HarnessCheck { harness: "codex".into(), supported: true, found: true,
             executable: Some("/opt/synthetic/bin/codex".into()), ..Default::default() }],
         default_folder: Some(FolderCheck { path: "/srv/mini/work".into(), resolved: None, error: None }),

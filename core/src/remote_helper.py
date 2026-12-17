@@ -4,6 +4,7 @@ JSON request on stdin. Metadata responses are JSON; read returns bounded bytes.
 Only an official app-server survives this helper's exit.
 """
 import fcntl
+import getpass
 import hashlib
 import json
 import os
@@ -45,27 +46,70 @@ def tool_path(request):
     os.environ["PATH"] = os.pathsep.join(folders)
 
 
+def session_paths(base):
+    """A contained machine's data root and its session folders, each folder
+    before the ones inside it (SESSION_FOLDERS)."""
+    paths = [base]
+    for _, parts in SESSION_FOLDERS:
+        for depth in range(1, len(parts) + 1):
+            path = base.joinpath(*parts[:depth])
+            if path not in paths:
+                paths.append(path)
+    return paths
+
+
+def session_folders(request):
+    """Whether a contained machine's session folders can be used: the one
+    rule its check, its first sign-in and every start of its sessions keep
+    (session_env). "ready" once all are made; "unset" while some are still
+    missing and can be made: the data root's parent is a folder, and each
+    missing one would be made in a folder this user may write to. Each one
+    that exists must be a folder of this user's, open to no one else, and
+    not a link. Otherwise ("refused", why). Reads only; makes nothing."""
+    base = data_root(request)
+    if not base.parent.is_dir():
+        return "refused", f"{base.parent} 不存在；数据目录的上级目录必须已存在"
+    missing = []
+    for path in session_paths(base):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            missing.append(path)
+            continue
+        except OSError:
+            return "refused", f"{path} 无法读取；数据目录及其会话目录必须是当前用户独占的目录"
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return "refused", f"{path} 必须是当前用户独占的目录，且不能是符号链接"
+    for path in missing:
+        made = path.parent
+        while made in missing:
+            made = made.parent
+        if not os.access(made, os.W_OK | os.X_OK):
+            return "refused", f"无法在 {made} 中创建 {path.name}：当前用户没有写入权限"
+    return ("unset" if missing else "ready"), None
+
+
 def session_env(request, create=True):
     """The environment native sessions start with. On a contained machine
-    their own folders are under the data root, made private here (only
-    checked, with create=False): nothing of the session is written to this
-    account's ~/.claude, cache or temp."""
+    their own folders are under the data root, kept to session_folders'
+    rule: with create, what is missing is made private, and each folder is
+    checked again as it is made or found (a change since a check); without,
+    only checked, and folders not all made yet are an error. Nothing of the
+    session is written to this account's ~/.claude, cache or temp."""
     env = dict(os.environ)
     if request.get("contained") is not True:
         return env
     base = data_root(request)
+    state, why = session_folders(request)
+    if why:
+        raise ValueError(why)
+    if state == "unset" and not create:
+        raise ValueError(f"{base} 下的会话目录尚不存在：这些会话目录在这台机器第一次启动 Claude 时创建，在那之前检查不运行它的 CLI")
     if create:
-        private_dir(base)
+        for path in session_paths(base):
+            private_dir(path)
     for name, parts in SESSION_FOLDERS:
-        folder = base.joinpath(*parts)
-        if create:
-            made = base
-            for part in parts:
-                made = made / part
-                private_dir(made)
-        elif folder.is_symlink() or not folder.is_dir():
-            raise ValueError(f"{folder} 尚不存在：这些会话目录在这台机器第一次启动 Claude 时创建，在那之前检查不运行它的 CLI")
-        env[name] = str(folder)
+        env[name] = str(base.joinpath(*parts))
     env["DISABLE_AUTOUPDATER"] = "1"
     return env
 
@@ -98,13 +142,21 @@ def data_root(request):
 
 
 def private_dir(path):
+    """Makes `path` a folder only this user may use, or checks the one there:
+    a folder of this user's, open to no one else and not a link. Why not, as
+    a ValueError naming it."""
     try:
         path.mkdir(mode=0o700, exist_ok=True)
     except FileNotFoundError:
         raise ValueError(f"{path.parent} 不存在；数据目录的上级目录必须已存在") from None
+    except PermissionError:
+        raise ValueError(f"无法在 {path.parent} 中创建 {path.name}：当前用户没有写入权限") from None
+    except FileExistsError:
+        # Something not a folder there, or a link to nothing.
+        raise ValueError(f"{path} 必须是当前用户独占的目录，且不能是符号链接") from None
     info = path.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Runtime 目录必须由当前用户独占且不能是符号链接")
+        raise ValueError(f"{path} 必须是当前用户独占的目录，且不能是符号链接")
 
 
 def process_identity(pid):
@@ -518,9 +570,10 @@ def windows(limit):
 
 
 def codex_quota(program):
-    """This account's Codex login's limits: a model-less `codex app-server` on
-    stdio is asked `account/read` and, for a ChatGPT login,
-    `account/rateLimits/read`, then ended."""
+    """This account's Codex login: a model-less `codex app-server` on stdio is
+    asked `account/read` and, for a ChatGPT login, `account/rateLimits/read`,
+    then ended. Its type, and for ChatGPT the plan Codex named (YN-283) and the
+    limits' windows; never an email or account ID. A read, never a sign-in."""
     try:
         codex = executable(program)
     except ValueError:
@@ -578,6 +631,9 @@ def codex_quota(program):
         kind = account.get("type") if isinstance(account.get("type"), str) else None
         out = {"signedIn": True, "accountType": kind}
         if kind == "chatgpt":
+            plan = account.get("planType")
+            if isinstance(plan, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", plan):
+                out["plan"] = plan
             send({"id": 3, "method": "account/rateLimits/read"})
             limits = reply(3)
             given = limits.get("result")
@@ -610,6 +666,593 @@ def codex_quota(program):
             except OSError:
                 pass
             process.wait()
+
+
+# The apiKeySource names Claude Code reports (machines.rs KEY_SOURCES).
+KEY_SOURCES = ("ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key")
+
+
+def auth_facts(status):
+    """What a probe passes on of `claude auth status --json`: whether it is
+    signed in, the method's and provider's short names, the folder, an API
+    key's source by name and when a stored login is expected to end. Never
+    its email, organization or any token."""
+    out = {"claudeLoggedIn": status["loggedIn"]}
+    for key, name in (("authMethod", "claudeAuthMethod"), ("apiProvider", "claudeApiProvider")):
+        value = status.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 40 and re.fullmatch(r"[A-Za-z0-9._-]+", value):
+            out[name] = value
+    folder = status.get("configDirectory")
+    if isinstance(folder, str) and 0 < len(folder) <= 4096:
+        out["claudeConfigDir"] = folder
+    if status.get("apiKeySource") in KEY_SOURCES:
+        out["claudeApiKeySource"] = status["apiKeySource"]
+    expires = status.get("loginExpiresAt")
+    if (isinstance(expires, str) and len(expires) <= 64) or (isinstance(expires, int) and not isinstance(expires, bool)):
+        out["claudeLoginExpiresAt"] = expires
+    return out
+
+
+# Sign-in launches (YN-283, sign_in_launch.rs): run only on the user's own
+# consent in Yuzuno, one at a time. Each prints event lines only, never the
+# CLI's own output, and ends on a `cancel` line, its stdin closing (Core's end
+# of SSH gone), a hang-up or its time limit. A Claude sign-in also takes a
+# `{"code": ...}` line: a code the user gave, typed at the CLI's prompt.
+LOGIN_SECONDS = (1, 1200)
+# How long Codex's own steps may take before the sign-in waits on the user.
+CODEX_STEP_SECONDS = 30
+
+
+def emit(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+def words(value, limit=300):
+    """A native message, bounded and without control characters."""
+    if not isinstance(value, str):
+        return None
+    text = "".join(c for c in value if c.isprintable())[:limit].strip()
+    return text or None
+
+
+def login_seconds(request):
+    seconds = request.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise ValueError("登录需要时限")
+    return min(max(float(seconds), LOGIN_SECONDS[0]), LOGIN_SECONDS[1])
+
+
+def claude_code_ok(code):
+    """A code as Anthropic's page shows it, `<code>#<state>`: one line of
+    printable ASCII with one `#` inside (sign_in_drivers.rs claude_code_ok)."""
+    return (isinstance(code, str) and 8 <= len(code) <= 1024 and all("!" <= c <= "~" for c in code)
+            and code.count("#") == 1 and not code.startswith("#") and not code.endswith("#"))
+
+
+class Stop:
+    """What Core said after the request, one line each: `cancel`, or a code
+    for a Claude sign-in's prompt."""
+
+    def __init__(self, rest):
+        self.asked = False
+        self.pending = b""
+        self.codes = []
+        signal.signal(signal.SIGHUP, self.hang_up)
+        signal.signal(signal.SIGTERM, self.hang_up)
+        self.take(rest, False)
+
+    def hang_up(self, *_):
+        self.asked = True
+
+    def take(self, chunk, closed):
+        self.pending += chunk
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            self.line(line.strip())
+        if len(self.pending) > 4096:
+            self.pending = b""
+        if closed:
+            self.asked = True
+
+    def line(self, line):
+        if line == b"cancel":
+            self.asked = True
+            return
+        try:
+            said = json.loads(line.decode("utf-8"))
+        except ValueError:
+            return
+        code = said.get("code") if isinstance(said, dict) else None
+        if claude_code_ok(code):
+            self.codes.append(code)
+
+    def read(self):
+        try:
+            chunk = os.read(0, 4096)
+        except OSError:
+            chunk = b""
+        self.take(chunk, not chunk)
+
+
+def signal_group(pid, number):
+    """To the group a sign-in's CLI leads and to the CLI itself, so it ends
+    even where the group cannot be signalled."""
+    for send in (os.killpg, os.kill):
+        try:
+            send(pid, number)
+        except OSError:
+            pass
+
+
+def drain(fd):
+    """Reads and drops what the CLI's terminal holds. On macOS a process
+    cannot finish exiting while output it wrote to its terminal waits
+    unread (a shell's "Terminated" for a child it lost, say)."""
+    try:
+        while select.select([fd], [], [], 0)[0]:
+            if not os.read(fd, 65536):
+                return
+    except OSError:
+        return
+
+
+def end_group(pid, fd):
+    """SIGTERM to the group a sign-in's CLI leads, SIGKILL after 3 s, its
+    terminal drained all the while; its status, or None when it still had
+    not ended 5 s after that."""
+    signal_group(pid, signal.SIGTERM)
+    for step in range(80):
+        if step == 30:
+            signal_group(pid, signal.SIGKILL)
+        drain(fd)
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        time.sleep(0.1)
+    return None
+
+
+OSC = re.compile(rb"\x1b\]([^\x07\x1b]*)(?:\x07|\x1b\\)")
+CSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+ESCAPE = re.compile(rb"\x1b[ -/]*[0-~]?")
+CONTROL = re.compile(rb"[\x00-\x09\x0b-\x1f\x7f]")
+FAILED = ("Couldn't log in:", "Couldn\u2019t log in:")
+
+
+# A run as long as a code could be, kept out of a refusal's words.
+LONG_RUN = re.compile(r"[A-Za-z0-9_\-]{16,}")
+
+
+class ClaudeScreen:
+    """What Claude Code's sign-in prints, read for the few things Core is
+    told (sign_in_drivers.rs ClaudeScreen): its link once it asks for a code
+    (`authorize`), and how a code it was given, or a browser that came back
+    to it, went (`codeIncomplete`, `loginFailed`). Its output itself is never
+    passed on: given a code, the CLI prints it back. Kept only since the last
+    step, bounded."""
+
+    def __init__(self):
+        self.raw = b""
+        self.stage = "starting"
+        self.code = None
+
+    def mark(self, stage):
+        self.raw = b""
+        self.stage = stage
+
+    def screen(self):
+        """The text a terminal shows, and its hyperlinks' targets (OSC 8)."""
+        links = []
+        for body in OSC.findall(self.raw):
+            parts = body.split(b";", 2)
+            if len(parts) == 3 and parts[0] == b"8" and parts[2]:
+                links.append(parts[2].decode("utf-8", "replace"))
+        text = CSI.sub(b"", OSC.sub(b"", self.raw))
+        text = CONTROL.sub(b"", ESCAPE.sub(b"", text.replace(b"\r", b"\n")))
+        return text.decode("utf-8", "replace"), links
+
+    def read(self, chunk):
+        self.raw = (self.raw + chunk)[-65536:]
+        text, links = self.screen()
+        if self.stage == "starting":
+            at = text.find("Paste code here")
+            if at < 0:
+                return None
+            shown = [word for word in text[:at].split() if word.startswith("https://")]
+            link = links[-1] if links else (shown[-1] if shown else None)
+            self.mark("asking")
+            return {"event": "authorize", "url": link if link and len(link) <= 2048 else None}
+        if self.stage == "sent":
+            if "look like the full code" in text:
+                self.mark("asking")
+                return {"event": "codeIncomplete"}
+            return self.failure(text, False)
+        if self.stage == "asking":
+            return self.failure(text, False)
+        return None
+
+    def sent(self, code):
+        self.code = code
+        self.mark("sent")
+
+    def finish(self):
+        """Once it exited: a refusal it printed last without a line end."""
+        return self.failure(self.screen()[0], True) if self.stage in ("sent", "asking") else None
+
+    def failure(self, text, ended):
+        for said in FAILED:
+            at = text.find(said)
+            if at < 0:
+                continue
+            rest = text[at + len(said):]
+            if "\n" not in rest and not ended:
+                return None
+            message = rest.split("\n", 1)[0]
+            code, self.code = self.code or "", None
+            for part in [code] + code.split("#"):
+                if len(part) >= 4:
+                    message = message.replace(part, "\u2026")
+            # A code from a browser that came back is unknown here: any long run that could be one.
+            message = LONG_RUN.sub("\u2026", message)
+            self.mark("done")
+            return {"event": "loginFailed", "message": words(message)}
+        return None
+
+
+def last_words(fd, screen):
+    """What the CLI printed last, read once it exited (why a code was
+    refused, say): its events, until its terminal is closed or quiet."""
+    events = []
+    end = time.monotonic() + 1
+    while time.monotonic() < end:
+        try:
+            if not select.select([fd], [], [], 0.2)[0]:
+                break
+            chunk = os.read(fd, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        event = screen.read(chunk)
+        if event:
+            events.append(event)
+    event = screen.finish()
+    if event:
+        events.append(event)
+    return events
+
+
+class Recorder:
+    """A BROWSER for Claude Code that opens nothing (sign_in_drivers.rs
+    `Recorder`): a script, in a folder only this user can enter, that records
+    the first link it is given there. Core checks the link where it takes it
+    in, and forwards its return address before showing it."""
+
+    def __init__(self):
+        import tempfile
+        self.folder = tempfile.mkdtemp(prefix="yuzuno-claude-")
+        self.path = os.path.join(self.folder, "link")
+        self.program = os.path.join(self.folder, "browser")
+        self.given = False
+        if "'" in self.path or any(ord(c) < 32 for c in self.path):
+            self.close()
+            raise OSError("no folder for the link")
+        # Only the shell's own commands: nothing is looked up on its PATH.
+        script = "#!/bin/sh\n[ -e '{0}' ] || printf '%s\\n' \"$1\" > '{0}'\n".format(self.path)
+        fd = os.open(self.program, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+        with os.fdopen(fd, "w") as out:
+            out.write(script)
+
+    def link(self):
+        """The link, once, when it is all written (with its line end)."""
+        if self.given:
+            return None
+        try:
+            with open(self.path, "rb") as given:
+                text = given.read(2050)
+        except OSError:
+            return None
+        if not text.endswith(b"\n") or text.count(b"\n") != 1:
+            return None
+        self.given = True
+        return text[:-1].decode("ascii", "replace")
+
+    def close(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def claude_login(request, rest):
+    """`claude auth login --claudeai` (its subscription sign-in), unmodified,
+    under a terminal of its own, with the environment Agents here run Claude
+    with; then `claude auth status` in it. Its link goes to Core once it asks
+    for a code, and a code from Core is typed at its prompt; nothing else of
+    its output is passed on. The link it would open in a browser here goes
+    to Core as `returnPage` (`Recorder`): Core forwards its return address
+    to the Core host, where a sign-in returns to it by itself. Asking for a
+    code with no such link, it is `noReturn`."""
+    stop = Stop(rest)
+    seconds = login_seconds(request)
+    try:
+        env = session_env(request)
+    except ValueError as error:
+        # Its folders can't be used (session_folders): said why, by name,
+        # and the CLI not started. The words name folders only.
+        emit({"event": "ended", "reason": "foldersRefused", "message": str(error)[:300]})
+        return
+    found = shutil.which("claude")
+    if not found:
+        emit({"event": "ended", "reason": "claudeMissing"})
+        return
+    child_env = dict(env)
+    child_env.setdefault("TERM", "xterm-256color")
+    try:
+        recorder = Recorder()
+        child_env["BROWSER"] = recorder.program
+    except OSError:
+        recorder = None
+    wait = request.get("noReturnAfter")
+    no_return_after = 10 if isinstance(wait, bool) or not isinstance(wait, int) else min(max(wait, 1), 60)
+    try:
+        run_claude_login(found, env, child_env, stop, seconds, recorder, no_return_after)
+    finally:
+        if recorder:
+            recorder.close()
+
+
+def run_claude_login(found, env, child_env, stop, seconds, recorder, no_return_after):
+    """`claude_login` once its BROWSER is set: the CLI, its link and codes."""
+    import pty
+    pid, fd = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(found, [found, "auth", "login", "--claudeai"], child_env)
+        finally:
+            os._exit(127)
+    emit({"event": "started"})
+    screen = ClaudeScreen()
+    deadline = time.monotonic() + seconds
+    status, why = None, None
+    # Its return link, given its BROWSER just after it asks for a code; none
+    # within `noReturnAfter` seconds of that is `noReturn` (sign_in_drivers.rs
+    # NO_RETURN_AFTER).
+    looked, asked = False, None
+    while status is None:
+        if stop.asked:
+            why = "cancelled"
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            why = "timedOut"
+            break
+        ready = select.select([fd, 0], [], [], min(left, 0.5))[0]
+        if fd in ready:
+            try:
+                event = screen.read(os.read(fd, 65536))
+            except OSError:
+                event = None
+                time.sleep(0.05)
+            if event:
+                if event["event"] == "authorize" and asked is None:
+                    asked = time.monotonic()
+                emit(event)
+        if not looked:
+            link = recorder.link() if recorder else None
+            if link:
+                looked = True
+                emit({"event": "returnPage", "url": link})
+            elif asked is not None and time.monotonic() - asked >= no_return_after:
+                looked = True
+                emit({"event": "noReturn"})
+        if 0 in ready:
+            stop.read()
+        while stop.codes:
+            code = stop.codes.pop(0)
+            screen.sent(code)
+            try:
+                os.write(fd, code.encode("ascii") + b"\r")
+            except OSError:
+                pass
+        done, waited = os.waitpid(pid, os.WNOHANG)
+        if done:
+            status = waited
+    if status is None:
+        status = end_group(pid, fd)
+    else:
+        for event in last_words(fd, screen):
+            emit(event)
+    if status is None:
+        code = None
+    elif os.WIFEXITED(status):
+        code = os.WEXITSTATUS(status)
+    else:
+        code = 128 + os.WTERMSIG(status)
+    ended = {"event": "exited", "code": code}
+    if why:
+        ended["stopped"] = why
+    # Said before its terminal is closed, which is what Core waits for.
+    emit(ended)
+    os.close(fd)
+    if why is None and code == 0:
+        try:
+            answer = json.loads(subprocess.run([found, "auth", "status", "--json"], stdin=subprocess.DEVNULL,
+                                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                               universal_newlines=True, timeout=15, env=env).stdout or "null")
+        except Exception:
+            answer = None
+        if isinstance(answer, dict) and isinstance(answer.get("loggedIn"), bool):
+            emit(dict(auth_facts(answer), event="status"))
+        else:
+            emit({"event": "status", "unreadable": True})
+
+
+def device_fields(result):
+    """The device sign-in Codex started: its login ID, page and code. The page
+    and code go to Core as Codex gave them, only bounded to fit an event line:
+    Core checks the page where it takes it in (sign_in_launch.rs `apply`),
+    shows only OpenAI's own, and otherwise cancels this sign-in."""
+    url, code, login = result.get("verificationUrl"), result.get("userCode"), result.get("loginId")
+    if result.get("type") != "chatgptDeviceCode" or not isinstance(login, str) or not login or len(login) > 200:
+        return None
+    if not isinstance(url, str) or len(url) > 512 or not isinstance(code, str) or len(code) > 64:
+        return None
+    return login, url, code
+
+
+def codex_login(request, rest):
+    """A ChatGPT device sign-in by this account's Codex, unmodified: a
+    model-less `codex app-server` on stdio, in the CODEX_HOME Agents here use,
+    asked `account/login/start` with `chatgptDeviceCode`; never an API key or
+    any other way. The user enters the code on OpenAI's own page; Codex keeps
+    what it is given."""
+    stop = Stop(rest)
+    seconds = login_seconds(request)
+    if request.get("contained") is True:
+        emit({"event": "ended", "reason": "contained"})
+        return
+    try:
+        codex = executable(request["codex"])
+    except (ValueError, KeyError, TypeError):
+        emit({"event": "ended", "reason": "codexMissing"})
+        return
+    try:
+        process = subprocess.Popen([codex, "app-server", "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, start_new_session=True, cwd=str(Path.home()))
+    except OSError:
+        emit({"event": "ended", "reason": "codexUnreadable"})
+        return
+    pending = [b""]
+
+    def send(message):
+        process.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+        process.stdin.flush()
+
+    def message(deadline):
+        """Codex's next reply or notification; None once Core asked to stop or
+        the time is up. A request of Codex's is refused: a sign-in asks
+        nothing of anyone."""
+        while True:
+            while b"\n" in pending[0]:
+                line, pending[0] = pending[0].split(b"\n", 1)
+                try:
+                    got = json.loads(line.decode("utf-8"))
+                except ValueError:
+                    continue
+                if not isinstance(got, dict):
+                    continue
+                if "method" in got and "id" in got:
+                    send({"id": got["id"], "error": {"code": -32601, "message": "sign-in only"}})
+                    continue
+                return got
+            if stop.asked:
+                return None
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            ready = select.select([process.stdout, 0], [], [], min(left, 0.5))[0]
+            if 0 in ready:
+                stop.read()
+            if process.stdout in ready:
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk or len(pending[0]) > 4 * 1024 * 1024:
+                    raise EOFError()
+                pending[0] += chunk
+
+    def reply(number, deadline):
+        while True:
+            got = message(deadline)
+            if got is None or got.get("id") == number:
+                return got
+
+    def step():
+        return time.monotonic() + CODEX_STEP_SECONDS
+
+    try:
+        send({"id": 1, "method": "initialize",
+              "params": {"clientInfo": {"name": "yuzuno_v2", "title": "Yuzuno", "version": "0.1.0"},
+                         "capabilities": {"experimentalApi": True}}})
+        answer = reply(1, step())
+        if answer is None:
+            emit({"event": "ended", "reason": "cancelled" if stop.asked else "codexTimeout"})
+            return
+        if "error" in answer:
+            emit({"event": "ended", "reason": "codexUnreadable"})
+            return
+        send({"method": "initialized"})
+        send({"id": 2, "method": "account/login/start", "params": {"type": "chatgptDeviceCode"}})
+        answer = reply(2, step())
+        if answer is None:
+            emit({"event": "ended", "reason": "cancelled" if stop.asked else "codexTimeout"})
+            return
+        if "error" in answer:
+            error = answer["error"] if isinstance(answer["error"], dict) else {}
+            emit({"event": "startFailed", "message": words(error.get("message"))})
+            return
+        device = device_fields(answer.get("result") if isinstance(answer.get("result"), dict) else {})
+        if device is None:
+            emit({"event": "ended", "reason": "codexUnreadable"})
+            return
+        login, url, code = device
+        emit({"event": "device", "verificationUrl": url, "userCode": code})
+        deadline = time.monotonic() + seconds
+        while True:
+            got = message(deadline)
+            if got is None:
+                why = "cancelled" if stop.asked else "timedOut"
+                send({"id": 3, "method": "account/login/cancel", "params": {"loginId": login}})
+                stop.asked = False
+                answer = reply(3, time.monotonic() + 5)
+                result = answer.get("result") if isinstance(answer, dict) else None
+                status = result.get("status") if isinstance(result, dict) else None
+                emit({"event": "ended", "reason": why,
+                      "cancel": status if status in ("canceled", "notFound") else "unknown"})
+                return
+            params = got.get("params") if isinstance(got.get("params"), dict) else {}
+            if got.get("method") == "account/login/completed" and params.get("loginId") in (login, None):
+                break
+        if params.get("success") is not True:
+            emit({"event": "completed", "success": False, "error": words(params.get("error"))})
+            return
+        emit({"event": "completed", "success": True})
+        send({"id": 4, "method": "account/read", "params": {"refreshToken": False}})
+        answer = reply(4, step())
+        result = answer.get("result") if isinstance(answer, dict) else None
+        account = result.get("account") if isinstance(result, dict) else None
+        if not isinstance(account, dict):
+            emit({"event": "account", "accountType": None})
+            return
+        kind = account.get("type") if account.get("type") in ("apiKey", "chatgpt", "amazonBedrock", "gcp") else "other"
+        plan = account.get("planType") if kind == "chatgpt" else None
+        emit({"event": "account", "accountType": kind,
+              "planType": plan if isinstance(plan, str) and re.fullmatch(r"[a-z0-9_]{1,40}", plan) else None})
+    except (OSError, EOFError):
+        emit({"event": "ended", "reason": "codexEnded"})
+    finally:
+        try:
+            process.stdin.close()
+        except OSError:
+            pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            process.wait()
+
+
+def read_request():
+    """The request: its first line (Core sends one compact JSON line), or all
+    of stdin when it has no newline. What follows it is a sign-in's own."""
+    data = b""
+    while b"\n" not in data:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        data += chunk
+    line, _, rest = data.partition(b"\n")
+    return json.loads(line.decode("utf-8")), rest
 
 
 # ---- Browse… in New agent: a folder's subfolders (folder_list.rs, YN-284) ----
@@ -786,9 +1429,15 @@ def folders(request):
 
 
 def main():
-    request = json.load(sys.stdin)
+    request, rest = read_request()
     action = request["action"]
     tool_path(request)
+    if action == "claude_login":
+        claude_login(request, rest)
+        return
+    if action == "codex_login":
+        codex_login(request, rest)
+        return
     if action == "read":
         sys.stdout.buffer.write(read_artifact(request["cwd"], request["path"]))
         return
@@ -825,6 +1474,10 @@ def main():
         response = {"hostname": socket.gethostname(), "platform": platform.system(),
                     "home": str(Path.home())}
         try:
+            response["user"] = getpass.getuser()[:256]
+        except Exception:
+            pass
+        try:
             codex = executable(request["codex"])
             version = subprocess.run([codex, "--version"], stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, universal_newlines=True,
@@ -852,38 +1505,56 @@ def main():
         # only; the CLI's login stays its own and is not read here. On a
         # contained machine the CLI runs with its folders under the data root,
         # once they exist: the check creates nothing.
+        version_env = None
         try:
             env = session_env(request, create=False)
         except Exception as error:
             env = None
-            response["claudeError"] = str(error)[:500]
+            state, why = None, None
+            if request.get("contained") is True:
+                try:
+                    state, why = session_folders(request)
+                except Exception as problem:
+                    why = str(problem)
+            if state == "unset":
+                # Not made yet, and they can be: the CLI is still looked for
+                # and asked its version with the folder its sessions will
+                # use, which `--version` doesn't make; its login there is not
+                # asked, since that would start it in folders that don't exist
+                # yet. A sign-in's start makes them (session_env).
+                unset = str(data_root(request).joinpath(*dict(SESSION_FOLDERS)["CLAUDE_CONFIG_DIR"]))
+                response.update({"claudeSessionUnset": True, "claudeConfigDir": unset})
+                version_env = dict(os.environ, CLAUDE_CONFIG_DIR=unset, DISABLE_AUTOUPDATER="1")
+            else:
+                response["claudeError"] = (why or str(error))[:500]
         for name, key in (("node", "node"), ("claude", "claude")):
-            if name == "claude" and env is None:
-                continue
             found = shutil.which(name)
+            if name == "claude" and env is None and version_env is None:
+                # Something in the way of its folders: where the CLI is, so it
+                # reads as found but not usable, not as missing; not run.
+                if found:
+                    response[key] = found
+                continue
             if not found:
                 response[key + "Error"] = "找不到 " + name
                 continue
             try:
                 version = subprocess.run([found, "--version"], stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, universal_newlines=True,
-                                         timeout=10, check=True, env=env).stdout.strip()
+                                         stderr=subprocess.PIPE, universal_newlines=True, timeout=10, check=True,
+                                         env=version_env if name == "claude" and env is None else env).stdout.strip()
                 response.update({key: found, key + "Version": version[:200]})
             except Exception as error:
                 response[key + "Error"] = str(error)[:500]
                 continue
-            if name == "claude":
+            if name == "claude" and env is not None:
                 # Whether this session can use the CLI's own login. No model
-                # call; only these two fields are kept, never account details.
+                # call; only these fields are kept, never account details.
                 try:
                     status = json.loads(subprocess.run([found, "auth", "status", "--json"],
                                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                                        universal_newlines=True, timeout=15, env=env).stdout or "null")
                     if isinstance(status, dict) and isinstance(status.get("loggedIn"), bool):
-                        response["claudeLoggedIn"] = status["loggedIn"]
-                        method = status.get("authMethod")
-                        if isinstance(method, str) and len(method) <= 40:
-                            response["claudeAuthMethod"] = method
+                        response.update(auth_facts(status))
                 except Exception:
                     pass
     else:

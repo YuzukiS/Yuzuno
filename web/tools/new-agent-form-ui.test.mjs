@@ -62,7 +62,7 @@ const defaults = {
   },
 };
 
-function mount() {
+function mount(machines = [local]) {
   const calls = [];
   const errors = [];
   const virtualConsole = new VirtualConsole();
@@ -76,7 +76,8 @@ function mount() {
     calls.push({ url, method: init.method || "GET", body });
     const answer = (status, value) => ({ ok: status < 400, status, json: async () => value, text: async () => JSON.stringify(value) });
     if (url.includes("/agent-defaults")) return answer(200, defaults);
-    if (url.endsWith("/machines")) return answer(200, { machines: [local] });
+    if (url.endsWith("/machines")) return answer(200, { machines });
+    if (url.endsWith("/sign-in")) return answer(200, { launches: [], takesCode: true });
     if (url.includes("/claude/sessions?")) return answer(200, { sessions: [], next: null });
     if (url.endsWith("/models?harness=claude")) return answer(200, { models: [{ id: "sonnet", model: "sonnet", displayName: "Sonnet", supportsAutoMode: true }] });
     if (url.endsWith("/models")) return answer(200, { models: [{ id: "gpt", model: "gpt", displayName: "GPT" }] });
@@ -239,6 +240,39 @@ test("/resume opens on the session's source, and Back shows the form; /new names
     assert.match(q(page, '[role="dialog"]').textContent, /Filled in from Mori: harness, machine, folder and project\./);
     assert.equal(q(page, ".create-continue-head"), null);
     assert.equal(q(page, ".create-folder-source").textContent, "Mori’s folder.", "the folder says where it came from");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
+  }
+});
+
+// YN-283 (Lead 15016): New agent on a contained machine before its first
+// Claude start offers its sign-in at once, as the machine's page does, with
+// no error under the check; a CLI kept from running there says why and
+// offers none.
+test("New agent offers a not-set-up contained machine's Claude sign-in at once; a CLI kept from running says why and offers none", async () => {
+  const FOLDERS = "/home/lab/.yuzuno-lab 必须是当前用户独占的目录，且不能是符号链接";
+  const lab = (id, claude) => ({ id, name: `Lab ${id}`, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab", contained: true,
+    lastCheck: { machineId: id, startedAt: new Date().toISOString(), checkedAt: new Date().toISOString(), durationMs: 40, reachable: true,
+      host: { hostname: "lab-host", platform: "Linux", home: "/home/lab", user: "lab" },
+      harnesses: [{ harness: "claude", supported: true, executable: "/home/lab/.local/bin/claude", ...claude }] } });
+  const fresh = lab("fresh", { found: false, version: "2.1.337 (Claude Code)", signIn: { state: "notSetUp", folder: "/home/lab/.yuzuno-lab/claude-config" },
+    error: "Claude Code is installed there, but Yuzuno's folders for its sessions on this machine are not set up yet. Signing in from this machine's page sets them up." });
+  const folders = lab("folders", { found: false, error: FOLDERS });
+  const page = mount([local, fresh, folders]);
+  try {
+    const section = () => q(page, '[data-claude-sign-in="create"]');
+    await page.render({ initial: { nonce: 1, mode: "new", harness: "claude", machineId: "fresh" } });
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the fresh machine's sign-in button");
+    assert.equal(section().querySelector('[data-sign-in="open"]').textContent, "Sign in to Claude subscription");
+    assert.match(section().textContent, /Yuzuno’s folders for it there aren’t set up yet\. Signing in sets them up\./);
+    assert.equal(q(page, ".remote-machine-status .last-check-error"), null);
+    await page.render({ initial: { nonce: 2, mode: "new", harness: "claude", machineId: "folders" } });
+    await until(() => q(page, ".remote-machine-status .last-check-error"), "the folders' reason");
+    assert.equal(q(page, ".remote-machine-status .last-check-error").textContent, `Claude Code: ${FOLDERS}`);
+    assert.match(section().textContent, /Claude Code was found at the last check but can’t be used yet; the check says why/);
+    assert.equal(section().querySelector('[data-sign-in="open"]'), null);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), []);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();

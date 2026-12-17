@@ -27,6 +27,9 @@ import { ImportCodexSession } from "./ImportCodexSession";
 import { ImportClaudeSession } from "./ImportClaudeSession";
 import { ImportOpenCodeSession } from "./ImportOpenCodeSession";
 import { harnessName, runMachineCheck, type MachineCheck } from "./machine-checks";
+import { claudeSignInRead, type ClaudeAuth } from "./claude-sign-in";
+import { ClaudeSignInSection } from "./ClaudeSignIn";
+import { CodexSignIn, codexSignInRead } from "./SignInLaunch";
 import { DSH_LEVELS, DSH_NAME, dshAvailable, dshLevelName, type DshStatus } from "./dsh";
 import { readKeys, type RoutingKey } from "./routing-keys";
 import { LastCheck } from "./MachinesPage";
@@ -75,6 +78,8 @@ export interface WorkspaceMachine {
   contained?: boolean;
   /** The most recent manual check, shared with the Machines page. */
   lastCheck?: MachineCheck | null;
+  /** What Core holds of its Claude Code login beyond the check (YN-283). */
+  claudeAuth?: ClaudeAuth | null;
 }
 
 /** How the dialog opens for /new and /resume (T-29): New agent or a session
@@ -664,15 +669,21 @@ export function RemoteCreateAgent({
   })();
 
   // ---- The machine's sign-in: one row under the machine ----
-  // Codex and Claude Code say whose login the Agent uses there; OpenCode
-  // where it signs in; DeepSeek Harness the key it runs with.
+  // Codex and Claude Code: that login as the machine's check read it, with
+  // its sign-in (YN-283), once something was read; until then whose login the
+  // Agent uses there. OpenCode: where it signs in; DeepSeek Harness: the key
+  // it runs with.
+  const claudeRead = harness === "claude" && claudeSignInRead(machine);
+  const codexRead = harness === "codex" && codexSignInRead(machine);
   const authRow = isOpenCode
     ? { state: "quiet", icon: <Server size={13} />, text: t.openCodeLogin }
     : isDsh
       ? dshKey
         ? { state: "ok", icon: <KeyRound size={13} />, text: t.dshKeyRow(dshKey.id) }
         : null
-      : { state: "quiet", icon: <Server size={13} />, text: t.login(harnessName(harness), remote ? machine.name : null) };
+      : claudeRead || codexRead
+        ? null
+        : { state: "quiet", icon: <Server size={13} />, text: t.login(harnessName(harness), remote ? machine.name : null) };
   // The connection line shows for an SSH machine; for the Core host only once
   // a check has something to say (it is where Core itself runs).
   const showConnection =
@@ -948,7 +959,7 @@ export function RemoteCreateAgent({
               <div className="create-machine-state">
                 {showConnection && (
                   <div className="remote-machine-status">
-                    <LastCheck check={machine.lastCheck} checking={checking} compact language={language} />
+                    <LastCheck check={machine.lastCheck} checking={checking} compact language={language} signInShown={claudeRead} />
                     <button
                       type="button"
                       className="quiet-button"
@@ -968,6 +979,13 @@ export function RemoteCreateAgent({
                   <p className="remote-field-error" role="alert">
                     {checkError}
                   </p>
+                )}
+                {/* Claude Code's and Codex's login there, as the machine's page shows them (YN-283). */}
+                {claudeRead && (
+                  <ClaudeSignInSection machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
+                )}
+                {codexRead && (
+                  <CodexSignIn machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
                 )}
                 {authRow && (
                   <p className="create-auth" data-state={authRow.state}>

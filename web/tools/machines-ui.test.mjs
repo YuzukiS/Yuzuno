@@ -263,11 +263,18 @@ test("the Core host's Claude Code sign-in check: signed in, unknown, and signed 
     assert.equal(said, "The CLI answered --version. Whether it is signed in could not be checked: `claude auth status` did not answer within 15s");
     assert.ok(chip().classList.contains("found"));
     assert.doesNotMatch(card(page, "local").querySelector(".last-check").textContent, /not signed in/);
-    // Signed out: unavailable, and the reason names where and how to sign in.
+    // Signed out: its CLI is there, and the reason names where and how to
+    // sign in, once: in the machine's Claude sign-in, which says it needs
+    // one, not again under the check (YN-283).
     answer = { ...claude, found: false, error: hint, signIn: { state: "signedOut", method: "none" } };
     render(page, { revision: 2 });
-    await until(() => /unavailable/.test(chip().textContent), "the signed-out answer");
-    assert.equal(card(page, "local").querySelector(".last-check-error").textContent, `Claude Code: ${hint}`);
+    const section = () => card(page, "local").querySelector('[data-claude-sign-in="detail"]');
+    await until(() => /Needs sign-in/.test(section()?.textContent ?? ""), "the signed-out answer");
+    assert.equal(chip().textContent, "Claude Code found · 2.1.295 (Claude Code)");
+    assert.deepEqual(await tipOf(chip()), ["The CLI answered --version and reports it is not signed in."]);
+    assert.equal(card(page, "local").querySelector(".last-check-error"), null);
+    assert.equal(card(page, "local").querySelector('[data-claude-sign-in="detail"] .claude-sign-in-hint').textContent, hint);
+    assert.equal(card(page, "local").textContent.split(hint).length - 1, 1);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
