@@ -520,6 +520,12 @@ test("new agents start in the viewed project with its folder, which they may cha
     assert.equal(project.querySelector("input:checked").value, "p-app");
     assert.ok(![...project.querySelectorAll(".choice-chip")].some((chip) => chip.textContent.includes("Old study")), "archived projects take no new agents");
     assert.ok(folder, "the project's default folder is filled in");
+    // Before a folder is typed, the project chosen fills it in: no project, the machine's default.
+    pick(dialog, "Project", "");
+    await waitFor(() => folder.value === "/workspace", "no project falls back to the machine default");
+    assert.ok(dialog.querySelector(".create-project-default") === null, ".create-project-default is absent");
+    pick(dialog, "Project", "p-app");
+    await waitFor(() => folder.value === "/home/u/app", "the project's folder again");
     type(page, dialog.querySelector('input[placeholder^="Mikan"]'), "Kaze");
     type(page, folder, "/home/u/app-hotfix");
     const remember = dialog.querySelector(".create-project-default input");
@@ -536,9 +542,10 @@ test("new agents start in the viewed project with its folder, which they may cha
 
     page.document.querySelector('[aria-label="Create agent"]').click();
     const again = await waitFor(() => dialogOf(page), "the Create agent dialog opens again");
+    // A typed folder is kept when the project changes (R-102).
     pick(again, "Project", "");
-    await waitFor(() => [...again.querySelectorAll("input")].some((input) => input.value === "/workspace"), "no project falls back to the machine default");
-    assert.ok([...again.querySelectorAll("input")].some((input) => input.value === "/workspace"), "no project falls back to the machine default");
+    await waitFor(() => again.querySelector('[role="radiogroup"][aria-label="Project"] input:checked')?.value === "", "no project");
+    assert.ok([...again.querySelectorAll("input")].some((input) => input.value === "/home/u/app-hotfix"), "the typed folder stays");
     assert.ok(again.querySelector(".create-project-default") === null, ".create-project-default is absent");
   } finally {
     page.close();

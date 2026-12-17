@@ -57,6 +57,13 @@ const turn = (id) => ({
     },
   ],
 });
+/** Continue a session (R-102): the last row of New agent's More options, then the session's source. */
+async function continueFrom(dialog, source) {
+  const toggle = dialog.locator(".create-advanced-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await dialog.locator(".create-continue-entry").click();
+  await dialog.locator(`.create-sources .choice-chip[data-value="${source}"]`).click();
+}
 let server, browser, fixture;
 try {
   let base = realBase;
@@ -71,6 +78,7 @@ try {
 import {RemoteCreateAgent} from ${JSON.stringify(path.join(root, "src/RemoteCreateAgent.tsx"))};
 import {App} from ${JSON.stringify(path.join(root, "src/App.tsx"))};
 import ${JSON.stringify(path.join(root, "src/styles.css"))};import ${JSON.stringify(path.join(root, "src/appearance.css"))};
+
 function Fixture(){const [open,setOpen]=React.useState(true);return <><button onClick={()=>setOpen(true)}>New agent</button><RemoteCreateAgent open={open} close={()=>setOpen(false)} defaultCwd="/workspace" disabled={false} onCreated={(a)=>{window.created=a;setOpen(false)}}/></>};createRoot(document.getElementById('root')).render(location.search.includes('history=1')?<App/>:<Fixture/>);`,
     );
     const result = await build({
@@ -196,9 +204,7 @@ function Fixture(){const [open,setOpen]=React.useState(true);return <><button on
       .getByRole("button", { name: /New agent/ })
       .first()
       .click();
-  await page
-    .getByRole("button", { name: "Existing Codex session", exact: true })
-    .click();
+  await continueFrom(page.locator('[role="dialog"]').last(), "existing");
   await page.getByLabel("Codex session ID").fill(threadId);
   await page
     .getByRole("button", { name: "Preview session", exact: true })

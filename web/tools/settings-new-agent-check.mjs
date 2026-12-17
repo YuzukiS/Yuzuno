@@ -23,6 +23,14 @@ import { extname, join, resolve } from "node:path";
 import { launchBrowser } from "./browser-engine.mjs";
 import { emptyHome, idleJobsBudget, noCiRuns, noConversationInputs, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
 
+/** Continue a session (R-102): the last row of New agent's More options, then the session's source. */
+async function continueFrom(dialog, source) {
+  const toggle = dialog.locator(".create-advanced-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await dialog.locator(".create-continue-entry").click();
+  await dialog.locator(`.create-sources .choice-chip[data-value="${source}"]`).click();
+}
+
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
 assert.notEqual(dist, resolve("dist"));
@@ -232,7 +240,7 @@ for (const run of runs) {
   const openNewAgent = async () => {
     await toList();
     await page.locator(".add-agent").first().click();
-    await dialog.getByRole("button", { name: "New agent", exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Create agent", exact: true }).waitFor();
   };
   const openEditor = async (query, title, editor) => {
     // On a phone an open page hides Settings' directory and its search (YN-8): Back to it.
@@ -319,19 +327,19 @@ for (const run of runs) {
       let again = null;
       try {
         await page.evaluate(() => { document.querySelector('[role="dialog"] form.remote-create').__t51 = "kept"; });
-        await dialog.getByRole("button", { name: "Existing Codex session", exact: true }).click();
+        await continueFrom(dialog, "existing");
         codex = await page.evaluate(() => ({ plays: window.__plays(document.querySelector('[role="dialog"] .session-import')?.parentElement) }));
         await dialog.getByLabel("Codex session ID").fill(THREAD);
         await dialog.getByRole("button", { name: "Preview session", exact: true }).click();
         await dialog.locator(".session-preview").waitFor({ timeout: 5000 });
         await page.waitForTimeout(250);
-        await dialog.getByRole("button", { name: "New agent", exact: true }).click();
+        await dialog.getByRole("button", { name: "Back to New agent", exact: true }).click();
         back = await page.evaluate(() => {
           const form = document.querySelector('[role="dialog"] form.remote-create');
           return { plays: window.__plays(form?.parentElement), same: form?.__t51 === "kept" };
         });
         await page.waitForTimeout(250);
-        await dialog.getByRole("button", { name: "Existing Codex session", exact: true }).click();
+        await continueFrom(dialog, "existing");
         await frames();
         again = await page.evaluate(() => ({
           id: document.querySelector('[role="dialog"] #import-session-id')?.value ?? null,
@@ -341,7 +349,7 @@ for (const run of runs) {
         codex = { error: String(error).slice(0, 200) };
       }
       measured.sx02 = { codex, back, again, previews: report.previews };
-      ok(`${tag}: New agent → Existing Codex session and back: the pane switched to ${motion("fades in over small, opacity only", "shows with nothing playing")}`,
+      ok(`${tag}: New agent → Continue a session from Codex and back: the pane switched to ${motion("fades in over small, opacity only", "shows with nothing playing")}`,
         fadedSmall(codex?.plays, reduced) && fadedSmall(back?.plays, reduced), measured.sx02);
       ok(`${tag}: across the switches the New form stays the same element, and the session ID typed and previewed there are kept, read once`,
         back?.same === true && again?.id === THREAD && again.preview === true && report.previews === 1, measured.sx02);
@@ -401,7 +409,8 @@ for (const run of runs) {
       let escaped = null;
       let reopened = null;
       try {
-        await dialog.getByRole("button", { name: "New agent", exact: true }).click();
+        const backToNew = dialog.getByRole("button", { name: "Back to New agent", exact: true });
+        if (await backToNew.isVisible().catch(() => false)) await backToNew.click();
         await page.waitForTimeout(250);
         const add = dialog.getByRole("button", { name: "Add SSH machine" });
         await add.click();

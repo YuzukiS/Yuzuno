@@ -26,6 +26,14 @@ import { extname, join, resolve } from "node:path";
 import { launchBrowser } from "./browser-engine.mjs";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
 
+/** Continue a session (R-102): the last row of New agent's More options, then the session's source. */
+async function continueFrom(dialog, source) {
+  const toggle = dialog.locator(".create-advanced-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await dialog.locator(".create-continue-entry").click();
+  await dialog.locator(`.create-sources .choice-chip[data-value="${source}"]`).click();
+}
+
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
 assert.notEqual(dist, resolve("dist"));
@@ -401,11 +409,10 @@ for (const run of runs) {
   const since = (from) => page2.evaluate((from) => window.__frames.slice(from), from);
   const at = () => page2.evaluate(() => window.__now());
   /** Creates an Agent named `name` from `opener`, and returns its row's frames from the press on.
-   * The dialog opens in the mode it was last left in (an import, after one), so New agent is chosen first. */
+   * An ordinary opening always starts on New agent's form, even after an import (R-102). */
   const create = async (opener, name) => {
     await opener.click({ timeout: 10_000 });
     const dialog = page2.locator('[role="dialog"]').last();
-    await dialog.locator(".agent-create-modes").getByRole("button", { name: "New agent", exact: true }).click();
     await dialog.getByLabel("Name", { exact: true }).fill(name);
     const from = await at();
     await dialog.getByRole("button", { name: "Create agent", exact: true }).click();
@@ -415,7 +422,7 @@ for (const run of runs) {
   const importSession = async (threadId) => {
     await page2.locator(".rail-top").getByRole("button", { name: "Create agent", exact: true }).click({ timeout: 10_000 });
     const dialog = page2.locator('[role="dialog"]').last();
-    await dialog.getByRole("button", { name: "Existing Codex session", exact: true }).click();
+    await continueFrom(dialog, "existing");
     await dialog.locator("#import-session-id").fill(threadId);
     await dialog.getByRole("button", { name: "Preview session", exact: true }).click();
     const add = dialog.getByRole("button", { name: "Add to workspace", exact: true });

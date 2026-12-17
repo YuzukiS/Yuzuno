@@ -4266,9 +4266,10 @@ test("desktop presentation keeps requests, events, and artifacts on the configur
     page.document.querySelector('[aria-label="Close dialog"]').click();
     page.document.querySelector('[aria-label="Create agent"]').click();
     await pause();
+    // The Core host, named as such, with the login a new Agent uses there.
     assert.match(
       page.document.querySelector('[role="dialog"]').textContent,
-      /machine running your workspace Core/,
+      /Core host.*Uses the Codex login on your Core host/,
     );
   } finally {
     page.close();
@@ -6619,8 +6620,9 @@ test("a Codex Agent's /permissions, /fork, /new, /resume and /status open their 
     await closeDialog();
 
     await sendDraft(page, "/resume");
-    await until(() => [...page.document.querySelectorAll('[aria-pressed="true"]')].some((b) => b.textContent === "Existing Codex session"),
-      "Existing Codex session to open");
+    await until(() => page.document.querySelector('input[name="continue-source"]:checked')?.value === "existing",
+      "Continue a session, from Codex, to open");
+    assert.ok([...dialog().querySelectorAll("button")].some((b) => b.textContent.trim() === "Back to New agent"), "with the way back");
     await closeDialog();
 
     page.scrollTargets.length = 0;
@@ -6655,8 +6657,8 @@ test("a Claude Agent's /new and /resume open New agent for Claude; its /status i
     assert.equal(chosen(page, "Harness"), "claude");
     await closeModal(page);
     await sendDraft(page, "/resume");
-    await until(() => [...page.document.querySelectorAll('[aria-pressed="true"]')].some((b) => b.textContent === "Existing Claude session"),
-      "Existing Claude session to open");
+    await until(() => page.document.querySelector('input[name="continue-source"]:checked')?.value === "claude",
+      "Continue a session, from Claude Code, to open");
     await closeModal(page);
     assert.deepEqual(posts(page), []);
     await sendDraft(page, "/status");

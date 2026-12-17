@@ -18,6 +18,14 @@ import { extname, resolve } from "node:path";
 import { launchBrowser } from "./browser-engine.mjs";
 import { emptyHome, idleJobsBudget, noCiRuns, noConversationInputs, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
 
+/** Continue a session (R-102): the last row of New agent's More options, then the session's source. */
+async function continueFrom(dialog, source) {
+  const toggle = dialog.locator(".create-advanced-toggle");
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
+  await dialog.locator(".create-continue-entry").click();
+  await dialog.locator(`.create-sources .choice-chip[data-value="${source}"]`).click();
+}
+
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
 assert.notEqual(dist, resolve("dist"));
@@ -232,12 +240,12 @@ try {
           await dialog.getByRole("button", { name: "Cancel", exact: true }).waitFor();
           if (c.key === "SX-25") await dialog.getByLabel("Name", { exact: true }).fill("Peach");
           else if (c.key === "SX-35") {
-            await dialog.getByRole("button", { name: "Existing Codex session", exact: true }).click();
+            await continueFrom(dialog, "existing");
             await dialog.getByLabel("Codex session ID").fill(THREAD);
             await dialog.getByRole("button", { name: "Preview session", exact: true }).click();
             await dialog.locator(".session-preview").waitFor();
           } else {
-            await dialog.getByRole("button", { name: "Existing Claude session", exact: true }).click();
+            await continueFrom(dialog, "claude");
             await dialog.getByRole("button", { name: "Fix the build" }).first().click();
             await dialog.getByRole("button", { name: c.pressed, exact: true }).waitFor();
           }

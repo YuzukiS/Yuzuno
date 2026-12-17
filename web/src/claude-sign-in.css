@@ -37,6 +37,10 @@
   color: var(--ink);
   text-align: start;
 }
+/* In New agent's rows under the machine, spaced by that list. */
+.create-machine-state > .claude-sign-in {
+  margin: 0;
+}
 .claude-sign-in p {
   margin: 7px 0;
   color: var(--muted);

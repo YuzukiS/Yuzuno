@@ -134,6 +134,12 @@ const offered = (page, label) => [...(group(page, label)?.querySelectorAll("inpu
 const labels = (page, label) => [...(group(page, label)?.querySelectorAll(".choice-chip-label") || [])].map((node) => node.textContent);
 const picked = (page, label) => group(page, label)?.querySelector("input:checked")?.value;
 const choice = (page, label, value) => group(page, label)?.querySelector(`input[value="${value}"]`);
+/** More… beside the harnesses: OpenCode and DeepSeek Harness wait behind it (R-102). */
+const moreButton = (page) => [...page.document.querySelectorAll("button")].find((b) => ["More…", "更多…"].includes(b.textContent.trim()));
+async function more(page) {
+  moreButton(page)?.click();
+  await tick();
+}
 async function pick(page, label, value) {
   choice(page, label, value).click();
   await tick();
@@ -160,9 +166,13 @@ test("New agent offers DeepSeek Harness only while Core says it starts it", asyn
       await page.open({ dsh });
       await until(() => offered(page, "Harness").length > 0, "the harness choices");
       assert.deepEqual(offered(page, "Harness"), ["codex", "claude"], `nothing for ${JSON.stringify(dsh)}`);
+      assert.equal(moreButton(page), undefined, "nothing behind More…");
     }
     await page.open({ dsh: AVAILABLE });
+    assert.deepEqual(offered(page, "Harness"), ["codex", "claude"], "behind More… until asked for");
+    await more(page);
     assert.deepEqual(offered(page, "Harness"), ["codex", "claude", "dsh"]);
+    assert.equal(moreButton(page), undefined, "More… gives way to what it held");
     const chip = choice(page, "Harness", "dsh").closest("label");
     assert.equal(chip.querySelector(".choice-chip-label").textContent, "DeepSeek Harness");
     assert.equal(chip.querySelector("small").textContent, "0.2.2-rc.3", "the version Core found");
@@ -181,6 +191,7 @@ test("a new DeepSeek Harness Agent runs on the Core host with a DeepSeek key and
     await until(() => offered(page, "Where to work").includes("studio"), "the machines");
     await pick(page, "Where to work", "studio");
     assert.equal(picked(page, "Where to work"), "studio");
+    await more(page);
     await pick(page, "Harness", "dsh");
     // The Core host only: back there, and SSH machines can't be chosen.
     assert.equal(picked(page, "Where to work"), "local");
@@ -197,7 +208,7 @@ test("a new DeepSeek Harness Agent runs on the Core host with a DeepSeek key and
     await until(() => group(page, "DeepSeek key"), "the keys");
     assert.deepEqual(offered(page, "DeepSeek key"), ["deepseek", "deepseek-team"], "DeepSeek's keys only");
     assert.equal(picked(page, "DeepSeek key"), "deepseek", "the first one, until another is chosen");
-    assert.match(page.document.body.textContent, /it runs with this key from Settings → Accounts & keys/);
+    assert.equal(page.document.querySelector(".create-auth").textContent, "Runs with the DeepSeek key deepseek", "the key, under the machine");
     // Its three levels, Ask you first unless chosen; never Read only, and none of Codex's or Claude's own.
     assert.deepEqual(offered(page, "Permissions"), ["ask", "auto", "full"]);
     assert.deepEqual(labels(page, "Permissions"), ["Ask you first", "Auto-approve", "Full access"]);
@@ -207,6 +218,7 @@ test("a new DeepSeek Harness Agent runs on the Core host with a DeepSeek key and
       "what it is, and Core's note of its version");
 
     await pick(page, "DeepSeek key", "deepseek-team");
+    assert.equal(page.document.querySelector(".create-auth").textContent, "Runs with the DeepSeek key deepseek-team");
     await pick(page, "Permissions", "auto");
     await type(page, "Name", "Dune");
     const body = await submit(page);
@@ -233,14 +245,15 @@ test("without a DeepSeek key that is set, the dialog says where to add one and c
   const page = mount({ keys: [key("anthropic", "anthropic"), key("deepseek-old", "deepseek", { set: false })] });
   try {
     await page.open({ dsh: AVAILABLE });
-    await until(() => offered(page, "Harness").includes("dsh"), "dsh offered");
+    await until(() => moreButton(page), "More… offered");
+    await more(page);
     await pick(page, "Harness", "dsh");
     await until(() => page.document.querySelector(".create-dsh-no-key"), "the missing key");
     assert.equal(page.document.querySelector(".create-dsh-no-key").textContent,
       "DeepSeek Harness needs a DeepSeek key: add one in Settings → Accounts & keys.");
-    const old = choice(page, "DeepSeek key", "deepseek-old");
-    assert.ok(old.disabled, "a key not set can't be chosen");
-    assert.equal(old.closest("label").querySelector("small").textContent, "not set");
+    // No key set: nothing to choose, and no key named under the machine.
+    assert.equal(group(page, "DeepSeek key"), null);
+    assert.equal(page.document.querySelector(".create-auth"), null);
     await type(page, "Name", "Dune");
     assert.ok(createButton(page).disabled, "nothing to create with");
     page.document.querySelector("form.remote-create").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
@@ -254,12 +267,14 @@ test("the dialog's DeepSeek Harness words in Chinese", async () => {
   const page = mount({ language: "zh-Hans" });
   try {
     await page.open({ dsh: AVAILABLE });
-    await until(() => offered(page, "Harness").includes("dsh"), "dsh offered");
+    await until(() => moreButton(page), "更多… offered");
+    await more(page);
     await pick(page, "Harness", "dsh");
     await until(() => group(page, "DeepSeek key"), "the keys");
     assert.deepEqual(labels(page, "权限"), ["先问你", "自动审批", "完全放开"]);
     const text = page.document.body.textContent;
-    assert.match(text, /DeepSeek Harness 在这里没有自己的登录：它用「设置 → 账号与密钥」里的这个 key 运行。/);
+    assert.match(text, /用 DeepSeek key「deepseek」运行/);
+    assert.match(text, /只在 Core 主机上运行。/);
     assert.match(text, /它在任何级别都不限网络，所以不提供只读。/);
     assert.match(text, /请求里也不附带会话日志/);
     assert.deepEqual(page.errors, []);

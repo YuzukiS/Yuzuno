@@ -454,6 +454,14 @@ type CodexProps = {
   onChanged?: () => void;
 };
 
+/** Whether a machine's last check reached it and found Codex there: only then is its Codex
+ * login shown (`CodexSignIn`); until then New agent says only whose login an Agent uses there. */
+export function codexSignInRead(machine: Pick<WorkspaceMachine, "lastCheck">) {
+  const check = machine.lastCheck;
+  const codex = check?.harnesses.find((h) => h.harness === "codex");
+  return !!check?.reachable && !!codex?.found && !!codex.version;
+}
+
 export function CodexSignIn(props: CodexProps) {
   // Another machine starts closed, as its sign-in starts from nothing.
   return <CodexSection key={props.machine.id} {...props} />;
@@ -465,7 +473,7 @@ function CodexSection({ machine, place = "detail", language, now = Date.now(), o
   const [open, setOpen] = useState(false);
   const check = machine.lastCheck;
   const codex = check?.harnesses.find((h) => h.harness === "codex");
-  if (!check?.reachable || !codex?.found || !codex.version) return null;
+  if (!check || !codex || !codexSignInRead(machine)) return null;
   const who = [machine.name, check.host?.user].filter(Boolean).join(" · ");
   const view = codexView(check, machine.name, language, now);
   return (

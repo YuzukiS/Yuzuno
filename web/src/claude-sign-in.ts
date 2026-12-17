@@ -91,6 +91,12 @@ function scopeOf(value: unknown): ScopeAuth | null {
   };
 }
 
+/** Whether anything of a machine's Claude Code login was read: its last check, or a Turn that
+ * couldn't sign in there. Until then New agent says only whose login an Agent uses there. */
+export function claudeSignInRead(machine: { lastCheck?: MachineCheck | null; claudeAuth?: unknown }) {
+  return !!machine.lastCheck || !!claudeAuthOf(machine.claudeAuth)?.failure;
+}
+
 /** Core's `claudeAuth`, each field checked; null when it isn't one. */
 export function claudeAuthOf(value: unknown): ClaudeAuth | null {
   const main = scopeOf(value);
