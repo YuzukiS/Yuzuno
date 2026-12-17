@@ -22,6 +22,8 @@ export type Launch = {
   reason?: string;
   message?: string;
   exitCode?: number;
+  /** The host of a page Codex gave that isn't OpenAI's: neither it nor its code is shown. */
+  unverifiedHost?: string;
   account?: { signedIn: boolean; method?: string; provider?: string; plan?: string };
   checked?: boolean;
 };
@@ -129,10 +131,13 @@ export const launchWords = strings({
     stillSignedOut: () => "The CLI finished but still reports it is not signed in.",
     statusUnreadable: () => "The CLI finished, but whether it is signed in couldn't be read. Check the machine again.",
     denied: () => "The sign-in was denied on OpenAI's page.",
+    codexUnverifiedPage: (machine: string, _code?: number, host?: string) =>
+      `Codex on ${machine} gave a sign-in page ${host ? `on ${host}` : "that couldn't be read"}, not OpenAI's own (auth.openai.com/codex/device). Yuzuno didn't show it or its code, and stopped this sign-in. That Codex may be set to another sign-in server (CODEX_APP_SERVER_LOGIN_ISSUER).`,
+    codexUnreadable: (machine: string) => `Codex on ${machine} answered the device sign-in in a way Yuzuno couldn't read, so nothing was shown.`,
     codexTimedOut: () => "Codex ended the device sign-in after 15 minutes.",
     unsupported: () => "Signing in from Yuzuno isn't available on this computer.",
     other: (machine: string) => `The sign-in on ${machine} stopped before it finished.`,
-  } as Record<string, (machine: string, code?: number) => string>,
+  } as Record<string, (machine: string, code?: number, host?: string) => string>,
   replaced: "A new sign-in started elsewhere replaced this one.",
   codexTitle: "Codex sign-in",
   codexLine: (version: string) => `Codex ${version}. The machine check doesn't read Codex's sign-in; a sign-in here reports it when it ends.`,
@@ -197,6 +202,9 @@ export const launchWords = strings({
     stillSignedOut: () => "CLI 已结束，但仍报告未登录。",
     statusUnreadable: () => "CLI 已结束，但读不到它是否已登录。请重新检查这台机器。",
     denied: () => "登录在 OpenAI 页面被拒绝。",
+    codexUnverifiedPage: (machine: string, _code?: number, host?: string) =>
+      `${machine} 的 Codex 给出的登录页${host ? `位于 ${host}` : "无法解析"}，不是 OpenAI 官方页面（auth.openai.com/codex/device）。Yuzuno 没有显示该页面和设备码，并已停止此次登录。那台机器的 Codex 可能被设为其他登录服务器（CODEX_APP_SERVER_LOGIN_ISSUER）。`,
+    codexUnreadable: (machine: string) => `${machine} 的 Codex 对设备码登录的回答无法读取，因此没有显示任何内容。`,
     codexTimedOut: () => "Codex 在 15 分钟后结束了设备码登录。",
     unsupported: () => "这台电脑不支持从 Yuzuno 登录。",
     other: (machine: string) => `${machine} 上的登录在完成前停止了。`,
@@ -210,7 +218,7 @@ export const launchWords = strings({
 /** Why a launch ended, in words. */
 export function reasonText(launch: Launch, machine: string, language: Language) {
   const reasons = launchWords(language).reasons;
-  return (reasons[launch.reason ?? ""] ?? reasons.other)(machine, launch.exitCode);
+  return (reasons[launch.reason ?? ""] ?? reasons.other)(machine, launch.exitCode, launch.unverifiedHost);
 }
 
 /** A deadline as a time of day. */

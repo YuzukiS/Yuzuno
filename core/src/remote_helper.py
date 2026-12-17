@@ -811,14 +811,14 @@ def claude_login(request, rest):
 
 
 def device_fields(result):
-    """The device sign-in Codex started: its official page and short code."""
+    """The device sign-in Codex started: its login ID, page and code. The page
+    and code go to Core as Codex gave them, only bounded to fit an event line:
+    Core checks the page where it takes it in (sign_in_launch.rs `apply`),
+    shows only OpenAI's own, and otherwise cancels this sign-in."""
     url, code, login = result.get("verificationUrl"), result.get("userCode"), result.get("loginId")
-    if result.get("type") != "chatgptDeviceCode" or not isinstance(login, str) or not login:
+    if result.get("type") != "chatgptDeviceCode" or not isinstance(login, str) or not login or len(login) > 200:
         return None
-    if not isinstance(url, str) or not re.fullmatch(r"https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~/%-]*)?", url) \
-            or len(url) > 300:
-        return None
-    if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]{4,32}", code):
+    if not isinstance(url, str) or len(url) > 512 or not isinstance(code, str) or len(code) > 64:
         return None
     return login, url, code
 

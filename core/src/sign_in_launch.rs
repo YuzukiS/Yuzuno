@@ -15,11 +15,15 @@
 //!   output is never passed on. A Codex device sign-in's official page and
 //!   short code are shown to the browser that started it (its `key`), where
 //!   the user enters the code on OpenAI's page; Codex keeps what it is given.
+//!   Core checks that page where it takes it in, from this host or a
+//!   machine's helper (`apply`): only OpenAI's own
+//!   (`sign_in_drivers::OFFICIAL_DEVICE_PAGE`) is shown; any other ends the
+//!   launch, naming its host, and its sign-in is cancelled.
 //! - A launch lives in memory only, one at a time per machine and CLI, and
 //!   nothing of it is logged or stored. After it, the CLI is asked whether
 //!   it is signed in, and the machine is checked again.
-pub use crate::sign_in_drivers::Device;
-use crate::sign_in_drivers::{device_of, local_claude, local_codex, over_ssh, ClaudeHost};
+pub use crate::sign_in_drivers::{Device, OFFICIAL_DEVICE_PAGE};
+use crate::sign_in_drivers::{device_of, local_claude, local_codex, over_ssh, ClaudeHost, NotShown};
 use crate::{remote::RemoteMachine, server::ApiError, workspace::Workspace};
 use anyhow::{bail, Context, Result};
 use axum::{
@@ -115,6 +119,10 @@ pub struct Launch {
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
+    /// The host of a page Codex gave that is not OpenAI's
+    /// (`codexUnverifiedPage`); neither that page nor its code is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unverified_host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Account>,
     /// Whether the machine check after a sign-in was stored.
@@ -197,13 +205,18 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
     };
     match event["event"].as_str().unwrap_or_default() {
         "started" => launch.phase = Phase::Waiting,
-        "device" => match device_of(&json!({"type": "chatgptDeviceCode", "loginId": "-",
-            "verificationUrl": event["verificationUrl"], "userCode": event["userCode"]})) {
-            Some((_, device)) => {
+        // The one place a device sign-in's page is taken in, from this host
+        // or a machine's helper; a page not shown ends the launch.
+        "device" => match device_of(&event["verificationUrl"], &event["userCode"]) {
+            Ok(device) => {
                 launch.device = Some(device);
                 launch.phase = Phase::Waiting;
             }
-            None => ended(launch, Phase::Failed, "codexUnreadable"),
+            Err(NotShown::Unverified(host)) => {
+                launch.unverified_host = host;
+                ended(launch, Phase::Failed, "codexUnverifiedPage");
+            }
+            Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "codexUnreadable"),
         },
         "exited" => {
             let code = event["code"].as_i64().and_then(|code| i32::try_from(code).ok());
@@ -307,7 +320,8 @@ impl Workspace {
             phase: Phase::Starting,
             started_at: stamp(now),
             deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
-            ended_at: None, device: None, reason: None, message: None, exit_code: None, account: None, checked: None,
+            ended_at: None, device: None, reason: None, message: None, exit_code: None, unverified_host: None,
+            account: None, checked: None,
         };
         let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let (cancel, cancelled) = watch::channel(false);
@@ -359,6 +373,14 @@ impl Workspace {
         Ok(launch)
     }
 
+    /// Asks this launch's CLI to stop; nothing else of the launch changes.
+    fn sign_in_stop(&self, launch: &Launch) {
+        let entries = self.sign_in.entries.lock().unwrap();
+        if let Some(entry) = entries.get(&(launch.machine_id.clone(), launch.harness)).filter(|entry| entry.launch.id == launch.id) {
+            let _ = entry.cancel.send(true);
+        }
+    }
+
     fn sign_in_update(&self, launch: &Launch, change: impl FnOnce(&mut Launch)) -> Option<Launch> {
         let mut entries = self.sign_in.entries.lock().unwrap();
         let entry = entries.get_mut(&(launch.machine_id.clone(), launch.harness))
@@ -388,7 +410,12 @@ impl Workspace {
             })
         };
         while let Some(event) = rx.recv().await {
-            self.sign_in_update(&launch, |launch| apply(launch, &event));
+            let now = self.sign_in_update(&launch, |launch| apply(launch, &event));
+            // Ended by what Core read (a page it doesn't show, say) while the
+            // CLI still runs: that CLI is asked to stop, as a cancel does.
+            if now.is_some_and(|now| now.phase.ended()) {
+                self.sign_in_stop(&launch);
+            }
         }
         let _ = driver.await;
         let ended = self.sign_in_update(&launch, |launch| {

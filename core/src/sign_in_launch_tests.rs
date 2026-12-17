@@ -20,7 +20,7 @@ fn launch(harness: Harness) -> Launch {
     Launch {
         id: "l-1".into(), machine_id: "lab".into(), harness, phase: Phase::Starting,
         started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, reason: None,
-        message: None, exit_code: None, account: None, checked: None,
+        message: None, exit_code: None, unverified_host: None, account: None, checked: None,
     }
 }
 
@@ -66,10 +66,10 @@ fn a_launchs_events_read_as_what_the_user_is_told() {
         assert_eq!(summary(&applied(Harness::Claude, &[json!({"event": "ended", "reason": reason})])), (Phase::Failed, Some(reason)));
     }
 
-    let device = json!({"event": "device", "verificationUrl": "https://auth.example.test/codex/device", "userCode": "ABCD-1234"});
+    let device = json!({"event": "device", "verificationUrl": "https://auth.openai.com/codex/device", "userCode": "ABCD-1234"});
     let waiting = applied(Harness::Codex, &[device.clone()]);
     assert_eq!((waiting.phase, waiting.device.clone()), (Phase::Waiting, Some(Device {
-        verification_url: "https://auth.example.test/codex/device".into(), user_code: "ABCD-1234".into() })));
+        verification_url: OFFICIAL_DEVICE_PAGE.into(), user_code: "ABCD-1234".into() })));
     let plus = applied(Harness::Codex, &[device.clone(), json!({"event": "completed", "success": true}),
         json!({"event": "account", "accountType": "chatgpt", "planType": "plus", "email": EMAIL})]);
     assert_eq!((plus.phase, plus.account.clone()), (Phase::SignedIn, Some(Account { signed_in: true,
@@ -96,24 +96,47 @@ fn a_launchs_events_read_as_what_the_user_is_told() {
     let long = "x".repeat(2000) + "\u{1b}[31m";
     let bounded = applied(Harness::Codex, &[json!({"event": "startFailed", "message": long})]);
     assert!(bounded.message.as_deref().unwrap().chars().count() <= 300 && !bounded.message.unwrap().contains('\u{1b}'));
-    let plain = applied(Harness::Codex, &[json!({"event": "device", "verificationUrl": "http://auth.example.test/device", "userCode": "ABCD-1234"})]);
-    assert_eq!((summary(&plain), plain.device.clone()), ((Phase::Failed, Some("codexUnreadable")), None));
+    let elsewhere = applied(Harness::Codex, &[json!({"event": "device", "verificationUrl": "https://auth.example.test/codex/device", "userCode": "ABCD-1234"})]);
+    assert_eq!((summary(&elsewhere), elsewhere.device.clone(), elsewhere.unverified_host.as_deref()),
+        ((Phase::Failed, Some("codexUnverifiedPage")), None, Some("auth.example.test")));
+    let no_code = applied(Harness::Codex, &[json!({"event": "device", "verificationUrl": OFFICIAL_DEVICE_PAGE})]);
+    assert_eq!((summary(&no_code), no_code.device.clone()), ((Phase::Failed, Some("codexUnreadable")), None));
     let cancelled = applied(Harness::Codex, &[device.clone(), json!({"event": "ended", "reason": "cancelled", "cancel": "canceled"}),
         json!({"event": "account", "accountType": "chatgpt"})]);
     assert_eq!(summary(&cancelled), (Phase::Cancelled, Some("cancelled")), "an ended launch takes nothing later");
 }
 
-/// Only Codex's device sign-in is taken: an https page and a short code.
+/// Only OpenAI's own device page is shown, and then as
+/// `OFFICIAL_DEVICE_PAGE` itself, never the text given; with a short code.
+/// Any other page is named by its host, if it has one; no page or an odd
+/// code is unreadable.
 #[test]
-fn only_a_device_sign_ins_https_page_and_short_code_are_taken() {
-    let base = json!({"type": "chatgptDeviceCode", "loginId": "login-1", "verificationUrl": "https://auth.example.test/codex/device", "userCode": "ABCD-1234"});
-    assert!(device_of(&base).is_some());
-    for (field, value) in [("type", json!("chatgpt")), ("type", json!("apiKey")), ("verificationUrl", json!("http://auth.example.test/x")),
-        ("verificationUrl", json!("https://auth.example.test/x?next=javascript:1")), ("verificationUrl", json!("javascript:alert(1)")),
-        ("userCode", json!("AB")), ("userCode", json!("ABCD 1234")), ("userCode", json!("<b>x</b>")), ("loginId", json!(""))] {
-        let mut changed = base.clone();
-        changed[field] = value.clone();
-        assert!(device_of(&changed).is_none(), "{field}: {value}");
+fn only_openais_own_device_page_is_shown() {
+    let code = json!("ABCD-1234");
+    let official = Device { verification_url: OFFICIAL_DEVICE_PAGE.into(), user_code: "ABCD-1234".into() };
+    for given in ["https://auth.openai.com/codex/device", "HTTPS://Auth.OpenAI.com/codex/device", "https://auth.openai.com:443/codex/device"] {
+        assert_eq!(device_of(&json!(given), &code), Ok(official.clone()), "{given}");
+    }
+    for (given, host) in [
+        ("http://auth.openai.com/codex/device", Some("auth.openai.com")),
+        ("https://auth.openai.com.example.test/codex/device", Some("auth.openai.com.example.test")),
+        ("https://auth.openai.com@example.test/codex/device", Some("example.test")),
+        ("https://someone@auth.openai.com/codex/device", Some("auth.openai.com")),
+        ("https://auth.openai.com:8443/codex/device", Some("auth.openai.com")),
+        ("https://auth.openai.com/codex/device/", Some("auth.openai.com")),
+        ("https://auth.openai.com/codex/device?next=https://example.test", Some("auth.openai.com")),
+        ("https://auth.openai.com/codex/device#example", Some("auth.openai.com")),
+        ("https://auth.openai.com/codex/x/../../device", Some("auth.openai.com")),
+        ("https://auth.example.test/codex/device", Some("auth.example.test")),
+        ("https://192.0.2.7/codex/device", Some("192.0.2.7")),
+        ("javascript:alert(1)", None),
+        ("auth.openai.com/codex/device", None),
+    ] {
+        assert_eq!(device_of(&json!(given), &code), Err(NotShown::Unverified(host.map(str::to_owned))), "{given}");
+    }
+    for (url, code) in [(json!(null), json!("ABCD-1234")), (json!(42), json!("ABCD-1234")), (json!(OFFICIAL_DEVICE_PAGE), json!(null)),
+        (json!(OFFICIAL_DEVICE_PAGE), json!("AB")), (json!(OFFICIAL_DEVICE_PAGE), json!("ABCD 1234")), (json!(OFFICIAL_DEVICE_PAGE), json!("<b>x</b>"))] {
+        assert_eq!(device_of(&url, &code), Err(NotShown::Unreadable), "{url} {code}");
     }
 }
 
@@ -324,7 +347,7 @@ async fn machines_sign_ins_run_on_their_own_cli_and_stay_apart() {
     let (_, key_b) = ws.sign_in_start("sign-in-b", Harness::Codex).await.unwrap();
     assert_ne!(key_a, key_b);
     let waiting = reach(&ws, "sign-in-a", Harness::Codex, Some(&key_a), Phase::Waiting).await;
-    assert_eq!(waiting.device.map(|d| d.user_code).as_deref(), Some("ABCD-1234"));
+    assert_eq!(waiting.device.map(|d| (d.verification_url, d.user_code)), Some((OFFICIAL_DEVICE_PAGE.into(), "ABCD-1234".into())));
     reach(&ws, "sign-in-b", Harness::Codex, Some(&key_b), Phase::Waiting).await;
     assert!(ws.sign_in_launches("sign-in-a", None)[0].device.is_none(), "no key, no code");
     assert!(ws.sign_in_launches("sign-in-b", Some(&key_a))[0].device.is_none(), "another launch's key, no code");
@@ -358,6 +381,32 @@ async fn machines_sign_ins_run_on_their_own_cli_and_stay_apart() {
     assert!(refused.to_string().contains("contained"), "{refused}");
     assert!(noted(&bin_c, "calls").is_empty());
     assert!(ws.sign_in_start("sign-in-unknown", Harness::Codex).await.is_err());
+}
+
+/// A Codex that gives a page other than OpenAI's, on the Core host and over
+/// SSH alike: Core shows neither that page nor its code, says whose host it
+/// was, and the sign-in is cancelled in Codex at once, not left to run.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_page_not_openais_is_not_shown_and_its_sign_in_is_cancelled() {
+    let elsewhere = |bin: &std::path::Path| std::fs::write(bin.join("page"), "https://auth.example.test/codex/device").unwrap();
+    let (_host, local_bin) = stand_in(CODEX, "codex", "wait");
+    elsewhere(&local_bin);
+    let (_tmp, ws) = lab(&local_bin.join("codex").to_string_lossy());
+    let (_ssh, ssh_bin) = stand_in(CODEX, "codex", "wait");
+    elsewhere(&ssh_bin);
+    machine(&ws, "sign-in-elsewhere", &ssh_bin, true, false);
+    for (machine, bin) in [("local", &local_bin), ("sign-in-elsewhere", &ssh_bin)] {
+        let clock = std::time::Instant::now();
+        let (_, key) = ws.sign_in_start(machine, Harness::Codex).await.unwrap();
+        let refused = reach(&ws, machine, Harness::Codex, Some(&key), Phase::Failed).await;
+        assert_eq!((refused.reason.as_deref(), refused.unverified_host.as_deref(), refused.device.as_ref()),
+            (Some("codexUnverifiedPage"), Some("auth.example.test"), None), "{machine}");
+        let shown = serde_json::to_string(&ws.sign_in_launches(machine, Some(&key))).unwrap();
+        assert!(!shown.contains("ABCD-1234") && !shown.contains("/codex/device"), "{machine}: {shown}");
+        assert!(noted(bin, "calls").contains("account/login/cancel login-1\n"), "{machine}: {}", noted(bin, "calls"));
+        assert!(clock.elapsed() < Duration::from_secs(15), "{machine}: cancelled at once, not at its time limit");
+    }
 }
 
 /// Over SSH, Claude Code's sign-in runs under the helper's terminal, in the

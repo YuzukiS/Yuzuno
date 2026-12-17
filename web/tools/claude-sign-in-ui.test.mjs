@@ -347,7 +347,7 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
   const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
   const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
     lastCheck: check([codex], { machineId: "mini" }) };
-  const device = { verificationUrl: "https://auth.example.test/codex/device", userCode: "ABCD-1234" };
+  const device = { verificationUrl: "https://auth.openai.com/codex/device", userCode: "ABCD-1234" };
   const launch = (phase, extra = {}) => ({ id: "c1", machineId: "mini", harness: "codex", phase, startedAt: at(0),
     deadline: new Date(Date.now() + 900e3).toISOString(), ...extra });
   let current = null;
@@ -374,7 +374,7 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
     press(box(page), "授权并开始登录");
     await until(() => box(page)?.querySelector('[data-sign-in="code"] strong')?.textContent === "ABCD-1234", "the device code", 8000);
     const link = box(page).querySelector("a.sign-in-page");
-    assert.equal(link.getAttribute("href"), "https://auth.example.test/codex/device");
+    assert.equal(link.getAttribute("href"), "https://auth.openai.com/codex/device");
     assert.equal(link.getAttribute("target"), "_blank");
     assert.match(link.getAttribute("rel"), /noopener/);
     assert.equal(fields(box(page)), 0, "the code is shown, never asked for");
@@ -410,6 +410,19 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
     press(box(page), "授权并开始登录");
     await until(() => /设备码登录未开启/.test(box(page).textContent), "turned off", 8000);
     assert.match(box(page).textContent, /CLI 的原话: device code login is not enabled for this Codex server/);
+    press(box(page), "关闭");
+    await until(() => !dialog(page), "closed");
+
+    // A page other than OpenAI's: Core showed neither it nor its code, and the page says whose host it was.
+    post = () => { current = launch("failed", { id: "c5", reason: "codexUnverifiedPage", unverifiedHost: "auth.example.test", endedAt: at(0) });
+      return { launch: launch("starting", { id: "c5" }), key: KEY }; };
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page)?.dataset.phase === "consent", "consent");
+    press(box(page), "授权并开始登录");
+    await until(() => /不是 OpenAI 官方页面/.test(box(page).textContent), "the page not shown", 8000);
+    assert.match(box(page).textContent, /Lab mini 的 Codex 给出的登录页位于 auth\.example\.test，不是 OpenAI 官方页面（auth\.openai\.com\/codex\/device）/);
+    assert.equal(box(page).querySelector("a.sign-in-page"), null);
+    assert.equal(box(page).querySelector('[data-sign-in="code"]'), null);
     press(box(page), "关闭");
     await until(() => !dialog(page), "closed");
 

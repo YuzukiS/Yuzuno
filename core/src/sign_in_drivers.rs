@@ -29,20 +29,45 @@ pub struct Device {
     pub user_code: String,
 }
 
-/// The device sign-in Codex started: its login ID, official page and code.
-/// Anything else, or a page that is not https, is not taken.
-pub(crate) fn device_of(result: &Value) -> Option<(String, Device)> {
-    let login = result["loginId"].as_str().filter(|id| !id.is_empty() && id.len() <= 200)?;
-    let url = result["verificationUrl"].as_str()?;
-    let code = result["userCode"].as_str()?;
-    let rest = url.strip_prefix("https://")?;
-    let host = rest.split('/').next()?;
-    let url_ok = url.len() <= 300 && !host.is_empty()
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':'))
-        && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '/' | '_' | '~' | '%'));
-    let code_ok = (4..=32).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    (result["type"] == "chatgptDeviceCode" && url_ok && code_ok)
-        .then(|| (login.to_owned(), Device { verification_url: url.to_owned(), user_code: code.to_owned() }))
+/// The one page a Codex device sign-in is shown with: OpenAI's. Codex 0.156.1
+/// and 0.177.4 (the versions on Yuzuno's machines) both give
+/// `{issuer}/codex/device`, with the issuer `https://auth.openai.com` unless
+/// the app-server's environment sets `CODEX_APP_SERVER_LOGIN_ISSUER`
+/// (codex-rs/login `device_code_auth.rs` `request_device_code`, `server.rs`
+/// `DEFAULT_ISSUER`; app-server `account_processor.rs`). Any other page is
+/// not shown, nor its code.
+pub const OFFICIAL_DEVICE_PAGE: &str = "https://auth.openai.com/codex/device";
+
+/// Why a device sign-in's page and code are not shown.
+#[derive(Debug, PartialEq)]
+pub(crate) enum NotShown {
+    /// No page or code, or a code not as Codex gives them.
+    Unreadable,
+    /// A page other than `OFFICIAL_DEVICE_PAGE`: the host it named, if any.
+    Unverified(Option<String>),
+}
+
+/// A device sign-in's page and code as Core takes them, from Codex on the
+/// Core host and from a machine's helper alike (`sign_in_launch::apply`).
+/// The page must be OpenAI's: it is parsed, and then `OFFICIAL_DEVICE_PAGE`
+/// itself is passed on, never the text Codex gave. The code is a short one.
+pub(crate) fn device_of(url: &Value, code: &Value) -> Result<Device, NotShown> {
+    let (Some(url), Some(code)) = (url.as_str(), code.as_str()) else {
+        return Err(NotShown::Unreadable);
+    };
+    if !((4..=32).contains(&code.len()) && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        return Err(NotShown::Unreadable);
+    }
+    let page = reqwest::Url::parse(url).map_err(|_| NotShown::Unverified(None))?;
+    let official = page.scheme() == "https" && page.host_str() == Some("auth.openai.com") && page.port().is_none()
+        && page.username().is_empty() && page.password().is_none()
+        && page.path() == "/codex/device" && page.query().is_none() && page.fragment().is_none();
+    if !official {
+        // A parsed host is ASCII (IDNA); bounded for the words that name it.
+        let host = page.host_str().filter(|host| host.len() <= 100).map(str::to_owned);
+        return Err(NotShown::Unverified(host));
+    }
+    Ok(Device { verification_url: OFFICIAL_DEVICE_PAGE.to_owned(), user_code: code.to_owned() })
 }
 
 /// Once the user asked a launch to end (or its entry is gone). The watch's
@@ -149,11 +174,15 @@ pub(crate) async fn local_codex(program: &str, tx: &mpsc::Sender<Value>, mut can
                 return Ok(());
             }
         };
-        let Some((login, device)) = device_of(&started) else {
+        let login = started["loginId"].as_str().filter(|id| !id.is_empty() && id.len() <= 200);
+        let Some(login) = login.filter(|_| started["type"] == "chatgptDeviceCode").map(str::to_owned) else {
             tx.send(json!({"event": "ended", "reason": "codexUnreadable"})).await?;
             return Ok(());
         };
-        tx.send(json!({"event": "device", "verificationUrl": device.verification_url, "userCode": device.user_code})).await?;
+        // As Codex gave them: Core checks the page where it takes it in
+        // (`sign_in_launch::apply`), for this host and an SSH machine alike,
+        // and a page it doesn't show ends the launch, which cancels this.
+        tx.send(json!({"event": "device", "verificationUrl": started["verificationUrl"], "userCode": started["userCode"]})).await?;
         let deadline = tokio::time::sleep(Duration::from_secs(seconds));
         tokio::pin!(deadline);
         let completed = loop {

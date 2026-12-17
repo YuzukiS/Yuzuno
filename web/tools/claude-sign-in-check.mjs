@@ -114,7 +114,7 @@ async function open({ language, width, selected }) {
         const { harness } = JSON.parse(request.postData());
         const launch = { id: `${harness}-${signIns.size + 1}`, machineId, harness, phase: "waiting", startedAt: new Date().toISOString(),
           deadline: new Date(Date.now() + (harness === "codex" ? 960e3 : 600e3)).toISOString(),
-          ...(harness === "codex" ? { device: { verificationUrl: "https://auth.example.test/codex/device", userCode: "WXYZ-2468" } } : {}) };
+          ...(harness === "codex" ? { device: { verificationUrl: "https://auth.openai.com/codex/device", userCode: "WXYZ-2468" } } : {}) };
         signIns.set(`${machineId}/${harness}`, launch);
         return respond({ launch: { ...launch, phase: "starting", device: undefined }, key: KEY });
       }
@@ -196,7 +196,7 @@ async function signInDialogs(page, settings, section, t, label, name) {
   await box.locator("button", { hasText: t.authorize }).click();
   await box.locator('[data-sign-in="code"]').waitFor({ timeout: 10_000 });
   assert.equal((await box.locator('[data-sign-in="code"] strong').textContent()).trim(), "WXYZ-2468");
-  assert.equal(await box.locator("a.sign-in-page").getAttribute("href"), "https://auth.example.test/codex/device");
+  assert.equal(await box.locator("a.sign-in-page").getAttribute("href"), "https://auth.openai.com/codex/device");
   await shot("sign-in-codex-code");
   await box.locator("button", { hasText: t.stop }).click();
   await phase("cancelled").waitFor({ timeout: 10_000 });
