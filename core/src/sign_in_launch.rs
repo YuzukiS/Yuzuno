@@ -15,23 +15,26 @@
 //!   checked where Core takes it in, from this host or a machine's helper
 //!   (`apply`); any other page ends the launch, naming its host, and its
 //!   sign-in is stopped.
-//!   - Claude: the link Claude Code prints under its prompt for a code, if it
-//!     is Anthropic's page (`sign_in_drivers::claude_page_of`). Signed in
-//!     there, Anthropic's page shows the user a one-time code, which they
-//!     give back in the same dialog: the one thing Core takes in (`code`),
-//!     from that browser only, while that CLI asks for it, and only in the
-//!     form Anthropic gives it. Core types it at that same CLI's prompt, as
-//!     the user would at its terminal, and keeps, logs and shows it nowhere;
-//!     the CLI's output, which repeats it, is never passed on. The CLI
-//!     redeems it with Anthropic itself and keeps what it is given: Core
-//!     exchanges and holds no token.
-//!   - Claude, with no code: the link Claude Code would open in a browser on
-//!     its machine, recorded by its BROWSER (`claude_return_of`), whose
-//!     sign-in sends the browser back to that CLI at `localhost:<port>`. For
-//!     a browser on the Core host: from an SSH machine, OpenSSH forwards that
-//!     one port here for as long as the sign-in runs, and carries the return
-//!     unread. The page offers it only where it is served from this host's
-//!     loopback.
+//!   - Claude: the link Claude Code would open in a browser on its machine,
+//!     recorded by its BROWSER (`claude_return_of`), whose sign-in sends the
+//!     browser back to that CLI at `localhost:<port>`, where the CLI checks
+//!     it and redeems it with Anthropic itself. For a browser on the Core
+//!     host: from an SSH machine, OpenSSH forwards that one port here for as
+//!     long as the sign-in runs, and carries the return unread. The page
+//!     shows it only once that browser reached that port. With no such link
+//!     (its port taken here, say), the launch ends, saying why.
+//!   - Claude, with a code: the link Claude Code prints under its prompt for
+//!     a code, if it is Anthropic's page (`sign_in_drivers::claude_page_of`),
+//!     and the one-time code Anthropic's page then shows, given back in the
+//!     same dialog (`code`) and typed at that same CLI's prompt. Not in a
+//!     build users run (`State::takes_codes`): whether a page of Yuzuno may
+//!     pass that code on for the user is not settled (R-100), so only tests
+//!     give one, made up. There, it is taken from the browser that started
+//!     the launch only, while that CLI asks for it, only in the form
+//!     Anthropic gives it, and kept, logged and shown nowhere; the CLI's
+//!     output, which repeats it, is never passed on.
+//!   - Either way the CLI keeps what it is given: Core exchanges and holds
+//!     no token.
 //!   - Codex: its device sign-in's page and short code, if the page is
 //!     OpenAI's own (`sign_in_drivers::OFFICIAL_DEVICE_PAGE`); the user
 //!     enters the code on that page, and Codex keeps what it is given. Core
@@ -129,7 +132,8 @@ pub struct Launch {
     /// Only in answers to the browser that started it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<Device>,
-    /// Claude's sign-in link; only in answers to the browser that started it.
+    /// Claude's sign-in link that ends in a code; only in answers to the
+    /// browser that started it, and only where a code is taken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authorize: Option<Authorize>,
     /// Claude's link for a browser on the Core host, whose sign-in returns
@@ -137,9 +141,14 @@ pub struct Launch {
     /// browser that started it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_page: Option<Authorize>,
-    /// Why it ended, as a code (`claudeMissing`, `exit`, `claudeLoginFailed`,
-    /// `claudeReturnFailed`, `denied`, ...); while it waits again, why
-    /// (`claudeCodeIncomplete`).
+    /// Whether this launch takes a code (`State::takes_codes`, when it
+    /// started).
+    #[serde(skip)]
+    pub(crate) takes_code: bool,
+    /// Why it ended, as a code (`claudeMissing`, `exit`, `claudeNoReturn`,
+    /// `claudeReturnPortTaken`, `claudeReturnForwardFailed`,
+    /// `claudeReturnFailed`, `claudeLoginFailed`, `denied`, ...); while it
+    /// waits again, why (`claudeCodeIncomplete`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The CLI's own words for a refusal, bounded.
@@ -171,6 +180,30 @@ struct Entry {
 #[derive(Default)]
 pub struct State {
     entries: std::sync::Mutex<HashMap<(String, Harness), Entry>>,
+    /// A test's: its launches take a code.
+    #[cfg(test)]
+    codes: std::sync::atomic::AtomicBool,
+}
+
+impl State {
+    /// Whether a Claude sign-in takes the code Anthropic's page shows, to
+    /// type it at the CLI's prompt. Never in a build users run: whether a
+    /// page of Yuzuno may pass that code on for the user is not settled
+    /// (R-100), so there the code's route is not built (`router`), and no
+    /// launch shows the link that ends in a code. A test may take one, made
+    /// up (`take_codes`).
+    pub(crate) fn takes_codes(&self) -> bool {
+        #[cfg(test)]
+        let takes = self.codes.load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let takes = false;
+        takes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_codes(&self) {
+        self.codes.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// A start refused because one already runs for that machine and CLI.
@@ -195,12 +228,14 @@ pub enum CodeRefused {
     NotAsked,
     /// Not in the form Anthropic's page shows a code.
     NotACode,
+    /// This Core takes no code (`State::takes_codes`).
+    NotTaken,
 }
 
 impl CodeRefused {
     fn status(self) -> StatusCode {
         match self {
-            Self::NoSuchLaunch => StatusCode::NOT_FOUND,
+            Self::NoSuchLaunch | Self::NotTaken => StatusCode::NOT_FOUND,
             Self::NotYours => StatusCode::FORBIDDEN,
             Self::NotAsked => StatusCode::CONFLICT,
             Self::NotACode => StatusCode::BAD_REQUEST,
@@ -213,6 +248,7 @@ impl CodeRefused {
             Self::NotYours => "sign_in_not_yours",
             Self::NotAsked => "sign_in_not_asking",
             Self::NotACode => "sign_in_not_a_code",
+            Self::NotTaken => "sign_in_no_code",
         }
     }
 }
@@ -224,6 +260,7 @@ impl std::fmt::Display for CodeRefused {
             Self::NotYours => "Only the page that started this sign-in can finish it",
             Self::NotAsked => "This sign-in is not waiting for a code",
             Self::NotACode => "That is not a whole code: copy all of it, including the # in the middle",
+            Self::NotTaken => "This Yuzuno takes no code for a sign-in",
         })
     }
 }
@@ -316,8 +353,20 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
             }
             Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "claudeUnreadable"),
         },
-        // Its forward to the machine is gone: that link no longer returns.
-        "returnClosed" => launch.return_page = None,
+        // No link that returns by itself, or none any more: the CLI gave none
+        // (its listener didn't start, say), its port is taken here, or the
+        // forward to its machine didn't come up or is gone. While it waits,
+        // a launch that takes no code has nothing left to show: it ends, why.
+        "noReturn" if launch.harness == Harness::Claude => {
+            launch.return_page = None;
+            if launch.phase == Phase::Waiting && !launch.takes_code {
+                let reason = match event["reason"].as_str() {
+                    Some(reason @ ("claudeReturnPortTaken" | "claudeReturnForwardFailed")) => reason,
+                    _ => "claudeNoReturn",
+                };
+                ended(launch, Phase::Failed, reason);
+            }
+        }
         // Claude Code took the code as not whole and asks again.
         "codeIncomplete" if launch.authorize.is_some() => {
             launch.phase = Phase::Waiting;
@@ -438,8 +487,8 @@ impl Workspace {
             phase: Phase::Starting,
             started_at: stamp(now),
             deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
-            ended_at: None, device: None, authorize: None, return_page: None, reason: None, message: None, exit_code: None,
-            unverified_host: None, account: None, checked: None,
+            ended_at: None, device: None, authorize: None, return_page: None, takes_code: self.sign_in.takes_codes(),
+            reason: None, message: None, exit_code: None, unverified_host: None, account: None, checked: None,
         };
         let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let (cancel, cancelled) = watch::channel(false);
@@ -458,8 +507,9 @@ impl Workspace {
         Ok((launch, key))
     }
 
-    /// This machine's launches, the device code and the sign-in link only for
-    /// the browser whose key started that one.
+    /// This machine's launches, the device code and the sign-in links only
+    /// for the browser whose key started that one; the link that ends in a
+    /// code only where a code is taken.
     pub fn sign_in_launches(&self, machine_id: &str, key: Option<&str>) -> Vec<Launch> {
         let held = key.map(digest);
         let entries = self.sign_in.entries.lock().unwrap();
@@ -471,6 +521,9 @@ impl Workspace {
                     launch.device = None;
                     launch.authorize = None;
                     launch.return_page = None;
+                }
+                if !launch.takes_code {
+                    launch.authorize = None;
                 }
                 launch
             })
@@ -505,6 +558,9 @@ impl Workspace {
             .find(|((machine, _), entry)| machine == machine_id && entry.launch.id == launch_id)
             .map(|(_, entry)| entry)
             .ok_or(CodeRefused::NoSuchLaunch)?;
+        if !entry.launch.takes_code {
+            return Err(CodeRefused::NotTaken);
+        }
         if key.map(digest).as_deref() != Some(entry.holder.as_str()) {
             return Err(CodeRefused::NotYours);
         }
@@ -619,8 +675,11 @@ async fn start(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, J
     }
 }
 
+/// This machine's launches, and whether a Claude sign-in here would take a
+/// code (`State::takes_codes`): without one, the page offers it only where
+/// the sign-in can return by itself.
 async fn read(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, headers: HeaderMap) -> Json<Value> {
-    Json(json!({"launches": ws.sign_in_launches(&id, key_of(&headers))}))
+    Json(json!({"launches": ws.sign_in_launches(&id, key_of(&headers)), "takesCode": ws.sign_in.takes_codes()}))
 }
 
 async fn cancel(ApiState(ws): ApiState<Arc<Workspace>>, Path((id, launch)): Path<(String, String)>) -> Result<Json<Value>, ApiError> {
@@ -643,12 +702,18 @@ async fn code(ApiState(ws): ApiState<Arc<Workspace>>, Path((id, launch)): Path<(
 }
 
 /// The sign-in routes: in `server::settings_routes`, so no Agent credential
-/// reaches them, on Core's own port and on the phone entry.
+/// reaches them, on Core's own port and on the phone entry. The code's route
+/// is built only for tests (`State::takes_codes`): a build users run has
+/// none, so no code reaches it.
 pub fn router() -> Router<Arc<Workspace>> {
-    Router::new()
+    let routes = Router::new()
         .route("/api/machines/{id}/sign-in", get(read).post(start))
-        .route("/api/machines/{id}/sign-in/{launch}", delete(cancel))
-        .route("/api/machines/{id}/sign-in/{launch}/code", post(code))
+        .route("/api/machines/{id}/sign-in/{launch}", delete(cancel));
+    if cfg!(test) {
+        routes.route("/api/machines/{id}/sign-in/{launch}/code", post(code))
+    } else {
+        routes
+    }
 }
 
 #[cfg(test)]

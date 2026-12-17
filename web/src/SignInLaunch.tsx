@@ -1,12 +1,16 @@
 /** Signing a machine's Claude Code or Codex in, on the user's consent
  * (YN-283): a button where the machine's login is shown, and the dialog it
  * opens. Consent first, with the fixed command; then what the CLI asks of
- * the user (Anthropic's page and the code it shows, or OpenAI's page and a
- * device code); then the result as the CLI reported it. Closing the dialog
- * doesn't cancel: the button says the sign-in goes on and opens it again.
- * The one field is for the code Anthropic's page shows: it is sent once, for
- * that machine's launch, and emptied at once, or when the dialog closes.
- * No password or token. */
+ * the user (Anthropic's page, which comes back to the CLI by itself, or
+ * OpenAI's page and a device code); then the result as the CLI reported it.
+ * Closing the dialog doesn't cancel: the button says the sign-in goes on and
+ * opens it again. A Claude sign-in comes back only to a browser on the Core
+ * host: elsewhere, this dialog says so and starts nothing, and on the Core
+ * host its link is shown once this browser reached where it comes back to.
+ * Only with a Core that takes the code Anthropic's page shows (tests and the
+ * isolated preview) is there a field for it: sent once, for that machine's
+ * launch, and emptied at once, or when the dialog closes. No password or
+ * token. */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { BadgeCheck, ChevronDown, ChevronRight, CircleAlert, Copy, ExternalLink, KeyRound, LoaderCircle, ShieldCheck } from "lucide-react";
 import { errorText, HttpError } from "./api";
@@ -22,8 +26,10 @@ import {
   launchWords,
   onCoreHost,
   pageHost,
+  reaches,
   readLaunch,
   reasonText,
+  returnPort,
   running,
   sendCode,
   startLaunch,
@@ -36,7 +42,7 @@ import {
 import { Tip, TipText } from "./Tip";
 import "./claude-sign-in.css";
 
-type Held = { subject: string; launch: Launch | null; error: string };
+type Held = { subject: string; launch: Launch | null; takesCode: boolean; error: string };
 /** A request's place: the machine and CLI it was made for, and its turn. */
 export type Ticket = { subject: string; n: number };
 
@@ -48,7 +54,7 @@ export type Ticket = { subject: string; n: number };
  */
 export function useLaunch(machineId: string, harness: SignInHarness, every = 2000) {
   const subject = `${harness}:${machineId}`;
-  const [held, setHeld] = useState<Held>(() => ({ subject, launch: null, error: "" }));
+  const [held, setHeld] = useState<Held>(() => ({ subject, launch: null, takesCode: false, error: "" }));
   const current = useRef(subject);
   const asked = useRef(0);
   const applied = useRef(0);
@@ -63,14 +69,14 @@ export function useLaunch(machineId: string, harness: SignInHarness, every = 200
     if (current.current !== ticket.subject || ticket.n < applied.current) return false;
     applied.current = ticket.n;
     setHeld((was) => current.current !== ticket.subject ? was
-      : { ...(was.subject === ticket.subject ? was : { launch: null, error: "" }), ...change, subject: ticket.subject });
+      : { ...(was.subject === ticket.subject ? was : { launch: null, takesCode: false, error: "" }), ...change, subject: ticket.subject });
     return true;
   }, []);
   const refresh = useCallback(async (id?: string) => {
     const mine = ticket();
     try {
-      const next = await readLaunch(machineId, harness, id);
-      return put(mine, { launch: next, error: "" }) ? next : null;
+      const { launch: next, takesCode } = await readLaunch(machineId, harness, id);
+      return put(mine, { launch: next, takesCode, error: "" }) ? next : null;
     } catch (e) {
       put(mine, { error: errorText(e) });
       return null;
@@ -79,6 +85,7 @@ export function useLaunch(machineId: string, harness: SignInHarness, every = 200
   useEffect(() => { void refresh(); }, [refresh]);
   const shown = held.subject === subject;
   const launch = shown ? held.launch : null;
+  const takesCode = shown && held.takesCode;
   const error = shown ? held.error : "";
   const id = launch?.id;
   const going = running(launch);
@@ -91,7 +98,20 @@ export function useLaunch(machineId: string, harness: SignInHarness, every = 200
   const setError = useCallback((text: string) => {
     setHeld((was) => (was.subject === current.current ? { ...was, error: text } : was));
   }, []);
-  return { launch, error, setError, refresh, ticket, put };
+  return { launch, takesCode, error, setError, refresh, ticket, put };
+}
+
+/** Whether this browser reaches where a return link (`url`) comes back to,
+ * asked once for each link; null while it is asked. */
+function useReach(url: string | undefined) {
+  const [reached, setReached] = useState<{ url: string; ok: boolean }>();
+  useEffect(() => {
+    if (!url) return;
+    let live = true;
+    void reaches(url).then((ok) => { if (live) setReached({ url, ok }); });
+    return () => { live = false; };
+  }, [url]);
+  return url && reached?.url === url ? reached.ok : null;
 }
 
 type LaunchProps = {
@@ -117,7 +137,12 @@ export function SignInLaunch(props: LaunchProps) {
 
 function MachineSignIn({ machineId, machineName, harness, who, language, onSignedIn }: LaunchProps) {
   const t = launchWords(language);
-  const { launch, error, setError, refresh, ticket, put } = useLaunch(machineId, harness);
+  const { launch, takesCode, error, setError, refresh, ticket, put } = useLaunch(machineId, harness);
+  // Where a Claude sign-in can come back by itself: this page is on the Core
+  // host, and this browser reaches its link's return address.
+  const here = onCoreHost();
+  const back = harness === "claude" && here && launch?.phase === "waiting" && !launch.endedAt ? launch.returnPage : undefined;
+  const reached = useReach(back?.url);
   const [open, setOpen] = useState(false);
   const [consent, setConsent] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -220,11 +245,22 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   );
   let title = t.title[harness](machineName);
   let body: ReactNode;
-  if (consent || !launch) {
+  if ((consent || !launch) && harness === "claude" && !here && !takesCode) {
+    // Its page couldn't come back here, and there is nothing else to give: nothing is started.
+    body = (
+      <>
+        <p data-sign-in="not-here">{t.notHere(machineName)}</p>
+        <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" /><span>{t.notHereNote}</span></div>
+        <div className="sign-in-buttons">
+          <button type="button" className={secondary} onClick={() => showing(false)}>{t.close}</button>
+        </div>
+      </>
+    );
+  } else if (consent || !launch) {
     body = (
       <>
         <p>{t.ask[harness]}</p>
-        <p className="sign-in-how">{harness === "claude" ? t.how.claude(machineName, onCoreHost()) : t.how.codex}</p>
+        <p className="sign-in-how">{harness === "claude" ? t.how.claude(machineName, here, takesCode) : t.how.codex}</p>
         <details>
           <summary>{t.showCommand}</summary>
           <code>{COMMANDS[harness]}</code>
@@ -241,9 +277,12 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   } else if (cliWaiting(launch)) {
     const waiting = launch.phase === "waiting";
     const mine = holds(launch.id);
+    // Only from a Core that takes the code Anthropic's page shows.
     const page = launch.authorize;
-    // On the Core host, the link that returns to the CLI by itself comes first.
-    const back = onCoreHost() ? launch.returnPage : undefined;
+    // On the Core host, once this browser reached its return address, the
+    // link that comes back to the CLI by itself comes first.
+    const returns = !!back && reached === true;
+    const stuck = !!back && reached === false && !page;
     const codeSteps = page && (
       <>
         <p>{t.linkStep}</p>
@@ -270,7 +309,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
           )}
         </form>
         <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" />
-          <span>{[t.codeKept(machineName), !back && t.noCodeThere].filter(Boolean).join(language.startsWith("zh") ? "" : " ")}</span>
+          <span>{[t.codeKept(machineName), !here && t.noCodeThere].filter(Boolean).join(language.startsWith("zh") ? "" : " ")}</span>
         </div>
       </>
     );
@@ -282,7 +321,15 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
         {waiting && mine && harness === "claude" && !page && !back && (
           <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.gettingLink}</p>
         )}
-        {waiting && harness === "claude" && back && (
+        {waiting && harness === "claude" && back && reached === null && (
+          <p role="status" data-sign-in="reaching"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.checkingReach}</p>
+        )}
+        {waiting && harness === "claude" && stuck && (
+          <p className="sign-in-result warn" data-sign-in="unreachable" role="alert">
+            <CircleAlert size={16} aria-hidden="true" />{t.unreachable(machineName, returnPort(back?.url ?? ""))}
+          </p>
+        )}
+        {waiting && harness === "claude" && back && returns && (
           <>
             <p>{t.returnStep(machineName)}</p>
             <a className="sign-in-page sign-in-open" data-sign-in="claude-return" href={back.url} target="_blank" rel="noopener noreferrer">
@@ -299,7 +346,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
             )}
           </>
         )}
-        {waiting && harness === "claude" && !back && codeSteps}
+        {waiting && harness === "claude" && (!back || reached === false) && codeSteps}
         {waiting && harness === "codex" && launch.device && (
           <>
             <p>{t.waitingCodex(until)}</p>
@@ -320,7 +367,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
         {waiting && mine && harness === "codex" && !launch.device && <p role="status">{t.inProgress}</p>}
         <div className="sign-in-buttons">
           <button type="button" className={secondary} onClick={() => showing(false)}>{t.closeKeeps}</button>
-          <button type="button" className={secondary} disabled={busy} onClick={() => void stop()}>{t.stop}</button>
+          <button type="button" className={stuck ? primary : secondary} disabled={busy} onClick={() => void stop()}>{t.stop}</button>
         </div>
       </>
     );

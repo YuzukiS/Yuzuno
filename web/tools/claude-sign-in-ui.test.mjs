@@ -288,7 +288,7 @@ function type(page, input, value) {
 }
 const codeField = (page) => box(page)?.querySelector('[data-sign-in="claude-code"] input');
 
-test("a machine's Claude sign-in starts only on consent, shows Anthropic's page to the page that started it, and passes its code on once", async () => {
+test("where Core takes the code (tests and the isolated preview), a machine's Claude sign-in starts only on consent, shows Anthropic's page to the page that started it, and passes its code on once", async () => {
   const hint = "Claude Code is installed there but not logged in for SSH sessions.";
   const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
     lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" }, { error: hint })], { machineId: "mini" }),
@@ -303,9 +303,9 @@ test("a machine's Claude sign-in starts only on consent, shows Anthropic's page 
   const page = mount((url, init) => {
     if (url.endsWith("/api/machines/mini/sign-in") && init.method === "POST") return post();
     if (url.endsWith("/api/machines/mini/sign-in")) {
-      if (!current) return { launches: [] };
+      if (!current) return { launches: [], takesCode: true };
       const { authorize, ...rest } = current;
-      return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === KEY ? current : rest] };
+      return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === KEY ? current : rest], takesCode: true };
     }
     if (/\/api\/machines\/mini\/sign-in\/[^/]+\/code$/.test(url)) return given();
     const cancelled = url.match(/\/api\/machines\/mini\/sign-in\/([^/]+)$/);
@@ -441,23 +441,138 @@ test("a machine's Claude sign-in starts only on consent, shows Anthropic's page 
   }
 });
 
-test("on the Core host, Claude's page comes back to the CLI by itself: no code, the code folded as the fallback; elsewhere the code", async () => {
-  const RETURN = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code"
-    + "&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fcallback&code_challenge=SyntheticChallenge&state=SyntheticState";
+const RETURN = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code"
+  + "&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fcallback&code_challenge=SyntheticChallenge&state=SyntheticState";
+const REACH = "http://localhost:43123/yuzuno-reach";
+const CORE_HOST = "http://127.0.0.1:4318/";
+const ELSEWHERE = "http://lab-core.example.test:4318/";
+
+test("as users run it, no code: on the Core host the link shows once this browser reaches where it comes back, and it comes back by itself; elsewhere nothing starts", async () => {
   const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
     lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" })], { machineId: "mini" }),
     claudeAuth: auth() };
   const KEY = "b".repeat(64);
   const launch = (phase, extra = {}) => ({ id: "r1", machineId: "mini", harness: "claude", phase, startedAt: at(0),
     deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
-  for (const [where, url] of [["the Core host", "http://127.0.0.1:4318/"], ["another device", "http://lab-core.example.test:4318/"]]) {
+  const open = async (page, where) => {
+    page.window.renderSection({ place: "detail", machine: mini, language: "en", now: NOW });
+    const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), `${where}: the sign-in button`);
+    section().querySelector('[data-sign-in="open"]').click();
+    await until(() => dialog(page), `${where}: the dialog`);
+    return section;
+  };
+  // The Core host, this browser reaching the return address or not.
+  for (const reach of [true, false]) {
+    let current = null;
+    let post = () => { current = launch("waiting", { returnPage: { url: RETURN } }); return { launch: launch("starting"), key: KEY }; };
+    const page = mount((path, init) => {
+      if (path === REACH) {
+        if (!reach) throw new TypeError("Failed to fetch");
+        return {};
+      }
+      if (path.endsWith("/api/machines/mini/sign-in") && init.method === "POST") return post();
+      if (path.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [], takesCode: false };
+      const cancelled = path.match(/\/api\/machines\/mini\/sign-in\/([^/]+)$/);
+      if (cancelled && init.method === "DELETE") {
+        current = launch("cancelled", { id: cancelled[1], reason: "cancelled", exitCode: 143, endedAt: at(0) });
+        return { launch: current };
+      }
+    }, CORE_HOST);
+    const where = reach ? "reached" : "not reached";
+    try {
+      const section = await open(page, where);
+      assert.match(box(page).textContent, /Open it in a browser on this computer and sign in: the page comes back to that same Claude Code, which finishes the sign-in and keeps it\. No code passes through Yuzuno\./);
+      assert.doesNotMatch(box(page).textContent, /code to paste/);
+      press(box(page), "Authorize and start");
+      const probes = () => page.calls.filter((c) => c.url.startsWith("http://localhost:"));
+      if (reach) {
+        await until(() => box(page)?.querySelector('[data-sign-in="claude-return"]'), `${where}: the link`, 8000);
+        const back = box(page).querySelector('[data-sign-in="claude-return"]');
+        assert.deepEqual([back.getAttribute("href"), back.getAttribute("target"), back.getAttribute("rel"), back.textContent],
+          [RETURN, "_blank", "noopener noreferrer", "Open Anthropic's sign-in pageclaude.com"]);
+        assert.match(box(page).textContent, /Open Anthropic's sign-in page and sign in\. It comes back to Claude Code on Lab mini by itself, and Yuzuno checks Lab mini again\.Open Anthropic's sign-in pageclaude\.comNo code passes through Yuzuno: Claude Code on Lab mini finishes the sign-in with Anthropic and keeps it\./);
+        assert.deepEqual([box(page).querySelector('[data-sign-in="claude-instead"]'), box(page).querySelector('[data-sign-in="claude-page"]'), fields(box(page))],
+          [null, null, 0], "no code, nor a link that ends in one");
+        // Asked once, away from the CLI's callback, sending nothing.
+        assert.deepEqual(probes(), [{ url: REACH, method: "GET", key: undefined }]);
+        // It came back: signed in, the machine checked again, no code sent.
+        current = launch("signedIn", { account: { signedIn: true, method: "claude.ai", provider: "firstParty" }, endedAt: at(0), checked: true });
+        await until(() => /The machine was checked again\./.test(box(page)?.textContent ?? ""), "signed in by itself", 8000);
+        assert.equal(page.calls.filter((c) => c.url.endsWith("/code")).length, 0);
+        press(box(page), "Back to the page");
+        await until(() => !dialog(page), "closed");
+        // Ended with no way back: said why, with nothing more to try here.
+        for (const [id, reason, words] of [
+          ["n1", "claudeNoReturn", /Claude Code on Lab mini gave no link that comes back to it by itself, so this sign-in was stopped\. This version of Yuzuno doesn't take the code Anthropic's page shows instead\./],
+          ["n2", "claudeReturnPortTaken", /The port Claude Code on Lab mini comes back to is already in use on the computer Yuzuno Core runs on, so this sign-in was stopped\. Starting again gives Claude Code a new port\./],
+          ["n3", "claudeReturnForwardFailed", /Yuzuno couldn't keep the address the sign-in comes back to forwarded from Lab mini to the computer Yuzuno Core runs on over SSH, so this sign-in was stopped\. Check that Lab mini allows SSH port forwarding \(AllowTcpForwarding\)\./],
+        ]) {
+          post = () => { current = launch("failed", { id, reason, endedAt: at(0) }); return { launch: launch("starting", { id }), key: KEY }; };
+          section().querySelector('[data-sign-in="open"]').click();
+          await until(() => dialog(page)?.dataset.phase === "consent", `consent for ${id}`);
+          press(box(page), "Authorize and start");
+          await until(() => words.test(box(page)?.textContent ?? ""), `${id} said`, 8000);
+          assert.equal(fields(box(page)), 0);
+          press(box(page), "Close");
+          await until(() => !dialog(page), "closed");
+        }
+      } else {
+        await until(() => box(page)?.querySelector('[data-sign-in="unreachable"]'), `${where}: said so`, 8000);
+        assert.equal(box(page).querySelector('[data-sign-in="unreachable"]').textContent,
+          "This browser can't reach localhost:43123, where the sign-in comes back to Claude Code on Lab mini, so it can't finish from here. Cancel this sign-in and start it in a browser on the computer Yuzuno Core runs on.");
+        assert.deepEqual([box(page).querySelector('[data-sign-in="claude-return"]'), fields(box(page))], [null, 0]);
+        assert.equal(probes().length, 1);
+        const stop = [...box(page).querySelectorAll("button")].find((button) => button.textContent === "Cancel sign-in");
+        assert.equal(stop.className, "primary-button");
+        stop.click();
+        await until(() => dialog(page)?.dataset.phase === "cancelled", "cancelled");
+      }
+      assert.deepEqual(page.calls.filter((c) => /callback/.test(c.url)), [], "never its callback");
+      assert.deepEqual(page.errors, []);
+    } finally {
+      page.close();
+    }
+  }
+
+  // A phone or another computer: said what this version does from there, and nothing starts.
+  for (const language of ["en", "zh-Hans"]) {
+    const page = mount((path) => path.endsWith("/api/machines/mini/sign-in") ? { launches: [], takesCode: false } : undefined, ELSEWHERE);
+    try {
+      page.window.renderSection({ place: "detail", machine: mini, language, now: NOW });
+      const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
+      await until(() => section()?.querySelector('[data-sign-in="open"]'), `${language}: the sign-in button`);
+      section().querySelector('[data-sign-in="open"]').click();
+      await until(() => box(page)?.querySelector('[data-sign-in="not-here"]'), `${language}: not from here`);
+      assert.match(box(page).textContent, language === "en"
+        ? /Claude Code on Lab mini can't be signed in from this device yet\. After you sign in, Anthropic's page sends the browser back to Claude Code at localhost on the computer Yuzuno Core runs on, and only a browser on that computer gets there\. Open Yuzuno in a browser on that computer and sign in there; this page shows the result once Lab mini is checked again\.This version of Yuzuno doesn't take the code Anthropic's page can show instead\./
+        : /暂时无法在这台设备上为 Lab mini 的 Claude Code 登录。.*请在那台电脑的浏览器中打开 Yuzuno 登录；重新检查 Lab mini 后，这里会显示结果。这一版 Yuzuno 不接收 Anthropic 页面可能显示的代码。/);
+      assert.deepEqual([...box(page).querySelectorAll("button")].map((button) => button.textContent || button.getAttribute("aria-label")).filter((name) => name !== "Close" && name !== "关闭"), [], "only Close");
+      assert.equal(fields(box(page)), 0);
+      assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), [], "nothing starts");
+      assert.deepEqual(page.errors, []);
+    } finally {
+      page.close();
+    }
+  }
+});
+
+test("where Core takes the code (the isolated preview): on the Core host the code is folded under the link that comes back; elsewhere the code", async () => {
+  const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
+    lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" })], { machineId: "mini" }),
+    claudeAuth: auth() };
+  const KEY = "b".repeat(64);
+  const launch = (phase, extra = {}) => ({ id: "r1", machineId: "mini", harness: "claude", phase, startedAt: at(0),
+    deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
+  for (const [where, url] of [["the Core host", CORE_HOST], ["another device", ELSEWHERE]]) {
     let current = null;
     const page = mount((path, init) => {
+      if (path === REACH) return {};
       if (path.endsWith("/api/machines/mini/sign-in") && init.method === "POST") {
         current = launch("waiting", { authorize: { url: LINK }, returnPage: { url: RETURN } });
         return { launch: launch("starting"), key: KEY };
       }
-      if (path.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [] };
+      if (path.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [], takesCode: true };
     }, url);
     try {
       page.window.renderSection({ place: "detail", machine: mini, language: "en", now: NOW });
@@ -474,24 +589,22 @@ test("on the Core host, Claude's page comes back to the CLI by itself: no code, 
       const back = box(page).querySelector('[data-sign-in="claude-return"]');
       const instead = box(page).querySelector('[data-sign-in="claude-instead"]');
       if (where === "the Core host") {
-        assert.deepEqual([back.getAttribute("href"), back.getAttribute("target"), back.getAttribute("rel"), back.textContent],
-          [RETURN, "_blank", "noopener noreferrer", "Open Anthropic's sign-in pageclaude.com"]);
-        assert.match(box(page).textContent, /Open Anthropic's sign-in page and sign in\. It comes back to Claude Code on Lab mini by itself, and Yuzuno checks Lab mini again\.Open Anthropic's sign-in pageclaude\.comNo code passes through Yuzuno: Claude Code on Lab mini finishes the sign-in with Anthropic and keeps it\./);
+        assert.equal(back.getAttribute("href"), RETURN);
         // The link with a code, folded: for a page that doesn't come back.
         assert.equal(instead.open, false);
         assert.equal(instead.querySelector("summary").textContent, "The page didn't come back? Use a code instead");
         assert.ok(instead.contains(codeField(page)) && instead.contains(box(page).querySelector('[data-sign-in="claude-page"]')));
         assert.doesNotMatch(box(page).textContent, /Opened from Yuzuno on the computer Core runs on/);
-        // It came back: signed in, the machine checked again, no code sent.
         current = launch("signedIn", { account: { signedIn: true, method: "claude.ai", provider: "firstParty" }, endedAt: at(0), checked: true });
         await until(() => /The machine was checked again\./.test(box(page)?.textContent ?? ""), "signed in by itself", 8000);
         assert.equal(page.calls.filter((c) => c.url.endsWith("/code")).length, 0);
       } else {
-        // A phone or another computer can't be sent back to the Core host: the code, as before.
+        // A phone or another computer can't be sent back to the Core host: the code, and no reach asked.
         assert.equal(back, null);
         assert.equal(instead, null);
         assert.equal(fields(box(page)), 1);
         assert.match(box(page).textContent, /The code goes once to Claude Code on Lab mini; Yuzuno doesn't keep it\. Opened from Yuzuno on the computer Core runs on, the sign-in comes back by itself, with no code\./);
+        assert.deepEqual(page.calls.filter((c) => c.url.startsWith("http://localhost:")), []);
       }
       assert.deepEqual(page.errors, []);
     } finally {
@@ -500,7 +613,7 @@ test("on the Core host, Claude's page comes back to the CLI by itself: no code, 
   }
 });
 
-test("a Claude code typed for one machine reaches that machine's sign-in only, and never another's", async () => {
+test("where Core takes the code, a Claude code typed for one machine reaches that machine's sign-in only, and never another's", async () => {
   const lab = (id, name) => ({ id, name, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab",
     lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/home/lab/.claude" })], { machineId: id }), claudeAuth: auth() });
   const A = lab("ma", "Lab A");
@@ -521,9 +634,9 @@ test("a Claude code typed for one machine reaches that machine's sign-in only, a
       now[machine] = launchOf(machine, "verifying");
       return { launch: now[machine] };
     }
-    if (!now[machine]) return { launches: [] };
+    if (!now[machine]) return { launches: [], takesCode: true };
     const { authorize, ...rest } = now[machine];
-    return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === keys[machine] ? now[machine] : rest] };
+    return { launches: [init.headers?.["X-Yuzuno-Sign-In-Key"] === keys[machine] ? now[machine] : rest], takesCode: true };
   };
   const page = mount((url, init) => {
     const [, machine, tail] = url.match(/\/api\/machines\/([^/]+)\/sign-in(.*)$/) ?? [];

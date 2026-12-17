@@ -918,7 +918,8 @@ def claude_login(request, rest):
     for a code, and a code from Core is typed at its prompt; nothing else of
     its output is passed on. The link it would open in a browser here goes
     to Core as `returnPage` (`Recorder`): Core forwards its return address
-    to the Core host, where a sign-in returns to it by itself."""
+    to the Core host, where a sign-in returns to it by itself. Asking for a
+    code with no such link, it is `noReturn`."""
     stop = Stop(rest)
     seconds = login_seconds(request)
     env = session_env(request)
@@ -933,14 +934,16 @@ def claude_login(request, rest):
         child_env["BROWSER"] = recorder.program
     except OSError:
         recorder = None
+    wait = request.get("noReturnAfter")
+    no_return_after = 10 if isinstance(wait, bool) or not isinstance(wait, int) else min(max(wait, 1), 60)
     try:
-        run_claude_login(found, env, child_env, stop, seconds, recorder)
+        run_claude_login(found, env, child_env, stop, seconds, recorder, no_return_after)
     finally:
         if recorder:
             recorder.close()
 
 
-def run_claude_login(found, env, child_env, stop, seconds, recorder):
+def run_claude_login(found, env, child_env, stop, seconds, recorder, no_return_after):
     """`claude_login` once its BROWSER is set: the CLI, its link and codes."""
     import pty
     pid, fd = pty.fork()
@@ -953,6 +956,10 @@ def run_claude_login(found, env, child_env, stop, seconds, recorder):
     screen = ClaudeScreen()
     deadline = time.monotonic() + seconds
     status, why = None, None
+    # Its return link, given its BROWSER just after it asks for a code; none
+    # within `noReturnAfter` seconds of that is `noReturn` (sign_in_drivers.rs
+    # NO_RETURN_AFTER).
+    looked, asked = False, None
     while status is None:
         if stop.asked:
             why = "cancelled"
@@ -969,10 +976,17 @@ def run_claude_login(found, env, child_env, stop, seconds, recorder):
                 event = None
                 time.sleep(0.05)
             if event:
+                if event["event"] == "authorize" and asked is None:
+                    asked = time.monotonic()
                 emit(event)
-        link = recorder.link() if recorder else None
-        if link:
-            emit({"event": "returnPage", "url": link})
+        if not looked:
+            link = recorder.link() if recorder else None
+            if link:
+                looked = True
+                emit({"event": "returnPage", "url": link})
+            elif asked is not None and time.monotonic() - asked >= no_return_after:
+                looked = True
+                emit({"event": "noReturn"})
         if 0 in ready:
             stop.read()
         while stop.codes:

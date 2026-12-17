@@ -437,10 +437,18 @@ pub(crate) fn sign_in_helper(machine: &RemoteMachine) -> Result<Command> {
 /// same port on this host's loopback only, over a connection of its own.
 pub(crate) fn sign_in_forward(machine: &RemoteMachine, port: u16) -> Result<Command> {
     #[cfg(test)]
-    if SIGN_IN_HOSTS.lock().unwrap().iter().any(|(id, _)| *id == machine.id) {
-        // A stand-in that holds the port as the forward would, until killed.
+    if let Some((_, env)) = SIGN_IN_HOSTS.lock().unwrap().iter().find(|(id, _)| *id == machine.id) {
+        // A stand-in that holds the port as the forward would, until killed;
+        // with FORWARD=fail it fails at once, with FORWARD=brief it holds the
+        // port for 2 s.
+        let held = match env.iter().find(|(name, _)| name == "FORWARD").map(|(_, value)| value.as_str()) {
+            Some("fail") => "0",
+            Some("brief") => "2",
+            _ => "600",
+        };
         let mut command = Command::new("python3");
-        command.args(["-c", "import socket, sys, time\ns = socket.socket()\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen(1)\ntime.sleep(600)", &port.to_string()]);
+        command.args(["-c", "import socket, sys, time\nif sys.argv[2] == '0': sys.exit(255)\ns = socket.socket()\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen(1)\ntime.sleep(int(sys.argv[2]))",
+            &port.to_string(), held]);
         return Ok(command);
     }
     validate_machine(machine)?;

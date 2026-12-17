@@ -298,7 +298,7 @@ impl ClaudeScreen {
 /// as a code could be) as `…`.
 fn without_long_runs(text: &str) -> String {
     let (mut out, mut run) = (String::with_capacity(text.len()), String::new());
-    let mut flush = |out: &mut String, run: &mut String| {
+    let flush = |out: &mut String, run: &mut String| {
         out.push_str(if run.chars().count() >= 16 { "…" } else { run.as_str() });
         run.clear();
     };
@@ -375,12 +375,19 @@ impl ClaudeHost {
     }
 }
 
+/// How long after Claude Code asks for a code its BROWSER may still be given
+/// the link that returns to it: 2.1.337 prints its prompt, then opens that
+/// link at once, unless its listener didn't start. The machine helper is
+/// given it too (`noReturnAfter`). Shorter in tests.
+pub(crate) const NO_RETURN_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+
 /// `claude auth login --claudeai` on the Core host, unmodified, under a
 /// terminal of its own and Core's environment (Core's Claude runs with it).
 /// Its link is passed on once it asks for a code (`ClaudeScreen`), a code
 /// from `codes` is typed at its prompt, and nothing else of its output is
 /// passed on. The link it would open in a browser here goes on as
-/// `returnPage`: a sign-in there returns to it here by itself.
+/// `returnPage`: a sign-in there returns to it here by itself. Asking for a
+/// code with no such link within NO_RETURN_AFTER, it gives `noReturn`.
 pub(crate) async fn local_claude(host: &ClaudeHost, tx: &mpsc::Sender<Value>, mut codes: mpsc::Receiver<String>,
     mut cancelled: watch::Receiver<bool>, seconds: u64) -> Result<()> {
     let refused = match (&host.executable, host.swapped) {
@@ -402,15 +409,22 @@ pub(crate) async fn local_claude(host: &ClaudeHost, tx: &mpsc::Sender<Value>, mu
         let deadline = tokio::time::sleep(Duration::from_secs(seconds));
         tokio::pin!(deadline);
         let mut look = tokio::time::interval(Duration::from_millis(250));
-        let mut returned = false;
+        let mut looked = false;
+        let mut asked_at: Option<tokio::time::Instant> = None;
         let stopped = loop {
             tokio::select! {
                 status = child.wait() => { let _ = status?; break None; }
-                _ = look.tick(), if !returned => if let Some(link) = recorder.link() {
-                    returned = true;
+                _ = look.tick(), if !looked => if let Some(link) = recorder.link() {
+                    looked = true;
                     tx.send(json!({"event": "returnPage", "url": link})).await?;
+                } else if asked_at.is_some_and(|at| at.elapsed() >= NO_RETURN_AFTER) {
+                    looked = true;
+                    tx.send(json!({"event": "noReturn"})).await?;
                 },
                 Some(chunk) = output.recv() => if let Some(event) = screen.read(&chunk) {
+                    if event["event"] == "authorize" {
+                        asked_at.get_or_insert_with(tokio::time::Instant::now);
+                    }
                     tx.send(event).await?;
                 },
                 Some(code) = codes.recv() => {
@@ -546,7 +560,8 @@ pub(crate) async fn local_codex(program: &str, tx: &mpsc::Sender<Value>, mut can
 pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: &mpsc::Sender<Value>,
     mut codes: mpsc::Receiver<String>, mut cancelled: watch::Receiver<bool>, seconds: u64) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-    let mut request = json!({"action": action, "seconds": seconds, "root": machine.root(), "contained": machine.contained});
+    let mut request = json!({"action": action, "seconds": seconds, "root": machine.root(), "contained": machine.contained,
+        "noReturnAfter": NO_RETURN_AFTER.as_secs()});
     if action == "codex_login" {
         request["codex"] = json!(machine.codex);
     }
@@ -626,18 +641,25 @@ fn port_free(port: u16) -> bool {
 /// port on this host's loopback by OpenSSH (`remote::sign_in_forward`), which
 /// carries it unread. Once the forward listens, its link goes on (`event`);
 /// then it is held until the sign-in ends and this task is dropped. A port
-/// already taken here, or a forward that does not listen within 15 s, adds
-/// nothing: the link with a code stays.
+/// already taken here, or a forward that does not listen within 15 s or
+/// ends before the sign-in, is `noReturn`, saying which.
 async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>) {
+    let failed = json!({"event": "noReturn", "reason": "claudeReturnForwardFailed"});
     if !port_free(port) {
+        let _ = tx.send(json!({"event": "noReturn", "reason": "claudeReturnPortTaken"})).await;
         return;
     }
-    let Ok(mut command) = crate::remote::sign_in_forward(&machine, port) else { return };
-    let Ok(mut forward) = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn() else { return };
+    let started = crate::remote::sign_in_forward(&machine, port).and_then(|mut command| Ok(command
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn()?));
+    let Ok(mut forward) = started else {
+        let _ = tx.send(failed).await;
+        return;
+    };
     let until = tokio::time::Instant::now() + Duration::from_secs(15);
     while port_free(port) {
         if !matches!(forward.try_wait(), Ok(None)) || tokio::time::Instant::now() >= until {
+            let _ = tx.send(failed).await;
             return;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -645,7 +667,7 @@ async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mps
     if tx.send(event).await.is_ok() {
         let _ = forward.wait().await;
         // Gone before the sign-in ended: its link no longer returns.
-        let _ = tx.send(json!({"event": "returnClosed"})).await;
+        let _ = tx.send(failed).await;
     }
 }
 

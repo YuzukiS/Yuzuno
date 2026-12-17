@@ -10,7 +10,10 @@
 #   expired; any other is refused. Each refusal repeats the code, so a test
 #   sees it is not passed on.
 # - back: signed in once `returned` exists, as when the browser it opened
-#   came back to it.
+#   came back to it; refused if it holds `refused`. With `listen` (a port),
+#   a process of its own holds that port on 127.0.0.1 meanwhile (noted as
+#   `listening`), as 2.1.337's listener does, let go once it came back; a
+#   stop ends it with the CLI's process group.
 # `page` replaces its link. `back` holds the link it gives its BROWSER first,
 # as 2.1.337 does with the link that returns to it. It notes whether it ran
 # under a terminal (`terminal`), its BROWSER (`browser`), that it waits with
@@ -41,8 +44,25 @@ case "$1 $2" in
       ok) touch "$here/signed-in"; printf '\r\nLogin successful.\r\n'; exit 0;;
       back)
         trap 'echo term > "$here/stopped"; exit 143' TERM
+        held=
+        if [ -f "$here/listen" ]; then
+          python3 -c 'import socket, sys, time
+s = socket.socket()
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.listen(1)
+open(sys.argv[2], "w").close()
+time.sleep(600)' "$(cat "$here/listen")" "$here/listening" &
+          held=$!
+          tries=0
+          while [ ! -f "$here/listening" ] && [ "$tries" -lt 100 ]; do sleep 0.05; tries=$((tries + 1)); done
+        fi
         touch "$here/waiting"
         while [ ! -f "$here/returned" ]; do sleep 0.1; done
+        if [ -n "$held" ]; then kill "$held"; fi
+        if [ "$(cat "$here/returned")" = refused ]; then
+          printf "\r\nCouldn't log in: Invalid state parameter\r\n"
+          exit 1
+        fi
         touch "$here/signed-in"
         printf '\r\nLogin successful.\r\n'
         exit 0;;
