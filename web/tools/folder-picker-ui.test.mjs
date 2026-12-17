@@ -102,8 +102,8 @@ const trees = {
     },
   },
 };
-const key = (name) => [name.toLowerCase(), name];
-const before = (a, b) => (key(a)[0] < key(b)[0] || (key(a)[0] === key(b)[0] && key(a)[1] < key(b)[1]));
+// Core's order: case folded, then as written.
+const before = (a, b) => a.toLowerCase() < b.toLowerCase() || (a.toLowerCase() === b.toLowerCase() && a < b);
 const refuse = (status, code, error) => ({ status, value: { error, code } });
 
 function listFolders(machineId, ask, page) {
