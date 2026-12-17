@@ -25,7 +25,7 @@ const BAD: &str = "OtherCode0123#OtherState4567";
 fn launch(harness: Harness) -> Launch {
     Launch {
         id: "l-1".into(), machine_id: "lab".into(), harness, phase: Phase::Starting,
-        started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, authorize: None, reason: None,
+        started_at: "s".into(), deadline: "d".into(), ended_at: None, device: None, authorize: None, return_page: None, reason: None,
         message: None, exit_code: None, unverified_host: None, account: None, checked: None,
     }
 }
@@ -76,13 +76,25 @@ fn a_launchs_events_read_as_what_the_user_is_told() {
     assert_eq!((summary(&shown), shown.authorize.clone()), ((Phase::Waiting, None), Some(Authorize { url: LINK.into() })));
     let again = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "codeIncomplete"})]);
     assert_eq!(summary(&again), (Phase::Waiting, Some("claudeCodeIncomplete")), "asked again, it waits again");
-    let refused = applied(Harness::Claude, &[started.clone(), asked.clone(),
-        json!({"event": "loginFailed", "message": "Invalid authorization code …"}), json!({"event": "exited", "code": 1})]);
+    // After a code (sign_in_code leaves the launch verifying), or while it waits: a browser that came back.
+    let failed = |verifying: bool, then: &[Value]| {
+        let mut launch = applied(Harness::Claude, &[started.clone(), asked.clone()]);
+        if verifying {
+            launch.phase = Phase::Verifying;
+        }
+        for event in then {
+            apply(&mut launch, event);
+        }
+        launch
+    };
+    let refused = failed(true, &[json!({"event": "loginFailed", "message": "Invalid authorization code …"}), json!({"event": "exited", "code": 1})]);
     assert_eq!((summary(&refused), refused.message.as_deref()), ((Phase::Failed, Some("claudeLoginFailed")), Some("Invalid authorization code …")));
-    let expired = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "loginFailed", "message": "Authorization code … has expired"})]);
+    let expired = failed(true, &[json!({"event": "loginFailed", "message": "Authorization code … has expired"})]);
     assert_eq!(summary(&expired), (Phase::Expired, Some("claudeCodeExpired")));
-    let silent = applied(Harness::Claude, &[started.clone(), asked.clone(), json!({"event": "loginFailed", "message": ""})]);
+    let silent = failed(true, &[json!({"event": "loginFailed", "message": ""})]);
     assert_eq!((summary(&silent), silent.message.as_deref()), ((Phase::Failed, Some("claudeLoginFailed")), None));
+    let returned = failed(false, &[json!({"event": "loginFailed", "message": " Invalid state parameter"}), json!({"event": "exited", "code": 1})]);
+    assert_eq!((summary(&returned), returned.message.as_deref()), ((Phase::Failed, Some("claudeReturnFailed")), Some("Invalid state parameter")));
     let elsewhere = applied(Harness::Claude, &[started.clone(), json!({"event": "authorize", "url": "https://claude.example.test/oauth/authorize?z-SyntheticChallenge0123456789"})]);
     assert_eq!((summary(&elsewhere), elsewhere.authorize.clone(), elsewhere.unverified_host.as_deref()),
         ((Phase::Failed, Some("claudeUnverifiedPage")), None, Some("claude.example.test")));
@@ -257,6 +269,16 @@ fn claude_codes_screen_gives_its_link_and_how_a_code_went() {
     screen.sent(GOOD);
     assert_eq!(screen.read(format!("{GOOD}\r\nSigning in\u{2026}\r\nLogin successful.\r\n").as_bytes()), None);
     assert_eq!(screen.finish(), None);
+    // A browser that came back to it, with no code typed here: how that went,
+    // without any run as long as a code could be (Core never saw that code).
+    let mut screen = ClaudeScreen::default();
+    screen.read(&printed(LINK));
+    assert_eq!(screen.read(b"Couldn't log in: Invalid state parameter\r\n"),
+        Some(json!({"event": "loginFailed", "message": " Invalid state parameter"})));
+    let mut screen = ClaudeScreen::default();
+    screen.read(&printed(LINK));
+    assert_eq!(screen.read(b"Couldn't log in: code SyntheticReturnCode0123456789 refused"), None);
+    assert_eq!(screen.finish(), Some(json!({"event": "loginFailed", "message": " code \u{2026} refused"})));
     // No link at its prompt; nothing before it; the prompt only once.
     let mut screen = ClaudeScreen::default();
     assert_eq!(screen.read(b"Opening browser to sign in\r\n"), None);
@@ -472,6 +494,20 @@ fn machine(ws: &Workspace, id: &str, bin: &std::path::Path, display: bool, conta
         answer: Arc::new(|_| Err(anyhow::anyhow!("a test machine that answers no check"))), program: String::new() }));
 }
 
+/// Waits until `machine`'s Claude launch shows `key` its link: it waits
+/// from its CLI's start, and its link comes once the CLI asks for a code.
+async fn asking(ws: &Workspace, machine: &str, key: &str) -> Launch {
+    let clock = std::time::Instant::now();
+    loop {
+        let launch = ws.sign_in_launches(machine, Some(key)).into_iter().find(|launch| launch.harness == Harness::Claude);
+        match launch {
+            Some(launch) if launch.phase == Phase::Waiting && launch.authorize.is_some() => return launch,
+            other => assert!(clock.elapsed() < Duration::from_secs(20), "{machine} never showed its link: {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Waits for `machine`'s launch of `harness` to reach `phase`.
 async fn reach(ws: &Workspace, machine: &str, harness: Harness, key: Option<&str>, phase: Phase) -> Launch {
     let clock = std::time::Instant::now();
@@ -582,7 +618,7 @@ async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
 
     std::fs::write(bin.join("mode"), "wait").unwrap();
     let (running, key) = ws.sign_in_start("sign-in-claude", Harness::Claude).await.unwrap();
-    let waiting = reach(&ws, "sign-in-claude", Harness::Claude, Some(&key), Phase::Waiting).await;
+    let waiting = asking(&ws, "sign-in-claude", &key).await;
     until_noted(&bin.join("waiting")).await;
     assert_eq!(waiting.authorize.map(|page| page.url), Some(LINK.into()));
     ws.sign_in_cancel("sign-in-claude", &running.id).unwrap();
@@ -604,7 +640,7 @@ async fn a_machines_claude_sign_in_runs_under_the_helpers_terminal() {
     std::fs::write(headless.join("accept"), GOOD).unwrap();
     machine(&ws, "sign-in-headless", &headless, false, false);
     let (started, key) = ws.sign_in_start("sign-in-headless", Harness::Claude).await.unwrap();
-    reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::Waiting).await;
+    asking(&ws, "sign-in-headless", &key).await;
     let given = ws.sign_in_code("sign-in-headless", &started.id, Some(&key), GOOD).unwrap();
     assert_eq!(given.phase, Phase::Verifying);
     reach(&ws, "sign-in-headless", Harness::Claude, Some(&key), Phase::SignedIn).await;
@@ -636,7 +672,7 @@ async fn a_claude_code_reaches_only_the_cli_of_the_launch_that_asked() {
     let (a, key_a) = ws.sign_in_start("code-a", Harness::Claude).await.unwrap();
     let (b, key_b) = ws.sign_in_start("code-b", Harness::Claude).await.unwrap();
     for (machine, key) in [("code-a", &key_a), ("code-b", &key_b)] {
-        reach(&ws, machine, Harness::Claude, Some(key), Phase::Waiting).await;
+        asking(&ws, machine, key).await;
         assert!(ws.sign_in_launches(machine, None)[0].authorize.is_none(), "no key, no link");
     }
     assert!(ws.sign_in_launches("code-a", Some(&key_b))[0].authorize.is_none(), "another launch's key, no link");
@@ -676,7 +712,7 @@ async fn a_claude_code_reaches_only_the_cli_of_the_launch_that_asked() {
     // Expired.
     std::fs::write(bin_b.join("expired"), BAD).unwrap();
     let (b, key_b) = ws.sign_in_start("code-b", Harness::Claude).await.unwrap();
-    reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Waiting).await;
+    asking(&ws, "code-b", &key_b).await;
     ws.sign_in_code("code-b", &b.id, Some(&key_b), BAD).unwrap();
     let expired = reach(&ws, "code-b", Harness::Claude, Some(&key_b), Phase::Expired).await;
     assert_eq!(expired.reason.as_deref(), Some("claudeCodeExpired"));
@@ -778,7 +814,7 @@ async fn only_the_users_page_starts_reads_and_cancels_a_sign_in() {
     assert_eq!(status, StatusCode::OK, "{started}");
     let key = started["key"].as_str().unwrap().to_owned();
     let id = started["launch"]["id"].as_str().unwrap().to_owned();
-    reach(&ws, "route-claude", Harness::Claude, Some(&key), Phase::Waiting).await;
+    asking(&ws, "route-claude", &key).await;
     let (_, mine) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[(KEY_HEADER, &key)]).await;
     assert_eq!(mine["launches"][0]["authorize"]["url"], LINK);
     let (_, theirs) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[]).await;
@@ -806,4 +842,152 @@ async fn only_the_users_page_starts_reads_and_cancels_a_sign_in() {
     assert_eq!((noted(&claude, "code").trim(), done.authorize), (GOOD, None));
     let (_, read) = call(&app, "GET", "/api/machines/route-claude/sign-in", None, &[(KEY_HEADER, &key)]).await;
     assert!(!read.to_string().contains("SyntheticCode0123") && !read.to_string().contains("SyntheticState4567"), "{read}");
+}
+
+/// The link Claude Code gives its BROWSER, as 2.1.337 builds it, returning
+/// to it at `localhost:<port>`; synthetic values.
+fn returning(port: u16) -> String {
+    format!("https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code\
+        &redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback&scope=user%3Aprofile&code_challenge=SyntheticChallenge\
+        &code_challenge_method=S256&state=SyntheticState")
+}
+
+/// A port nothing listens at on this host's loopback, now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn listened(port: u16) -> bool {
+    std::net::TcpListener::bind(("127.0.0.1", port)).is_err()
+}
+
+/// Only Anthropic's own page, sending the browser back to the CLI at
+/// `http://localhost:<port>/callback`, is taken as a link that returns by
+/// itself, with that port; its code page, another host, scheme, address or
+/// path, a low or missing port, or a second return address are not.
+#[test]
+fn only_anthropics_page_returning_to_the_cli_on_localhost_is_a_return_link() {
+    use crate::sign_in_drivers::claude_return_of;
+    let link = returning(43123);
+    let (page, port) = claude_return_of(&json!(link)).unwrap();
+    assert_eq!((page.url, port), (reqwest::Url::parse(&link).unwrap().to_string(), 43123));
+    let other = link.replace("claude.com/cai/oauth", "claude.ai/oauth");
+    assert_eq!(claude_return_of(&json!(other)).map(|(_, port)| port), Ok(43123));
+    for (changed, why) in [
+        (link.replace("http%3A%2F%2Flocalhost%3A43123%2Fcallback", "https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"), "its code page"),
+        (link.replace("localhost%3A43123", "127.0.0.1%3A43123"), "another address"),
+        (link.replace("localhost%3A43123", "localhost%3A1000"), "a low port"),
+        (link.replace("localhost%3A43123", "localhost"), "no port"),
+        (link.replace("%2Fcallback", "%2Fother"), "another path"),
+        (link.replace("http%3A%2F%2Flocalhost", "https%3A%2F%2Flocalhost"), "another scheme back"),
+        (format!("{link}&redirect_uri=http%3A%2F%2Flocalhost%3A43124%2Fcallback"), "two addresses"),
+        (link.replace("response_type=code", "response_type=token"), "not a code"),
+        (link.replace("https://claude.com", "https://claude.com:8443"), "a port"),
+        (link.replace("https://", "http://"), "not https"),
+    ] {
+        assert_eq!(claude_return_of(&json!(changed)).map(|(_, port)| port), Err(NotShown::Unverified(Some("claude.com".into()))), "{why}");
+    }
+    assert_eq!(claude_return_of(&json!(link.replace("claude.com", "example.com"))).map(|(_, port)| port),
+        Err(NotShown::Unverified(Some("example.com".into()))));
+    for unreadable in [json!(null), json!(7), json!(format!("{link}&pad={}", "x".repeat(2100)))] {
+        assert_eq!(claude_return_of(&unreadable).map(|(_, port)| port), Err(NotShown::Unreadable));
+    }
+}
+
+/// A launch shows the return link while it waits, and drops it once its
+/// forward is gone; a link not Anthropic's ends it, naming its host. Codex
+/// takes none.
+#[test]
+fn a_return_link_is_shown_while_it_returns() {
+    let started = json!({"event": "started"});
+    let link = json!({"event": "returnPage", "url": returning(43123)});
+    let shown = applied(Harness::Claude, &[started.clone(), link.clone()]);
+    assert_eq!((summary(&shown), shown.return_page.clone().map(|page| page.url)),
+        ((Phase::Waiting, None), Some(reqwest::Url::parse(&returning(43123)).unwrap().to_string())));
+    let closed = applied(Harness::Claude, &[started.clone(), link.clone(), json!({"event": "returnClosed"})]);
+    assert_eq!((summary(&closed), closed.return_page.clone()), ((Phase::Waiting, None), None));
+    let other = applied(Harness::Claude, &[started.clone(), json!({"event": "returnPage", "url": returning(43123).replace("claude.com", "example.com")})]);
+    assert_eq!((summary(&other), other.unverified_host.as_deref(), other.return_page.clone()), ((Phase::Failed, Some("claudeUnverifiedPage")), Some("example.com"), None));
+    let codex = applied(Harness::Codex, &[started, link]);
+    assert_eq!(codex.return_page, None);
+}
+
+/// On the Core host, Claude Code's BROWSER only records its link: the link
+/// goes on as `returnPage`, and once the browser comes back to the CLI it is
+/// signed in with no code. The recorder's folder goes with the sign-in.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_core_hosts_claude_gives_the_link_that_returns_to_it() {
+    let (_dir, bin) = stand_in(CLAUDE, "claude", "back");
+    std::fs::write(bin.join("back"), returning(43123)).unwrap();
+    let at = ClaudeHost { executable: Some(bin.join("claude").to_string_lossy().into_owned()), swapped: false };
+    let (tx, mut rx) = mpsc::channel(32);
+    let (_give, codes) = mpsc::channel(1);
+    let (_asked, cancelled) = watch::channel(false);
+    let task = tokio::spawn(async move { local_claude(&at, &tx, codes, cancelled, 20).await });
+    let mut events = Vec::new();
+    while let Some(event) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("the driver went quiet") {
+        if event["event"] == "returnPage" {
+            // The browser came back to the CLI.
+            std::fs::write(bin.join("returned"), "").unwrap();
+        }
+        events.push(event);
+    }
+    task.await.unwrap().unwrap();
+    let mut seen = kinds(&events);
+    seen.sort_unstable();
+    assert_eq!(seen, ["authorize", "exited", "returnPage", "started", "status"], "{events:?}");
+    assert!(events.contains(&json!({"event": "returnPage", "url": returning(43123)})));
+    assert!(events.contains(&json!({"event": "exited", "code": 0})));
+    let browser = std::path::PathBuf::from(noted(&bin, "browser").trim());
+    assert!(browser.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("yuzuno-claude-"), "{browser:?}");
+    assert!(!browser.parent().unwrap().exists(), "the recorder's folder is removed");
+}
+
+/// Over SSH, the return link is shown only once the machine's return
+/// address is forwarded to the same port here, only to the browser that
+/// started the sign-in; the forward ends with it. With that port taken
+/// here, no return link is shown and the link with a code stays.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machines_claude_returns_here_through_a_forward_while_it_signs_in() {
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    let port = free_port();
+    let (_a, bin) = stand_in(CLAUDE, "claude", "back");
+    std::fs::write(bin.join("back"), returning(port)).unwrap();
+    machine(&ws, "return-a", &bin, false, false);
+    let (_, key) = ws.sign_in_start("return-a", Harness::Claude).await.unwrap();
+    let clock = std::time::Instant::now();
+    let shown = loop {
+        let launch = ws.sign_in_launches("return-a", Some(&key)).into_iter().next().unwrap();
+        if let Some(page) = launch.return_page {
+            break page;
+        }
+        assert!(clock.elapsed() < Duration::from_secs(20), "no return link: {launch:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(shown.url, reqwest::Url::parse(&returning(port)).unwrap().to_string());
+    assert!(listened(port), "forwarded before it is shown");
+    assert_eq!(ws.sign_in_launches("return-a", None)[0].return_page, None, "no key, no link");
+    std::fs::write(bin.join("returned"), "").unwrap();
+    let done = reach(&ws, "return-a", Harness::Claude, Some(&key), Phase::SignedIn).await;
+    assert_eq!((done.return_page, done.authorize), (None, None));
+    let clock = std::time::Instant::now();
+    while listened(port) {
+        assert!(clock.elapsed() < Duration::from_secs(10), "the forward outlived its sign-in");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (_b, bin) = stand_in(CLAUDE, "claude", "back");
+    std::fs::write(bin.join("back"), returning(taken.local_addr().unwrap().port())).unwrap();
+    machine(&ws, "return-b", &bin, false, false);
+    let (_, key) = ws.sign_in_start("return-b", Harness::Claude).await.unwrap();
+    let waiting = asking(&ws, "return-b", &key).await;
+    until_noted(&bin.join("waiting")).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let waiting = ws.sign_in_launches("return-b", Some(&key)).into_iter().next().unwrap_or(waiting);
+    assert_eq!((waiting.return_page, waiting.authorize.map(|page| page.url)), (None, Some(LINK.into())));
+    std::fs::write(bin.join("returned"), "").unwrap();
+    reach(&ws, "return-b", Harness::Claude, Some(&key), Phase::SignedIn).await;
 }

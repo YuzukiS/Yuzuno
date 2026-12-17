@@ -20,6 +20,7 @@ import {
   COMMANDS,
   holds,
   launchWords,
+  onCoreHost,
   pageHost,
   readLaunch,
   reasonText,
@@ -223,7 +224,7 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
     body = (
       <>
         <p>{t.ask[harness]}</p>
-        <p className="sign-in-how">{harness === "claude" ? t.how.claude(machineName) : t.how.codex}</p>
+        <p className="sign-in-how">{harness === "claude" ? t.how.claude(machineName, onCoreHost()) : t.how.codex}</p>
         <details>
           <summary>{t.showCommand}</summary>
           <code>{COMMANDS[harness]}</code>
@@ -241,42 +242,64 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
     const waiting = launch.phase === "waiting";
     const mine = holds(launch.id);
     const page = launch.authorize;
+    // On the Core host, the link that returns to the CLI by itself comes first.
+    const back = onCoreHost() ? launch.returnPage : undefined;
+    const codeSteps = page && (
+      <>
+        <p>{t.linkStep}</p>
+        <a className="sign-in-page sign-in-open" data-sign-in="claude-page" href={page.url} target="_blank" rel="noopener noreferrer">
+          <ExternalLink size={14} aria-hidden="true" />
+          {t.openPage}
+          <small translate="no">{pageHost(page.url)}</small>
+        </a>
+        <form className="sign-in-give" data-sign-in="claude-code" onSubmit={(event) => void give(event)}>
+          <label htmlFor={`sign-in-code-${launch.id}`}>{t.codeStep(until)}</label>
+          <div>
+            <input id={`sign-in-code-${launch.id}`} value={code} placeholder={t.claudeCodeLabel} aria-label={t.claudeCodeLabel}
+              autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} translate="no" enterKeyHint="done"
+              disabled={busy} onChange={(event) => { setCode(event.target.value); setHint(""); }} />
+            <button type="submit" className={primary} disabled={busy || !code.trim()}>
+              {busy && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
+              {t.finish}
+            </button>
+          </div>
+          {(hint || launch.reason === "claudeCodeIncomplete") && (
+            <p className="sign-in-result warn" data-sign-in="code-hint" role="alert">
+              <CircleAlert size={16} aria-hidden="true" />{hint || t.askedAgain}
+            </p>
+          )}
+        </form>
+        <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" />
+          <span>{[t.codeKept(machineName), !back && t.noCodeThere].filter(Boolean).join(language.startsWith("zh") ? "" : " ")}</span>
+        </div>
+      </>
+    );
     body = (
       <>
         {launch.phase === "starting" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.starting}</p>}
         {launch.phase === "verifying" && <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.verifying}</p>}
         {waiting && !mine && <p data-sign-in="elsewhere">{t.elsewhere}</p>}
-        {waiting && mine && harness === "claude" && !page && (
+        {waiting && mine && harness === "claude" && !page && !back && (
           <p role="status"><LoaderCircle size={14} className="spin" aria-hidden="true" /> {t.gettingLink}</p>
         )}
-        {waiting && harness === "claude" && page && (
+        {waiting && harness === "claude" && back && (
           <>
-            <p>{t.linkStep}</p>
-            <a className="sign-in-page sign-in-open" data-sign-in="claude-page" href={page.url} target="_blank" rel="noopener noreferrer">
+            <p>{t.returnStep(machineName)}</p>
+            <a className="sign-in-page sign-in-open" data-sign-in="claude-return" href={back.url} target="_blank" rel="noopener noreferrer">
               <ExternalLink size={14} aria-hidden="true" />
               {t.openPage}
-              <small translate="no">{pageHost(page.url)}</small>
+              <small translate="no">{pageHost(back.url)}</small>
             </a>
-            <form className="sign-in-give" data-sign-in="claude-code" onSubmit={(event) => void give(event)}>
-              <label htmlFor={`sign-in-code-${launch.id}`}>{t.codeStep(until)}</label>
-              <div>
-                <input id={`sign-in-code-${launch.id}`} value={code} placeholder={t.claudeCodeLabel} aria-label={t.claudeCodeLabel}
-                  autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} translate="no" enterKeyHint="done"
-                  disabled={busy} onChange={(event) => { setCode(event.target.value); setHint(""); }} />
-                <button type="submit" className={primary} disabled={busy || !code.trim()}>
-                  {busy && <LoaderCircle size={14} className="spin" aria-hidden="true" />}
-                  {t.finish}
-                </button>
-              </div>
-              {(hint || launch.reason === "claudeCodeIncomplete") && (
-                <p className="sign-in-result warn" data-sign-in="code-hint" role="alert">
-                  <CircleAlert size={16} aria-hidden="true" />{hint || t.askedAgain}
-                </p>
-              )}
-            </form>
-            <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" /><span>{t.codeKept(machineName)}</span></div>
+            <div className="sign-in-note"><ShieldCheck size={18} aria-hidden="true" /><span>{t.returnNote(machineName)}</span></div>
+            {codeSteps && (
+              <details className="sign-in-instead" data-sign-in="claude-instead">
+                <summary>{t.useCode}</summary>
+                {codeSteps}
+              </details>
+            )}
           </>
         )}
+        {waiting && harness === "claude" && !back && codeSteps}
         {waiting && harness === "codex" && launch.device && (
           <>
             <p>{t.waitingCodex(until)}</p>

@@ -7,8 +7,9 @@
 // lay out at 1440 and 390 px in English and Chinese without sideways
 // overflow, and that nothing reaches Core but reads, the sign-ins the user
 // started and cancelled here, and the one code given to the Claude sign-in
-// this page started. Screenshots and a report go to
-// YUZUNO_BROWSER_OUTPUT.
+// this page started; and, served from the Core host's loopback, Claude's
+// page that comes back to the CLI by itself, with no code. Screenshots and a
+// report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/claude-sign-in-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -26,6 +27,13 @@ const KEY = "f".repeat(64);
 // Claude Code's link and a code as Anthropic's page shows one: synthetic.
 const LINK = "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq";
 const CODE = "SyntheticCode0123#SyntheticState4567";
+// The link Claude Code gives its BROWSER, returning to it at localhost: synthetic.
+const RETURN = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code"
+  + "&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fcallback&code_challenge=SyntheticChallenge&state=SyntheticState";
+// The Core host's own loopback: where a page that returns is offered.
+const coreHost = "http://127.0.0.1:4796";
+// Set once the browser "came back" to the CLI: its sign-in then reads as signed in.
+let cameBack = false;
 const check = (name) => {
   report.checks.push({ name });
   console.log(`PASS ${name}`);
@@ -82,6 +90,7 @@ const expect = {
     title: "Claude sign-in", more: "Subscription details", card: "Claude Code couldn’t sign in",
     authorize: "Authorize and start", closeKeeps: "Close (the sign-in goes on)", stop: "Cancel sign-in", close: "Close", cancel: "Cancel",
     view: "View", finish: "Finish sign-in", openPage: "Open Anthropic's sign-in pageclaude.ai", back: "Back to the page",
+    openReturn: "Open Anthropic's sign-in pageclaude.com", useCode: "The page didn't come back? Use a code instead",
     notWhole: "That isn't the whole code: copy all of it, including the # in the middle.",
     signedIn: "Claude Code on Lab mini reports it is signed in (claude.ai). The next message you send yourself confirms it works.",
     create: "Create agent", codexPlan: "Plus", notApplicable: "Not applicable",
@@ -91,6 +100,7 @@ const expect = {
     title: "Claude 认证", more: "订阅明细", card: "Claude Code 登录失效",
     authorize: "授权并开始登录", closeKeeps: "关闭（登录继续）", stop: "取消登录", close: "关闭", cancel: "取消",
     view: "查看", finish: "完成登录", openPage: "打开 Anthropic 登录页claude.ai", back: "返回原页面",
+    openReturn: "打开 Anthropic 登录页claude.com", useCode: "页面没有自动返回？改用代码",
     notWhole: "这不是完整的代码：请完整复制，包括中间的 #。",
     signedIn: "Lab mini 的 Claude Code 报告已登录（claude.ai）。下一次手动发送成功后可确认实际可用。",
     create: "新建 Agent", codexPlan: "Plus", notApplicable: "不适用",
@@ -101,7 +111,7 @@ const expect = {
 // The page on screen, for a screenshot of where a step failed.
 let shown = null;
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/bin/chromium" });
-async function open({ language, width, selected }) {
+async function open({ language, width, selected, at = origin }) {
   const phone = width < 600;
   const context = await browser.newContext({ viewport: { width, height: phone ? 844 : 900 }, hasTouch: phone, isMobile: phone,
     deviceScaleFactor: 1, locale: language === "zh-Hans" ? "zh-CN" : "en-US", reducedMotion: "reduce" });
@@ -116,7 +126,7 @@ async function open({ language, width, selected }) {
   const signIns = new Map();
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url());
-    assert.equal(url.origin, origin, "No real or third-party services");
+    assert.equal(url.origin, at, "No real or third-party services");
     if (!url.pathname.startsWith("/api/")) {
       const path = resolve(dist, "." + (url.pathname === "/" ? "/index.html" : url.pathname));
       assert.ok(path.startsWith(dist + "/"));
@@ -143,9 +153,9 @@ async function open({ language, width, selected }) {
         const launch = { id: `${harness}-${signIns.size + 1}`, machineId, harness, phase: "waiting", startedAt: new Date().toISOString(),
           deadline: new Date(Date.now() + (harness === "codex" ? 960e3 : 600e3)).toISOString(),
           ...(harness === "codex" ? { device: { verificationUrl: "https://auth.openai.com/codex/device", userCode: "WXYZ-2468" } }
-            : { authorize: { url: LINK } }) };
+            : { authorize: { url: LINK }, ...(at === coreHost ? { returnPage: { url: RETURN } } : {}) }) };
         signIns.set(`${machineId}/${harness}`, launch);
-        return respond({ launch: { ...launch, phase: "starting", device: undefined, authorize: undefined }, key: KEY });
+        return respond({ launch: { ...launch, phase: "starting", device: undefined, authorize: undefined, returnPage: undefined }, key: KEY });
       }
       if (request.method() === "DELETE") {
         report.signIn.push(`DELETE ${url.pathname}`);
@@ -153,12 +163,13 @@ async function open({ language, width, selected }) {
           if (launch.id === launchId) signIns.set(slot, { ...launch, phase: "cancelled", reason: "cancelled", device: undefined, authorize: undefined, endedAt: new Date().toISOString() });
         return respond({ launch: [...signIns.values()].find((launch) => launch.id === launchId) });
       }
-      // A code given: Claude Code signed in, and the machine was checked again.
+      // A code given, or the browser came back to Claude Code: signed in, and the machine was checked again.
       for (const [slot, launch] of signIns)
-        if (launch.phase === "verifying") signIns.set(slot, { ...launch, phase: "signedIn", endedAt: new Date().toISOString(), checked: true,
-          account: { signedIn: true, method: "claude.ai", provider: "firstParty" } });
+        if (launch.phase === "verifying" || (cameBack && launch.returnPage && launch.phase === "waiting"))
+          signIns.set(slot, { ...launch, phase: "signedIn", endedAt: new Date().toISOString(), checked: true, authorize: undefined,
+            returnPage: undefined, account: { signedIn: true, method: "claude.ai", provider: "firstParty" } });
       return respond({ launches: [...signIns.values()].filter((launch) => launch.machineId === machineId)
-        .map((launch) => (mine ? launch : { ...launch, device: undefined, authorize: undefined })) });
+        .map((launch) => (mine ? launch : { ...launch, device: undefined, authorize: undefined, returnPage: undefined })) });
     }
     // Only display here: anything else but a read is recorded, and must not happen.
     if (request.method() !== "GET" && !url.pathname.includes("/reading") && !url.pathname.includes("/collaboration/"))
@@ -185,7 +196,7 @@ async function open({ language, width, selected }) {
   shown = page;
   page.on("pageerror", (error) => report.errors.push(`${language} ${width}: ${error.message}`));
   page.on("console", (message) => { if (message.type() === "error" && /TypeError|ReferenceError|Minified React error/.test(message.text())) report.errors.push(message.text()); });
-  await page.goto(origin);
+  await page.goto(at);
   await page.locator(".workspace-settings").first().waitFor({ timeout: 15_000 });
   return { page, context };
 }
@@ -269,6 +280,37 @@ async function signInDialogs(page, settings, section, t, label, name) {
   await section.locator('[data-sign-in="open"]').waitFor({ timeout: 10_000 });
 }
 
+/** On the Core host's own screen (its loopback): Claude's page that comes
+ * back to the CLI by itself leads, the link with a code folded under it;
+ * once it came back, signed in, with no code given. */
+async function returnDialog(page, section, t, label, name) {
+  const box = page.locator(".sign-in-dialog");
+  await section.locator('[data-sign-in="open"]').click();
+  await box.locator('[data-sign-in="dialog"][data-phase="consent"]').waitFor();
+  await box.locator("button", { hasText: t.authorize }).click();
+  const back = box.locator('[data-sign-in="claude-return"]');
+  await back.waitFor({ timeout: 10_000 });
+  assert.deepEqual([await back.getAttribute("href"), await back.getAttribute("target"), await back.getAttribute("rel"), (await back.textContent()).trim()],
+    [RETURN, "_blank", "noopener noreferrer", t.openReturn], `${label}: Anthropic's page that comes back, opened apart from Yuzuno`);
+  const instead = box.locator('[data-sign-in="claude-instead"]');
+  assert.equal(await instead.getAttribute("open"), null, `${label}: the code folded`);
+  assert.equal((await instead.locator("summary").textContent()).trim(), t.useCode);
+  assert.ok(!(await box.locator('[data-sign-in="claude-code"] input').isVisible()), `${label}: no field shown`);
+  await noOverflow(box, `${label} return`);
+  await box.screenshot({ path: resolve(output, `${name}-sign-in-claude-return.png`) });
+  await instead.locator("summary").click();
+  await box.locator('[data-sign-in="claude-code"] input').waitFor({ state: "visible" });
+  await noOverflow(box, `${label} return, code unfolded`);
+  await box.screenshot({ path: resolve(output, `${name}-sign-in-claude-return-code.png`) });
+  cameBack = true;
+  await box.locator(".sign-in-result.ok").waitFor({ timeout: 10_000 });
+  assert.equal((await box.locator(".sign-in-result.ok").textContent()).trim(), t.signedIn);
+  await box.screenshot({ path: resolve(output, `${name}-sign-in-claude-returned.png`) });
+  cameBack = false;
+  await box.locator("button", { hasText: t.back }).click();
+  await box.waitFor({ state: "detached" });
+}
+
 try {
   for (const language of ["en", "zh-Hans"]) {
     for (const width of [1440, 390]) {
@@ -341,9 +383,22 @@ try {
       check(`${label}: each machine's line, a machine's sign-in and Codex login with their details, New agent's machine's Codex login, and a failed Turn's card lay out; the words show once`);
     }
   }
+  for (const language of ["en", "zh-Hans"]) {
+    const label = `1440 ${language} on the Core host`;
+    const { page, context } = await open({ language, width: 1440, selected: "lead", at: coreHost });
+    await page.locator(".workspace-settings").first().click();
+    const dialog = page.locator(".modal.settings-modal");
+    await dialog.locator("#settings-tab-machines").click();
+    await dialog.locator('[data-machine-row="mini"]').click();
+    const section = dialog.locator('article[data-machine-id="mini"] [data-claude-sign-in="detail"]');
+    await section.waitFor({ timeout: 10_000 });
+    await returnDialog(page, section, expect[language], label, `${language}-1440-core-host`);
+    await context.close();
+    check(`${label}: Claude's page that comes back by itself leads, the code folded under it; signed in once it came back, no code given`);
+  }
   assert.deepEqual(report.writes, [], "nothing written to Core but the sign-ins started here");
-  // Each run: Claude and Codex started on consent; Codex cancelled, Claude given its code once.
-  assert.equal(report.signIn.length, 16, report.signIn.join("\n"));
+  // Each run: Claude and Codex started on consent; Codex cancelled, Claude given its code once; on the Core host, Claude once more, with no code.
+  assert.equal(report.signIn.length, 18, report.signIn.join("\n"));
   for (const call of report.signIn)
     assert.match(call, /^(POST \/api\/machines\/mini\/sign-in \{"harness":"(claude|codex)"\}|DELETE \/api\/machines\/mini\/sign-in\/codex-\d+|POST \/api\/machines\/mini\/sign-in\/claude-\d+\/code \(the synthetic code, with its key\))$/);
   assert.equal(report.signIn.filter((call) => call.endsWith("/code (the synthetic code, with its key)")).length, 4, "one code each run");

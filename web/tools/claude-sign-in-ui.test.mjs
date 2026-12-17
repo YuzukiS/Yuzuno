@@ -68,13 +68,15 @@ const week = (leftPct, observedMsBefore = 30e3, extra = {}) => ({ source: "cswap
 const subscription = claude({ state: "signedIn", method: "claude.ai", provider: "firstParty", folder: "/home/lab/.claude" });
 const plan = { value: "max", at: at(120e3), agentId: "a", agentName: "Mori" };
 
-function mount(handler) {
+/** The app in jsdom, its page at `url`: an origin of its own by default, or
+ * the Core host's own loopback. */
+function mount(handler, url = "http://isolated.test/") {
   const calls = [];
   const errors = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (error) => errors.push(error.message));
   const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
-    url: "http://isolated.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
+    url, runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
   });
   const { window } = dom;
   window.fetch = async (url, init = {}) => {
@@ -396,7 +398,7 @@ test("a machine's Claude sign-in starts only on consent, shows Anthropic's page 
     press(box(page), "Back to the page");
     await until(() => !dialog(page), "closed");
 
-    // Refused by Anthropic, expired, or a link not Anthropic's: said so, nothing shown or asked for.
+    // Refused by Anthropic, expired, a link not Anthropic's, or a page that came back but didn't finish: said so, nothing shown or asked for.
     for (const [id, ended, words] of [
       ["l2", { phase: "failed", reason: "claudeLoginFailed", message: "Invalid authorization code …" },
         /Anthropic didn't accept that code, so Claude Code on Lab mini isn't signed in\. Start again for a new link and code\.The CLI said: Invalid authorization code …/],
@@ -404,6 +406,8 @@ test("a machine's Claude sign-in starts only on consent, shows Anthropic's page 
       ["l4", { phase: "failed", reason: "claudeUnverifiedPage", unverifiedHost: "claude.example.test" },
         /Claude Code on Lab mini gave a sign-in link on claude\.example\.test, not Anthropic's own page \(claude\.ai\)\. Yuzuno didn't show it, and stopped this sign-in\./],
       ["l5", { phase: "failed", reason: "claudeUnreadable" }, /asked for a code without a sign-in link Yuzuno could read/],
+      ["l7", { phase: "failed", reason: "claudeReturnFailed", message: "Invalid state parameter" },
+        /Anthropic's page came back, but Claude Code on Lab mini couldn't finish the sign-in, so it isn't signed in\. Start again for a new link\.The CLI said: Invalid state parameter/],
     ]) {
       post = () => { current = launch(ended.phase, { id, ...ended, endedAt: at(0) }); return { launch: launch("starting", { id }), key: KEY }; };
       section().querySelector('[data-sign-in="open"]').click();
@@ -434,6 +438,65 @@ test("a machine's Claude sign-in starts only on consent, shows Anthropic's page 
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
+  }
+});
+
+test("on the Core host, Claude's page comes back to the CLI by itself: no code, the code folded as the fallback; elsewhere the code", async () => {
+  const RETURN = "https://claude.com/cai/oauth/authorize?code=true&client_id=synthetic-client&response_type=code"
+    + "&redirect_uri=http%3A%2F%2Flocalhost%3A43123%2Fcallback&code_challenge=SyntheticChallenge&state=SyntheticState";
+  const mini = { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/Users/lab",
+    lastCheck: check([claude({ state: "signedOut", method: "none", folder: "/Users/lab/.claude" })], { machineId: "mini" }),
+    claudeAuth: auth() };
+  const KEY = "b".repeat(64);
+  const launch = (phase, extra = {}) => ({ id: "r1", machineId: "mini", harness: "claude", phase, startedAt: at(0),
+    deadline: new Date(Date.now() + 600e3).toISOString(), ...extra });
+  for (const [where, url] of [["the Core host", "http://127.0.0.1:4318/"], ["another device", "http://lab-core.example.test:4318/"]]) {
+    let current = null;
+    const page = mount((path, init) => {
+      if (path.endsWith("/api/machines/mini/sign-in") && init.method === "POST") {
+        current = launch("waiting", { authorize: { url: LINK }, returnPage: { url: RETURN } });
+        return { launch: launch("starting"), key: KEY };
+      }
+      if (path.endsWith("/api/machines/mini/sign-in")) return { launches: current ? [current] : [] };
+    }, url);
+    try {
+      page.window.renderSection({ place: "detail", machine: mini, language: "en", now: NOW });
+      const section = () => page.document.querySelector('[data-claude-sign-in="detail"]');
+      await until(() => section()?.querySelector('[data-sign-in="open"]'), `${where}: the sign-in button`);
+      section().querySelector('[data-sign-in="open"]').click();
+      await until(() => dialog(page), `${where}: the dialog`);
+      // The consent says which way it goes, from where.
+      assert.match(box(page).textContent, where === "the Core host"
+        ? /Open it on this computer and sign in: the page comes back to that same Claude Code, which finishes the sign-in and keeps it\. If it can't come back, Anthropic's page shows a code to paste here instead\./
+        : /Open it on this device and sign in; Anthropic's page then shows a code\. Paste it here/);
+      press(box(page), "Authorize and start");
+      await until(() => box(page)?.querySelector('[data-sign-in="claude-page"]'), `${where}: the links`, 8000);
+      const back = box(page).querySelector('[data-sign-in="claude-return"]');
+      const instead = box(page).querySelector('[data-sign-in="claude-instead"]');
+      if (where === "the Core host") {
+        assert.deepEqual([back.getAttribute("href"), back.getAttribute("target"), back.getAttribute("rel"), back.textContent],
+          [RETURN, "_blank", "noopener noreferrer", "Open Anthropic's sign-in pageclaude.com"]);
+        assert.match(box(page).textContent, /Open Anthropic's sign-in page and sign in\. It comes back to Claude Code on Lab mini by itself, and Yuzuno checks Lab mini again\.Open Anthropic's sign-in pageclaude\.comNo code passes through Yuzuno: Claude Code on Lab mini finishes the sign-in with Anthropic and keeps it\./);
+        // The link with a code, folded: for a page that doesn't come back.
+        assert.equal(instead.open, false);
+        assert.equal(instead.querySelector("summary").textContent, "The page didn't come back? Use a code instead");
+        assert.ok(instead.contains(codeField(page)) && instead.contains(box(page).querySelector('[data-sign-in="claude-page"]')));
+        assert.doesNotMatch(box(page).textContent, /Opened from Yuzuno on the computer Core runs on/);
+        // It came back: signed in, the machine checked again, no code sent.
+        current = launch("signedIn", { account: { signedIn: true, method: "claude.ai", provider: "firstParty" }, endedAt: at(0), checked: true });
+        await until(() => /The machine was checked again\./.test(box(page)?.textContent ?? ""), "signed in by itself", 8000);
+        assert.equal(page.calls.filter((c) => c.url.endsWith("/code")).length, 0);
+      } else {
+        // A phone or another computer can't be sent back to the Core host: the code, as before.
+        assert.equal(back, null);
+        assert.equal(instead, null);
+        assert.equal(fields(box(page)), 1);
+        assert.match(box(page).textContent, /The code goes once to Claude Code on Lab mini; Yuzuno doesn't keep it\. Opened from Yuzuno on the computer Core runs on, the sign-in comes back by itself, with no code\./);
+      }
+      assert.deepEqual(page.errors, []);
+    } finally {
+      page.close();
+    }
   }
 });
 

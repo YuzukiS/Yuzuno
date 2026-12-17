@@ -769,12 +769,17 @@ CONTROL = re.compile(rb"[\x00-\x09\x0b-\x1f\x7f]")
 FAILED = ("Couldn't log in:", "Couldn\u2019t log in:")
 
 
+# A run as long as a code could be, kept out of a refusal's words.
+LONG_RUN = re.compile(r"[A-Za-z0-9_\-]{16,}")
+
+
 class ClaudeScreen:
     """What Claude Code's sign-in prints, read for the few things Core is
     told (sign_in_drivers.rs ClaudeScreen): its link once it asks for a code
-    (`authorize`), and how a code it was given went (`codeIncomplete`,
-    `loginFailed`). Its output itself is never passed on: given a code, the
-    CLI prints it back. Kept only since the last step, bounded."""
+    (`authorize`), and how a code it was given, or a browser that came back
+    to it, went (`codeIncomplete`, `loginFailed`). Its output itself is never
+    passed on: given a code, the CLI prints it back. Kept only since the last
+    step, bounded."""
 
     def __init__(self):
         self.raw = b""
@@ -812,6 +817,8 @@ class ClaudeScreen:
                 self.mark("asking")
                 return {"event": "codeIncomplete"}
             return self.failure(text, False)
+        if self.stage == "asking":
+            return self.failure(text, False)
         return None
 
     def sent(self, code):
@@ -820,7 +827,7 @@ class ClaudeScreen:
 
     def finish(self):
         """Once it exited: a refusal it printed last without a line end."""
-        return self.failure(self.screen()[0], True) if self.stage == "sent" else None
+        return self.failure(self.screen()[0], True) if self.stage in ("sent", "asking") else None
 
     def failure(self, text, ended):
         for said in FAILED:
@@ -835,6 +842,8 @@ class ClaudeScreen:
             for part in [code] + code.split("#"):
                 if len(part) >= 4:
                     message = message.replace(part, "\u2026")
+            # A code from a browser that came back is unknown here: any long run that could be one.
+            message = LONG_RUN.sub("\u2026", message)
             self.mark("done")
             return {"event": "loginFailed", "message": words(message)}
         return None
@@ -863,13 +872,53 @@ def last_words(fd, screen):
     return events
 
 
+class Recorder:
+    """A BROWSER for Claude Code that opens nothing (sign_in_drivers.rs
+    `Recorder`): a script, in a folder only this user can enter, that records
+    the first link it is given there. Core checks the link where it takes it
+    in, and forwards its return address before showing it."""
+
+    def __init__(self):
+        import tempfile
+        self.folder = tempfile.mkdtemp(prefix="yuzuno-claude-")
+        self.path = os.path.join(self.folder, "link")
+        self.program = os.path.join(self.folder, "browser")
+        self.given = False
+        if "'" in self.path or any(ord(c) < 32 for c in self.path):
+            self.close()
+            raise OSError("no folder for the link")
+        # Only the shell's own commands: nothing is looked up on its PATH.
+        script = "#!/bin/sh\n[ -e '{0}' ] || printf '%s\\n' \"$1\" > '{0}'\n".format(self.path)
+        fd = os.open(self.program, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o700)
+        with os.fdopen(fd, "w") as out:
+            out.write(script)
+
+    def link(self):
+        """The link, once, when it is all written (with its line end)."""
+        if self.given:
+            return None
+        try:
+            with open(self.path, "rb") as given:
+                text = given.read(2050)
+        except OSError:
+            return None
+        if not text.endswith(b"\n") or text.count(b"\n") != 1:
+            return None
+        self.given = True
+        return text[:-1].decode("ascii", "replace")
+
+    def close(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
 def claude_login(request, rest):
     """`claude auth login --claudeai` (its subscription sign-in), unmodified,
     under a terminal of its own, with the environment Agents here run Claude
     with; then `claude auth status` in it. Its link goes to Core once it asks
     for a code, and a code from Core is typed at its prompt; nothing else of
-    its output is passed on. Where it can, it also opens its page in a
-    browser here itself, and a sign-in there returns to it without a code."""
+    its output is passed on. The link it would open in a browser here goes
+    to Core as `returnPage` (`Recorder`): Core forwards its return address
+    to the Core host, where a sign-in returns to it by itself."""
     stop = Stop(rest)
     seconds = login_seconds(request)
     env = session_env(request)
@@ -879,6 +928,20 @@ def claude_login(request, rest):
         return
     child_env = dict(env)
     child_env.setdefault("TERM", "xterm-256color")
+    try:
+        recorder = Recorder()
+        child_env["BROWSER"] = recorder.program
+    except OSError:
+        recorder = None
+    try:
+        run_claude_login(found, env, child_env, stop, seconds, recorder)
+    finally:
+        if recorder:
+            recorder.close()
+
+
+def run_claude_login(found, env, child_env, stop, seconds, recorder):
+    """`claude_login` once its BROWSER is set: the CLI, its link and codes."""
     import pty
     pid, fd = pty.fork()
     if pid == 0:
@@ -907,6 +970,9 @@ def claude_login(request, rest):
                 time.sleep(0.05)
             if event:
                 emit(event)
+        link = recorder.link() if recorder else None
+        if link:
+            emit({"event": "returnPage", "url": link})
         if 0 in ready:
             stop.read()
         while stop.codes:

@@ -9,9 +9,13 @@
 #   The code in `accept` signs in; the one in `expired` is refused as
 #   expired; any other is refused. Each refusal repeats the code, so a test
 #   sees it is not passed on.
-# `page` replaces its link. It notes whether it ran under a terminal
-# (`terminal`), that it waits with its SIGTERM handler set (`waiting`), the
-# code it was given (`code`) and a SIGTERM (`stopped`). Synthetic answers.
+# - back: signed in once `returned` exists, as when the browser it opened
+#   came back to it.
+# `page` replaces its link. `back` holds the link it gives its BROWSER first,
+# as 2.1.337 does with the link that returns to it. It notes whether it ran
+# under a terminal (`terminal`), its BROWSER (`browser`), that it waits with
+# its SIGTERM handler set (`waiting`), the code it was given (`code`) and a
+# SIGTERM (`stopped`). Synthetic answers.
 here=$(dirname "$0")
 mode=$(cat "$here/mode" 2>/dev/null)
 page=$(cat "$here/page" 2>/dev/null || echo "https://claude.ai/oauth/authorize?z-SyntheticChallenge0123456789abcdefghijklmnopq")
@@ -28,11 +32,20 @@ case "$1 $2" in
     exit 0;;
   "auth login")
     if [ -t 0 ] && [ -t 1 ]; then echo tty > "$here/terminal"; else echo none > "$here/terminal"; fi
+    printf '%s\n' "$BROWSER" > "$here/browser"
+    if [ -f "$here/back" ] && [ -n "$BROWSER" ]; then "$BROWSER" "$(cat "$here/back")"; fi
     printf 'Opening browser to sign in\342\200\246\r\nIf the browser didn'"'"'t open, visit:\r\n'
     printf '\033]8;;%s\007\033[94m%s\033[39m\033]8;;\007\r\n' "$page" "$page"
     printf 'Paste code here if prompted > '
     case "$mode" in
       ok) touch "$here/signed-in"; printf '\r\nLogin successful.\r\n'; exit 0;;
+      back)
+        trap 'echo term > "$here/stopped"; exit 143' TERM
+        touch "$here/waiting"
+        while [ ! -f "$here/returned" ]; do sleep 0.1; done
+        touch "$here/signed-in"
+        printf '\r\nLogin successful.\r\n'
+        exit 0;;
       fail) exit 1;;
       stillout) exit 0;;
       code)

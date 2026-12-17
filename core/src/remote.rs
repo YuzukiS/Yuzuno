@@ -432,6 +432,25 @@ pub(crate) fn sign_in_helper(machine: &RemoteMachine) -> Result<Command> {
     Ok(command)
 }
 
+/// `ssh -N -L localhost:PORT:localhost:PORT` to a machine: where its Claude
+/// sign-in sends the browser back (`sign_in_drivers::forward_return`), at the
+/// same port on this host's loopback only, over a connection of its own.
+pub(crate) fn sign_in_forward(machine: &RemoteMachine, port: u16) -> Result<Command> {
+    #[cfg(test)]
+    if SIGN_IN_HOSTS.lock().unwrap().iter().any(|(id, _)| *id == machine.id) {
+        // A stand-in that holds the port as the forward would, until killed.
+        let mut command = Command::new("python3");
+        command.args(["-c", "import socket, sys, time\ns = socket.socket()\ns.bind(('127.0.0.1', int(sys.argv[1])))\ns.listen(1)\ntime.sleep(600)", &port.to_string()]);
+        return Ok(command);
+    }
+    validate_machine(machine)?;
+    let mut command = ssh();
+    command.args(["-N", "-o", "ExitOnForwardFailure=yes", "-o", "GatewayPorts=no", "-L"])
+        .arg(format!("localhost:{port}:localhost:{port}"))
+        .arg(&machine.target);
+    Ok(command)
+}
+
 async fn helper(machine: &RemoteMachine, request: Value, maximum: usize) -> Result<Vec<u8>> {
     helper_over(machine, request, maximum, true).await
 }

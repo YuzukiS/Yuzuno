@@ -24,6 +24,9 @@ export type Launch = {
   device?: { verificationUrl: string; userCode: string };
   /** Claude Code's link to Anthropic's sign-in page, once it asks for the code that page shows. */
   authorize?: { url: string };
+  /** Claude Code's link for a browser on the Core host: once signed in there, Anthropic's page
+   * returns to that CLI by itself, with no code (`onCoreHost`). */
+  returnPage?: { url: string };
   /** Why it ended; while it waits again, why (`claudeCodeIncomplete`). */
   reason?: string;
   message?: string;
@@ -90,6 +93,14 @@ export async function sendCode(machineId: string, launchId: string, code: string
     { method: "POST", headers, body: JSON.stringify({ code }) })).launch;
 }
 
+/** Whether this page is served from the Core host's own loopback, so a
+ * browser it opens reaches that host's `localhost`: where a Claude sign-in's
+ * page can return to its CLI by itself (Core forwards a machine's return
+ * address there). A phone or another computer never is. */
+export function onCoreHost(hostname = window.location.hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
 /** The host a sign-in link opens, as shown beside it. */
 export function pageHost(url: string) {
   try {
@@ -124,7 +135,9 @@ export const launchWords = strings({
     codex: "Let Yuzuno start one official Codex device sign-in on this machine for you?",
   },
   how: {
-    claude: (machine: string) => `Claude Code on ${machine} gives a link to Anthropic's sign-in page. Open it on this device and sign in; Anthropic's page then shows a code. Paste it here and Yuzuno types it once into that same Claude Code, which finishes the sign-in and keeps it. Yuzuno doesn't keep the code.`,
+    claude: (machine: string, returns: boolean) => returns
+      ? `Claude Code on ${machine} gives a link to Anthropic's sign-in page. Open it on this computer and sign in: the page comes back to that same Claude Code, which finishes the sign-in and keeps it. If it can't come back, Anthropic's page shows a code to paste here instead.`
+      : `Claude Code on ${machine} gives a link to Anthropic's sign-in page. Open it on this device and sign in; Anthropic's page then shows a code. Paste it here and Yuzuno types it once into that same Claude Code, which finishes the sign-in and keeps it. Yuzuno doesn't keep the code.`,
     codex: "Codex gives an official OpenAI page and a short device code. You enter the code on OpenAI's page; Codex keeps the sign-in itself. If this Codex is signed in already, the new sign-in replaces it.",
   },
   showCommand: "Show command",
@@ -136,7 +149,11 @@ export const launchWords = strings({
   codeStep: (until: string) => `2. Paste the code Anthropic's page shows, before ${until}.`,
   claudeCodeLabel: "Code from Anthropic's page",
   finish: "Finish sign-in",
-  codeKept: (machine: string) => `The code goes once to Claude Code on ${machine}; Yuzuno doesn't keep it. If Claude Code also opened this page in a browser on ${machine} and you sign in there, this finishes by itself.`,
+  codeKept: (machine: string) => `The code goes once to Claude Code on ${machine}; Yuzuno doesn't keep it.`,
+  noCodeThere: "Opened from Yuzuno on the computer Core runs on, the sign-in comes back by itself, with no code.",
+  returnStep: (machine: string) => `Open Anthropic's sign-in page and sign in. It comes back to Claude Code on ${machine} by itself, and Yuzuno checks ${machine} again.`,
+  returnNote: (machine: string) => `No code passes through Yuzuno: Claude Code on ${machine} finishes the sign-in with Anthropic and keeps it.`,
+  useCode: "The page didn't come back? Use a code instead",
   notWhole: "That isn't the whole code: copy all of it, including the # in the middle.",
   askedAgain: "Claude Code asked for the whole code again: copy all of it, including the # in the middle.",
   elsewhere: "This sign-in was started on another page, or before this page reloaded, so what it asks for shows only there. Cancel it to start again here.",
@@ -173,6 +190,7 @@ export const launchWords = strings({
     claudeMissing: (machine: string) => `Claude Code was not found on ${machine}.`,
     codexMissing: (machine: string) => `Codex was not found on ${machine}.`,
     claudeLoginFailed: (machine: string) => `Anthropic didn't accept that code, so Claude Code on ${machine} isn't signed in. Start again for a new link and code.`,
+    claudeReturnFailed: (machine: string) => `Anthropic's page came back, but Claude Code on ${machine} couldn't finish the sign-in, so it isn't signed in. Start again for a new link.`,
     claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
       `Claude Code on ${machine} gave a sign-in link ${host ? `on ${host}` : "that couldn't be read"}, not Anthropic's own page (claude.ai). Yuzuno didn't show it, and stopped this sign-in. That Claude Code may be set to another sign-in server.`,
     claudeUnreadable: (machine: string) => `Claude Code on ${machine} asked for a code without a sign-in link Yuzuno could read, so nothing was shown and the sign-in was stopped.`,
@@ -211,7 +229,9 @@ export const launchWords = strings({
     codex: "允许 Yuzuno 在这台机器上为你启动一次官方 Codex 设备码登录？",
   },
   how: {
-    claude: (machine: string) => `${machine} 上的 Claude Code 会给出 Anthropic 登录页的链接。在这台设备上打开并登录后，Anthropic 页面会显示一段代码。把它粘贴到这里，Yuzuno 会把它输入同一个 Claude Code 一次，由它完成登录并自行保存。Yuzuno 不保存这段代码。`,
+    claude: (machine: string, returns: boolean) => returns
+      ? `${machine} 上的 Claude Code 会给出 Anthropic 登录页的链接。在这台电脑上打开并登录后，页面会自动回到同一个 Claude Code，由它完成登录并自行保存。若不能自动返回，Anthropic 页面会显示一段代码，改为粘贴到这里即可。`
+      : `${machine} 上的 Claude Code 会给出 Anthropic 登录页的链接。在这台设备上打开并登录后，Anthropic 页面会显示一段代码。把它粘贴到这里，Yuzuno 会把它输入同一个 Claude Code 一次，由它完成登录并自行保存。Yuzuno 不保存这段代码。`,
     codex: "Codex 会给出 OpenAI 官方网址和一次性设备码。你在 OpenAI 页面输入设备码，登录由 Codex 自行保存。若这台机器的 Codex 已登录，新的登录会替换它。",
   },
   showCommand: "查看命令",
@@ -223,7 +243,11 @@ export const launchWords = strings({
   codeStep: (until: string) => `2. 在 ${until} 前粘贴 Anthropic 页面显示的代码。`,
   claudeCodeLabel: "Anthropic 页面上的代码",
   finish: "完成登录",
-  codeKept: (machine: string) => `代码只交给 ${machine} 上的 Claude Code 一次，Yuzuno 不保存。若 Claude Code 也在 ${machine} 的浏览器里打开了这个页面，你在那里登录也会自动完成。`,
+  codeKept: (machine: string) => `代码只交给 ${machine} 上的 Claude Code 一次，Yuzuno 不保存。`,
+  noCodeThere: "在运行 Core 的那台电脑上用 Yuzuno 打开登录，会自动返回，无需代码。",
+  returnStep: (machine: string) => `打开 Anthropic 登录页并登录。页面会自动回到 ${machine} 上的 Claude Code，Yuzuno 随后重新检查 ${machine}。`,
+  returnNote: (machine: string) => `Yuzuno 不经手任何代码：由 ${machine} 上的 Claude Code 向 Anthropic 完成并保存登录。`,
+  useCode: "页面没有自动返回？改用代码",
   notWhole: "这不是完整的代码：请完整复制，包括中间的 #。",
   askedAgain: "Claude Code 要求输入完整代码：请完整复制，包括中间的 #。",
   elsewhere: "这次登录是在另一个页面（或本页刷新前）开始的，它要求的内容只在那里显示。取消后可在这里重新开始。",
@@ -260,6 +284,7 @@ export const launchWords = strings({
     claudeMissing: (machine: string) => `${machine} 上找不到 Claude Code。`,
     codexMissing: (machine: string) => `${machine} 上找不到 Codex。`,
     claudeLoginFailed: (machine: string) => `Anthropic 没有接受这段代码，${machine} 上的 Claude Code 未登录。重新开始可获得新的链接和代码。`,
+    claudeReturnFailed: (machine: string) => `Anthropic 页面已返回，但 ${machine} 上的 Claude Code 没能完成登录，所以仍未登录。重新开始可获得新的链接。`,
     claudeUnverifiedPage: (machine: string, _code?: number, host?: string) =>
       `${machine} 的 Claude Code 给出的登录链接${host ? `位于 ${host}` : "无法解析"}，不是 Anthropic 官方页面（claude.ai）。Yuzuno 没有显示它，并已停止此次登录。那台机器的 Claude Code 可能被设为其他登录服务器。`,
     claudeUnreadable: (machine: string) => `${machine} 的 Claude Code 要求输入代码，但给出的登录链接无法读取，因此没有显示任何内容，登录已停止。`,

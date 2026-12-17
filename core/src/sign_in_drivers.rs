@@ -3,8 +3,11 @@
 //! - Claude Code: `claude auth login --claudeai`, unmodified, under a
 //!   pseudo-terminal of its own. Its output is read only for its sign-in link
 //!   and how a code it was given went (`ClaudeScreen`), and never passed on;
-//!   a code from the user is typed at its prompt. Signed in, `claude auth
-//!   status` says how (`machines::claude_sign_in`).
+//!   a code from the user is typed at its prompt. Its BROWSER only records
+//!   the link it would open on its machine (`Recorder`), whose sign-in
+//!   returns to it by itself; on an SSH machine Core forwards that return
+//!   address (`forward_return`). Signed in, `claude auth status` says how
+//!   (`machines::claude_sign_in`).
 //! - Codex: its own `app-server`, asked for `account/login/start` with
 //!   `chatgptDeviceCode` only; its official page and short code are passed
 //!   on, a completed sign-in is followed by `account/read`. A cancel or the
@@ -125,6 +128,74 @@ pub(crate) fn claude_code_ok(code: &str) -> bool {
         && code.matches('#').count() == 1 && !code.starts_with('#') && !code.ends_with('#')
 }
 
+/// Claude Code's link for a browser on its own machine, the one it opens
+/// there itself where it can: Anthropic's page, which after a sign-in sends
+/// the browser back to the CLI at `http://localhost:<port>/callback`, so no
+/// code is shown or typed. Taken from its BROWSER (`Recorder`), Anthropic's
+/// own page only, as parsed, with that port.
+pub(crate) fn claude_return_of(url: &Value) -> Result<(Authorize, u16), NotShown> {
+    let Some(url) = url.as_str().filter(|url| url.len() <= PAGE_BYTES) else {
+        return Err(NotShown::Unreadable);
+    };
+    let page = reqwest::Url::parse(url).map_err(|_| NotShown::Unverified(None))?;
+    let host = page.host_str();
+    let plain = page.scheme() == "https" && page.port().is_none() && page.username().is_empty()
+        && page.password().is_none() && page.fragment().is_none();
+    let anthropic = matches!((host, page.path()), (Some("claude.com"), "/cai/oauth/authorize") | (Some("claude.ai"), "/oauth/authorize"));
+    let only = |name: &str| {
+        let mut given = page.query_pairs().filter(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+        given.next().filter(|_| given.next().is_none())
+    };
+    let port = only("redirect_uri").and_then(|back| reqwest::Url::parse(&back).ok()).and_then(|back| {
+        let local = back.scheme() == "http" && back.host_str() == Some("localhost") && back.path() == "/callback"
+            && back.query().is_none() && back.fragment().is_none() && back.username().is_empty() && back.password().is_none();
+        back.port().filter(|port| local && *port >= 1024)
+    });
+    match port {
+        Some(port) if plain && anthropic && only("response_type").as_deref() == Some("code") => Ok((Authorize { url: page.to_string() }, port)),
+        _ => Err(NotShown::Unverified(host.filter(|host| host.len() <= 100).map(str::to_owned))),
+    }
+}
+
+/// A BROWSER for Claude Code that opens nothing: a script, in a folder only
+/// Core's user can enter, that records the first link it is given there for
+/// Core to read. The folder goes with it.
+pub(crate) struct Recorder {
+    dir: tempfile::TempDir,
+}
+
+impl Recorder {
+    pub(crate) fn new() -> Result<Self> {
+        let dir = tempfile::Builder::new().prefix("yuzuno-claude-").tempdir()?;
+        let link = dir.path().join("link");
+        let link = link.to_str().filter(|link| !link.contains('\'') && !link.chars().any(char::is_control))
+            .context("No folder for Claude Code's link")?;
+        // Only the shell's own commands: nothing is looked up on its PATH.
+        let script = format!("#!/bin/sh\n[ -e '{link}' ] || printf '%s\\n' \"$1\" > '{link}'\n");
+        let program = dir.path().join("browser");
+        std::fs::write(&program, script)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self { dir })
+    }
+
+    pub(crate) fn program(&self) -> std::path::PathBuf {
+        self.dir.path().join("browser")
+    }
+
+    /// The link, once it is all written (with its line end).
+    pub(crate) fn link(&self) -> Option<String> {
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(self.dir.path().join("link")).ok()?
+            .take(PAGE_BYTES as u64 + 2).read_to_string(&mut text).ok()?;
+        text.strip_suffix('\n').filter(|line| !line.contains('\n')).map(str::to_owned)
+    }
+}
+
 /// Most of Claude Code's output kept while it is read.
 const SCREEN_BYTES: usize = 64 * 1024;
 
@@ -141,10 +212,11 @@ enum Stage {
 
 /// What Claude Code's sign-in prints, read for the few things Core passes on:
 /// its link once it asks for a code (`authorize`), and how a code it was
-/// given went (`codeIncomplete`, `loginFailed`). Its output itself is never
-/// passed on: given a code, the CLI prints it back. Kept only since the last
-/// step, bounded; the helper reads the same (remote_helper.py
-/// `ClaudeScreen`). As Claude Code 2.1.337 prints it.
+/// given, or a browser that came back to it, went (`codeIncomplete`,
+/// `loginFailed`). Its output itself is never passed on: given a code, the
+/// CLI prints it back. Kept only since the last step, bounded; the helper
+/// reads the same (remote_helper.py `ClaudeScreen`). As Claude Code 2.1.337
+/// prints it.
 #[derive(Default)]
 pub(crate) struct ClaudeScreen {
     raw: Vec<u8>,
@@ -179,8 +251,8 @@ impl ClaudeScreen {
                 self.mark(Stage::Asking);
                 Some(json!({"event": "codeIncomplete"}))
             }
-            Stage::Sent => self.failure(&text, false),
-            Stage::Asking | Stage::Done => None,
+            Stage::Sent | Stage::Asking => self.failure(&text, false),
+            Stage::Done => None,
         }
     }
 
@@ -192,7 +264,7 @@ impl ClaudeScreen {
 
     /// Once it exited: a refusal it printed last without a line end.
     pub(crate) fn finish(&mut self) -> Option<Value> {
-        if self.stage != Stage::Sent {
+        if !matches!(self.stage, Stage::Sent | Stage::Asking) {
             return None;
         }
         let (text, _) = screen(&self.raw);
@@ -215,9 +287,31 @@ impl ClaudeScreen {
                 message = message.replace(part, "…");
             }
         }
+        // A code from a browser that came back is unknown here: any long run that could be one.
+        let message = without_long_runs(&message);
         self.mark(Stage::Done);
         Some(json!({"event": "loginFailed", "message": message}))
     }
+}
+
+/// `text` with each run of 16 or more letters, digits, `_` or `-` (as long
+/// as a code could be) as `…`.
+fn without_long_runs(text: &str) -> String {
+    let (mut out, mut run) = (String::with_capacity(text.len()), String::new());
+    let mut flush = |out: &mut String, run: &mut String| {
+        out.push_str(if run.chars().count() >= 16 { "…" } else { run.as_str() });
+        run.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            run.push(c);
+        } else {
+            flush(&mut out, &mut run);
+            out.push(c);
+        }
+    }
+    flush(&mut out, &mut run);
+    out
 }
 
 /// The text a terminal shows of `raw`, and the targets of its hyperlinks
@@ -285,8 +379,8 @@ impl ClaudeHost {
 /// terminal of its own and Core's environment (Core's Claude runs with it).
 /// Its link is passed on once it asks for a code (`ClaudeScreen`), a code
 /// from `codes` is typed at its prompt, and nothing else of its output is
-/// passed on. Where it can, it also opens its page in a browser here itself,
-/// and a sign-in there returns to it without a code.
+/// passed on. The link it would open in a browser here goes on as
+/// `returnPage`: a sign-in there returns to it here by itself.
 pub(crate) async fn local_claude(host: &ClaudeHost, tx: &mpsc::Sender<Value>, mut codes: mpsc::Receiver<String>,
     mut cancelled: watch::Receiver<bool>, seconds: u64) -> Result<()> {
     let refused = match (&host.executable, host.swapped) {
@@ -300,15 +394,22 @@ pub(crate) async fn local_claude(host: &ClaudeHost, tx: &mpsc::Sender<Value>, mu
     };
     #[cfg(unix)]
     {
-        let (mut child, mut output, input) = terminal::spawn(&executable, &["auth", "login", "--claudeai"])?;
+        let recorder = Recorder::new()?;
+        let (mut child, mut output, input) = terminal::spawn(&executable, &["auth", "login", "--claudeai"], &recorder.program())?;
         tx.send(json!({"event": "started"})).await?;
         let pid = child.id();
         let mut screen = ClaudeScreen::default();
         let deadline = tokio::time::sleep(Duration::from_secs(seconds));
         tokio::pin!(deadline);
+        let mut look = tokio::time::interval(Duration::from_millis(250));
+        let mut returned = false;
         let stopped = loop {
             tokio::select! {
                 status = child.wait() => { let _ = status?; break None; }
+                _ = look.tick(), if !returned => if let Some(link) = recorder.link() {
+                    returned = true;
+                    tx.send(json!({"event": "returnPage", "url": link})).await?;
+                },
                 Some(chunk) = output.recv() => if let Some(event) = screen.read(&chunk) {
                     tx.send(event).await?;
                 },
@@ -355,7 +456,7 @@ pub(crate) async fn local_claude(host: &ClaudeHost, tx: &mpsc::Sender<Value>, mu
     }
     #[cfg(not(unix))]
     {
-        let _ = (executable, &mut codes, &mut cancelled, seconds);
+        let _ = (executable, &mut codes, &mut cancelled, seconds, Recorder::new);
         tx.send(json!({"event": "ended", "reason": "unsupported"})).await?;
         Ok(())
     }
@@ -439,7 +540,9 @@ pub(crate) async fn local_codex(program: &str, tx: &mpsc::Sender<Value>, mut can
 /// A sign-in on an SSH machine: the machine's helper over a connection of
 /// its own, given the request on its first line, then a line for each code
 /// from `codes` (`{"code": ...}`) and `cancel`; its event lines are passed
-/// on, at most LINE_BYTES each.
+/// on, at most LINE_BYTES each. Claude Code's return link goes on once its
+/// return address is forwarded here (`forward_return`), for as long as the
+/// sign-in runs.
 pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: &mpsc::Sender<Value>,
     mut codes: mpsc::Receiver<String>, mut cancelled: watch::Receiver<bool>, seconds: u64) -> Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
@@ -465,14 +568,22 @@ pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: 
     let backstop = tokio::time::sleep(Duration::from_secs(seconds + 60));
     tokio::pin!(backstop);
     let mut sent = false;
+    let mut forward: Option<tokio::task::JoinHandle<()>> = None;
     loop {
         tokio::select! {
             next = lines.next_line() => match next? {
-                Some(text) if text.len() <= LINE_BYTES => {
-                    if let Ok(event) = serde_json::from_str::<Value>(&text) {
-                        tx.send(event).await?;
-                    }
-                }
+                Some(text) if text.len() <= LINE_BYTES => match serde_json::from_str::<Value>(&text) {
+                    // One only; a link not Anthropic's goes on to end the launch.
+                    Ok(event) if event["event"] == "returnPage" => match claude_return_of(&event["url"]) {
+                        Ok((_, port)) if forward.is_none() => {
+                            forward = Some(tokio::spawn(forward_return(machine.clone(), port, event, tx.clone())));
+                        }
+                        Ok(_) => {}
+                        Err(_) => tx.send(event).await?,
+                    },
+                    Ok(event) => tx.send(event).await?,
+                    Err(_) => {}
+                },
                 Some(_) => {}
                 None => break,
             },
@@ -496,7 +607,46 @@ pub(crate) async fn over_ssh(machine: &RemoteMachine, action: &'static str, tx: 
     }
     drop(stdin);
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    // The forward ends with the sign-in (its SSH is killed as it is dropped).
+    if let Some(forward) = forward {
+        forward.abort();
+        let _ = forward.await;
+    }
     Ok(())
+}
+
+/// Whether nothing listens at `port` on this host's loopback: a probe that
+/// binds and lets go, and so never reaches what listens there.
+fn port_free(port: u16) -> bool {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// Where a browser on the Core host is sent back after signing in to the
+/// machine's Claude Code: `localhost:<port>` there, forwarded to the same
+/// port on this host's loopback by OpenSSH (`remote::sign_in_forward`), which
+/// carries it unread. Once the forward listens, its link goes on (`event`);
+/// then it is held until the sign-in ends and this task is dropped. A port
+/// already taken here, or a forward that does not listen within 15 s, adds
+/// nothing: the link with a code stays.
+async fn forward_return(machine: RemoteMachine, port: u16, event: Value, tx: mpsc::Sender<Value>) {
+    if !port_free(port) {
+        return;
+    }
+    let Ok(mut command) = crate::remote::sign_in_forward(&machine, port) else { return };
+    let Ok(mut forward) = command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn() else { return };
+    let until = tokio::time::Instant::now() + Duration::from_secs(15);
+    while port_free(port) {
+        if !matches!(forward.try_wait(), Ok(None)) || tokio::time::Instant::now() >= until {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if tx.send(event).await.is_ok() {
+        let _ = forward.wait().await;
+        // Gone before the sign-in ended: its link no longer returns.
+        let _ = tx.send(json!({"event": "returnClosed"})).await;
+    }
 }
 
 /// The CLI under a pseudo-terminal of its own, as the leader of a new
@@ -511,10 +661,11 @@ mod terminal {
     use std::time::Duration;
     use tokio::sync::mpsc;
 
-    /// The CLI, its output and its terminal's input. Its output is drained
-    /// until its terminal closes, whether or not it is still taken: a
-    /// process may not finish exiting while output it wrote waits unread.
-    pub(super) fn spawn(executable: &str, args: &[&str]) -> Result<(tokio::process::Child, mpsc::Receiver<Vec<u8>>, Arc<std::fs::File>)> {
+    /// The CLI, with `browser` as its BROWSER, its output and its
+    /// terminal's input. Its output is drained until its terminal closes,
+    /// whether or not it is still taken: a process may not finish exiting
+    /// while output it wrote waits unread.
+    pub(super) fn spawn(executable: &str, args: &[&str], browser: &std::path::Path) -> Result<(tokio::process::Child, mpsc::Receiver<Vec<u8>>, Arc<std::fs::File>)> {
         use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
         use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
         // Not inherited by other children: asked for at once where the
@@ -534,6 +685,7 @@ mod terminal {
             .context("The pseudo-terminal could not be opened")?;
         let mut command = tokio::process::Command::new(executable);
         command.args(args)
+            .env("BROWSER", browser)
             .stdin(side.try_clone()?)
             .stdout(side.try_clone()?)
             .stderr(side)

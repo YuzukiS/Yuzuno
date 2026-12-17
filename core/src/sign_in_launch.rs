@@ -24,8 +24,14 @@
 //!     the user would at its terminal, and keeps, logs and shows it nowhere;
 //!     the CLI's output, which repeats it, is never passed on. The CLI
 //!     redeems it with Anthropic itself and keeps what it is given: Core
-//!     exchanges and holds no token. Where Claude Code can open its page in
-//!     a browser on its machine, a sign-in there returns to it without a code.
+//!     exchanges and holds no token.
+//!   - Claude, with no code: the link Claude Code would open in a browser on
+//!     its machine, recorded by its BROWSER (`claude_return_of`), whose
+//!     sign-in sends the browser back to that CLI at `localhost:<port>`. For
+//!     a browser on the Core host: from an SSH machine, OpenSSH forwards that
+//!     one port here for as long as the sign-in runs, and carries the return
+//!     unread. The page offers it only where it is served from this host's
+//!     loopback.
 //!   - Codex: its device sign-in's page and short code, if the page is
 //!     OpenAI's own (`sign_in_drivers::OFFICIAL_DEVICE_PAGE`); the user
 //!     enters the code on that page, and Codex keeps what it is given. Core
@@ -34,7 +40,7 @@
 //!   nothing of it is logged or stored. After it, the CLI is asked whether
 //!   it is signed in, and the machine is checked again.
 pub use crate::sign_in_drivers::{Authorize, Device, OFFICIAL_DEVICE_PAGE};
-use crate::sign_in_drivers::{claude_code_ok, claude_page_of, device_of, local_claude, local_codex, over_ssh, ClaudeHost, NotShown};
+use crate::sign_in_drivers::{claude_code_ok, claude_page_of, claude_return_of, device_of, local_claude, local_codex, over_ssh, ClaudeHost, NotShown};
 use crate::{remote::RemoteMachine, server::ApiError, workspace::Workspace};
 use anyhow::{bail, Context, Result};
 use axum::{
@@ -126,8 +132,14 @@ pub struct Launch {
     /// Claude's sign-in link; only in answers to the browser that started it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authorize: Option<Authorize>,
+    /// Claude's link for a browser on the Core host, whose sign-in returns
+    /// to the CLI by itself (`claude_return_of`); only in answers to the
+    /// browser that started it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_page: Option<Authorize>,
     /// Why it ended, as a code (`claudeMissing`, `exit`, `claudeLoginFailed`,
-    /// `denied`, ...); while it waits again, why (`claudeCodeIncomplete`).
+    /// `claudeReturnFailed`, `denied`, ...); while it waits again, why
+    /// (`claudeCodeIncomplete`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The CLI's own words for a refusal, bounded.
@@ -294,20 +306,34 @@ pub(crate) fn apply(launch: &mut Launch, event: &Value) {
             }
             Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "claudeUnreadable"),
         },
+        // Its link for a browser on the Core host: shown while it waits; a
+        // link not Anthropic's ends the launch, as above.
+        "returnPage" if launch.harness == Harness::Claude => match claude_return_of(&event["url"]) {
+            Ok((page, _)) => launch.return_page = Some(page),
+            Err(NotShown::Unverified(host)) => {
+                launch.unverified_host = host;
+                ended(launch, Phase::Failed, "claudeUnverifiedPage");
+            }
+            Err(NotShown::Unreadable) => ended(launch, Phase::Failed, "claudeUnreadable"),
+        },
+        // Its forward to the machine is gone: that link no longer returns.
+        "returnClosed" => launch.return_page = None,
         // Claude Code took the code as not whole and asks again.
         "codeIncomplete" if launch.authorize.is_some() => {
             launch.phase = Phase::Waiting;
             launch.reason = Some("claudeCodeIncomplete".into());
         }
-        // Claude Code refused the code: its own words, without the code.
+        // Claude Code refused the code: its own words, without the code. Still
+        // waiting (no code given here), it was the browser that came back.
         "loginFailed" => {
             let message = words(&event["message"]);
             let expired = message.as_deref().is_some_and(|message| message.to_lowercase().contains("expired"));
+            let returned = launch.phase == Phase::Waiting;
             launch.message = message;
-            if expired {
-                ended(launch, Phase::Expired, "claudeCodeExpired");
-            } else {
-                ended(launch, Phase::Failed, "claudeLoginFailed");
+            match (expired, returned) {
+                (true, _) => ended(launch, Phase::Expired, "claudeCodeExpired"),
+                (false, true) => ended(launch, Phase::Failed, "claudeReturnFailed"),
+                (false, false) => ended(launch, Phase::Failed, "claudeLoginFailed"),
             }
         }
         "exited" => {
@@ -412,7 +438,7 @@ impl Workspace {
             phase: Phase::Starting,
             started_at: stamp(now),
             deadline: stamp(now + chrono::Duration::seconds(seconds as i64)),
-            ended_at: None, device: None, authorize: None, reason: None, message: None, exit_code: None,
+            ended_at: None, device: None, authorize: None, return_page: None, reason: None, message: None, exit_code: None,
             unverified_host: None, account: None, checked: None,
         };
         let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
@@ -444,6 +470,7 @@ impl Workspace {
                 if held.as_deref() != Some(entry.holder.as_str()) {
                     launch.device = None;
                     launch.authorize = None;
+                    launch.return_page = None;
                 }
                 launch
             })
@@ -465,6 +492,7 @@ impl Workspace {
         let mut launch = entry.launch.clone();
         launch.device = None;
         launch.authorize = None;
+        launch.return_page = None;
         Ok(launch)
     }
 
@@ -547,6 +575,7 @@ impl Workspace {
             }
             launch.device = None;
             launch.authorize = None;
+            launch.return_page = None;
         });
         // Signed in: the machine as Turns will find it, for its page and the
         // New agent dialog. The launch ends once that check is stored, so a
@@ -582,6 +611,7 @@ async fn start(ApiState(ws): ApiState<Arc<Workspace>>, Path(id): Path<String>, J
                 let mut launch = running.0;
                 launch.device = None;
                 launch.authorize = None;
+                launch.return_page = None;
                 Ok((StatusCode::CONFLICT, Json(json!({"error": message, "code": "sign_in_running", "launch": launch}))).into_response())
             }
             Err(error) => Err(error.into()),

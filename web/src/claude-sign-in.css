@@ -299,3 +299,20 @@
 .sign-in-give .sign-in-result {
   margin: 0;
 }
+/* On the Core host, the link with a code is the fallback, folded under the
+   link that returns by itself. */
+.sign-in-dialog .sign-in-instead {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: inherit;
+  font-size: inherit;
+}
+.sign-in-instead > summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.sign-in-instead > * + * {
+  margin-top: 10px;
+}
