@@ -114,7 +114,8 @@ function listFolders(machineId, ask, page) {
   const resolve = (given) => {
     const full = given === "~" ? tree.home : given.startsWith("~/") ? `${tree.home}${given.slice(1)}` : given;
     const at = full.length > 1 ? full.replace(/\/+$/, "") : full;
-    const dirs = tree.dirs[at];
+    // Each of big's folders is there, and empty.
+    const dirs = tree.dirs[at] ?? (tree.dirs[at.replace(/\/[^/]+$/, "")] === big && big.some((d) => at.endsWith(`/${d.name}`)) ? [] : undefined);
     if (dirs === undefined) return { reason: "missing", path: at };
     if (dirs === "denied") return { reason: "denied", path: at };
     return { path: at, dirs };

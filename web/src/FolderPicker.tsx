@@ -4,6 +4,7 @@ import { HttpError, api, errorText } from "./api";
 import { Modal } from "./components";
 import { langTag, type Language } from "./i18n";
 import { folderText } from "./new-agent-text";
+import { Tip, TipText } from "./Tip";
 
 /**
  * R-102 follow-up #2 (YN-284): choose the working folder by browsing the
@@ -269,16 +270,17 @@ export function FolderPicker({
       }}
     >
       <div className="folder-bar">
-        <button
-          type="button"
-          className="quiet-button folder-up"
-          disabled={!listing?.parent || loading}
-          onClick={() => listing?.parent && jump(listing.parent, leaving)}
-          aria-label={f.up}
-          title={f.up}
-        >
-          <ArrowUp size={15} aria-hidden="true" />
-        </button>
+        <Tip content={<TipText title={f.up} />} describe={false} hold>
+          <button
+            type="button"
+            className="quiet-button folder-up"
+            disabled={!listing?.parent || loading}
+            onClick={() => listing?.parent && jump(listing.parent, leaving)}
+            aria-label={f.up}
+          >
+            <ArrowUp size={15} aria-hidden="true" />
+          </button>
+        </Tip>
         <nav className="folder-crumbs" aria-label={f.pathLabel} ref={crumbBar}>
           {crumbs.map((c, i) => {
             const last = i === crumbs.length - 1;
@@ -286,23 +288,25 @@ export function FolderPicker({
               <span key={c.path} className="folder-crumb">
                 {/* The top is "/" itself: no second slash after it. */}
                 {i > 0 && crumbs[i - 1].name !== "/" && <span className="folder-crumb-sep" aria-hidden="true">/</span>}
-                <button
-                  type="button"
-                  className="folder-crumb-button"
-                  aria-current={last ? "location" : undefined}
-                  disabled={last || loading}
-                  title={c.path}
-                  onClick={() => jump(c.path, crumbs[i + 1]?.name)}
-                >
-                  {"home" in c && c.home ? (
-                    <>
-                      <House size={13} aria-hidden="true" />
-                      <span className="sr-only">{f.home}</span>
-                    </>
-                  ) : (
-                    c.name
-                  )}
-                </button>
+                {/* Each step's whole path, on hover or keyboard focus. */}
+                <Tip content={<TipText value={c.path} />} describe={false} hold>
+                  <button
+                    type="button"
+                    className="folder-crumb-button"
+                    aria-current={last ? "location" : undefined}
+                    disabled={last || loading}
+                    onClick={() => jump(c.path, crumbs[i + 1]?.name)}
+                  >
+                    {"home" in c && c.home ? (
+                      <>
+                        <House size={13} aria-hidden="true" />
+                        <span className="sr-only">{f.home}</span>
+                      </>
+                    ) : (
+                      c.name
+                    )}
+                  </button>
+                </Tip>
               </span>
             );
           })}
@@ -417,7 +421,7 @@ export function FolderPicker({
         {listing && !loading && !problem ? said : ""}
       </p>
       <div className="folder-actions">
-        <p className="folder-chosen" title={listing?.path}>
+        <p className="folder-chosen">
           {canChoose ? (
             <>
               <span>{f.willFill}</span> <code>{listing!.path}</code>
