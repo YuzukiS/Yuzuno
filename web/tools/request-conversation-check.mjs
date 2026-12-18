@@ -102,7 +102,7 @@ function data() {
   const s87 = section("yn-273", "status", "R-87 · images in the conversation", 5, ownerOf("e273"), "Images under each message.", {
     status: { asOf: at(5), validFor: 3600, stale: false }, card: bind("YN-273", "Images", "e273") });
   // R-79 and R-80: the lead's delivery after follow-up #6, with or without the front desk's reply first.
-  const delivery = (n, task, key, agent, replied) => {
+  const delivery = (n, task, key, agent, replied, pulls = []) => {
     const s = section(key, "report", `Core restarts and running turns ${n}`, 14, ownerOf(agent), "Version 8 of the design.", {
       version: 8, card: bind(task, "Restarts", agent, "done") });
     const v8 = { kind: "report", title: s.title, note: null, key, version: 8, sectionId: s.id, state: "live", currentVersion: 8, since: at(14) };
@@ -110,14 +110,17 @@ function data() {
     const card = { sectionId: s.id, key, title: s.title, live: true, responsible: who("l"),
       task: { id: task, status: "done", archived: false, progress: "Re-checking version 8.", progressAt: at(2.4), progressBy: leadBy, blocker: null },
       result: { id: `r-${n}`, status: "done", reportedAt: at(2), reportedBy: desk },
-      deliverables: { resultId: `r-${n}`, reportedAt: at(2), reportedBy: desk, items: [answer, v8] }, prs: { items: [] } };
+      deliverables: { resultId: `r-${n}`, reportedAt: at(2), reportedBy: desk, items: [...(pulls.length ? pulls : [answer]), v8] }, prs: { items: [] } };
     const r = request(n, 600, `Detailed design ${n}`, [card], { state: "ended", deliveredAt: at(2), reopenedBy: null,
       replies: [follow(6, 9, "Can we start the detailed design now?")],
       notes: [{ n: 1, note: "On it.", by: desk, at: at(599), replyTo: null }, ...(replied ? [{ n: 2, note: R79_REPLY, by: desk, at: at(8.9), replyTo: [6] }] : [])] });
     return { s, r };
   };
   const d79 = delivery(79, "YN-266", "yn-266", "e266", true);
-  const d80 = delivery(80, "YN-267", "yn-267", "e267", false);
+  const pull = (number, title) => ({ kind: "pr", title, number, repository: "example/atlas",
+    url: `https://example.test/pull/${number}`, note: null, since: at(2) });
+  const d80 = delivery(80, "YN-267", "yn-267", "e267", false,
+    [pull(1208, "Simplify the New agent form"), pull(1209, "Browse folders on the selected machine")]);
   // R-85: a task's way, read from the request's updates.
   const s85 = section("yn-271", "status", "Two rows apart", 2, ownerOf("e271"), "Two rows apart.", {
     status: { asOf: at(2), validFor: 3600, stale: false }, card: bind("YN-271", "Two rows", "e271") });
@@ -203,13 +206,15 @@ async function check(run) {
   const result = { run: run.name, viewport: run.viewport, facts: {}, shots: [] };
   report.runs.push(result);
   const context = await browser.newContext({
-    viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1, reducedMotion: "reduce",
+    viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1,
+    colorScheme: run.language === "en" ? "dark" : "light", reducedMotion: "reduce",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
   await context.addInitScript((language) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
   }, run.language);
   const d = data();
   await context.route("**/*", async (route) => {
@@ -494,6 +499,21 @@ async function check(run) {
     assert.equal(await text(block(80).locator(".request-state")), w("For you to accept", "等你验收"));
     assert.deepEqual(await wider(80), []);
     pass(run, "§3.2 ③: the result first, the follow-up still waiting for its reply");
+    const deliveredItems = line(80, "delivery").locator(".request-look-item");
+    assert.deepEqual(await deliveredItems.evaluateAll((items) => items.map((el) => el.dataset.item)), ["pr", "pr", "report"]);
+    assert.deepEqual(await texts(deliveredItems.locator(".request-look-tag")), [w("New", "新"), w("New", "新"), w("Delivered before your follow-up", "追问前已交")]);
+    const rowBounds = await deliveredItems.evaluateAll((items) => items.map((el) => {
+      const box = el.getBoundingClientRect();
+      const button = el.querySelector(".request-look-step");
+      const action = button.getBoundingClientRect();
+      return { title: el.querySelector(".request-look-item-title").textContent, label: button.getAttribute("aria-label"),
+        top: box.top, bottom: box.bottom, actionInside: box.left <= action.left && action.right <= box.right && box.top <= action.top && action.bottom <= box.bottom };
+    }));
+    for (const [i, row] of rowBounds.entries()) {
+      assert.ok(row.actionInside && row.label.includes(row.title), "each delivery has its own named action inside its row");
+      if (i > 0) assert.ok(row.top - rowBounds[i - 1].bottom >= 4, "adjacent deliverables are visibly separated");
+    }
+    pass(run, "two PRs and a report each keep their title, status and action together");
     await shot("r80-look", block(80));
     await conversation(80);
     const shortThread = await block(80).locator(".request-block-body > .request-thread").evaluate((list) => ({

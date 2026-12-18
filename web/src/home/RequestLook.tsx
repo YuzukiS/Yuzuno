@@ -440,12 +440,14 @@ function DeliveryLine({ delivery, projectId, onResult }: {
           {answer && (
             <li className="request-look-item" data-item="answer" data-same={fresh && answer.same ? "" : undefined}>
               <span className="request-look-kind">{t.kind.answer}</span>
-              {fresh && !answer.same ? (
-                <Said lines={2}>{answer.title && <>{named(answer.title)} </>}{answer.text}</Said>
-              ) : (
-                <span className="request-look-said" data-lines={1}>{answer.title ?? answer.text}</span>
-              )}
-              {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}
+              <div className="request-look-item-body">
+                {fresh && !answer.same ? (
+                  <Said lines={2}>{answer.title && <>{named(answer.title)} </>}{answer.text}</Said>
+                ) : (
+                  <span className="request-look-said" data-lines={1}>{answer.title ?? answer.text}</span>
+                )}
+                {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}
+              </div>
             </li>
           )}
           {delivery.items.map((one, index) => {
@@ -455,15 +457,17 @@ function DeliveryLine({ delivery, projectId, onResult }: {
             return (
               <li key={index} className="request-look-item" data-item={kind}>
                 <span className="request-look-kind">{t.kind[kind]}</span>
-                <span className="request-look-said" data-lines={1}>
-                  {named(one.title)}
-                  {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
-                  {one.item?.kind === "pr" && <span className="request-look-version"> · #{one.item.number}</span>}
-                  {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
-                </span>
-                {one.before !== null && (
-                  <span className="request-look-tag" data-state={one.before ? "before" : "new"}>{one.before ? t.before : t.fresh}</span>
-                )}
+                <div className="request-look-item-body">
+                  <span className="request-look-said" data-lines={1}>
+                    {named(one.title)}
+                    {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
+                    {one.item?.kind === "pr" && <span className="request-look-version"> · #{one.item.number}</span>}
+                    {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
+                  </span>
+                  {one.before !== null && (
+                    <span className="request-look-tag" data-state={one.before ? "before" : "new"}>{one.before ? t.before : t.fresh}</span>
+                  )}
+                </div>
                 {step(one)}
                 {lead && <span className="request-look-lead"><Said lines={2}>{lead}</Said></span>}
               </li>

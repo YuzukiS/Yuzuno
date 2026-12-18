@@ -1136,17 +1136,28 @@
 .request-look-items {
   display: grid;
   flex: 1 1 100%;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .request-look-item {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 8px;
+  min-width: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--home-soft) 50%, transparent);
+}
+.request-look-item-body {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0 6px;
+  gap: 2px 6px;
   min-width: 0;
 }
 .request-look-kind {
@@ -1155,9 +1166,6 @@
 }
 .request-look-item-title {
   color: var(--ink);
-}
-/* A short answer's title, then its words: told apart without punctuation of our own. */
-.request-look-item[data-item="answer"] .request-look-item-title {
   font-weight: 600;
 }
 .request-look-version {
@@ -1165,7 +1173,7 @@
   font-variant-numeric: tabular-nums;
 }
 .request-look-lead {
-  flex: 1 0 100%;
+  grid-column: 2 / -1;
   min-width: 0;
 }
 .request-look-line > .request-look-by {
@@ -1284,6 +1292,10 @@
   }
   .request-look-text {
     grid-area: text;
+  }
+  .request-look-item-body .request-look-said[data-lines="1"] {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
   }
   .request-look-line > .request-look-step,
   .request-look-line > .request-look-by {
