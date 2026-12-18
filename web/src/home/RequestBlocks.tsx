@@ -1230,7 +1230,13 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
     landed.current = focus.seq;
     const target = ol.querySelector<HTMLElement>(`:scope > li[data-reply="${focus.reply}"]`) ?? ol;
     const smooth = !reducedMotion();
-    scrollWithinHome(target, "center", smooth);
+    const scrolls = ol.scrollHeight > ol.clientHeight;
+    if (scrolls && target !== ol) {
+      const row = target.getBoundingClientRect();
+      const offset = row.top - ol.getBoundingClientRect().top - ol.clientTop;
+      ol.scrollTop += offset - Math.max(0, (ol.clientHeight - row.height) / 2);
+    }
+    scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
   }, [focus, landed]);
@@ -1241,7 +1247,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         : item.kind === "line" ? threadItem.line(request.lines.indexOf(item.line))
           : threadItem.mine;
   return (
-    <ol ref={list} className="request-thread" tabIndex={-1}>
+    <ol ref={list} className="request-thread" aria-label={t.chatTab} tabIndex={0}>
       {entries.map((entry, index) => {
         if (entry.kind === "update") return updateItem(entry.update);
         if (entry.kind === "fold") {

@@ -130,6 +130,7 @@ function data() {
   const r87 = request(87, 60, "Images in the conversation", [card(s87, "YN-273", "e273")], {
     text: "See images 1 and 2: the project's answer is needed too. See image 3.",
     images: ["aaa1.png", "bbb2.png", "ccc3.png"], files: [{ id: "f-1", name: "notes.txt", bytes: 120 }],
+    notes: Array.from({ length: 20 }, (_, i) => ({ n: i + 1, note: `Progress update ${i + 1}.`, by: desk, at: at(35 - i) })),
     replies: [follow(1, 50, "Show my images in the conversation too."), follow(2, 10, "And this one, from the phone.", ["ddd4.png"])] });
   const updates = {
     85: { items: [
@@ -318,6 +319,16 @@ async function check(run) {
     }
     await block(87).locator('.request-block-body[data-view="thread"]').waitFor({ timeout: 5000 });
     await page.waitForFunction(() => document.activeElement?.matches('[data-request-block="87"] .request-thread > li[data-reply="2"]'), null, { timeout: 5000 });
+    const thread = block(87).locator(".request-block-body > .request-thread");
+    const longThread = await thread.evaluate((list) => {
+      const reply = list.querySelector('[data-reply="2"]').getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      return { height: list.clientHeight, content: list.scrollHeight, scrollTop: list.scrollTop,
+        targetVisible: reply.top < box.bottom && reply.bottom > box.top };
+    });
+    assert.ok(longThread.height < longThread.content && longThread.height <= run.viewport.height * 0.55 + 1);
+    assert.ok(longThread.scrollTop > 0 && longThread.targetVisible, "the jump reveals the follow-up inside the thread");
+    pass(run, "long conversation scrolls inside the card and reveals the selected follow-up", longThread);
     const mineRow = block(87).locator('.request-thread > li[data-thread-item="mine"]');
     await mineRow.evaluate((el) => el.scrollIntoView({ block: "start" }));
     await page.waitForFunction(() => {
@@ -484,6 +495,13 @@ async function check(run) {
     assert.deepEqual(await wider(80), []);
     pass(run, "§3.2 ③: the result first, the follow-up still waiting for its reply");
     await shot("r80-look", block(80));
+    await conversation(80);
+    const shortThread = await block(80).locator(".request-block-body > .request-thread").evaluate((list) => ({
+      height: list.clientHeight, content: list.scrollHeight,
+    }));
+    assert.equal(shortThread.height, shortThread.content, "a short conversation fits without scrolling");
+    assert.ok(shortThread.height < run.viewport.height * 0.55, "a short conversation does not reserve the height limit");
+    pass(run, "short conversation keeps its natural height", shortThread);
 
     // ---- R-85 §3.3: the task's way in the conversation, by who each record names, Now marked ----
     await scrollTo(85);
