@@ -142,6 +142,8 @@ const measure = (page) =>
       card: box(card),
       toggle: box(card.querySelector(".project-group-toggle")),
       name: box(card.querySelector(".project-group-name")),
+      tile: box(card.querySelector(".project-group-tile")),
+      subtitle: card.querySelector(".project-group-sub").innerText.trim(),
       fold: box(card.querySelector(".project-group-fold")),
       add: box(card.querySelector(".project-group-add")),
       row: box(card.querySelector(".agent-row")),
@@ -189,6 +191,12 @@ try {
         assert.ok(gap >= 4, `${label} ${rail}: the arrow is before +, ${gap} px apart`);
         assert.equal(m.lastInList, "closed-entry", "Closed is the list's last entry");
         if (rail < 220) assert.ok(m.title.width < 2, "the narrowest rail hides the title rather than break it");
+        if (!m.widthClass) {
+          assert.equal(m.subtitle, "", "no subtitle below the project name");
+          assert.ok(near(m.name.top + m.name.height / 2, m.tile.top + m.tile.height / 2), "the name is centred on the house");
+        } else {
+          assert.equal(m.subtitle, m.widthClass === "tight" ? "3" : "3 agents", "a narrow rail keeps the agent count");
+        }
         assert.equal(m.subClipped, false, `${label} ${rail}: the line under the card's name is not cut off`);
         if (label === "classic") {
           assert.ok(m.gutter > 0, "a classic scrollbar has a gutter");
@@ -216,6 +224,9 @@ try {
       await fold.click();
       await page.waitForFunction(() => document.querySelector('.project-group[data-group="p1"]').classList.contains("is-folded"));
       assert.equal(await page.locator("[data-project-home]").count(), 0, "folding opens no Project Home");
+      const name = await card.locator(".project-group-name").boundingBox();
+      const marks = await card.locator(".project-group-summary").boundingBox();
+      assert.ok(marks && marks.y >= name.y + name.height, "folded status marks remain below the project name");
       await fold.click();
       await page.waitForFunction(() => !document.querySelector('.project-group[data-group="p1"]').classList.contains("is-folded"));
       // Anywhere on the row opens it: here its house tile, not the name.

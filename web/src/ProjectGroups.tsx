@@ -19,7 +19,6 @@ const text = strings({
   collapse: (name: string) => `Collapse ${name}`,
   expand: (name: string) => `Expand ${name}`,
   open: (name: string) => `Open ${name}'s project page`,
-  home: "Project Home",
   needs: (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`,
   working: (count: number) => `${count} working`,
   unread: (count: number) => `${count} unread`,
@@ -32,7 +31,6 @@ const text = strings({
   collapse: (name) => `折叠 ${name}`,
   expand: (name) => `展开 ${name}`,
   open: (name) => `打开 ${name} 的项目页`,
-  home: "项目主页",
   overview: "项目概览",
   overviewLabel: (name) => `项目概览：${name}`,
   needs: (count) => `${count} 项需要你`,
@@ -227,10 +225,8 @@ function GroupSection({
   const count = group.agents.filter((agent) => !isArchived(agent)).length;
   const summary = groupSummary(group.agents);
   const marked = folded && (summary.needs > 0 || summary.working > 0 || summary.unread > 0);
-  // A card is its Project Home's entry (R-58): a house, the name at an Agent's
-  // size, "Project Home" under it, and a folded group's marks on that line,
-  // so the marks never shorten the name. Headings and colour bands keep their
-  // one compact line, the marks beside the name or under it.
+  // A card keeps a folded group's marks below the name so they never shorten it.
+  // Headings and colour bands can fit the marks beside the name.
   const card = style === "cards";
   const [toggle, stacked] = useStacked(marked && !card ? `${summary.needs}/${summary.working}/${summary.unread}` : null);
   // What the marks say, for the name button's accessible name: the visible marks are not in its content when it has one.
@@ -261,7 +257,6 @@ function GroupSection({
       {mark}
       <span className="project-group-name">{group.name}</span>
       <span className="project-group-sub">
-        {group.projectId && <span className="project-group-home">{t.home}</span>}
         {/* A narrow rail's count, which leaves the fold button there; the narrowest keeps only its number. */}
         <span className="project-group-agents">
           {count}
