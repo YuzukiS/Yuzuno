@@ -9,7 +9,7 @@ use crate::project_brief::ask_notes;
 use sha2::{Digest, Sha256};
 
 fn note(ws: &Workspace, agent: &str, text: &str, id: &str) -> home::ReplyInput {
-    home::ReplyInput { key: Some("decide".into()), agent_id: agent.into(), text: text.into(), client_message_id: id.into(), choice: None,
+    home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: agent.into(), text: text.into(), client_message_id: id.into(), choice: None,
         version: None, title: None, ask_version: Some(1), workspace_id: Some(ws.store.workspace_id().unwrap()), form: None, images: vec![],
         files: vec![], intent: home::ReplyIntent::Note, note: None }
 }
@@ -182,7 +182,7 @@ async fn a_forms_answers_go_with_the_users_note_and_images_as_one_reply() {
     let row = sections::live_key(&ws.store.db.read().unwrap(), &project, "setup").unwrap().unwrap();
     let text = "Answers to \u{201c}Preview setup\u{201d}:\n- Theme: Dark\n\n{\"formId\":\"prefs\",\"answers\":{\"theme\":\"dark\"}}".to_owned();
     let images = vec![attached(&ws, &project, 1)];
-    let answer = |id: &str| home::ReplyInput { key: Some("setup".into()), agent_id: "b".into(), text: text.clone(), client_message_id: id.into(),
+    let answer = |id: &str| home::ReplyInput { shown_version: None, about_version: None, key: Some("setup".into()), agent_id: "b".into(), text: text.clone(), client_message_id: id.into(),
         choice: None, version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.clone()),
         form: Some(serde_json::from_value(json!({"formId":"prefs","answers":{"theme":"dark"}})).unwrap()), images: images.clone(), files: vec![],
         intent: home::ReplyIntent::Answer, note: Some("  Dark, once the preview is fixed.  ".into()) };

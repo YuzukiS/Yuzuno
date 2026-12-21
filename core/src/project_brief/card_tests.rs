@@ -349,7 +349,7 @@ async fn a_reply_to_a_released_executors_card_goes_to_its_responsible_agent() {
     ws.release_executor(Some("a"), "b").await.unwrap();
 
     let workspace = ws.store.workspace_id().unwrap();
-    let reply = |key: &str, id: &str, card: Option<(i64, &str)>, ask: Option<i64>| home::ReplyInput {
+    let reply = |key: &str, id: &str, card: Option<(i64, &str)>, ask: Option<i64>| home::ReplyInput { shown_version: None, about_version: None,
         key: Some(key.into()), agent_id: "b".into(), text: if ask.is_some() { String::new() } else { "Looks right.".into() },
         client_message_id: id.into(), choice: ask.map(|_| "left".into()), version: card.map(|(v, _)| v),
         title: card.map(|(_, t)| t.to_owned()), ask_version: ask, workspace_id: ask.map(|_| workspace.clone()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
