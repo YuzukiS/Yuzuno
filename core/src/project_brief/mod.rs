@@ -46,6 +46,8 @@ pub(crate) use home::{follow_up_turn, MAX_REPLY};
 mod http;
 /// A kept image's size from its header alone, within a budget (T-19 HM:B14).
 mod image_header;
+/// Issues of a report that comes out in issues (YN-289): the newest one and whether it was read.
+mod issues;
 mod presentation;
 /// Home cards that refresh themselves (YN-113 R1): the timer that wakes their owners.
 pub(crate) mod refresh;
@@ -71,6 +73,8 @@ mod preview_tests;
 mod refresh_tests;
 #[cfg(test)]
 mod refresh_write_tests;
+#[cfg(test)]
+mod issue_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -473,6 +477,15 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS project_brief_opened(
         project_id TEXT NOT NULL, section_id INTEGER NOT NULL, key TEXT NOT NULL, version INTEGER NOT NULL,
         at TEXT NOT NULL, PRIMARY KEY(project_id,section_id));",
+    )?;
+    // The issues of a report that comes out in issues the user has read
+    // (YN-289 R2), by the card's identity on Home and the issue's edition
+    // id: each the version it was read at, and when. A new table beside the
+    // rest, which it changes nothing of; older Cores ignore it.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS project_brief_issue_reads(
+        project_id TEXT NOT NULL, section_id INTEGER NOT NULL, issue TEXT NOT NULL, version INTEGER NOT NULL,
+        at TEXT NOT NULL, PRIMARY KEY(project_id,section_id,issue));",
     )?;
     // task_id: the task a section is the card of (YN-86 S2a), by its
     // internal ID, as a lead's `task` set it; NULL for every section written

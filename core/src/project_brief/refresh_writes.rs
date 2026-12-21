@@ -551,7 +551,7 @@ fn of_card(db: &Connection, project: &str, identity: i64) -> Result<Vec<sections
 
 /// A version's lead in one line: the first line of its summary's lead, else
 /// of the root's first Markdown block; at most 200 characters.
-fn lead(body: &Value) -> Option<String> {
+pub(super) fn lead(body: &Value) -> Option<String> {
     let elements = &body["elements"];
     let root = &elements[body["root"].as_str().unwrap_or_default()];
     let named = root["props"]["summary"]["lead"].as_str().map(|id| &elements[id]);
