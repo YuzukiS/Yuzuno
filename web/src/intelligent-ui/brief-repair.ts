@@ -249,7 +249,7 @@ function repairOptions(section: Json, repairs: Repairs) {
       if (value) delete next.value;
       repairs.add("reply_options", at, where, `option ${index + 1} id set to "${next.id}"`);
     }
-    const dropped = Object.keys(next).filter((name) => name !== "id" && name !== "label");
+    const dropped = Object.keys(next).filter((name) => name !== "id" && name !== "label" && name !== "detail");
     for (const name of dropped) delete next[name];
     if (dropped.length) repairs.add("reply_options", at, where, `option ${index + 1} removed ${dropped.join(", ")}`);
     return next;
