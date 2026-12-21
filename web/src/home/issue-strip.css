@@ -1,0 +1,192 @@
+/* New issues on Home's main page (YN-289 A, IssueStrip.tsx): a row between Needs you and the projects for each card
+   whose newest issue is unread. Home's layout is a grid of named areas (home.css .home-layout): the strip has its own
+   row only while it is there (.has-issues), so Home without one is laid out exactly as before. */
+.home-layout.has-issues {
+  grid-template-areas:
+    "needs"
+    "issues"
+    "projects"
+    "widgets";
+}
+.home-issues {
+  grid-area: issues;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.home-issue {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--home-new) 28%, var(--line));
+  border-radius: 10px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--home-new) 10%, var(--home-surface)), var(--home-surface) 62%);
+  animation: home-issue-in var(--motion-medium, 240ms) var(--ease-standard, ease);
+}
+.home-issue-cover {
+  flex: none;
+  display: block;
+  width: 96px;
+  height: 64px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--home-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.home-issue-cover.is-letter {
+  display: grid;
+  place-items: center;
+  color: var(--home-new);
+  font-size: calc(20px + var(--font-adjust, 3px));
+  font-weight: 600;
+  background: color-mix(in srgb, var(--home-new) 14%, var(--home-surface));
+}
+.home-issue-body {
+  flex: 1;
+  min-width: 0;
+}
+.home-issue-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.home-issue-kicker svg {
+  flex: none;
+}
+.home-issue-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.home-issue-kicker b {
+  flex: none;
+  color: var(--home-new);
+  font-weight: 600;
+}
+.home-issue-headline {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: calc(12px + var(--font-adjust, 3px));
+  font-weight: 600;
+  line-height: 1.35;
+}
+.home-issue-lead {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--home-ink-2);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-issue-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.home-issue-read {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.home-issue-quiet {
+  min-height: 32px;
+  padding: 5px 8px;
+}
+/* Later: one line, the issue still there until it is read. */
+.home-issue.is-slim {
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--home-surface);
+}
+.home-issue.is-slim .home-issue-cover {
+  width: 40px;
+  height: 28px;
+}
+.home-issue.is-slim .home-issue-cover.is-letter {
+  font-size: calc(11px + var(--font-adjust, 3px));
+}
+.home-issue-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.home-issue-line .home-issue-when {
+  flex: none;
+  font-weight: 600;
+}
+.home-issue-line .home-issue-headline {
+  overflow: hidden;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: inherit;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.home-issue-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--home-new);
+}
+/* A narrow Home (a phone): the cover and words, then the buttons across the row, each at least 38 px tall. */
+@container home (max-width: 560px) {
+  .home-issue {
+    flex-wrap: wrap;
+    gap: 10px 12px;
+  }
+  .home-issue-cover {
+    width: 72px;
+    height: 52px;
+  }
+  .home-issue-lead {
+    white-space: normal;
+  }
+  .home-issue-actions {
+    width: 100%;
+  }
+  .home-issue-read {
+    flex: 1;
+    min-height: 40px;
+  }
+  .home-issue-quiet {
+    min-height: 40px;
+    padding-inline: 12px;
+  }
+  .home-issue.is-slim {
+    flex-wrap: nowrap;
+  }
+  .home-issue.is-slim .home-issue-actions {
+    width: auto;
+  }
+  .home-issue.is-slim .home-issue-read {
+    flex: none;
+    min-height: 38px;
+  }
+}
+@keyframes home-issue-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-issue {
+    animation: none;
+  }
+}

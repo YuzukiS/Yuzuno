@@ -134,9 +134,12 @@ export function ReportPage({
   if (place?.kind === "found" && place.section !== kept) setKept(place.section);
   // A task's card's earlier version (YN-212 C2): Home holds only its newest, so the version linked, which the card's
   // history still keeps, is read from Core by the card's identity and shown read only, its current version offered.
+  // So is a refreshing card's past issue linked by its version (YN-289: a new issue or Past issues on the main page),
+  // which Core keeps out of Home's history: never live, so never recorded as opened.
   const [revised, setRevised] = useState<Section | null>(null);
-  const revisionId = place?.kind === "unavailable" && typeof link.sectionId === "number" && liveNow?.card && liveNow.id === link.sectionId
-    && (liveNow.revisions ?? []).some((revision) => revision.version === link.version) ? link.sectionId : null;
+  const revisionId = place?.kind === "unavailable" && typeof link.sectionId === "number" && liveNow && liveNow.id === link.sectionId
+    && ((liveNow.card && (liveNow.revisions ?? []).some((revision) => revision.version === link.version))
+      || (!!liveNow.refresh && link.version < liveNow.version)) ? link.sectionId : null;
   useEffect(() => {
     if (revisionId === null) return;
     const controller = new AbortController();

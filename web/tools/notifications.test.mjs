@@ -485,6 +485,24 @@ test("a pause Core made notifies once; a pause by the user or the owner tells of
   }
 });
 
+test("a card with a published issue is not notified as refreshed; its failures and pauses still are (YN-289 R6)", () => {
+  const issue = { id: "2026-12-28", title: "Synthetic issue", version: 5, live: true, read: false, cardTitle: "Daily news", cover: null, lead: null, past: 4 };
+  const before = [refresh({ issue, run: refreshRun("sent") })];
+  assert.deepEqual(events.refreshNotices(before, [refresh({ issue, run: refreshRun("refreshed") })], true), [], "Home shows the issue instead");
+  // A read issue is still an issue: its revisions are not notified either.
+  assert.deepEqual(events.refreshNotices(before, [refresh({ issue: { ...issue, read: true }, run: refreshRun("refreshed") })], true), []);
+  for (const state of ["failed", "skipped"]) {
+    const found = events.refreshNotices(before, [refresh({ issue, run: refreshRun(state, { reason: { code: "turn_failed", message: "The Turn failed" } }) })], true);
+    assert.deepEqual(found.map((n) => [n.kind, n.title]), [["failed", "“Daily news” didn’t refresh"]], state);
+  }
+  const paused = refresh({ issue, version: 2, enabled: false, pausedReason: { code: "owner_left", message: "Its owner left the Project" } });
+  assert.deepEqual(events.refreshNotices([refresh({ issue })], [paused], true).map((n) => n.title), ["“Daily news” paused"]);
+  // No issue (null, or a Core before YN-289 without the field): as before.
+  for (const without of [{ issue: null }, {}])
+    assert.equal(events.refreshNotices([refresh({ ...without, run: refreshRun("sent") })], [refresh({ ...without, run: refreshRun("refreshed") })], true)[0].title,
+      "“Daily news” refreshed");
+});
+
 test("none of it talks to Core: muting this device changes nothing the Workspace delivers", async () => {  const fetchBefore = globalThis.fetch;
   let requests = 0;
   globalThis.fetch = () => {
