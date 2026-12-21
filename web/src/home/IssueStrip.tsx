@@ -70,9 +70,12 @@ function IssueRow({
       <Cover notice={notice} />
       <div className="home-issue-body" lang={langTag(language)}>
         {slim ? (
-          <p className="home-issue-line">
+          // One line: the date and its unread mark stay whole; the headline gives way first, then the name, each
+          // ending in an ellipsis (the row's label and this line's title keep them whole).
+          <p className="home-issue-line" title={`${name} · ${t.issueUnread(date)} · ${headline}`}>
             <span className="home-issue-dot" aria-hidden="true" />
-            <span className="home-issue-when">{t.issueUnread(name, date)}</span>
+            <span className="home-issue-name">{name}</span>
+            <span className="home-issue-when"> · {t.issueUnread(date)}</span>
             <span className="home-issue-headline"> · {headline}</span>
           </p>
         ) : (

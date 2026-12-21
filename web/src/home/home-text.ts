@@ -500,7 +500,8 @@ export const homeText = strings({
   // A card's new issue on the main page (YN-289 §6): its name and date come from the card, never from here.
   issueNew: "New",
   issueLabel: (name: string, date: string) => `New issue: ${name} ${date}`,
-  issueUnread: (name: string, date: string) => `${name} · ${date} unread`,
+  /** A folded row's date and its unread mark, kept whole beside the card's name (which may shorten). */
+  issueUnread: (date: string) => `${date} unread`,
   issueRead: "Read this issue",
   issueLater: "Later",
   issuePast: "Past issues",
@@ -914,7 +915,7 @@ export const homeText = strings({
   repository: "仓库",
   issueNew: "新刊",
   issueLabel: (name, date) => `新刊：${name} ${date}`,
-  issueUnread: (name, date) => `${name} · ${date} 未读`,
+  issueUnread: (date) => `${date} 未读`,
   issueRead: "阅读本期",
   issueLater: "稍后",
   issuePast: "往期",

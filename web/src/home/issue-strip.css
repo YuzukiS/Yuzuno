@@ -53,6 +53,7 @@
   gap: 6px;
   min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--home-ink-2);
   font-size: calc(9px + var(--font-adjust, 3px));
   white-space: nowrap;
@@ -102,9 +103,13 @@
   min-height: 32px;
   padding: 5px 8px;
 }
-/* Later: one line, the issue still there until it is read. */
+/* Later: one line, the issue still there until it is read. What the line cannot fit gives way in order, never under
+   the button: the headline first, then the card's name (each to an ellipsis; the line's title and the row's label keep
+   them whole); the date and its unread mark stay whole. Where even they and the button cannot share the line, the button
+   goes below it. */
 .home-issue.is-slim {
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 6px 10px;
   background: var(--home-surface);
 }
@@ -115,21 +120,36 @@
 .home-issue.is-slim .home-issue-cover.is-letter {
   font-size: calc(11px + var(--font-adjust, 3px));
 }
+.home-issue.is-slim .home-issue-body {
+  flex: 1 1 13em;
+  font-size: calc(10px + var(--font-adjust, 3px));
+}
+.home-issue.is-slim .home-issue-actions {
+  margin-left: auto;
+}
 .home-issue-line {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
+  font-size: inherit;
   white-space: nowrap;
+}
+.home-issue-line .home-issue-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-weight: 600;
 }
 .home-issue-line .home-issue-when {
   flex: none;
   font-weight: 600;
 }
 .home-issue-line .home-issue-headline {
+  flex: 0 1000 auto;
+  min-width: 0;
   overflow: hidden;
   margin: 0;
   color: var(--home-ink-2);
@@ -168,15 +188,18 @@
     min-height: 40px;
     padding-inline: 12px;
   }
-  .home-issue.is-slim {
-    flex-wrap: nowrap;
-  }
   .home-issue.is-slim .home-issue-actions {
     width: auto;
   }
   .home-issue.is-slim .home-issue-read {
     flex: none;
     min-height: 38px;
+  }
+}
+/* A phone's width: the folded row leaves its cover out, for the words. */
+@container home (max-width: 440px) {
+  .home-issue.is-slim .home-issue-cover {
+    display: none;
   }
 }
 @keyframes home-issue-in {

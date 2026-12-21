@@ -14,6 +14,9 @@
 //  - #3: with a draft (state "editing") in the live place, Read opens the issue Core keeps, no receipt, the strip stays.
 //  - #1, #5, #12: a draft typed in the conversation, then Home, Read: the page drawn whole sends one receipt, Core reads
 //    the issue, the strip leaves on Core's next answer, and back in the conversation the draft is as it was.
+//  - Laid out, unfolded and folded, at 1280, 390 and 320 (in English and Chinese, the card's long name "AI / Agent 技术周报 ·
+//    Yuzuno" from the phone on): no words under a button, the date and its unread or New mark whole, nothing out of the
+//    strip; a name or headline that does not fit ends in an ellipsis, its whole text in the row's label.
 //   YUZUNO_CORE_BIN=<yuzuno-workspace of this checkout> YUZUNO_UI_DIST=<isolated build> YUZUNO_LAB=<new short folder>
 //   YUZUNO_BROWSER_OUTPUT=<evidence folder> [YUZUNO_LAB_PORT=4461] [YUZUNO_BROWSER_BIN=/usr/sbin/chromium]
 //   [YUZUNO_BROWSER_TMPDIR=<short folder>]
@@ -214,6 +217,8 @@ try {
   const put = (text, edition, extra = {}) => ({ op: "put", key: KEY, kind: "report", title: "Lab weekly", body: weeklyBody(text, edition),
     attachments: [{ name: "cover.png", path: cover }], ...extra });
   const issueOf = (id, title, state = "published") => ({ id, state, title });
+  // A long card name, as a weekly's may be (from the phone on): the project's own name is not part of it.
+  const LONG = "AI / Agent 技术周报 · Yuzuno";
 
   await inTurn(() => brief([
     { op: "put", key: "lab-choice", kind: "ask", title: "Which chart first?", markdown: "Pick the chart to build first for the synthetic dashboard.",
@@ -233,7 +238,7 @@ try {
   report.facts.browser = { engine, version: browser.version() };
 
   async function session(name, options) {
-    const context = await browser.newContext({ ...options, reducedMotion: "reduce", locale: "en-US" });
+    const context = await browser.newContext({ reducedMotion: "reduce", locale: "en-US", ...options });
     await context.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -320,7 +325,38 @@ try {
       cover: (() => { const img = el.querySelector("img.home-issue-cover"); return img ? { src: img.getAttribute("src"), loaded: img.complete && img.naturalWidth > 0 } : null; })(),
       width: Math.round(el.getBoundingClientRect().width),
     }));
-    return { context, page, opened, shot, home, strip, reportPage, composer, tap, openMina, goHome, reloadHome, readBack, facts, stripFacts, phone };
+    /** The strip as laid out: words under a button, a date or its mark cut, anything out of the strip; on which rows. */
+    const geometry = () => strip.evaluate((root) => {
+      const box = (el) => el.getBoundingClientRect();
+      const hit = (a, b) => a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5;
+      const name = (el) => `${el.tagName.toLowerCase()}.${String(el.className.baseVal ?? el.className).split(" ")[0]}`;
+      const buttons = [...root.querySelectorAll("button")];
+      const words = [...root.querySelectorAll(".home-issue-kicker, .home-issue-kicker > *, .home-issue-headline, .home-issue-lead, .home-issue-line, .home-issue-line > *")]
+        .filter((el) => box(el).width > 0);
+      const under = words.flatMap((el) => buttons.filter((b) => hit(box(el), box(b))).map((b) => `${name(el)} under "${b.textContent.trim()}"`));
+      const whole = [...root.querySelectorAll(".home-issue-line .home-issue-when, .home-issue-kicker b")].map((el) => {
+        const own = box(el), clip = box(el.parentElement);
+        return { text: el.textContent.trim(), whole: own.left >= clip.left - 0.5 && own.right <= clip.right + 0.5 && el.scrollWidth <= el.clientWidth + 1 };
+      });
+      const edge = box(root);
+      const out = [...root.querySelectorAll("*")].filter((el) => { const b = box(el); return b.width > 0 && (b.left < edge.left - 0.5 || b.right > edge.right + 0.5); }).map(name);
+      const cut = [...root.querySelectorAll(".home-issue-name, .home-issue-line .home-issue-headline")].filter((el) => box(el).width > 0 && el.scrollWidth > el.clientWidth + 1)
+        .map((el) => el.textContent.trim());
+      // One row when the words and the buttons share a band (centred, their tops differ); two when the buttons went below.
+      const [body, actions] = [box(root.querySelector(".home-issue-body")), box(root.querySelector(".home-issue-actions"))];
+      const rows = actions.top < body.bottom - 0.5 && body.top < actions.bottom - 0.5 ? 1 : 2;
+      const cover = root.querySelector(".home-issue-cover");
+      return { width: Math.round(edge.width), under, whole, out, cut, rows, cover: !!cover && box(cover).width > 0 };
+    });
+    /** No words under a button, the date and its mark whole, nothing out of the strip. */
+    const laidOut = async (what) => {
+      const g = await geometry();
+      assert.deepEqual(g.under, [], `${what}: words under a button ${JSON.stringify(g)}`);
+      assert.ok(g.whole.length && g.whole.every((w) => w.whole), `${what}: the date and its mark whole ${JSON.stringify(g)}`);
+      assert.deepEqual(g.out, [], `${what}: nothing out of the strip ${JSON.stringify(g)}`);
+      return g;
+    };
+    return { context, page, opened, shot, home, strip, reportPage, composer, tap, openMina, goHome, reloadHome, readBack, facts, stripFacts, geometry, laidOut, phone };
   }
 
   // ================================ Desktop 1280×860 ================================
@@ -365,9 +401,10 @@ try {
     assert.equal(after.count, before.count, "the Home button's count is as before");
     assert.equal(after.title, before.title, "the page title's count is as before");
     assert.equal(s.opened.length, 0, "showing it sends nothing");
+    const laid = await s.laidOut("desktop, unfolded");
     await s.shot("strip-shown");
     check("desktop #1: a published issue written while Home is shown appears between Needs you and the projects, its cover from the card, no focus taken, the counts unchanged",
-      { strip: shown, before: { count: before.count, title: before.title }, after: { count: after.count, title: after.title, order: after.order.slice(0, 3), focus: after.focus } });
+      { strip: shown, laid, before: { count: before.count, title: before.title }, after: { count: after.count, title: after.title, order: after.order.slice(0, 3), focus: after.focus } });
 
     // #4, #7: Past issues opens the Dec 21 issue Core keeps: no receipt, the strip stays.
     await s.tap(strip.getByRole("button", { name: "Past issues" }));
@@ -419,8 +456,11 @@ try {
     assert.equal(slim.slim, true);
     assert.deepEqual(slim.buttons.map((b) => b.text), ["Read this issue"]);
     assert.match(slim.line, /Lab weekly · Dec 28 issue unread/);
+    const slimLaid = await s.laidOut("desktop, folded");
+    assert.equal(slimLaid.rows, 1, "one line");
+    assert.deepEqual(slimLaid.cut, [], "everything fits at 1280");
     await s.shot("later-slim");
-    check("desktop #11: Later folds it to one line, kept on this device through a reload", { line: slim.line });
+    check("desktop #11: Later folds it to one line, kept on this device through a reload; nothing under its button", { line: slim.line, laid: slimLaid });
 
     // #1, #5, #12: back to the conversation, then Home, Read (drawn whole), back, and the conversation again.
     await s.openMina();
@@ -459,7 +499,7 @@ try {
   {
     const s = await session("phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
     const { page, strip, reportPage, composer } = s;
-    await inTurn(() => brief([put("The Jan 4 issue: three synthetic stories.", issueOf("2027-01-04", "A synthetic chip rule takes effect"))]));
+    await inTurn(() => brief([put("The Jan 4 issue: three synthetic stories.", issueOf("2027-01-04", "A synthetic chip rule takes effect"), { title: LONG })]));
     await page.goto(base + "/");
     await s.openMina();
     const draft = "Phone draft: ask about the export before the weekly.";
@@ -471,7 +511,9 @@ try {
     await page.waitForTimeout(600);
     const shown = await s.stripFacts();
     const f = await s.facts();
-    assert.equal(shown.kicker, "Lab weekly · Jan 4 issue · New");
+    assert.equal(shown.kicker, `${LONG} · Jan 4 issue · New`);
+    assert.equal(shown.label, `New issue: ${LONG} Jan 4 issue`, "the whole name in the row's label");
+    const laid = await s.laidOut("390, unfolded");
     assert.ok(shown.buttons.every((b) => b.height >= 38), JSON.stringify(shown.buttons));
     assert.ok(f.overflow <= 0, `nothing wider than the window: ${f.overflow}`);
     assert.deepEqual(f.order.slice(0, 3), ["home-needs-area", "home-issues", "home-projects"]);
@@ -481,10 +523,10 @@ try {
     await strip.scrollIntoViewIfNeeded(); // below the open Ask on a phone: in view for the screenshot only
     await s.shot("strip-shown");
     check("phone #1: the Jan 4 issue between Needs you and the projects, full width, buttons at least 38 px, nothing wider than the window, the count unchanged",
-      { strip: shown, width: f.width, overflow: f.overflow, count: f.count });
+      { strip: shown, laid, width: f.width, overflow: f.overflow, count: f.count });
 
     // #3: a draft takes the live place; Read opens the issue Core keeps, no receipt, the strip stays.
-    await inTurn(() => brief([put("Draft of the Jan 11 issue, not out yet.", issueOf("2027-01-11", "Draft headline", "editing"))]));
+    await inTurn(() => brief([put("Draft of the Jan 11 issue, not out yet.", issueOf("2027-01-11", "Draft headline", "editing"), { title: LONG })]));
     await until(async () => (await weekly()).issue?.live === false, "Core to give the kept Jan 4 issue");
     await page.waitForTimeout(800);
     assert.ok((await s.stripFacts()).issue.endsWith("/2027-01-04"));
@@ -507,14 +549,20 @@ try {
     await page.locator(".home-issues .home-issue.is-slim").waitFor();
     const slim = await s.stripFacts();
     assert.ok(slim.buttons.every((b) => b.height >= 38), JSON.stringify(slim.buttons));
+    assert.match(slim.line, /· Jan 4 issue unread ·/);
+    const slimLaid = await s.laidOut("390, folded");
+    assert.equal(slimLaid.rows, 1, "one line at 390");
+    assert.equal(slimLaid.cover, false, "a phone's folded row leaves its cover out");
     await s.shot("later-slim");
-    await inTurn(() => brief([put("The Jan 11 issue: what changed this week.", issueOf("2027-01-11", "A synthetic dataset doubles"))]));
+    await inTurn(() => brief([put("The Jan 11 issue: what changed this week.", issueOf("2027-01-11", "A synthetic dataset doubles"), { title: LONG })]));
     await until(async () => (await s.stripFacts()).issue.endsWith("/2027-01-11"), "the Jan 11 issue on Home", 20);
     const next = await s.stripFacts();
     assert.equal(next.slim, false, "a new issue starts unfolded");
     assert.deepEqual(next.buttons.map((b) => b.text), ["Read this issue", "Later", "Past issues"]);
+    const nextLaid = await s.laidOut("390, the next issue unfolded");
     await s.shot("next-issue-unfolded");
-    check("phone #11: Later folds it to one line; the next issue (Jan 11) comes out unfolded with Past issues", { slim: slim.line, next: next.kicker });
+    check("phone #11: Later folds it to one line (390: the date and unread whole, the long name to an ellipsis, no cover, nothing under the button); the next issue (Jan 11) comes out unfolded with Past issues",
+      { slim: slim.line, slimLaid, next: next.kicker, nextLaid });
 
     // #1, #5, #12 on the phone: Read, drawn whole, then back to the conversation, its draft as it was.
     await s.tap(strip.getByRole("button", { name: "Read this issue" }));
@@ -533,6 +581,43 @@ try {
     assert.deepEqual({ id: w.issue.id, read: w.issue.read }, { id: "2027-01-11", read: true });
     check("phone #1, #5, #12: Read sends one receipt, Core reads the Jan 11 issue, the strip leaves, and the conversation's draft is as it was",
       { receipt: { body: s.opened[0].body, answer: s.opened[0].answer }, draftKept: kept === draft });
+    await s.context.close();
+  }
+
+  // ================================ The narrowest phone, 320×568, in Chinese and English ================================
+  await inTurn(() => brief([put("1 月 18 日刊：本周合成数据的三条新闻。", issueOf("2027-01-18", "开源模型在长上下文评测中领先十二分，并公开全部权重与训练数据"), { title: LONG })]));
+  for (const [name, locale, words] of [
+    ["narrow-zh", "zh-CN", { date: "1 月 18 日刊", fresh: "新刊", unread: "未读", read: "阅读本期", later: "稍后", past: "往期" }],
+    ["narrow-en", "en-US", { date: "Jan 18 issue", fresh: "New", unread: "unread", read: "Read this issue", later: "Later", past: "Past issues" }],
+  ]) {
+    const s = await session(name, { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale });
+    const { page, strip } = s;
+    await page.goto(base + "/");
+    await s.goHome();
+    await strip.waitFor({ timeout: 20_000 });
+    await page.waitForTimeout(600);
+    const shown = await s.stripFacts();
+    const f = await s.facts();
+    assert.equal(shown.kicker, `${LONG} · ${words.date} · ${words.fresh}`);
+    assert.deepEqual(shown.buttons.map((b) => b.text), [words.read, words.later, words.past]);
+    assert.ok(shown.buttons.every((b) => b.height >= 38), JSON.stringify(shown.buttons));
+    assert.ok(f.overflow <= 0, `nothing wider than the window: ${f.overflow}`);
+    const laid = await s.laidOut(`${name}, unfolded`);
+    await strip.scrollIntoViewIfNeeded();
+    await s.shot("strip-shown");
+    await s.tap(strip.getByRole("button", { name: words.later }));
+    await page.locator(".home-issues .home-issue.is-slim").waitFor();
+    await page.waitForTimeout(300);
+    const slim = await s.stripFacts();
+    assert.equal(slim.line, `${LONG} · ${words.date} ${words.unread} · 开源模型在长上下文评测中领先十二分，并公开全部权重与训练数据`);
+    assert.ok(slim.buttons.every((b) => b.height >= 38), JSON.stringify(slim.buttons));
+    const slimLaid = await s.laidOut(`${name}, folded`);
+    assert.equal(slimLaid.cover, false, "the folded row leaves its cover out");
+    assert.ok((await s.facts()).overflow <= 0);
+    await strip.scrollIntoViewIfNeeded();
+    await s.shot("later-slim");
+    check(`${name} 320: unfolded and folded, the long name and headline end in an ellipsis; the date, its mark and every button whole, nothing under a button or out of the strip`,
+      { unfolded: { kicker: shown.kicker, laid }, folded: { line: slim.line, laid: slimLaid } });
     await s.context.close();
   }
 
