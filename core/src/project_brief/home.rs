@@ -57,7 +57,7 @@ pub(super) fn set_order(store: &Store, ids: &[String]) -> Result<Vec<String>> {
 /// those routed to the task it is the card of (`Cards::binding`, its own task,
 /// its card's under its topic, a gate's or its executor's). None for one of
 /// no request's task.
-fn asked_in(db: &Connection, row: &sections::Row) -> Result<Option<i64>> {
+pub(super) fn asked_in(db: &Connection, row: &sections::Row) -> Result<Option<i64>> {
     let Some(task) = cards::Cards::new(db).binding(row)? else { return Ok(None) };
     Ok(crate::project_requests::requests_of_task(db, &task)?.first().map(|(n, _)| *n))
 }
@@ -309,7 +309,7 @@ impl<'a> Waiting<'a> {
                 }
                 // What it asks (R-107): a check of a report, a decision on one, or an ask; the round it was asked in
                 // and the request it is part of, which Home groups an entry and a notice by.
-                item["mode"] = json!(if row.is_check() { "check" } else if row.about().is_some() { "decide" } else { "ask" });
+                item["mode"] = json!(row.mode());
                 if let Some((report, version)) = row.about() {
                     item["about"] = json!({"key":report,"version":version});
                 }

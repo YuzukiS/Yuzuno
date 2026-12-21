@@ -92,6 +92,10 @@ impl Row {
         let about = &self.data["ask"]["about"];
         Some((about["key"].as_str()?, about["version"].as_i64()?)).filter(|_| self.kind == "ask")
     }
+    /// What it asks (R-107): a check of its report, a decision on a report, or an ask.
+    pub fn mode(&self) -> &'static str {
+        if self.is_check() { "check" } else if self.about().is_some() { "decide" } else { "ask" }
+    }
 }
 
 /// The rows that ask the user something (R-107), in SQL: asks, and reports

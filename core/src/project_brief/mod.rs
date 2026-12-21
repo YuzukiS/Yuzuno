@@ -698,32 +698,64 @@ pub(crate) fn announce(ws: &Workspace, project: Option<&str>) {
     let _ = ws.changes.send(json!({"type":"workspace.changed","scope":"brief","projectId":project}));
 }
 
-/// An Ask in Home's Needs you, as push notifications name it (T-200): never its text.
+/// An Ask or a check in Home's Needs you, as push notifications name it
+/// (T-200, R-107): never its text.
 pub(crate) struct OpenAsk {
     pub project: String,
+    pub project_name: String,
     pub key: String,
     pub owner_id: String,
     pub owner_name: String,
     pub since: String,
+    /// check, decide or ask (sections::Row::mode).
+    pub mode: &'static str,
+    /// The report a check or a decision is on: a check's own key.
+    pub about: Option<String>,
+    /// The version a check asks the user to check.
+    pub version: Option<i64>,
+    /// The Brief version that published its round (`askRound.brief`); none
+    /// for one asked before R-107.
+    pub round: Option<i64>,
+    /// The request it is part of, as Needs you groups it (home::asked_in).
+    pub request: Option<i64>,
+    /// Deferred until later: not in Needs you now.
+    pub later: bool,
 }
 
 /// The Asks Home lists in Needs you: open, of a Project that exists, and not
-/// deferred until later.
+/// deferred until later (tests compare them with Needs you).
+#[cfg(test)]
 pub(crate) fn open_asks(store: &Store) -> Result<Vec<OpenAsk>> {
+    Ok(waiting_asks(store)?.into_iter().filter(|ask| !ask.later).collect())
+}
+
+/// The open asks and checks of every Project, those deferred until later
+/// too: push notifications compare one read with the next, so one that comes
+/// back from Later in the same round is no news (R-107).
+pub(crate) fn waiting_asks(store: &Store) -> Result<Vec<OpenAsk>> {
     let now = chrono::Utc::now();
+    let projects = store.projects()?;
     let db = store.db.read()?;
-    let mut query = db.prepare(
-        "SELECT project_id,key,owner_id,owner_name,COALESCE(ask_since,updated_at),deferred_until FROM project_brief_sections
-         WHERE live=1 AND kind='ask' AND ask_state='open' AND project_id IN (SELECT id FROM projects) ORDER BY seq")?;
-    let rows = query.query_map([], |r| Ok((OpenAsk {
-        project: r.get(0)?, key: r.get(1)?, owner_id: r.get(2)?, owner_name: r.get(3)?, since: r.get(4)?,
-    }, r.get::<_, Option<String>>(5)?)))?;
     let mut asks = Vec::new();
-    for row in rows {
-        let (ask, deferred) = row?;
-        let later = deferred.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).is_some_and(|until| until > now);
-        if !later {
-            asks.push(ask);
+    for project in &projects {
+        for row in sections::open_asks(&db, &project.id)? {
+            let later = row.deferred_until.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .is_some_and(|until| until > now);
+            let about = if row.is_check() { Some(row.key.clone()) } else { row.about().map(|(key, _)| key.to_owned()) };
+            asks.push(OpenAsk {
+                project: project.id.clone(),
+                project_name: project.name.clone(),
+                since: row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone()),
+                mode: row.mode(),
+                about,
+                version: row.is_check().then_some(row.version),
+                round: row.data["askRound"]["brief"].as_i64(),
+                request: home::asked_in(&db, &row)?,
+                later,
+                key: row.key,
+                owner_id: row.owner_id,
+                owner_name: row.owner_name,
+            });
         }
     }
     Ok(asks)

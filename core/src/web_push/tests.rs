@@ -318,22 +318,82 @@ async fn a_gone_subscription_stops_and_unanswered_sends_stop_it_after_five() {
     tokio::time::sleep(SETTLE * 2).await;
     assert_eq!(service.count(), 1);
 
-    // Subscribed again, a push service that never answers: counted, not retried, then stopped.
+    // Subscribed again, a push service that never answers: counted, sent
+    // again on the next reads at most RETRIES times under the same Topic
+    // (R-107), and stopped once UNANSWERED sends in a row went unanswered.
     for _ in 0..UNANSWERED {
         service.answers.lock().unwrap().push_back(Answer::Unanswered("no answer within 15 s".into()));
     }
     let before = reads(&ws);
     subscribed(&ws, &mine, json!(["finished"])).await;
     until("a read with the new subscription", || reads(&ws) > before).await;
-    for n in 0..UNANSWERED {
-        read_after(&ws, || working(&ws, &format!("u{n}"))).await;
-        finished(&ws);
-        until("a push", || service.count() == 2 + n as usize).await;
-        until("its answer recorded", || state_now(&ws)["unanswered"].as_u64() == Some(n as u64 + 1) || state_now(&ws)["state"] != "active").await;
+    read_after(&ws, || working(&ws, "u0")).await;
+    finished(&ws);
+    until("a push", || service.count() == 2).await;
+    until("its answer recorded", || state_now(&ws)["unanswered"].as_u64() == Some(1)).await;
+    for n in 1..=RETRIES as usize {
+        read_after(&ws, || ws.changed("a")).await;
+        until("sent again", || service.count() == 2 + n).await;
+        until("its answer recorded", || state_now(&ws)["unanswered"].as_u64() == Some(n as u64 + 1)).await;
     }
+    read_after(&ws, || ws.changed("a")).await;
+    tokio::time::sleep(SETTLE).await;
+    assert_eq!(service.count(), 2 + RETRIES as usize, "sent again at most {RETRIES} times");
+    let topics: Vec<String> = service.sent.lock().unwrap()[1..].iter().map(|out| out.topic.clone()).collect();
+    assert!(topics.iter().all(|sent| *sent == topic("yuzuno:finished:a")), "one notification on the device");
+    read_after(&ws, || working(&ws, "u1")).await;
+    finished(&ws);
+    until("a push", || service.count() == 3 + RETRIES as usize).await;
+    until("the subscription stopped", || state_now(&ws)["state"] != "active").await;
     assert_eq!(state_now(&ws)["state"], "failed");
     assert!(state_now(&ws)["reason"].as_str().unwrap().starts_with("5 sends in a row were not delivered"));
-    assert_eq!(service.count(), 1 + UNANSWERED as usize, "one send per Turn's end, none retried");
+}
+
+/// R-107 §2.6: each device gets the Asks and checks of one publication of
+/// the kinds it wants, as one notice worded from those. A subscription from
+/// before stage checks gets checks with needsYou; one that names its kinds
+/// (kindsFormat 2) gets only those it names; one that wants none of them gets
+/// nothing.
+#[tokio::test]
+async fn each_device_gets_one_notice_of_the_kinds_it_wants() {
+    let (_dir, ws) = workspace();
+    call(&ws, "POST", "/api/push/key", None).await;
+    let (third, fourth) = ("https://web.push.apple.com/QSyntheticDevice3", "https://web.push.apple.com/QSyntheticDevice4");
+    let mut devices = Vec::new();
+    for (endpoint, kinds, format) in [(ENDPOINT, json!(["needsYou"]), None), (OTHER, json!(["needsYou"]), Some(2)),
+        (third, json!(["stageCheck", "finished"]), Some(2)), (fourth, json!(["finished"]), None)] {
+        let mine = device();
+        let mut body = subscription(&mine, endpoint, kinds);
+        if let Some(format) = format {
+            body["kindsFormat"] = json!(format);
+        }
+        let (status, said) = call(&ws, "POST", "/api/push/subscriptions", Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{said}");
+        assert_eq!(said.get("kindsFormat"), format.map(|f| json!(f)).as_ref());
+        devices.push((endpoint, mine));
+    }
+    assert_eq!((state(&ws, ENDPOINT).await["kindsFormat"].clone(), state(&ws, OTHER).await["kindsFormat"].clone()), (json!(1), json!(2)));
+    let service = Service::default();
+    service.install(&ws);
+    let ask = |key: &str, mode: &str| notices::AskState { project: "p1".into(), project_name: "Atlas".into(), key: key.into(),
+        agent_name: "Lead".into(), since: "t9".into(), mode: mode.into(), about: Some(key.into()),
+        version: (mode == "check").then_some(4), round: Some(9), request: Some(105), later: false };
+    let after = Read { asks: vec![ask("yn-287/local", "decide"), ask("yn-287/rail", "check")], ..Read::default() };
+    deliver(ws.clone(), notices::notices(&Read::default(), &after), vec![]).await;
+    let sent = service.sent.lock().unwrap().clone();
+    let opened: Vec<(String, String, String)> = sent.iter().map(|out| {
+        let (_, mine) = devices.iter_mut().find(|(endpoint, _)| *endpoint == out.endpoint).unwrap();
+        let body: Value = serde_json::from_slice(&crypto::open(mine.private.take().unwrap(), &mine.public, &mine.auth, &out.body)).unwrap();
+        assert_eq!(out.topic, topic("yuzuno:needsYou:ask:p1/R-105"), "one notification per request");
+        assert_eq!((out.urgency, body["open"].as_str(), body["projectId"].as_str()), ("high", Some("home"), Some("p1")));
+        (out.endpoint.clone(), body["title"].as_str().unwrap().to_owned(), body["key"].as_str().unwrap().to_owned())
+    }).collect();
+    let row = |endpoint: &str, title: &str, key: &str| (endpoint.to_owned(), title.to_owned(), key.to_owned());
+    assert_eq!(opened, [
+        row(ENDPOINT, "R-105 · Decide 1 item, check version 4", "yn-287/local"),
+        row(OTHER, "R-105 · Decide 1 item", "yn-287/local"),
+        row(third, "R-105 · Check version 4", "yn-287/rail"),
+    ]);
 }
 
 /// One batch sends to devices one after another (Lead 11655): a device
@@ -369,7 +429,7 @@ async fn a_device_changed_while_another_is_sent_to_is_not_sent_to() {
         let working = notices::AgentState { id: "a".into(), name: "Builder".into(), status: "working".into(), turn: Some("t1".into()), ..Default::default() };
         let before = Read { agents: vec![working.clone()], ..Read::default() };
         let after = Read { agents: vec![notices::AgentState { status: "idle".into(), ..working }], ..Read::default() };
-        deliver(ws.clone(), notices::notices(&before, &after)).await;
+        deliver(ws.clone(), notices::notices(&before, &after), vec![]).await;
         assert_eq!(*sent.lock().unwrap(), vec![ENDPOINT.to_owned()], "the other device was {change}");
     }
 }
@@ -383,7 +443,7 @@ fn state_now(ws: &Workspace) -> Value {
 async fn a_refused_send_stops_the_subscription_and_says_why() {
     let (_dir, ws) = workspace();
     let to = Subscription {
-        endpoint: ENDPOINT.into(), p256dh: String::new(), auth: String::new(), kinds: vec![Kind::Finished], origin: ORIGIN.into(),
+        endpoint: ENDPOINT.into(), p256dh: String::new(), auth: String::new(), kinds: vec![Kind::Finished], kinds_format: 0, origin: ORIGIN.into(),
         id: "s1".into(), state: Standing::Active, subscribed_at: now(), stopped_at: None, reason: None, unanswered: 0,
         last_error: None, delivered_at: None,
     };
