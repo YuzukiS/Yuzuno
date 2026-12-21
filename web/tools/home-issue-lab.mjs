@@ -460,7 +460,14 @@ try {
     assert.equal(slimLaid.rows, 1, "one line");
     assert.deepEqual(slimLaid.cut, [], "everything fits at 1280");
     await s.shot("later-slim");
-    check("desktop #11: Later folds it to one line, kept on this device through a reload; nothing under its button", { line: slim.line, laid: slimLaid });
+    // Whole at 1280, the line needs no tip: resting the pointer on it shows none (Tip's `cut`).
+    await page.locator(".home-issue-line").hover();
+    await page.waitForTimeout(700);
+    const tips = await page.locator(".tip").count();
+    assert.equal(tips, 0, "a whole line shows no tip");
+    await page.mouse.move(1, 1);
+    check("desktop #11: Later folds it to one line, kept on this device through a reload; nothing under its button; no tip while whole",
+      { line: slim.line, laid: slimLaid, tips });
 
     // #1, #5, #12: back to the conversation, then Home, Read (drawn whole), back, and the conversation again.
     await s.openMina();
@@ -616,8 +623,18 @@ try {
     assert.ok((await s.facts()).overflow <= 0);
     await strip.scrollIntoViewIfNeeded();
     await s.shot("later-slim");
-    check(`${name} 320: unfolded and folded, the long name and headline end in an ellipsis; the date, its mark and every button whole, nothing under a button or out of the strip`,
-      { unfolded: { kicker: shown.kicker, laid }, folded: { line: slim.line, laid: slimLaid } });
+    // Cut, the line is whole in the app's tip while a pointer rests on it, never in a native title.
+    assert.equal(await page.locator(".home-issue-line").getAttribute("title"), null);
+    await page.locator(".home-issue-line").hover();
+    const tip = page.locator(".tip").first();
+    await tip.waitFor({ state: "visible", timeout: 5_000 });
+    const tipText = (await tip.innerText()).replace(/\s+/g, " ").trim();
+    for (const part of [LONG, `${words.date} ${words.unread}`, "开源模型在长上下文评测中领先十二分，并公开全部权重与训练数据"])
+      assert.ok(tipText.includes(part), `the tip has "${part}": ${tipText}`);
+    await s.shot("later-slim-tip");
+    await page.mouse.move(1, 1);
+    check(`${name} 320: unfolded and folded, the long name and headline end in an ellipsis; the date, its mark and every button whole, nothing under a button or out of the strip; the cut line whole in its tip`,
+      { unfolded: { kicker: shown.kicker, laid }, folded: { line: slim.line, laid: slimLaid, tip: tipText } });
     await s.context.close();
   }
 

@@ -243,8 +243,9 @@ test("§8 #11, R3: Later folds it to one line on this device; the next issue sta
   const slim = await until(() => p.document.querySelector(".home-issue.is-slim"), "one line");
   assert.equal(slim.querySelector(".home-issue-line").textContent.replace(/\s+/g, " ").trim(),
     "AI weekly · Dec 28 issue unread · Agents that listen while they work");
-  // What a narrow line shortens to an ellipsis (the name, the headline) is whole in its title and the row's label.
-  assert.equal(slim.querySelector(".home-issue-line").title, "AI weekly · Dec 28 issue unread · Agents that listen while they work");
+  // What a narrow line shortens to an ellipsis (the name, the headline) stays whole in its text above and the row's
+  // label; the app's tip, not a native title, shows it while cut (home-issue-lab.mjs measures that in a browser).
+  assert.equal(slim.querySelector(".home-issue-line").hasAttribute("title"), false);
   assert.equal(slim.getAttribute("aria-label"), "New issue: AI weekly Dec 28 issue");
   assert.deepEqual([...slim.querySelectorAll("button")].map((b) => b.textContent.trim()), ["Read this issue"]);
   assert.equal(p.document.activeElement, slim.querySelector("button"), "Later's focus goes to Read, never lost");

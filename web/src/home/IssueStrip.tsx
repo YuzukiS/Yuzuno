@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowRight, Newspaper } from "lucide-react";
 import { langTag, useLanguage } from "../i18n";
 import { issueDate, type IssueNotice } from "../issue-notices";
+import { Tip, TipText } from "../Tip";
 import { attachmentUrl } from "./brief/brief-catalog";
 import { homeText } from "./home-text";
 import "./issue-strip.css";
@@ -71,13 +72,16 @@ function IssueRow({
       <div className="home-issue-body" lang={langTag(language)}>
         {slim ? (
           // One line: the date and its unread mark stay whole; the headline gives way first, then the name, each
-          // ending in an ellipsis (the row's label and this line's title keep them whole).
-          <p className="home-issue-line" title={`${name} · ${t.issueUnread(date)} · ${headline}`}>
-            <span className="home-issue-dot" aria-hidden="true" />
-            <span className="home-issue-name">{name}</span>
-            <span className="home-issue-when"> · {t.issueUnread(date)}</span>
-            <span className="home-issue-headline"> · {headline}</span>
-          </p>
+          // ending in an ellipsis. An ellipsis cuts only what is drawn: the line's text stays whole for assistive
+          // technology, and the app's tip shows it whole while it is cut.
+          <Tip content={<TipText title={name} status={t.issueUnread(date)} body={headline} />} size="wide" describe={false} cut>
+            <p className="home-issue-line">
+              <span className="home-issue-dot" aria-hidden="true" />
+              <span className="home-issue-name">{name}</span>
+              <span className="home-issue-when"> · {t.issueUnread(date)}</span>
+              <span className="home-issue-headline"> · {headline}</span>
+            </p>
+          </Tip>
         ) : (
           <>
             <p className="home-issue-kicker">
