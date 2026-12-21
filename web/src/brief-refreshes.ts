@@ -20,6 +20,21 @@ export type RefreshRun = {
 /** A slot waiting for its owner (`GET /api/brief-refreshes`). */
 export type RefreshWaiting = { reason: "busy" | "offline" | "approval" | "refused" | string; agentId?: string; agentName?: string | null; slot: string; missed: number; since: string; error?: string | null };
 export type RefreshRecent = { slot: string; state: string; missed: number; reason?: RefreshReason };
+/** A card's newest published issue (YN-289): the edition id and title its summary names, the version to open (the
+ * live one, else one history keeps), whether the user read it (shown whole while live, or marked seen), the card's
+ * title, cover image (an attachment's name) and lead in that version, and the newest earlier version that is another
+ * issue (`past`), to open its past issues. */
+export type RefreshIssue = {
+  id: string;
+  title: string | null;
+  version: number;
+  live: boolean;
+  read: boolean;
+  cardTitle: string | null;
+  cover: string | null;
+  lead: string | null;
+  past: number | null;
+};
 /** One refresh as Core lists it, its card's name included. */
 export type RefreshItem = {
   projectId: string;
@@ -43,6 +58,8 @@ export type RefreshItem = {
   failures: number;
   waiting: RefreshWaiting | null;
   versions: number;
+  /** Its newest published issue, null without one; absent from a Core before YN-289. */
+  issue?: RefreshIssue | null;
   createdAt: string;
   createdBy: string;
   updatedAt: string;

@@ -388,6 +388,7 @@ fn read_now(store: &Store) -> Result<Read> {
         paused_message: refresh.paused_message,
         owner: refresh.owner,
         turn: refresh.turn,
+        issued: refresh.issued,
     }).collect();
     Ok(Read { agents, asks, executors, requests, refreshes })
 }

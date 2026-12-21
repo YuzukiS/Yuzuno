@@ -121,6 +121,10 @@ pub struct RefreshState {
     /// The owner a run was sent to, and its Turn.
     pub owner: Option<String>,
     pub turn: Option<String>,
+    /// Its card has a published issue (YN-289 R6): Home's main page shows
+    /// the issue, so a run that refreshed it tells of nothing. A failed or
+    /// skipped run and a pause still do.
+    pub issued: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,7 +210,8 @@ fn agent_notice(before: &AgentState, after: &AgentState, refresh_turns: &HashSet
 /// refreshed, failed or skipped, and one when it is paused by something other
 /// than the user or its owner. A run still going or waiting tells of nothing;
 /// the same run read again tells of nothing either. A pause after failures in
-/// a row and the failed run that caused it are one notice.
+/// a row and the failed run that caused it are one notice. A card with a
+/// published issue is not told of as refreshed (YN-289 R6): Home shows it.
 fn refresh_notices(before: &[RefreshState], after: &[RefreshState]) -> Vec<Notice> {
     let earlier: HashMap<(&str, i64), &RefreshState> =
         before.iter().map(|refresh| ((refresh.project.as_str(), refresh.identity), refresh)).collect();
@@ -217,7 +222,7 @@ fn refresh_notices(before: &[RefreshState], after: &[RefreshState]) -> Vec<Notic
         let project = if refresh.project_name.trim().is_empty() { "Home" } else { refresh.project_name.as_str() };
         let mut reported = false;
         if let (Some(state), Some(slot)) = (refresh.state.as_deref(), refresh.slot.as_deref()) {
-            if matches!(state, "refreshed" | "failed" | "skipped") {
+            if matches!(state, "refreshed" | "failed" | "skipped") && !(state == "refreshed" && refresh.issued) {
                 let same = was.is_some_and(|was| was.state.as_deref() == Some(state) && was.slot.as_deref() == Some(slot));
                 if !same {
                     let (kind, title, body) = if state == "refreshed" {
@@ -594,7 +599,7 @@ mod tests {
             project: "p1".into(), project_name: "Digest".into(), identity: 7, key: "digest/news".into(),
             title: "Daily news".into(), enabled: true, version: 1, state: state.map(str::to_owned),
             slot: slot.map(str::to_owned), missed: 0, reason: None, paused: None, paused_message: None,
-            owner: Some("a".into()), turn: turn.map(str::to_owned),
+            owner: Some("a".into()), turn: turn.map(str::to_owned), issued: false,
         }
     }
 
@@ -659,6 +664,32 @@ mod tests {
                 enabled: false, version: 3, paused: Some(code.into()), ..before.clone() }], ..Read::default() };
             assert!(notices(&Read { refreshes: vec![before.clone()], ..Read::default() }, &chosen).is_empty(), "{code}");
         }
+    }
+
+    /// YN-289 R6: a card with a published issue is not told of as
+    /// refreshed (Home's main page shows the issue), nor is its Turn's end;
+    /// its failed or skipped runs and a pause Core made still are, and a
+    /// card without one is told of as before.
+    #[test]
+    fn a_refreshed_run_of_a_card_with_an_issue_is_no_notice_and_its_failures_and_pauses_still_are() {
+        let issued = |state: &str| RefreshState { issued: true, ..refresh(Some(state), Some("2026-12-28T09:00:00Z"), Some("t1")) };
+        let before = Read { agents: vec![agent("a", "working")], refreshes: vec![issued("sent")], ..Read::default() };
+        let refreshed = Read { agents: vec![agent("a", "idle")], refreshes: vec![issued("refreshed")], ..Read::default() };
+        assert!(notices(&before, &refreshed).is_empty(), "neither the run nor its Turn's end: {:#?}", notices(&before, &refreshed));
+        for state in ["failed", "skipped"] {
+            let mut after = issued(state);
+            after.reason = Some("The Turn failed".into());
+            let found = notices(&before, &Read { refreshes: vec![after], ..Read::default() });
+            assert_eq!(found.iter().map(|n| (n.kind, n.title.as_str())).collect::<Vec<_>>(), [(Kind::Failed, "“Daily news” didn’t refresh")], "{state}");
+        }
+        let paused = RefreshState { enabled: false, version: 2, paused: Some("owner_left".into()),
+            paused_message: Some("Its owner left the Project".into()), ..issued("refreshed") };
+        let found = notices(&Read { refreshes: vec![issued("refreshed")], ..Read::default() }, &Read { refreshes: vec![paused], ..Read::default() });
+        assert_eq!(found.iter().map(|n| (n.kind, n.title.as_str())).collect::<Vec<_>>(), [(Kind::Failed, "“Daily news” paused")]);
+        // Without an issue: refreshed, as before.
+        let plain = Read { refreshes: vec![refresh(Some("refreshed"), Some("2026-12-28T09:00:00Z"), Some("t1"))], ..Read::default() };
+        let found = notices(&Read { refreshes: vec![refresh(Some("sent"), Some("2026-12-28T09:00:00Z"), Some("t1"))], ..Read::default() }, &plain);
+        assert_eq!(found.iter().map(|n| (n.kind, n.title.as_str())).collect::<Vec<_>>(), [(Kind::Finished, "“Daily news” refreshed")]);
     }
 
     #[test]

@@ -497,6 +497,14 @@ export const homeText = strings({
   notRefreshed: "not refreshed recently",
   noActivity: "Core sent no repository activity",
   repository: "Repository",
+  // A card's new issue on the main page (YN-289 §6): its name and date come from the card, never from here.
+  issueNew: "New",
+  issueLabel: (name: string, date: string) => `New issue: ${name} ${date}`,
+  /** A folded row's date and its unread mark, kept whole beside the card's name (which may shorten). */
+  issueUnread: (date: string) => `${date} unread`,
+  issueRead: "Read this issue",
+  issueLater: "Later",
+  issuePast: "Past issues",
 }, {
   reorder: "调整顺序",
   reorderDone: "完成",
@@ -905,4 +913,10 @@ export const homeText = strings({
   notRefreshed: "最近未刷新",
   noActivity: "Core 没有发送仓库动态",
   repository: "仓库",
+  issueNew: "新刊",
+  issueLabel: (name, date) => `新刊：${name} ${date}`,
+  issueUnread: (date) => `${date} 未读`,
+  issueRead: "阅读本期",
+  issueLater: "稍后",
+  issuePast: "往期",
 });

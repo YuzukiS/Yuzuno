@@ -62,9 +62,10 @@ const claude = (signIn, extra = {}) => ({ harness: "claude", supported: true, fo
 const check = (harnesses, extra = {}) => ({ machineId: "m", startedAt: at(60e3), checkedAt: at(60e3), durationMs: 40, reachable: true,
   host: { hostname: "lab-host", platform: "Linux", home: "/home/lab", user: "lab" }, harnesses, ...extra });
 const auth = (extra = {}) => ({ scope: "login", failure: null, plan: null, quota: null, others: [], ...extra });
+// The week resets four days from now: a reading whose reset has passed is no reading of this week (claude-sign-in.ts).
 const week = (leftPct, observedMsBefore = 30e3, extra = {}) => ({ source: "cswap", observedAt: at(observedMsBefore),
   stale: observedMsBefore > 600e3, account: { number: 2, fingerprint: "bb12" },
-  week: { leftPct, resetsAt: "2026-12-18T09:00:00Z" }, ...extra });
+  week: { leftPct, resetsAt: new Date(Date.now() + 4 * 864e5).toISOString() }, ...extra });
 const subscription = claude({ state: "signedIn", method: "claude.ai", provider: "firstParty", folder: "/home/lab/.claude" });
 const plan = { value: "max", at: at(120e3), agentId: "a", agentName: "Mori" };
 

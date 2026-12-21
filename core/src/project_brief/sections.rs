@@ -336,6 +336,17 @@ pub(super) fn of_identity(db: &Connection, project: &str, identity: i64) -> Resu
     )
 }
 
+/// One version of the section with this identity on Home, live or kept by
+/// history (YN-289: the version a card's issue opens).
+pub(super) fn identity_version(db: &Connection, project: &str, identity: i64, version: i64) -> Result<Option<Row>> {
+    Ok(read(
+        db,
+        "project_id=?1 AND COALESCE(lineage,seq)=?2 AND version=?3 AND (live=1 OR history_at>=?4) ORDER BY live DESC, seq DESC LIMIT 1",
+        params![project, identity, version, history_cutoff()],
+    )?
+    .pop())
+}
+
 /// At most this many entries in brief_get's you.recentlyLeft (YN-7).
 pub(super) const RECENTLY_LEFT: usize = 20;
 
@@ -472,7 +483,9 @@ pub(super) struct Opened {
 /// Brief's version, and puts nothing into history, but for a report whose
 /// card's task has ended (YN-86 S2a): that one goes into history as
 /// archived, and the answer says `archived: true`. `recorded` says whether
-/// this call recorded a newer version.
+/// this call recorded a newer version. A version that is a published issue
+/// (YN-289) also records that issue read, and `issueRead` says whether this
+/// call did.
 pub(super) fn mark_opened(store: &Store, project: &str, opened: &Opened) -> Result<Value> {
     // Read before the writer is held: it reads the database itself.
     let workspace = store.workspace_id()?;
@@ -507,6 +520,8 @@ pub(super) fn mark_opened(store: &Store, project: &str, opened: &Opened) -> Resu
         params![project, row.identity],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
+    // Shown whole while live: the issue it is, if a published one, is read (YN-289 R2).
+    let issue_read = super::issues::mark_read(&tx, project, &row, &now())?;
     // A report its task's end left for the user to read (YN-86 S2a): read
     // now, it goes into history as that end archived the rest of its card.
     let ended = match super::cards::explicit(&tx, &row)? {
@@ -517,7 +532,8 @@ pub(super) fn mark_opened(store: &Store, project: &str, opened: &Opened) -> Resu
         super::cards::archive(&tx, &row, &now())?;
     }
     tx.commit()?;
-    let mut answer = json!({"projectId":project,"sectionId":row.identity,"key":row.key,"version":version,"at":at,"recorded":changed == 1});
+    let mut answer = json!({"projectId":project,"sectionId":row.identity,"key":row.key,"version":version,"at":at,"recorded":changed == 1,
+        "issueRead":issue_read});
     if ended {
         answer["archived"] = json!(true);
     }
@@ -756,7 +772,8 @@ fn ensure_project(db: &Connection, project: &str) -> Result<()> {
 
 /// The user saw these versions. Each is recorded no higher than the version
 /// that exists (a newer one stays unseen); a report seen at its current
-/// version moves to history. Keys no longer live are ignored.
+/// version moves to history, and the issue it is, if a published one, is
+/// read (YN-289 R2). Keys no longer live are ignored.
 pub(super) fn mark_seen(store: &Store, project: &str, items: &[(String, i64)]) -> Result<Value> {
     let mut writer = store.db.write()?;
     let tx = writer.transaction()?;
@@ -778,6 +795,7 @@ pub(super) fn mark_seen(store: &Store, project: &str, items: &[(String, i64)]) -
         )?;
         recorded.push(json!({"key":key,"version":version}));
         if row.kind == "report" && version == row.version {
+            super::issues::mark_read(&tx, project, &row, &at)?;
             tx.execute(
                 "UPDATE project_brief_sections SET live=0,history_reason='seen',history_at=?2 WHERE seq=?1",
                 params![row.seq, at],

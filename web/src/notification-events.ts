@@ -86,7 +86,9 @@ export function refreshTurns(refreshes: readonly RefreshItem[]): Set<string> {
  * refreshed, failed or skipped, and one when Core pauses it for a reason of
  * its own. A pause by the user or the owner tells of nothing, and the failed
  * run that reached the failure limit and the pause it caused are one notice.
- * The first read tells of nothing, and a run read again tells of nothing. */
+ * The first read tells of nothing, and a run read again tells of nothing. A
+ * card with a published issue is not told of as refreshed (YN-289 R6): Home
+ * shows the issue itself, as Core's Web Push does. */
 export function refreshNotices(before: RefreshItem[] | null, after: RefreshItem[], preview: boolean): Notice[] {
   if (!before) return [];
   const earlier = new Map(before.map((refresh) => [`${refresh.projectId}/${refresh.identity}`, refresh]));
@@ -97,7 +99,7 @@ export function refreshNotices(before: RefreshItem[] | null, after: RefreshItem[
     const found: Notice[] = [];
     const run = refresh.run;
     let reported = false;
-    if (run && ["refreshed", "failed", "skipped"].includes(run.state)) {
+    if (run && ["refreshed", "failed", "skipped"].includes(run.state) && !(run.state === "refreshed" && refresh.issue)) {
       const same = was?.run?.state === run.state && was?.run?.slot === run.slot;
       if (!same) {
         const refreshed = run.state === "refreshed";

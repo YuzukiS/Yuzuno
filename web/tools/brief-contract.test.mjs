@@ -453,7 +453,7 @@ test("a body may name its summary and the details that start folded, among the r
   assert.match(content, /size is the room the card takes among Home's cards: small \(one column[^)]*\), wide \(two columns[^)]*\) or large \(two columns, two rows[^)]*\)\. Name it with every summary/);
   assert.match(content, /A summary without one is still accepted \(advice summary_size_missing\), and Home guesses its card's size from its figure\./);
   assert.match(content, /details lists titled Groups of supporting detail .* Nothing else folds, but a report's or status's Markdown block over 1200 characters: Home shows its headings and first paragraph, and the rest behind Show all, so its first paragraph should say the point\. Without summary, the page shows the body in your order\. Either way, Sources and Attachments directly under the root show beside the body \(after it on a narrow screen\), never behind a click\./);
-  assert.match(content, /^- BriefBody \{summary\?\{lead, visual\?, conditions\?, forYou\?, progress\?, relay\?, size\?="small"\|"wide"\|"large"\}, details\?\[1-32\]\(string\)\}: The root of every section body\./m);
+  assert.match(content, /^- BriefBody \{summary\?\{lead, visual\?, conditions\?, forYou\?, progress\?, relay\?, size\?="small"\|"wide"\|"large", edition\?\{id, state="editing"\|"published", title\?≤80\}\}, details\?\[1-32\]\(string\)\}: The root of every section body\./m);
 });
 
 test("registered screenshots need reachable exact-name uses, not prose or source links", () => {
@@ -1543,6 +1543,45 @@ test("brief_guide refresh: the format, the user-Turn rule, the limits, visual fi
   assert.match(briefGuide("sections"), /- refresh \(a lead's put or edit of a report; edit may send refresh alone\)/);
   assert.match(BRIEF_TOOL_DESCRIPTIONS.brief_update, /refresh: a report refreshing itself \(brief_guide refresh\)/);
   assert.ok(BRIEF_TOOL_DESCRIPTIONS.brief_update.length <= DESCRIPTION_CAP);
+});
+
+// YN-289 R1: a report that comes out in issues names which issue each version's body is. Only the summary's
+// edition says so; the guide says when an id is new, and that a draft is no issue.
+test("brief_guide refresh: a summary's edition names the issue, and anything else is refused", () => {
+  const { refresh, ...card } = BRIEF_REFRESH_EXAMPLE;
+  assert.deepEqual(card.body.elements.body.props.summary.edition, { id: "2026-11-14", state: "published", title: "An open model reaches 1.0" });
+  const withEdition = (edition) => {
+    const next = structuredClone(card);
+    next.body.elements.body.props.summary.edition = edition;
+    return next;
+  };
+  for (const edition of [{ id: "2026-12-28", state: "published" }, { id: "w52.v2_b", state: "editing", title: "下期采编中" }, { id: "x".repeat(40), state: "published", title: "t".repeat(80) }])
+    assert.ok(checkBriefSection(withEdition(edition)), JSON.stringify(edition));
+  for (const edition of [
+    { id: "", state: "published" },
+    { id: "x".repeat(41), state: "published" },
+    { id: "2026/12/28", state: "published" },
+    { id: "第 52 期", state: "published" },
+    { id: "2026-12-28", state: "draft" },
+    { id: "2026-12-28" },
+    { id: "2026-12-28", state: "published", title: "t".repeat(81) },
+    { id: "2026-12-28", state: "published", title: " " },
+    { id: "2026-12-28", state: "published", since: 3 },
+    "2026-12-28",
+  ]) {
+    const found = problems(withEdition(edition));
+    assert.ok(found.some((problem) => problem.path.includes("summary")), `${JSON.stringify(edition)}: ${JSON.stringify(found)}`);
+  }
+  // Without it, a report is as before.
+  const plain = structuredClone(card);
+  delete plain.body.elements.body.props.summary.edition;
+  assert.ok(checkBriefSection(plain));
+  const part = briefGuide("refresh");
+  for (const text of [/the BriefBody summary's edition \{id, state, title\?\}/, /Write a new id only when a new issue comes out/,
+    /A revision \(edit, patch or a put of the same issue\) keeps its id/, /keep the last issue's body with its edition as it was, or write state "editing" \(or no edition\) for a draft: a draft is no issue/,
+    /once per id \(its report page shown whole, or Seen on it\)/, /A failed or skipped refresh and a pause are notified as before/, /A report without edition shows and notifies as before/])
+    assert.match(part, text);
+  assert.match(briefGuide("content"), /edition\?\{id, state="editing"\|"published", title\?≤80\}/);
 });
 
 test("YN-248 ① a report is reworded with edit or patch; a put that drops what its last version showed names it in drops", () => {

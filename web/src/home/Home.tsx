@@ -39,6 +39,9 @@ import "./home.css";
 import "./project-dock.css";
 import { CardFoldWorkspace, unfoldAround } from "./card-fold";
 import { homeText } from "./home-text";
+import { IssueStrip } from "./IssueStrip";
+import { readRefreshes, type RefreshItem } from "../brief-refreshes";
+import { readLater, saveLater, unreadIssues, type IssueNotice } from "../issue-notices";
 import { ReportPage } from "./report/ReportPage";
 import { linkTo, type ReportReading } from "./report/report-model";
 import { ReportOpen, type ReportOpener } from "./report/report-open";
@@ -173,6 +176,40 @@ export function Home({
   const [reading, setReading] = useState<{ workspaceId: string; value: HomeData; historyEpoch: string } | null>(null);
   // Under Home's scroller, where a Project's page keeps its composer on screen (YN-212 §4.1).
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
+  // The cards' issues for the main page's new-issue strip (YN-289 A): read with the refreshes Core lists, again when
+  // Core says a Brief or a refresh changed (an issue read, a new one), only on the main page and never in the preview.
+  // A read that fails keeps the last one; another Workspace's is never shown.
+  const [refreshList, setRefreshList] = useState<{ workspaceId: string; items: RefreshItem[] } | null>(null);
+  useEffect(() => {
+    if (readOnly || project) return;
+    const controller = new AbortController();
+    readRefreshes(controller.signal).then(
+      (list) => {
+        if (!controller.signal.aborted) setRefreshList({ workspaceId, items: list.items });
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [workspaceId, readOnly, project, refreshRevision, visit]);
+  const refreshItems = refreshList?.workspaceId === workspaceId ? refreshList.items : null;
+  const issues = useMemo(() => (refreshItems ? unreadIssues(refreshItems) : []), [refreshItems]);
+  // "Later" on this device (design R3): kept for the issues still shown, so a card's next issue starts unfolded.
+  const [later, setLater] = useState<ReadonlySet<string>>(() => readLater());
+  useEffect(() => {
+    if (!refreshItems) return;
+    const projects = new Set(refreshItems.map((item) => item.projectId));
+    const shown = new Set(issues.map((notice) => notice.laterKey));
+    const kept = [...later].filter((key) => shown.has(key) || !projects.has(key.split("/")[0]));
+    if (kept.length !== later.size) {
+      setLater(new Set(kept));
+      saveLater(kept);
+    }
+  }, [refreshItems, issues, later]);
+  const foldIssue = (notice: IssueNotice) => {
+    const next = new Set(later).add(notice.laterKey);
+    setLater(next);
+    saveLater(next);
+  };
   const read = readOnly ? previewHome : reading?.workspaceId === workspaceId ? reading.value : null;
   // Each history entry read whole where it is shown, in place of its index row (YN-221 S2): every part of Home has
   // the same section for it.
@@ -1096,7 +1133,7 @@ export function Home({
       ) : (
         // What needs you, answered here, while anything does; then the projects; then My widgets, while the user keeps
         // one on show (YN-86 §2.1, R-70).
-        <div className="home-layout">
+        <div className={`home-layout${issues.length ? " has-issues" : ""}`}>
           <div className="home-needs-area" id="home-current-needs" tabIndex={-1}>
             <NeedsYou
               items={data.needsYou}
@@ -1113,6 +1150,14 @@ export function Home({
               onOpenRequest={onOpenRequest}
             />
           </div>
+          <IssueStrip
+            notices={issues}
+            later={later}
+            onLater={foldIssue}
+            onOpen={(notice, version, from) =>
+              openReport({ workspaceId, projectId: notice.projectId, key: notice.key, version, sectionId: notice.identity }, null, from)
+            }
+          />
           <div className="home-projects">
             {landed?.kind === "gone" && landedNote(false)}
             {reordering && <p className="home-note home-reorder-note">{t.reorderNote}</p>}

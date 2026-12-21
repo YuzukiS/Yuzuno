@@ -1024,6 +1024,8 @@ pub(super) fn list(store: &Store) -> Result<Value> {
         item["key"] = json!(card.as_ref().map_or(refresh.key.as_str(), |row| row.key.as_str()));
         item["title"] = card.as_ref().map_or(Value::Null, |row| row.data["title"].clone());
         item["live"] = json!(card.as_ref().is_some_and(|row| row.live));
+        // Its newest published issue and whether the user read it (YN-289), for Home's main page.
+        item["issue"] = super::issues::view(&db, &refresh.project_id, refresh.identity)?;
         if refresh.enabled {
             active += 1;
             weekly += refresh.weekly_runs();
@@ -1051,6 +1053,9 @@ pub(crate) struct NoticeState {
     pub paused_message: Option<String>,
     pub owner: Option<String>,
     pub turn: Option<String>,
+    /// Whether its card has a published issue (YN-289 R6): Home shows the
+    /// issue, so a run that refreshed it is no notice.
+    pub issued: bool,
 }
 
 /// Every refresh as a push notice reads it, the cards' names included.
@@ -1078,6 +1083,7 @@ pub(crate) fn notice_states(store: &Store) -> Result<Vec<NoticeState>> {
             paused_message: refresh.paused_reason.as_ref().map(|why| why.message.clone()),
             owner: run.and_then(|run| run.agent_id.clone()),
             turn: run.and_then(|run| run.turn_id.clone()),
+            issued: super::issues::issued(&db, &refresh.project_id, refresh.identity)?,
         });
     }
     Ok(states)
