@@ -212,8 +212,8 @@ export function ProgressBar({ now, dim, features = false, recent }: {
         }}>
         <span className="request-bar-label">{(features ? t.label.features : t.label.done)(now.done, now.total)}</span>
         <span className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} aria-hidden="true">
-          {cells.map((cell, i) => (
-            <span key={cell.key} className="request-bar-seg" data-state={cell.state} title={parts[i]}
+          {cells.map((cell) => (
+            <span key={cell.key} className="request-bar-seg" data-state={cell.state}
               data-asking={cell.segments.some((s) => s.asking) ? "" : undefined} />
           ))}
         </span>

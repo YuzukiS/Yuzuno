@@ -758,11 +758,11 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   assert.equal(b.querySelector(".request-state"), null, "in progress: its group says it");
   assert.equal(page.text(b.querySelector(".request-bar-label")), "Features done 1/3");
   const segs = [...b.querySelectorAll(".request-bar-seg")];
-  assert.deepEqual(segs.map((s) => [s.dataset.state, s.getAttribute("title")]), [
-    ["merged", "Contract: merged · install not verified"], ["doing", "Core: in progress"], ["todo", "View: planned"]]);
+  assert.deepEqual(segs.map((s) => s.dataset.state), ["merged", "doing", "todo"]);
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "3", "three outcomes, one row of three");
   const button = b.querySelector(".request-bar");
-  assert.match(button.getAttribute("aria-label"), /1 merged · install not verified/);
+  assert.equal(button.getAttribute("aria-label"),
+    "Features done 1/3 · 1 merged · install not verified. Contract: merged · install not verified; Core: in progress; View: planned");
   assert.equal(button.getAttribute("aria-expanded"), "false");
   button.click();
   await tick();
@@ -771,8 +771,10 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   assert.equal(button.getAttribute("aria-expanded"), "true");
   dialog.querySelectorAll(".request-progress-switch button")[1].click();
   await tick();
-  const first = dialog.querySelector(".request-outcomes li");
-  assert.equal(page.text(first.querySelector("strong")), "Contract");
+  const outcomes = [...dialog.querySelectorAll(".request-outcomes li")];
+  assert.deepEqual(outcomes.map((item) => [page.text(item.querySelector("strong")), page.text(item.querySelector("div > span"))]), [
+    ["Contract", "merged · install not verified"], ["Core", "in progress"], ["View", "planned"]]);
+  const first = outcomes[0];
   assert.equal(page.text(first.querySelector("p")), "summary.progress");
   assert.equal(page.text(first.querySelector("a")), "#1121 merged · install not verified");
   page.document.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
@@ -860,8 +862,11 @@ test("R-64 seven outcomes: five columns, the sixth and seventh in a second row, 
   };
   let b = await render(7);
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5");
-  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((seg) => seg.title.split(": ")[0]), names,
-    "each cell still has its name, in plan order");
+  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((seg) => seg.dataset.state),
+    ["done", "doing", "todo", "todo", "todo", "todo", "todo"]);
+  const parts = names.map((name, i) => `${name}: ${i === 0 ? "done" : i === 1 ? "in progress" : "planned"}`);
+  assert.equal(b.querySelector(".request-bar").getAttribute("aria-label"), `Done 1/7. ${parts.join("; ")}`,
+    "the button names each step and its state in plan order");
   assert.equal(page.text(b.querySelector(".request-bar-label")), "Done 1/7");
   assert.match(page.text(b.querySelector(".request-next")), /第二步：写明任务卡计划的步骤名$/);
   b.querySelector(".request-bar").click();
@@ -932,8 +937,8 @@ test("with no Plan, Core's bar from its tasks and PRs, unfolded; with one PR and
   await tick();
   const b = page.block(60);
   assert.ok(b.querySelector('.request-block-now[data-track]'), "Core's bar");
-  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((s) => [s.dataset.state, s.getAttribute("title")]),
-    [["available", "#1301 Slice 1301: usable"], ["doing", "#1302 Slice 1302: in progress"]]);
+  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((s) => s.dataset.state), ["available", "doing"]);
+  assert.ok(b.querySelector(".request-bar").getAttribute("aria-label").endsWith("#1301 Slice 1301: usable; #1302 Slice 1302: in progress"));
   page.window.renderPage({ requests: [request(60, 300, "doing", [{ ...cards[0], prs: { items: [pull(1301, "merged", true)] } }])], sections: [one] });
   await tick();
   assert.equal(page.block(60).querySelector(".request-bar-seg"), null);
@@ -1191,8 +1196,9 @@ test("R-55: the older status marked before the follow-up, a planned step, not de
     page.block(60).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
     await tick();
     assert.equal(page.text(page.block(60).querySelector(".request-bar-label")), t("Done 1/3", "完成 1/3"));
-    assert.equal([...page.block(60).querySelectorAll(".request-bar-seg")].at(-1).getAttribute("title"),
-      t("Windows check: planned", "Windows check：计划"));
+    const bar = page.block(60).querySelector(".request-bar");
+    assert.equal(bar.querySelector(".request-bar-seg:last-child").dataset.state, "todo");
+    assert.ok(bar.getAttribute("aria-label").endsWith(t("Windows check: planned", "Windows check：计划")));
     const planned = page.block(60).querySelector('.request-details li[data-plan][data-state="todo"]');
     assert.match(page.text(planned), t(/^Windows check — planned/, /^Windows check — 计划/));
     // Its status's page, and folding again: nothing is sent (§5.9).
