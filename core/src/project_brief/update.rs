@@ -676,7 +676,10 @@ fn departed(state: &str) -> &'static str {
 #[derive(Clone)]
 struct Planned {
     owner: String,
+    /// An ask its owner has not resolved.
     open_ask: bool,
+    /// A report whose check its owner has not resolved (R-107).
+    open_check: bool,
     /// The open task its own `task` binds it to (YN-86 S2a), by internal
     /// ID: None when it names none, or names one that is done, cancelled or
     /// archived (cards.rs task_ended).
@@ -728,7 +731,10 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
             Some(task) if !cards::task_ended(db, task)? => Some(task.clone()),
             _ => None,
         };
-        planned.insert(row.key.clone(), Planned { owner: row.owner_id.clone(), open_ask: row.unresolved_ask(), card_of });
+        planned.insert(row.key.clone(), Planned {
+            owner: row.owner_id.clone(), open_ask: row.kind == "ask" && row.unresolved_ask(),
+            open_check: row.is_check() && row.unresolved_ask(), card_of,
+        });
     }
     let rows: BTreeMap<&str, &Row> = live.iter().map(|row| (row.key.as_str(), row)).collect();
     let mut owners = Owners::default();
@@ -809,6 +815,8 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
         if !can_edit {
             let own = rows.get(key).is_some_and(|row| row.owner_id == ctx.agent);
             let own_ask = own && rows.get(key).is_some_and(|row| row.kind == "ask");
+            // Its own ask, or its own report's check (R-107), is its own to resolve.
+            let own_question = own && rows.get(key).is_some_and(|row| row.carries_ask());
             // A report or status sub-topic: what a card's responsible
             // executor may write under its card's topic (YN-86 S2a), and
             // nothing else of an Ask-only member's.
@@ -824,7 +832,7 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                 // only its own ask, never a report or status it wrote before,
                 // but for its task's card and its sub-topics.
                 Op::Edit | Op::Patch => own_ask || card,
-                Op::Resolve => own_ask,
+                Op::Resolve => own_question,
                 // It may take down what it wrote as an editor (YN-2 S4, Q-L5).
                 Op::Remove => own,
                 Op::Claim => false,
@@ -921,6 +929,13 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                             format!("{key} is an unresolved ask; resolve it before putting another kind under this key."), "ask"));
                         continue;
                     }
+                    // A report's check stays until its owner resolves it (R-107): a put asks it again, never drops it.
+                    Some(p) if p.open_check && !(change.kind == "report" && change.section["check"].is_object()) => {
+                        problems.push(problem("check_unresolved", format!("{at}.check"),
+                            format!("{key} asks the user to check it, and that check is not resolved. Put the report with check to ask \
+                                     again on the new version, or resolve {key} first once you have taken the answer in."), "sections"));
+                        continue;
+                    }
                     Some(_) => {}
                     None => {
                         let top = topic(key);
@@ -946,7 +961,10 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                     Some(p) if card_writer => p.owner.clone(),
                     _ => ctx.agent.clone(),
                 };
-                let entry = Planned { owner, open_ask: change.kind == "ask", card_of };
+                let entry = Planned {
+                    owner, open_ask: change.kind == "ask",
+                    open_check: change.kind == "report" && change.section["check"].is_object(), card_of,
+                };
                 if let Some(why) = topic_limit(&planned, key, &entry, unbinding) {
                     let field = if existing.is_some() { "task" } else { "key" };
                     problems.push(problem("topic_limit", format!("{at}.{field}"), why, "limits"));
@@ -1009,8 +1027,12 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
             Op::Resolve => match &existing {
                 None => problems.push(missing()?),
                 Some(p) if p.owner != ctx.agent => problems.push(not_owner(p)),
-                Some(p) if !p.open_ask => problems.push(problem("not_ask", format!("{at}.key"),
-                    format!("{key} is not an unresolved ask; remove a report or status instead."), "sections")),
+                Some(p) if !p.open_ask && !p.open_check => problems.push(problem("not_ask", format!("{at}.key"),
+                    format!("{key} is neither an unresolved ask nor a report with an unresolved check; remove a report or status instead."), "sections")),
+                // A report's check closes and the report stays (R-107).
+                Some(p) if p.open_check => {
+                    planned.insert(key.into(), Planned { open_check: false, ..p.clone() });
+                }
                 Some(_) => {
                     planned.remove(key);
                 }
@@ -1020,6 +1042,8 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                 Some(p) if p.owner != ctx.agent => problems.push(not_owner(p)),
                 Some(p) if p.open_ask => problems.push(problem("ask_unresolved", format!("{at}.op"),
                     format!("{key} is an unresolved ask; it leaves the Brief when you resolve it."), "ask")),
+                Some(p) if p.open_check => problems.push(problem("check_unresolved", format!("{at}.op"),
+                    format!("{key} asks the user to check it, and that check is not resolved; resolve it first, then remove the report."), "sections")),
                 Some(_) => {
                     planned.remove(key);
                 }
@@ -1034,6 +1058,152 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                     planned.insert(key.into(), Planned { owner: ctx.agent.clone(), ..p.clone() });
                 }
             },
+        }
+    }
+    if problems.is_empty() {
+        problems = decision_rules(db, ctx, request, &rows)?;
+    }
+    Ok(problems)
+}
+
+/// The block ids of a report's body as a change leaves it (R-107): a put's
+/// own body, or its markdown's (`text`, and `files` with attachments); an
+/// edit's as `start` composed it. None when not known yet (an edit before
+/// `start` composed it: the write checks it then).
+fn body_ids(change: &Change) -> Option<BTreeSet<String>> {
+    let section = &change.section;
+    if let Some(elements) = section["body"]["elements"].as_object() {
+        return Some(elements.keys().cloned().collect());
+    }
+    if change.op == Op::Put && section["markdown"].is_string() {
+        let mut ids = BTreeSet::from(["text".to_owned()]);
+        if section["attachments"].as_array().is_some_and(|files| !files.is_empty()) {
+            ids.insert("files".to_owned());
+        }
+        return Some(ids);
+    }
+    None
+}
+
+/// The version `key` gets from this update (R-107): one more than it has, or
+/// than any it had, when a put, edit or patch writes it; as it is otherwise.
+fn next_version(db: &Connection, project: &str, key: &str, written: bool) -> Result<i64> {
+    let (live, previous): (Option<i64>, i64) = db.query_row(
+        "SELECT (SELECT version FROM project_brief_sections WHERE project_id=?1 AND key=?2 AND live=1),
+         MAX(COALESCE((SELECT MAX(version) FROM project_brief_sections WHERE project_id=?1 AND key=?2),0),
+         COALESCE((SELECT version FROM project_brief_endings WHERE project_id=?1 AND key=?2),0),
+         COALESCE((SELECT version FROM project_brief_seen WHERE project_id=?1 AND key=?2),0))",
+        params![project, key],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(match (live, written) {
+        (Some(version), false) => version,
+        (Some(version), true) => version + 1,
+        (None, _) => previous + 1,
+    })
+}
+
+/// A report and the decisions about it, across the update (R-107): one intent
+/// per report at a time, a decision bound to a live report under its topic,
+/// and no decision left open on a report put anew.
+fn decision_rules(db: &Connection, ctx: &Caller, request: &Request, rows: &BTreeMap<&str, &Row>) -> Result<Vec<Value>> {
+    let changes: BTreeMap<&str, (usize, &Change)> = request.changes.iter().enumerate().map(|(index, change)| (change.key.as_str(), (index, change))).collect();
+    let op = |key: &str| changes.get(key).map(|(_, change)| change.op);
+    let mut problems = vec![];
+    // The decisions about each report still open on Home, by their keys.
+    let mut open: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut unresolved: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in rows.values().filter(|row| row.kind == "ask" && row.unresolved_ask()) {
+        if let Some(report) = row.data["ask"]["about"]["key"].as_str() {
+            unresolved.entry(report).or_default().push(row.key.as_str());
+            if row.ask_state.as_deref() == Some("open") {
+                open.entry(report).or_default().push(row.key.as_str());
+            }
+        }
+    }
+    for (index, change) in request.changes.iter().enumerate() {
+        let at = format!("changes[{index}]");
+        match (change.op, change.kind.as_str()) {
+            (Op::Put, "ask") => {
+                let about = &change.section["ask"]["about"];
+                let Some(report) = about["key"].as_str() else { continue };
+                // The report as this update leaves it: written by it, or live.
+                let (is_report, checked) = match changes.get(report) {
+                    Some((_, other)) => match other.op {
+                        Op::Put => (other.kind == "report", other.section["check"].is_object()),
+                        Op::Remove => (false, false),
+                        Op::Resolve => (rows.get(report).is_some_and(|row| row.kind == "report"), false),
+                        _ => (rows.get(report).is_some_and(|row| row.kind == "report"),
+                            rows.get(report).is_some_and(|row| row.is_check() && row.unresolved_ask())),
+                    },
+                    None => (rows.get(report).is_some_and(|row| row.kind == "report"),
+                        rows.get(report).is_some_and(|row| row.is_check() && row.unresolved_ask())),
+                };
+                if !is_report {
+                    problems.push(problem("about_not_report", format!("{at}.ask.about.key"), format!(
+                        "about names {report}, which this update does not leave as a live report of this Project. Put the report \
+                         in the same brief_update, or name a report Home shows."), "ask"));
+                    continue;
+                }
+                if checked {
+                    problems.push(problem("intent_mixed", format!("{at}.ask.about"), format!(
+                        "{report} asks the user to check it, and that check is not resolved: one report asks one thing at a time. \
+                         Resolve its check first (it may be in this update), or ask this decision about another report of the request."), "ask"));
+                    continue;
+                }
+                let written = matches!(op(report), Some(Op::Put | Op::Edit | Op::Patch));
+                let version = next_version(db, &ctx.project, report, written)?;
+                if let Some(given) = about["version"].as_i64().filter(|given| *given != version) {
+                    problems.push(problem("about_version_mismatch", format!("{at}.ask.about.version"), format!(
+                        "This update leaves {report} at version {version}, not {given}. Leave version out: Core binds the decision to the \
+                         version this update leaves."), "ask"));
+                    continue;
+                }
+                let ids = match changes.get(report) {
+                    Some((_, other)) if written => body_ids(other),
+                    _ => rows.get(report).and_then(|row| row.data["body"]["elements"].as_object()).map(|blocks| blocks.keys().cloned().collect()),
+                };
+                if let Some(ids) = ids {
+                    let evidence = about["evidence"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                    if let Some(unknown) = evidence.filter(|id| !ids.contains(*id)).next() {
+                        problems.push(problem("about_evidence_unknown", format!("{at}.ask.about.evidence"), format!(
+                            "Version {version} of {report} has no block \"{unknown}\". Name blocks of its body by id (brief_get shows them)."), "ask"));
+                    }
+                }
+            }
+            (Op::Put, "report") => {
+                // Decisions asked on the version this put replaces: asked again or withdrawn in this update.
+                let checks = change.section["check"].is_object();
+                let left: Vec<&str> = open.get(change.key.as_str()).into_iter().flatten().copied()
+                    .filter(|decision| match op(decision) {
+                        Some(Op::Resolve) => false,
+                        Some(Op::Put) => checks,
+                        _ => true,
+                    })
+                    .collect();
+                if left.is_empty() {
+                    continue;
+                }
+                let keys = left.join(", ");
+                problems.push(if checks {
+                    problem("intent_mixed", format!("{at}.check"), format!(
+                        "Decisions about {} are open ({keys}); a report put with check asks the user to check it alone. Resolve them in this \
+                         update to withdraw them, or put the report without check and ask them again.", change.key), "ask")
+                } else {
+                    problem("about_outdated", format!("{at}.key"), format!(
+                        "Decisions about {} are open on the version this put replaces ({keys}). In this update, put each again to ask it \
+                         on the new version, or resolve it to withdraw it.", change.key), "ask")
+                });
+            }
+            (Op::Remove, _) => {
+                let left: Vec<&str> = unresolved.get(change.key.as_str()).into_iter().flatten().copied()
+                    .filter(|decision| op(decision) != Some(Op::Resolve)).collect();
+                if !left.is_empty() {
+                    problems.push(problem("about_open", format!("{at}.op"), format!(
+                        "Decisions about {} are not resolved ({}); resolve them first, or in this update.", change.key, left.join(", ")), "ask"));
+                }
+            }
+            _ => {}
         }
     }
     Ok(problems)
@@ -1268,7 +1438,7 @@ fn patched(row: &Row, edit: &Value, index: usize) -> Result<Value, Vec<Value>> {
 fn composed(row: &Row, body: Value, status: &Value) -> Value {
     let data = &row.data;
     let mut section = json!({"key":row.key,"kind":row.kind,"title":data["title"],"body":body});
-    for name in ["ask", "status", "time"] {
+    for name in ["ask", "check", "status", "time"] {
         if !data[name].is_null() {
             section[name] = data[name].clone();
         }
@@ -1465,7 +1635,9 @@ fn commit(
         return Ok((Err(rejection(problems, None)), None));
     }
     sections::expire_history(&tx)?;
-    let changed = apply(&tx, &ctx, request, normalized, staged)?;
+    // The Brief version this update makes, if it changes anything (below).
+    let publication = sections::brief_version(&tx, &ctx.project)? + 1;
+    let changed = apply(&tx, &ctx, request, normalized, staged, publication)?;
     if !request.no_change && !attachments::prune(&tx, &ctx.project, SNAPSHOT_BRIEF_BYTES)? {
         // Dropping the transaction undoes the whole update.
         return Ok((Err(rejection(vec![problem("snapshot_limit", "changes",
@@ -1581,7 +1753,7 @@ fn section_data(normalized: &Value, submitted: &Value, staged: &[attachments::St
     };
     let mut data = json!({"title":field("title"),"body":field("body"),
         "attachments":staged.iter().map(|s| s.entry.clone()).collect::<Vec<_>>()});
-    for name in ["ask", "status", "time"] {
+    for name in ["ask", "check", "status", "time"] {
         let value = field(name);
         if !value.is_null() {
             data[name] = value;
@@ -1616,15 +1788,75 @@ fn revise(tx: &Connection, row: &Row, at: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a put of an ask or a report's check asks the same as the live row
+/// (R-107): its question, options (detail and recommend too), about, check,
+/// body and files are as they were, and the report it is about is not
+/// written by this update. Such a put stays in the round it was asked in;
+/// any other starts a new one.
+fn same_question(row: &Row, kind: &str, data: &Value, report_written: bool) -> bool {
+    let ask = |data: &Value| {
+        let mut ask = data["ask"].clone();
+        if let Some(about) = ask.get_mut("about").and_then(Value::as_object_mut) {
+            about.remove("version");
+        }
+        ask
+    };
+    let files = |data: &Value| -> Vec<Value> {
+        data["attachments"].as_array().into_iter().flatten()
+            .map(|file| json!([file["name"], file["sha256"], file["path"], file["url"]])).collect()
+    };
+    !report_written && row.kind == kind && ask(&row.data) == ask(data) && row.data["check"] == data["check"]
+        && row.data["body"] == data["body"] && files(&row.data) == files(data)
+}
+
+/// Whether writing `row` again keeps the version it replaces as history
+/// (YN-212 C2, R-107): a task's card does, and so does a report the user is
+/// asked to check, or that a decision was asked on at this version, so the
+/// version a reply or a decision is bound to can still be opened.
+fn keeps_version(tx: &Connection, row: &Row) -> Result<bool> {
+    if cards::task_card(row) {
+        return Ok(true);
+    }
+    if row.kind != "report" {
+        return Ok(false);
+    }
+    if row.is_check() {
+        return Ok(true);
+    }
+    Ok(tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM project_brief_sections WHERE project_id=?1 AND kind='ask'
+         AND data->>'$.ask.about.key'=?2 AND data->>'$.ask.about.version'=?3)",
+    )?.query_row(params![row.project_id, row.key, row.version], |r| r.get(0))?)
+}
+
+/// Copies what the user answered on the row `from` to the row `to`, which
+/// replaces it with an edit (R-107): its ask state, deferral and reply, so an
+/// edit never reopens or forgets them.
+fn carry_ask(tx: &Connection, from: i64, to: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE project_brief_sections SET (ask_state,ask_since,replied_at,reply_text,deferred_until,reply_form,reply_images,reply_files,
+         reply_snapshot,reply_agent,reply_client)=(SELECT ask_state,ask_since,replied_at,reply_text,deferred_until,reply_form,reply_images,
+         reply_files,reply_snapshot,reply_agent,reply_client FROM project_brief_sections WHERE seq=?1) WHERE seq=?2",
+        params![from, to],
+    )?;
+    Ok(())
+}
+
+/// `publication`: the Brief version this update makes, which the rounds it
+/// starts are asked in (R-107): one update's are one publication.
 fn apply(
     tx: &Connection,
     ctx: &Caller,
     request: &Request,
     normalized: &[Value],
     staged: &[Vec<attachments::Staged>],
+    publication: i64,
 ) -> Result<Vec<Value>> {
     let at = now();
     let mut changed = vec![];
+    // The reports this update writes: a decision about one is asked anew (R-107).
+    let written: BTreeSet<&str> = request.changes.iter()
+        .filter(|change| matches!(change.op, Op::Put | Op::Edit | Op::Patch)).map(|change| change.key.as_str()).collect();
     for (index, change) in request.changes.iter().enumerate() {
         let current = sections::live_key(tx, &ctx.project, &change.key)?;
         let row = || current.as_ref().context("the section changed while it was being written");
@@ -1649,21 +1881,26 @@ fn apply(
                 if !change.repairs.is_empty() {
                     data["repairs"] = json!(change.repairs);
                 }
-                // A reply shows as replied until the owner changes the ask
-                // (docs/home-v1.md; brief_guide): a new version after a reply
-                // is the owner's next question, open for the user again.
-                let (state, since, replied_at, reply_text, deferred) = match (change.kind.as_str(), current.as_ref()) {
-                    ("ask", Some(row)) if row.unresolved_ask() && row.ask_state.as_deref() == Some("replied") => {
-                        (Some("open".into()), Some(at.clone()), None, None, row.deferred_until.clone())
+                // An ask, or a report's check (R-107), is asked in rounds. A put that asks the same as the open live
+                // row stays in its round, with its time and the user's Later; any other starts a new one, open for
+                // the user again from now, Later ended: a new version after a reply is the owner's next question
+                // (docs/home-v1.md; brief_guide), and a changed one may rest on other evidence.
+                let asks = change.kind == "ask" || (change.kind == "report" && data["check"].is_object());
+                let report = data["ask"]["about"]["key"].as_str();
+                let same = asks && current.as_ref().is_some_and(|row| row.unresolved_ask() && row.ask_state.as_deref() == Some("open")
+                    && same_question(row, &change.kind, &data, report.is_some_and(|report| written.contains(report))));
+                type AskColumns = (Option<String>, Option<String>, Option<String>, Option<String>, Option<String>);
+                let (state, since, replied_at, reply_text, deferred): AskColumns = match current.as_ref() {
+                    Some(row) if same => {
+                        if !row.data["askRound"].is_null() {
+                            data["askRound"] = row.data["askRound"].clone();
+                        }
+                        (row.ask_state.clone(), row.ask_since.clone().or(Some(at.clone())), None, None, row.deferred_until.clone())
                     }
-                    ("ask", Some(row)) if row.unresolved_ask() => (
-                        row.ask_state.clone().or(Some("open".into())),
-                        row.ask_since.clone().or(Some(at.clone())),
-                        row.replied_at.clone(),
-                        row.reply_text.clone(),
-                        row.deferred_until.clone(),
-                    ),
-                    ("ask", _) => (Some("open".into()), Some(at.clone()), None, None, None),
+                    _ if asks => {
+                        data["askRound"] = json!({"brief": publication});
+                        (Some("open".into()), Some(at.clone()), None, None, None)
+                    }
                     _ => (None, None, None, None, None),
                 };
                 let (seq, version, identity) = match &current {
@@ -1682,17 +1919,18 @@ fn apply(
                             "INSERT INTO project_brief_sections(project_id,key,live,kind,version,owner_id,owner_name,data,
                              ask_state,ask_since,replied_at,reply_text,deferred_until,updated_at,updated_turn_id,lineage,task_id,
                              author_id,author_name,author_version)
-                             VALUES(?1,?2,1,?3,?4,?5,?6,?7,NULL,NULL,NULL,NULL,NULL,?8,?9,?10,CASE WHEN ?11 THEN ?12 ELSE ?13 END,?14,?15,?4)",
+                             VALUES(?1,?2,1,?3,?4,?5,?6,?7,?16,?17,NULL,NULL,?18,?8,?9,?10,CASE WHEN ?11 THEN ?12 ELSE ?13 END,?14,?15,?4)",
                             params![ctx.project, change.key, change.kind, row.version + 1, owner, owner_name, data.to_string(),
                                 at, ctx.turn.turn, row.identity, task.is_some(), task.clone().flatten(), row.task_id,
-                                ctx.agent, ctx.agent_name],
+                                ctx.agent, ctx.agent_name, state, since, deferred],
                         )?;
                         (tx.last_insert_rowid(), row.version + 1, row.identity)
                     }
                     // A task's card keeps the version this put replaces as
                     // history (YN-212 C2), under the same identity, as a
-                    // refreshed report does above.
-                    Some(row) if cards::task_card(row) => {
+                    // refreshed report does above; so does a report whose
+                    // version a check or a decision is bound to (R-107).
+                    Some(row) if keeps_version(tx, row)? => {
                         revise(tx, row, &at)?;
                         let (owner, owner_name) = kept_owner(row, ctx);
                         tx.execute(
@@ -1795,10 +2033,12 @@ fn apply(
                     }
                     repairs => data["repairs"] = json!(repairs),
                 }
-                if cards::task_card(row) {
+                if keeps_version(tx, row)? {
                     // A task's card keeps the version this edit replaces
-                    // (YN-212 C2); the new version keeps its attachments,
-                    // so their snapshots stay indexed for it too.
+                    // (YN-212 C2), and so does a report a check or a
+                    // decision is bound to (R-107); the new version keeps its
+                    // attachments, so their snapshots stay indexed for it
+                    // too, and what the user answered.
                     revise(tx, row, &at)?;
                     let (owner, owner_name) = kept_owner(row, ctx);
                     tx.execute(
@@ -1809,11 +2049,15 @@ fn apply(
                         params![ctx.project, change.key, row.kind, row.version + 1, owner, owner_name, data.to_string(), at,
                             ctx.turn.turn, row.identity, task.is_some(), task.clone().flatten(), row.task_id, ctx.agent, ctx.agent_name],
                     )?;
+                    let seq = tx.last_insert_rowid();
                     tx.execute(
                         "INSERT OR IGNORE INTO project_brief_snapshots(section_seq,project_id,sha256,size)
                          SELECT ?1,project_id,sha256,size FROM project_brief_snapshots WHERE section_seq=?2",
-                        params![tx.last_insert_rowid(), row.seq],
+                        params![seq, row.seq],
                     )?;
+                    if row.carries_ask() {
+                        carry_ask(tx, row.seq, seq)?;
+                    }
                 } else {
                     tx.execute(
                         "UPDATE project_brief_sections SET version=?2,owner_name=?3,data=?4,updated_at=?5,updated_turn_id=?6,
@@ -1827,6 +2071,15 @@ fn apply(
                     entry["refresh"] = refresh;
                 }
                 changed.push(entry);
+            }
+            // A report's check closes, and the report stays on Home until the user marks it seen (R-107).
+            Op::Resolve if row()?.kind == "report" => {
+                let row = row()?;
+                tx.execute(
+                    "UPDATE project_brief_sections SET ask_state='resolved',deferred_until=NULL,updated_at=?2,updated_turn_id=?3 WHERE seq=?1",
+                    params![row.seq, at, ctx.turn.turn],
+                )?;
+                changed.push(json!({"key":change.key,"version":row.version}));
             }
             Op::Resolve => {
                 let row = row()?;
@@ -1862,6 +2115,15 @@ fn apply(
                 changed.push(json!({"key":change.key,"version":row.version}));
             }
         }
+    }
+    // A decision is bound to its report's version as this update leaves it (R-107).
+    for change in request.changes.iter().filter(|change| change.op == Op::Put && change.kind == "ask") {
+        let Some(report) = change.section["ask"]["about"]["key"].as_str() else { continue };
+        let version = sections::live_key(tx, &ctx.project, report)?.context("the report a decision is about is gone")?.version;
+        tx.execute(
+            "UPDATE project_brief_sections SET data=json_set(data,'$.ask.about.version',?3) WHERE project_id=?1 AND key=?2 AND live=1",
+            params![ctx.project, change.key, version],
+        )?;
     }
     Ok(changed)
 }

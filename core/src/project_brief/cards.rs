@@ -568,7 +568,7 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
     let mut seen = std::collections::HashSet::new();
     let mut asks = vec![];
     for row in sections::live(db, project)?.into_iter().chain(sections::history(db, project)?) {
-        if row.kind != "ask" || !seen.insert(row.identity) || cards.binding(&row)?.as_deref() != Some(task) {
+        if !row.carries_ask() || !seen.insert(row.identity) || cards.binding(&row)?.as_deref() != Some(task) {
             continue;
         }
         // One its task's end archived (R-84 ③) stays answered, never taken on by its owner.
@@ -577,8 +577,17 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
             Some("archived") if row.replied_ask() => "replied".into(),
             _ => "resolved".into(),
         };
-        asks.push(json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
-            "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())}));
+        let mut ask = json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
+            "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())});
+        // A report's check, and a decision's report (R-107).
+        if row.is_check() {
+            ask["check"] = json!(true);
+            ask["version"] = json!(row.version);
+        }
+        if let Some((report, version)) = row.about() {
+            ask["about"] = json!({"key":report,"version":version});
+        }
+        asks.push(ask);
     }
     Ok(asks)
 }
