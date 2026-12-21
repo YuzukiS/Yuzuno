@@ -291,8 +291,8 @@ async function check(run) {
   const text = (locator) => locator.evaluate((el) => el.textContent.replace(/\s+/g, " ").trim());
   const texts = (locator) => locator.evaluateAll((all) => all.map((el) => el.textContent.replace(/\s+/g, " ").trim()));
   const block = (n) => page.locator(`[data-request-block="${n}"]`);
-  const line = (n, kind) => block(n).locator(`.request-look > .request-look-line[data-look="${kind}"]`);
-  const looks = (n) => block(n).locator(".request-look > .request-look-line").evaluateAll((all) => all.map((el) => el.dataset.look));
+  const line = (n, kind) => block(n).locator(`.request-look .request-look-line[data-look="${kind}"]`);
+  const looks = (n) => block(n).locator(".request-look .request-look-line").evaluateAll((all) => all.map((el) => el.dataset.look));
   const wider = (n) => block(n).evaluate((blockEl) => {
     const view = document.querySelector(".home-view").getBoundingClientRect();
     return [blockEl, ...blockEl.querySelectorAll("*")]
@@ -502,6 +502,9 @@ async function check(run) {
     const deliveredItems = line(80, "delivery").locator(".request-look-item");
     assert.deepEqual(await deliveredItems.evaluateAll((items) => items.map((el) => el.dataset.item)), ["pr", "pr", "report"]);
     assert.deepEqual(await texts(deliveredItems.locator(".request-look-tag")), [w("New", "新"), w("New", "新"), w("Delivered before your follow-up", "追问前已交")]);
+    assert.equal(await line(80, "delivery").locator(".request-look-item:visible").count(), 2, "show two outputs until All is opened");
+    await tap(line(80, "delivery").locator(".request-output-toggle"));
+    await deliveredItems.nth(2).waitFor({ state: "visible" });
     const rowBounds = await deliveredItems.evaluateAll((items) => items.map((el) => {
       const box = el.getBoundingClientRect();
       const button = el.querySelector(".request-look-step");

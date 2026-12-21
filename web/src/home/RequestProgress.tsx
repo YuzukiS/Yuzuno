@@ -1,4 +1,6 @@
-import { useContext, useId, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useContext, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronDown } from "lucide-react";
+import { RequestProgressMenu } from "./RequestProgressMenu";
 import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { CardAgents } from "./card-responsible";
@@ -184,46 +186,61 @@ function detailOf(segment: Pick<Segment, "detail" | "facts">, t: ReturnType<type
   return parts.length ? parts.join(t.factJoin) : null;
 }
 
-/**
- * The bar of a block's outcomes (§3): one cell each, equal widths, its short name under it; each a button that shows
- * "name — state: detail" under the bar, one at a time, and hides it again. Read aloud as its label, then each
- * outcome and its state. Past five cells the bar goes on in a second row (R-64), so each name keeps a fifth of the
- * width; the order, read aloud and by Tab, is the outcomes' own.
- */
-export function ProgressBar({ now, dim, features = false }: { now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean }) {
+/** One compact trigger. The full list keeps the plan order even when the bar groups segments. */
+export function ProgressBar({ now, dim, features = false, recent }: {
+  now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean; recent: ReactNode;
+}) {
   const t = progressText(useLanguage());
-  const [shown, setShown] = useState<string | null>(null);
-  const detailId = useId();
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const id = useId();
   const cells = barCells(now.segments);
   const label = barLabel(now, t, features);
   const stateOf = (cell: BarCell) => `${stateWord(cell.state, cell.segments[0].plan, t)}${cell.segments.some((s) => s.asking) ? ` · ${t.asking}` : ""}`;
-  const open = cells.find((cell) => cell.key === shown);
+  const parts = cells.map((cell) => t.part(cell.segments[0].name, stateOf(cell), cell.segments.length));
   return (
-    <div className="request-bar" data-dim={dim ? "" : undefined}>
-      <span className="request-bar-label">{label}</span>
-      <div className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} role="group" aria-label={t.bar(label, cells.map((cell) => t.part(cell.segments[0].name, stateOf(cell), cell.segments.length)))}>
-        {cells.map((cell) => (
-          <div key={cell.key} className="request-bar-cell">
-            <button
-              type="button"
-              className="request-bar-seg"
-              data-state={cell.state}
-              data-asking={cell.segments.some((s) => s.asking) ? "" : undefined}
-              aria-pressed={shown === cell.key}
-              aria-controls={detailId}
-              aria-label={t.part(cell.segments[0].name, stateOf(cell), cell.segments.length)}
-              onClick={() => setShown(shown === cell.key ? null : cell.key)}
-            >
-              {cell.segments.length > 1 && <span className="request-bar-count">{cell.segments.length}</span>}
-            </button>
-            <span className="request-bar-name" aria-hidden="true">{cell.segments[0].name}</span>
-          </div>
-        ))}
-      </div>
-      <p className="request-bar-detail" id={detailId} aria-live="polite">
-        {open && open.segments.map((s) => <span key={s.id}>{t.detail(s.name, stateOf({ ...open, segments: [s] }), detailOf(s, t))}</span>)}
-      </p>
-    </div>
+    <>
+      <button type="button" ref={anchor} className="request-bar" data-dim={dim ? "" : undefined}
+        aria-label={t.bar(label, parts)} aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}>
+        <span className="request-bar-label">{(features ? t.label.features : t.label.done)(now.done, now.total)}</span>
+        <span className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} aria-hidden="true">
+          {cells.map((cell, i) => (
+            <span key={cell.key} className="request-bar-seg" data-state={cell.state} title={parts[i]}
+              data-asking={cell.segments.some((s) => s.asking) ? "" : undefined} />
+          ))}
+        </span>
+        <ChevronDown size={15} aria-hidden="true" />
+      </button>
+      {open && (
+        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} recent={recent}>
+          <ol className="request-outcomes">
+            {now.segments.map((s) => (
+              <li key={s.id} data-state={s.state}>
+                <span className="request-bar-seg" data-state={s.state} aria-hidden="true" />
+                <div>
+                  <strong>{s.name}</strong>
+                  <span>{stateWord(s.state, s.plan, t)}{s.asking && ` · ${t.asking}`}</span>
+                  {s.detail && <p>{s.detail}</p>}
+                  {s.facts.map((fact) => (
+                    <p key={fact.number}>{fact.kind === "linked" && fact.pr.url
+                      ? <a href={fact.pr.url} target="_blank" rel="noopener noreferrer">{pullFact(fact, t)}</a>
+                      : pullFact(fact, t)}</p>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </RequestProgressMenu>
+      )}
+    </>
   );
 }
 

@@ -609,45 +609,62 @@
   white-space: nowrap;
 }
 .request-block-now {
-  grid-area: now;
-  display: grid;
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
   min-width: 0;
-  padding: 6px 14px 4px;
+}
+.request-headline {
+  flex: 1 1 21rem;
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+.request-headline:empty {
+  display: none;
 }
 .request-bar {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: start;
-  gap: 2px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin-left: auto;
+  padding: 8px 10px;
+  max-width: 100%;
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  font: inherit;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--home-new) 10%, var(--home-surface));
+  cursor: pointer;
+}
+.request-bar[aria-expanded="true"],
+.request-bar:hover {
+  border-color: var(--home-new);
+}
+.request-bar[aria-expanded="true"] svg {
+  transform: rotate(180deg);
 }
 .request-bar[data-dim] {
   opacity: 0.75;
 }
 .request-bar-label {
-  color: var(--home-ink-2);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
-/* R-64: at most five cells a row (--bar-columns, barColumns); the rest go on below, each as wide as a cell above. */
 .request-bar-cells {
   display: grid;
-  grid-template-columns: repeat(var(--bar-columns, 5), minmax(10px, 1fr));
-  gap: 6px 3px;
-  min-width: 0;
-}
-.request-bar-cell {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
+  width: 96px;
+  min-width: 56px;
+  grid-template-columns: repeat(var(--bar-columns, 5), minmax(0, 1fr));
+  gap: 5px 4px;
 }
 .request-bar-seg {
-  position: relative;
-  height: 12px;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: var(--home-soft);
-  cursor: pointer;
+  display: block;
+  height: 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--home-ink-2) 26%, var(--home-surface));
 }
 .request-bar-seg[data-state="available"],
 .request-bar-seg[data-state="done"] {
@@ -667,40 +684,113 @@
 .request-bar-seg[data-asking] {
   box-shadow: 0 0 0 2px var(--home-attention);
 }
-.request-bar-seg[aria-pressed="true"] {
-  outline: 2px solid var(--ink);
+.request-bar:focus-visible,
+.request-progress-menu :focus-visible {
+  outline: 2px solid var(--home-focus);
   outline-offset: 1px;
 }
-.request-bar-seg:focus-visible {
-  outline: 2px solid var(--home-focus, var(--ink));
-  outline-offset: 2px;
-}
-.request-bar-seg:has(.request-bar-count) {
-  height: max(12px, 1.25em);
-  font-size: inherit;
-}
-.request-bar-count {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: var(--ink);
-  line-height: 1;
-}
-.request-bar-name {
+.request-progress-menu {
+  position: fixed;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  width: 374px;
   overflow: hidden;
-  color: var(--home-ink-2);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.request-bar-detail {
-  grid-column: 2;
-  display: grid;
-  margin: 0;
   color: var(--ink);
+  font-size: var(--reading-size, 15px);
+  line-height: 1.45;
+  background: var(--home-surface);
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--home-new) 48%, var(--line));
+  box-shadow: 0 12px 32px #0002, 0 2px 5px #0001;
 }
-.request-bar-detail:empty {
-  display: none;
+.request-progress-switch {
+  display: flex;
+  padding: 6px 8px;
+  align-items: center;
+  gap: 3px;
+  border-bottom: 1px solid var(--line);
+}
+.request-progress-switch button {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 8px;
+  min-height: 34px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--home-ink-2);
+  font: inherit;
+  font-size: 0.9em;
+  cursor: pointer;
+}
+.request-progress-switch button:last-child {
+  margin-left: auto;
+}
+.request-progress-switch button:hover,
+.request-progress-switch [aria-pressed="true"] {
+  background: var(--home-soft);
+  color: var(--home-new);
+}
+.request-progress-content {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  padding: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.request-progress-content:focus-visible {
+  outline-offset: -2px;
+}
+.request-progress-content :is(ol, p) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.request-progress-content li {
+  display: flex;
+  position: relative;
+  align-items: baseline;
+  gap: 9px;
+  padding: 9px 0;
+}
+.request-progress-content li > div {
+  flex: 1;
+  min-width: 0;
+}
+.request-progress-content li :is(time, strong + span) {
+  margin-left: 8px;
+  color: var(--home-ink-2);
+  font-size: .88em;
+}
+.request-progress-content :is(a, .talk-link) {
+  color: var(--home-new);
+}
+.request-progress-content > :is(button, p) {
+  margin: 9px 0;
+}
+.request-recent li::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: var(--home-new);
+  border-radius: 50%;
+  z-index: 1;
+}
+.request-recent li:not(:last-child)::after {
+  content: "";
+  border-left: 1px solid var(--line);
+  position: absolute;
+  left: 3px;
+  top: 1.5em;
+  bottom: -1em;
+}
+.request-outcomes li + li {
+  border-top: 1px solid var(--line);
+}
+.request-outcomes .request-bar-seg {
+  flex: 0 0 14px;
 }
 /* YN-274 (R-88): Yuzuno's delivery line under the bar, its label in the bar label's column; one row per open PR. */
 .request-delivery {
@@ -708,17 +798,6 @@
   grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
   gap: 2px 10px;
-}
-/* With the bar above it, the two labels share one column, so "Features done 4/4" and "Delivery" line up. */
-.request-block-now:has(> .request-bar):has(> .request-delivery) {
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: 10px;
-}
-.request-block-now > :is(.request-bar, .request-delivery, .request-next) {
-  grid-column: 1 / -1;
-}
-.request-block-now:has(> .request-bar):has(> .request-delivery) > :is(.request-bar, .request-delivery) {
-  grid-template-columns: subgrid;
 }
 .request-delivery-label {
   color: var(--home-ink-2);
@@ -858,13 +937,8 @@
   color: var(--home-ink-2);
 }
 @media (max-width: 640px) {
-  .request-bar,
-  .request-delivery,
-  .request-block-now:has(> .request-bar):has(> .request-delivery) {
+  .request-delivery {
     grid-template-columns: minmax(0, 1fr);
-  }
-  .request-bar-detail {
-    grid-column: 1;
   }
   .request-block-by {
     width: 100%;
@@ -1003,10 +1077,7 @@
     "foot foot"
     "body body";
 }
-/* R-68: the bar and its next step under the first look, folded or not, before its action and its ways in. */
-.request-block > .request-block-now {
-  padding: 0 14px 10px;
-}
+
 .request-block .request-block-act {
   justify-self: end;
   padding: 0 14px 8px;
@@ -1018,8 +1089,9 @@
   min-width: 0;
   padding: 8px 14px 10px;
 }
-.request-look > .request-block-act {
+.request-exchange > .request-block-act {
   grid-area: auto;
+  grid-column: 1 / -1;
   padding: 2px 0;
 }
 .request-look-line {
@@ -1358,4 +1430,180 @@ button.request-thread-about:hover {
 }
 .app.phone button.request-thread-about {
   min-height: 44px;
+}
+
+/* R-105 B. Keep progress, the user's exchange and the outputs distinct.
+   Each output panel belongs to one card, never to the whole page. */
+.request-block {
+  container: request / inline-size;
+}
+.request-look {
+  gap: 10px;
+  padding-block: 12px;
+}
+.request-look-line:is([data-look="now"], [data-look="fact"]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "label step" "text text";
+  align-items: center;
+  row-gap: 5px;
+}
+.request-look-line:is([data-look="now"], [data-look="fact"]) > .request-look-text {
+  grid-area: text;
+  min-width: 0;
+  row-gap: 4px;
+}
+.request-look-line:is([data-look="now"], [data-look="fact"]) > .request-look-label {
+  grid-area: label;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--home-new);
+  font-size: .88em;
+  font-weight: 600;
+}
+.request-look-line[data-look="now"] .request-look-said {
+  flex: 1 1 100%;
+  font-size: 1.1em;
+  font-weight: 600;
+  line-height: 1.42;
+}
+.request-look-line[data-look="now"] :is(.request-look-meta, .request-look-sub) {
+  flex-basis: auto;
+  font-size: .85em;
+}
+.request-block-now + .request-exchange,
+.request-look > [data-look="now"] + .request-exchange,
+.request-look > [data-look="fact"] + .request-exchange {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.request-exchange {
+  display: grid;
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px 16px;
+  min-width: 0;
+}
+.request-exchange .request-look-label {
+  font-size: .9em;
+}
+.request-exchange [data-look="project"] .request-look-label {
+  color: var(--home-new);
+  font-weight: 600;
+}
+.request-exchange [data-look="project"] .request-look-label svg {
+  vertical-align: middle;
+  margin-right: 4px;
+}
+.request-exchange [data-look="follow"] {
+  color: var(--home-ink-2);
+}
+.request-exchange .request-look-meta {
+  font-size: .85em;
+}
+.request-exchange > .request-output {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "label toggle" "text text" "input input" "by by";
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 9px;
+  min-width: 0;
+  background: color-mix(in srgb, var(--home-soft) 48%, var(--home-surface));
+}
+.request-output > .request-look-label {
+  grid-area: label;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  white-space: normal;
+}
+.request-output > .request-look-text,
+.request-preview-files {
+  grid-area: text;
+  min-width: 0;
+}
+.request-preview-files {
+  display: grid;
+  gap: 6px;
+}
+.request-preview-files .home-card-file {
+  justify-self: stretch;
+  max-width: 100%;
+}
+.request-output > .request-output-toggle {
+  grid-area: toggle;
+  font-size: .88em;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.request-output-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+.request-output > .request-output-input {
+  grid-area: input;
+  justify-self: start;
+}
+.request-exchange .request-output > .request-look-by {
+  grid-area: by;
+  justify-self: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.request-output .request-look-item {
+  padding: 5px 7px;
+  background: var(--home-surface);
+  font-size: .92em;
+}
+.request-output .request-look-item[hidden] {
+  display: none;
+}
+.request-output[data-expanded] .request-look-item .request-look-said {
+  display: block;
+  overflow: visible;
+  overflow-wrap: anywhere;
+}
+.request-output .request-look-item-body {
+  min-width: 0;
+}
+.request-output .request-look-step {
+  font-size: .93em;
+}
+.request-output .request-look-lead {
+  grid-column: 1 / -1;
+}
+@container request (min-width: 670px) {
+  .request-exchange:has(> .request-output:not([data-expanded])):has(> :is([data-look="follow"], [data-look="project"], [data-look="reply"])) {
+    grid-template-columns: minmax(0, 1fr) clamp(270px, 32%, 355px);
+    grid-template-rows: auto auto;
+  }
+  .request-exchange:has(> :is([data-look="follow"], [data-look="project"], [data-look="reply"])) > .request-output:not([data-expanded]) {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+  .request-exchange > [data-look="follow"] {
+    align-self: end;
+  }
+  .request-exchange .request-output:not([data-expanded]) .request-look-said[data-lines="1"] {
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+}
+@container request (max-width: 669px) {
+  .request-exchange > .request-output:not([data-expanded]) {
+    justify-self: end;
+    width: min(100%, 340px);
+  }
+  .request-exchange .request-look-item {
+    padding: 5px;
+    column-gap: 5px;
+  }
+  .request-exchange > [data-look="follow"],
+  .request-exchange > [data-look="project"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

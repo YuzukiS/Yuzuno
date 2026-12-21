@@ -11,7 +11,8 @@
 .home-view,
 .home-report,
 .home-organize,
-.home-dock {
+.home-dock,
+.request-progress-menu {
   --home-surface: var(--surface-raised, var(--paper));
   --home-soft: var(--surface-soft, var(--cream));
   --home-ink-2: var(--text-secondary, #5d6858);

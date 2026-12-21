@@ -718,7 +718,7 @@ export function RequestBlockView({
     .filter((group) => group.items.length > 0);
   const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
   const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
-  // Its progress, right under the first look, folded or not (R-68): the bar of its own Plan, else the one Core draws
+  // The progress headline shows its own Plan or the bar Core draws
   // from its tasks and PRs (YN-237 ③), with its next step. A next step the first look already says has no line here:
   // a joined task's Ask is its Needs you line, and a confirmation its state and its Confirm done.
   const plan = block.now?.kind === "bar" ? block.now : null;
@@ -775,6 +775,11 @@ export function RequestBlockView({
       block={block}
       projectId={common.projectId}
       fact={factLine}
+      bar={bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!block.delivery}
+        recent={<RecentProgress projectId={common.projectId} block={block} onConversation={() => onView("thread")} />} />}
+      track={!!bar && !plan}
+      deliveryState={block.delivery && <DeliveryRow delivery={block.delivery} />}
+      next={!passive && next && next.kind !== "ask" && <NextLine next={next} onShowBlock={onShowBlock} />}
       acceptActions={action === "confirm" ? actionRow : null}
       reply={replyNow}
       askCard={inline && (inline.ask?.proposal ? (
@@ -796,15 +801,6 @@ export function RequestBlockView({
         onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
       } : undefined}
     />
-  );
-  // YN-274 (R-88): under the bar of what its Agents marked done, what Yuzuno knows of delivering its PRs, each once.
-  const delivery = block.delivery;
-  const progress = (bar || delivery) && (
-    <div className="request-block-now" data-track={bar && !plan ? "" : undefined}>
-      {bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!delivery} />}
-      {delivery && <DeliveryRow delivery={delivery} />}
-      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} />}
-    </div>
   );
   return (
     <article
@@ -839,9 +835,7 @@ export function RequestBlockView({
             <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} showLabel={false} />
           ))}
         </div>
-      ) : (
-        <>{firstLook}{progress}</>
-      )}
+      ) : firstLook}
       {action !== "confirm" && actionRow}
       {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
           same row folded and unfolded; the one shown folds it again. What it opens comes under the row. */}
@@ -887,7 +881,7 @@ export function RequestBlockView({
         <div className="request-block-body" id={bodyId} data-view={shown}>
           {shown === "cards" ? (
             <>
-              {passive && <>{firstLook}{progress}</>}
+              {passive && firstLook}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
                   {asks.map((ask) => ask.ask?.proposal ? (
@@ -1070,6 +1064,70 @@ function Tags({ tags }: { tags: (ReactNode | null)[] | null }) {
   return shown.length ? <span className="request-thread-tags">{shown}</span> : null;
 }
 
+/** Read only for an open thread or progress popup. An older Core may have no history endpoint. */
+function useRequestHistory(projectId: string, n: number, stamp: number) {
+  const [updates, setUpdates] = useState<RequestUpdates | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    readRequestUpdates(projectId, n, controller.signal).then((read) => {
+      if (!controller.signal.aborted) {
+        setUpdates(read);
+        setFailed(false);
+      }
+    }, () => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [projectId, n, stamp]);
+  return { updates, failed };
+}
+
+const recentText = strings({
+  loading: "Reading progress…", failed: "Could not read the latest progress.", empty: "No recorded progress yet.",
+  results: "Result submitted", more: "Earlier records are on the task", conversation: "Open conversation",
+}, {
+  loading: "正在读取进展…", failed: "暂时无法读取最新进展。", empty: "暂无进展记录。",
+  results: "已提交结果", more: "更早的记录见任务", conversation: "查看对话",
+});
+
+/** Use the same records and attribution as Conversation. Never substitute a project reply for progress. */
+function RecentProgress({ block, projectId, onConversation }: {
+  block: RequestBlock; projectId: string; onConversation: () => void;
+}) {
+  const language = useLanguage();
+  const t = recentText(language);
+  const words = blockText(language);
+  const { updates, failed } = useRequestHistory(projectId, block.request.n, block.last);
+  const entries = updateEntries(updates, block.request, block.look.now).reverse();
+  const describe = (entry: ThreadUpdate) => {
+    switch (entry.kind) {
+      case "progress": return entry.text;
+      case "result": return entry.answer?.text || entry.listed.map((d) => d.title).join(" · ") || entry.closing || t.results;
+      case "more": return t.more;
+      case "state":
+        return entry.to === "done" ? words.line.done(entry.task)
+          : entry.to === "cancelled" ? words.update.cancelled(entry.task) : words.update.reopened(entry.task);
+    }
+  };
+  return (
+    <>
+      {failed && <p role="status">{t.failed}</p>}
+      {!failed && !entries.length && <p role="status">{updates ? t.empty : t.loading}</p>}
+      <ol className="request-recent">
+        {entries.map((entry) => (
+          <li key={entry.id}>
+            <div>
+              <b>{entry.kind === "more" ? entry.task : entry.by?.name || entry.task}</b>
+              <When at={entry.at} />
+            </div>
+            <p>{describe(entry)}</p>
+          </li>
+        ))}
+      </ol>
+      <button type="button" className="talk-link" onClick={onConversation}>{t.conversation}</button>
+    </>
+  );
+}
+
 /**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
@@ -1086,15 +1144,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
   const language = useLanguage();
   const t = blockText(language);
   const u = t.update;
-  // Read when it opens and again as the request changes; one that cannot be read (an older Core) keeps what it had.
-  const [updates, setUpdates] = useState<RequestUpdates | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    readRequestUpdates(common.projectId, request.n, controller.signal).then((read) => {
-      if (!controller.signal.aborted) setUpdates(read);
-    }, () => undefined);
-    return () => controller.abort();
-  }, [common.projectId, request.n, stamp]);
+  const { updates } = useRequestHistory(common.projectId, request.n, stamp);
   const p = progressText(language).follow;
   const nameOf = useFollowUpName();
   const tag = (text: string, kind?: "ok" | "wait" | "link" | "now") => <span key={text} className="request-thread-tag" data-tag={kind}>{text}</span>;
