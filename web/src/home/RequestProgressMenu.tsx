@@ -27,13 +27,16 @@ export function RequestProgressMenu({ id, label, anchor, onClose, recent, childr
     const panel = menu.current;
     if (!button || !panel) return;
     const viewport = window.visualViewport;
+    const home = button.closest(".home-view");
     const place = () => {
       const rect = button.getBoundingClientRect();
       const left = viewport?.offsetLeft ?? 0;
       const top = viewport?.offsetTop ?? 0;
       const width = viewport?.width ?? window.innerWidth;
       const bottom = top + (viewport?.height ?? window.innerHeight);
-      if (rect.bottom < top || rect.top > bottom || rect.right < left || rect.left > left + width) {
+      const view = home?.getBoundingClientRect();
+      if (rect.bottom < top || rect.top > bottom || rect.right < left || rect.left > left + width ||
+          (view && (rect.bottom < view.top || rect.top > view.bottom))) {
         onClose();
         return;
       }
@@ -67,6 +70,7 @@ export function RequestProgressMenu({ id, label, anchor, onClose, recent, childr
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     observer?.observe(panel);
     observer?.observe(button);
+    if (home) observer?.observe(home);
     // Live text above the trigger can wrap without changing the button's own dimensions.
     if (button.parentElement) observer?.observe(button.parentElement);
     document.addEventListener("keydown", keys, true);

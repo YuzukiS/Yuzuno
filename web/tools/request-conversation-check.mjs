@@ -188,7 +188,15 @@ const runs = cards ? cardRuns : [
 ];
 let passed = 0;
 try {
-  for (const run of runs) await check(run);
+  for (const run of runs) {
+    try {
+      await check(run);
+    } catch (error) {
+      if (!cards) throw error;
+      report.errors.push(`${run.name}: ${error.stack}`);
+      console.error(run.name, error);
+    }
+  }
 } finally {
   await browser.close();
   await writeFile(join(output, cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
@@ -573,6 +581,9 @@ async function check(run) {
     result.facts.r85 = { rows: await rows.evaluateAll((all) => all.map((li) => li.dataset.who)) };
     pass(run, "§3.3: progress, the result with Done, the reopening, the status, Now marked once, older progress folded and opened", result.facts.r85);
     await shot("r85-thread", block(85));
+  } catch (error) {
+    await shot("failure").catch(() => {});
+    throw error;
   } finally {
     await context.close();
   }

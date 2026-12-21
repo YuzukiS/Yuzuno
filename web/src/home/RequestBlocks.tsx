@@ -1285,24 +1285,31 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
   };
   const focusKey = focus && (focus.reply === null ? threadItem.mine : threadItem.reply(focus.reply));
   const marked = new Set(focusKey ? [focusKey, ...(focus?.with ?? [])] : []);
+  const historyLoaded = updates !== null;
   // Each jump lands once; its flash ends with the conversation's view.
   useEffect(() => () => flash.current?.(), []);
   useEffect(() => {
     const ol = list.current;
-    if (!focus || !ol || landed.current === focus.seq) return;
-    landed.current = focus.seq;
+    if (!focus || !ol) return;
+    const landedAlready = landed.current === focus.seq;
     const target = ol.querySelector<HTMLElement>(`:scope > li[data-thread-item="${focusKey}"]`) ?? ol;
+    // The initial history read can insert rows above the selected message. Reveal it without taking focus again.
+    if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
     const scrolls = ol.scrollHeight > ol.clientHeight;
     if (scrolls && target !== ol) {
       const row = target.getBoundingClientRect();
-      const offset = row.top - ol.getBoundingClientRect().top - ol.clientTop;
+      const bounds = ol.getBoundingClientRect();
+      if (landedAlready && row.bottom > bounds.top && row.top < bounds.bottom) return;
+      const offset = row.top - bounds.top - ol.clientTop;
       ol.scrollTop += offset - Math.max(0, (ol.clientHeight - row.height) / 2);
     }
+    if (landedAlready) return;
+    landed.current = focus.seq;
     scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
-  }, [focus, focusKey, landed]);
+  }, [focus, focusKey, historyLoaded, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>
     item.kind === "reply" ? threadItem.reply(item.reply.n)
@@ -1311,7 +1318,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
           : threadItem.mine;
   return (
     <ol ref={list} className="request-thread" aria-label={t.chatTab} tabIndex={0}>
-      {entries.map((entry, index) => {
+      {entries.map((entry) => {
         if (entry.kind === "update") return updateItem(entry.update);
         if (entry.kind === "fold") {
           return (
@@ -1325,13 +1332,14 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         }
         const item = entry.item;
         const at = new Date(item.at).toISOString();
+        // Older progress can arrive after the jump. Keep the focused message mounted as its index changes.
         const key = keyOf(item);
         const mark = { "data-thread-item": key, "data-focus": marked.has(key) ? "" : undefined };
         switch (item.kind) {
           case "mine":
             // Words a proposal opened (YN-237 ④) are the lead's, which the user chose to make a request: said so, never "You".
             return (
-              <li key={index} data-who={request.from ? "proposal" : "you"} tabIndex={-1} {...mark}>
+              <li key={key} data-who={request.from ? "proposal" : "you"} tabIndex={-1} {...mark}>
                 <b>{request.from ? t.proposed(request.from.n) : t.you}</b>
                 <MessageContent text={request.text} blocks={request.textBlocks ?? undefined} />
                 <When at={at} />
@@ -1340,7 +1348,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "reply":
             return (
-              <li key={index} data-who="you" data-reply={item.reply.n} tabIndex={-1} {...mark}>
+              <li key={key} data-who="you" data-reply={item.reply.n} tabIndex={-1} {...mark}>
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
@@ -1353,7 +1361,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "note":
             return (
-              <li key={index} data-who="project" data-note={request.notes.indexOf(item.note) + 1} {...mark}>
+              <li key={key} data-who="project" data-note={request.notes.indexOf(item.note) + 1} {...mark}>
                 <ProjectWord tip={p.deskTip(nameOf(item.note.by))}>{t.projectSaid}</ProjectWord>
                 <span><NoteText text={item.note.note} own={request.n} /></span>
                 <When at={at} />
@@ -1362,7 +1370,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "line":
             return (
-              <li key={index} data-who="core" {...mark}>
+              <li key={key} data-who="core" {...mark}>
                 <span>
                   {item.line.kind === "ask" ? t.line.ask(item.line.title) : t.line.done(item.line.title || item.line.task)}
                   {item.line.kind === "done" && item.at > firstFollowUp && <> {tag(t.tag.core, "link")}</>}

@@ -173,6 +173,8 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   await menu.locator(".request-recent li").first().waitFor();
   result.facts.above = await placement(true);
   await shot("above");
+  await placeButton(false);
+  await placement(false);
   await tap(menu.locator(".request-progress-switch button").last());
   await closed();
   assert.ok(await focus(button));
@@ -180,6 +182,14 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   await tap(button);
   await tap(request.locator(".request-block-n"));
   await closed();
+  await placeButton(false);
+  await tap(button);
+  await button.evaluate((el) => {
+    const home = el.closest(".home-view");
+    home.scrollTop += el.getBoundingClientRect().top - home.getBoundingClientRect().bottom - 5;
+  });
+  await closed();
+  await placeButton(false);
   if (!run.phone) {
     await tap(button);
     await page.keyboard.press("Shift+Tab");
@@ -215,6 +225,14 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   await tap(button);
   await tap(menu.locator(".talk-link"));
   await closed();
-  await page.waitForFunction(() => document.activeElement?.matches('[data-request-block="105"] .request-thread [data-reply="2"]'));
+  // Wait for the earlier updates to be inserted. A transient focus before that read is insufficient.
+  await request.locator('.request-thread > [data-update="progress:YN-287:1"]').waitFor();
+  const target = request.locator('.request-thread [data-reply="2"]');
+  await settle();
+  assert.ok(await focus(target));
+  assert.ok(await target.evaluate((el) => {
+    const thread = el.parentElement.getBoundingClientRect(), box = el.getBoundingClientRect();
+    return box.top < thread.bottom && box.bottom > thread.top && box.top < innerHeight && box.bottom > 0;
+  }), "the selected follow-up is visible inside the thread after loading history");
   pass("Open conversation closes the popup and lands on this request's follow-up");
 }
