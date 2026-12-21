@@ -188,7 +188,7 @@ function detailOf(segment: Pick<Segment, "detail" | "facts">, t: ReturnType<type
 
 /** One compact trigger. The full list keeps the plan order even when the bar groups segments. */
 export function ProgressBar({ now, dim, features = false, recent }: {
-  now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean; recent: ReactNode;
+  now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean; recent: (close: () => void) => ReactNode;
 }) {
   const t = progressText(useLanguage());
   const [open, setOpen] = useState(false);
@@ -220,7 +220,8 @@ export function ProgressBar({ now, dim, features = false, recent }: {
         <ChevronDown size={15} aria-hidden="true" />
       </button>
       {open && (
-        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} recent={recent}>
+        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} recent={recent(close)}>
+          <p className="request-outcomes-summary">{label}</p>
           <ol className="request-outcomes">
             {now.segments.map((s) => (
               <li key={s.id} data-state={s.state}>

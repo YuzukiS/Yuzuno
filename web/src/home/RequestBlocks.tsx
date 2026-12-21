@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
@@ -313,11 +313,11 @@ export type BlockCommon = {
 export type BlockView = "cards" | "thread";
 
 /**
- * A jump into a request's conversation (R-45 §3.4): the follow-up `reply` it lands on, with the focus, and the other
+ * A jump into a request's conversation (R-45 §3.4): the follow-up `reply` (null for the original message), and the other
  * lines it marks with it (`with`, by `threadItem`); `seq` is the jump, so the same one again is another. The marks
  * stay until the block folds or the next jump.
  */
-export type ThreadFocus = { reply: number; with?: readonly string[]; seq: number };
+export type ThreadFocus = { reply: number | null; with?: readonly string[]; seq: number };
 
 /** A line of a request's conversation, as a jump names it: its words, a follow-up by its number, a note by its place. */
 export const threadItem = {
@@ -344,13 +344,13 @@ const redone = (block: RequestBlock) =>
 const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "followUp", "accept", "condition"]);
 
 /** When a request last changed, as its head says it; when that was exactly, and when it was made, in its tip. */
-function Updated({ at, created }: { at: string; created: string }) {
+function Updated({ at, created, children }: { at: string; created: string; children?: ReactElement }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   const t = blockText(language);
   return (
     <Tip content={<TipText title={t.updatedAt(absolute(at, time))} meta={t.createdAt(absolute(created, time))} />} describe={false}>
-      <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>
+      {children ?? <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>}
     </Tip>
   );
 }
@@ -663,6 +663,12 @@ export function RequestBlockView({
     if ((open && shown === "thread") || !latest || !onShowThread) return toView("thread");
     onShowThread(request.n, { reply: latest.n, with: followMarks(latest) });
   };
+  // Links inside a request always open (or refocus) its thread. Only the footer toggles it.
+  const showMessage = (m: number | null) => {
+    if (!onShowThread) return onView("thread");
+    const item = block.follow?.items.find((one) => one.n === m);
+    onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
+  };
   const label = action === "confirm" && confirmed ? t.confirmed : action ? t.actions[action] : "";
   // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
   // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
@@ -770,13 +776,22 @@ export function RequestBlockView({
   );
   const conditions = passiveConditions(block);
   const passive = conditions.length > 0 && upFront.length === 0;
+  // If the latest event already shows its time, keep the exact update and creation times on the request number.
+  const dated = !passive && [look.delivery?.at, block.follow?.latest.at, look.reply?.at, replyNow && block.reply?.at]
+    .some((at) => at && Date.parse(at) === block.last);
+  const updated = new Date(block.last).toISOString();
+  const number = <span className="request-block-n">R-{request.n}</span>;
   const firstLook = (
     <LookLines
       block={block}
       projectId={common.projectId}
+      agents={common.agents}
       fact={factLine}
       bar={bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!block.delivery}
-        recent={<RecentProgress projectId={common.projectId} block={block} onConversation={() => onView("thread")} />} />}
+        recent={(close) => <RecentProgress projectId={common.projectId} block={block} onConversation={() => {
+          close();
+          showMessage(block.follow?.latest.n ?? null);
+        }} />} />}
       track={!!bar && !plan}
       deliveryState={block.delivery && <DeliveryRow delivery={block.delivery} />}
       next={!passive && next && next.kind !== "ask" && <NextLine next={next} onShowBlock={onShowBlock} />}
@@ -796,10 +811,7 @@ export function RequestBlockView({
       onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
       resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
       readOnly={common.readOnly}
-      onShowFollowUp={onShowThread ? (m) => {
-        const item = block.follow?.items.find((one) => one.n === m);
-        onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
-      } : undefined}
+      onShowFollowUp={onShowThread ? showMessage : undefined}
     />
   );
   return (
@@ -814,7 +826,7 @@ export function RequestBlockView({
       tabIndex={-1}
     >
       <header className="request-block-head">
-        <span className="request-block-n">R-{request.n}</span>
+        {dated ? <Updated at={updated} created={request.createdAt}>{number}</Updated> : number}
         <button type="button" className="request-block-title" data-untitled={request.title ? undefined : ""} aria-expanded={open} onClick={onToggle}>
           {title}
         </button>
@@ -827,7 +839,7 @@ export function RequestBlockView({
         ) : (
           SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />
         )}
-        <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
+        {!dated && <span className="request-block-time"><Updated at={updated} created={request.createdAt} /></span>}
       </header>
       {passive ? (
         <div className="request-look" data-wait-summary="">
@@ -1117,9 +1129,9 @@ function RecentProgress({ block, projectId, onConversation }: {
           <li key={entry.id}>
             <div>
               <b>{entry.kind === "more" ? entry.task : entry.by?.name || entry.task}</b>
-              <When at={entry.at} />
+              {entry.kind !== "more" && <When at={entry.at} />}
+              <p>{describe(entry)}</p>
             </div>
-            <p>{describe(entry)}</p>
           </li>
         ))}
       </ol>
@@ -1271,14 +1283,15 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         );
     }
   };
-  const marked = new Set(focus ? [threadItem.reply(focus.reply), ...(focus.with ?? [])] : []);
+  const focusKey = focus && (focus.reply === null ? threadItem.mine : threadItem.reply(focus.reply));
+  const marked = new Set(focusKey ? [focusKey, ...(focus?.with ?? [])] : []);
   // Each jump lands once; its flash ends with the conversation's view.
   useEffect(() => () => flash.current?.(), []);
   useEffect(() => {
     const ol = list.current;
     if (!focus || !ol || landed.current === focus.seq) return;
     landed.current = focus.seq;
-    const target = ol.querySelector<HTMLElement>(`:scope > li[data-reply="${focus.reply}"]`) ?? ol;
+    const target = ol.querySelector<HTMLElement>(`:scope > li[data-thread-item="${focusKey}"]`) ?? ol;
     const smooth = !reducedMotion();
     const scrolls = ol.scrollHeight > ol.clientHeight;
     if (scrolls && target !== ol) {
@@ -1289,7 +1302,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
     scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
-  }, [focus, landed]);
+  }, [focus, focusKey, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>
     item.kind === "reply" ? threadItem.reply(item.reply.n)
@@ -1318,7 +1331,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
           case "mine":
             // Words a proposal opened (YN-237 ④) are the lead's, which the user chose to make a request: said so, never "You".
             return (
-              <li key={index} data-who={request.from ? "proposal" : "you"} {...mark}>
+              <li key={index} data-who={request.from ? "proposal" : "you"} tabIndex={-1} {...mark}>
                 <b>{request.from ? t.proposed(request.from.n) : t.you}</b>
                 <MessageContent text={request.text} blocks={request.textBlocks ?? undefined} />
                 <When at={at} />

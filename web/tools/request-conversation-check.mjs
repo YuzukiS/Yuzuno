@@ -10,7 +10,9 @@
 // At 1360 px with the mouse and the keyboard, and on a 390 px phone by touch (a pinch in the viewer), in Chinese and in
 // English. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-conversation-check.mjs
+// Add --cards to exercise the R-105 progress popup and outputs on the same real page.
 import assert from "node:assert/strict";
+import { addCardCases, cardRuns, checkCards } from "./request-card-cases.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -23,7 +25,8 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
-const report = { task: "YN-273", fixture: "synthetic", runs: [], reads: [], unexpected: [], errors: [] };
+const cards = process.argv.includes("--cards");
+const report = { task: cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], unexpected: [], errors: [] };
 const HOST = "localhost:47399";
 let now = Date.now();
 const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
@@ -177,7 +180,7 @@ const near = (a, b, slack, what) => assert.ok(Math.abs(a - b) <= slack, `${what}
 const touch = (cdp, type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-const runs = [
+const runs = cards ? cardRuns : [
   { name: "zh-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "zh-Hans" },
   { name: "en-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "en" },
   { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
@@ -188,7 +191,7 @@ try {
   for (const run of runs) await check(run);
 } finally {
   await browser.close();
-  await writeFile(join(output, "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(output, cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
@@ -207,7 +210,7 @@ async function check(run) {
   report.runs.push(result);
   const context = await browser.newContext({
     viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1,
-    colorScheme: run.language === "en" ? "dark" : "light", reducedMotion: "reduce",
+    colorScheme: run.theme ?? (run.language === "en" ? "dark" : "light"), reducedMotion: "reduce",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
   await context.addInitScript((language) => {
@@ -217,6 +220,7 @@ async function check(run) {
     localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
   }, run.language);
   const d = data();
+  if (cards) addCardCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
     if (url.host !== HOST) {
@@ -232,6 +236,10 @@ async function check(run) {
       if (path === "/api/collaboration/github_repositories") return route.fulfill({ json: { repositories: [], links: [] } });
       report.unexpected.push(`${method} ${path}`);
       return route.fulfill({ status: 500, json: { error: "not answered by this fixture" } });
+    }
+    if (cards && path.includes("/brief/attachments/yn-287/") && path.endsWith(".png")) {
+      const kept = path.endsWith("sidebar-light.png") ? images["aaa1.png"] : images["ddd4.png"];
+      return route.fulfill({ body: kept.original, contentType: "image/png" });
     }
     const image = path.match(/^\/api\/projects\/p-dev\/images\/([\w.]+)$/);
     if (image) {
@@ -312,6 +320,11 @@ async function check(run) {
     await tap(enter);
     await block(87).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(500);
+
+    if (cards) {
+      await checkCards({ run, page, block, tap, shot, result, reads: report.reads, pass: (what) => pass(run, what) });
+      return;
+    }
 
     // ---- R-87 §3.1: each message's own images, in order, whole; the viewer on the original and back ----
     await scrollTo(87);

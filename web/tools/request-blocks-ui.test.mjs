@@ -965,7 +965,7 @@ const BANNER = /Summary written|may be out of date|Summary past its validity|摘
 test("YN-245 no line above the bar says the summary may be out of date; the bar, what came after and the follow-up stay", async () => {
   for (const lang of ["en", "zh"]) {
     const t = (en, zh) => (lang === "en" ? en : zh);
-    // Unfolded, the bar first in its block, nothing above it.
+    // The progress headline and the bar share one row, with no separate stale banner.
     const page = mount({ lang, opened: ["r41", "r42"] });
     page.window.renderPage(yn245());
     await tick();
@@ -974,7 +974,8 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
       assert.equal(b.querySelector(".request-stale"), null, `R-${n}`);
       assert.doesNotMatch(page.text(b), BANNER, `R-${n}`);
       const now = b.querySelector(".request-block-now");
-      assert.ok(now.firstElementChild.classList.contains("request-bar"), `R-${n}: the bar first, no line or space above it`);
+      assert.deepEqual([...now.children].map((el) => el.className), ["request-headline", "request-bar"]);
+      assert.equal(now.firstElementChild.firstElementChild, lineOf(page, n, "now"), `R-${n}: progress comes first`);
       assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: written before what came after, dimmed as before`);
       assert.equal(b.querySelectorAll(".request-bar-seg").length, 2, `R-${n}`);
       assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}: its next step`);
@@ -1062,6 +1063,11 @@ test("R-68 lists distinct blockers without PRs and preserves active work and una
   await tick();
   assert.ok(b().querySelector('[data-look="follow"]'));
   assert.equal(b().querySelector("[data-wait-summary]"), null);
+  pending.requests[0].cards.pop();
+  page.window.renderPage(pending);
+  await tick();
+  assert.equal(b().querySelector(".request-bar"), null);
+  assert.equal(page.text(b().querySelector(".request-next-text")), R14_BLOCKER, "even without a bar the next step stays visible");
   assert.deepEqual(page.errors, []);
 });
 
@@ -1154,9 +1160,9 @@ test("R-38 §2.2 unfolded, Details list the hand-offs its lead planned after the
 });
 
 // R-55 (design A §4, §5.7–5.9), in R-60's and R-54's shapes (synthetic): a status older than the user's follow-up comes
-// under it, said to be older; a Plan's step not begun is planned, not counted done; a status that only promises says
+// first, said to be older; a Plan's step not begun is planned, not counted done; a status that only promises says
 // nothing is delivered yet, until the result comes after it and takes its place; reading sends nothing.
-test("R-55: the follow-up above an older status, a planned step, not delivered yet until the result takes the status's place", async () => {
+test("R-55: the older status marked before the follow-up, a planned step, not delivered yet until the result takes the status's place", async () => {
   for (const lang of ["en", "zh"]) {
     const t = (en, zh) => (lang === "en" ? en : zh);
     const page = mount({ lang });
@@ -1243,7 +1249,8 @@ test("R-45 the first look says the newest follow-up and what came of it; a reply
     await tick();
     const b = page.block(44);
     const follow = lineOf(page, 44, "follow");
-    assert.equal(look(page, 44).firstElementChild, follow);
+    assert.equal(look(page, 44).querySelector(".request-exchange")?.firstElementChild, follow);
+    assert.equal(look(page, 44).querySelector(".request-look-line"), follow, "no obsolete progress above the follow-up");
     assert.equal(page.text(follow.querySelector(".request-look-label")), t("Follow-up #2", "追问 #2"));
     assert.equal(page.text(follow.querySelector(".request-look-said")), "Will this request not answer me?");
     assert.deepEqual([...follow.querySelectorAll(".request-look-tag")].map(page.text), [t("Waiting for the project's reply", "等项目回复")]);
@@ -1289,7 +1296,8 @@ test("R-87 answered: the reply under its follow-up, then the delivery and Confir
   let follow = lineOf(page, 44, "follow");
   const reply = lineOf(page, 44, "project");
   const delivery = lineOf(page, 44, "delivery");
-  assert.equal(look(page, 44).firstElementChild, follow);
+  assert.equal(look(page, 44).querySelector(".request-exchange")?.firstElementChild, follow);
+  assert.equal(look(page, 44).querySelector(".request-look-line"), follow, "no obsolete progress above the follow-up");
   assert.equal(follow.nextElementSibling, reply);
   assert.equal(reply.nextElementSibling, delivery, "no older now line between: the delivery took its place");
   assert.ok(delivery.nextElementSibling.querySelector('[data-action="confirm"]'), "Confirm done after the delivery");
@@ -1827,5 +1835,82 @@ test("R-87 an older Core without the read: the conversation as before, its Done 
   const b = page.block(85);
   assert.deepEqual([...b.querySelectorAll(".request-thread > li")].map((li) => li.dataset.who), ["you", "project", "core"]);
   assert.equal(b.querySelector('[data-who="progress"], [data-who="result"]'), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-105 the progress popup reads its own records on demand and opens the same conversation", async () => {
+  const page = mount();
+  const reads = [];
+  page.window.fetch = async (url) => {
+    reads.push(String(url));
+    const body = { items: [
+      { task: "YN-231", kind: "progress", seq: 1, text: "First version", at: ago(10), by: desk },
+      { task: "YN-231", kind: "progress", seq: 2, text: "CSV verified", at: ago(2), by: designer },
+    ], more: [{ task: "YN-231" }] };
+    return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+  };
+  page.window.renderPage(yn245());
+  await tick();
+  const history = () => reads.filter((url) => url.endsWith("/updates"));
+  assert.deepEqual(history(), []);
+  const button = page.block(41).querySelector(".request-bar");
+  const popup = () => page.document.querySelector(".request-progress-menu");
+  button.click();
+  await tick();
+  assert.equal(history().length, 1);
+  assert.match(history()[0], /\/projects\/p1\/requests\/41\/updates$/);
+  const panel = popup();
+  assert.deepEqual([...panel.querySelectorAll(".request-recent li p")].map(page.text),
+    ["CSV verified", "First version", "Earlier records are on the task"]);
+  assert.equal(panel.querySelectorAll(".request-recent time").length, 2, "no invented time on the continuation");
+  assert.equal(page.document.activeElement, panel.querySelector("button"));
+  page.document.body.dispatchEvent(new page.window.Event("pointerdown", { bubbles: true }));
+  await tick();
+  assert.equal(popup(), null);
+  button.click();
+  await tick();
+  popup().querySelector("button.talk-link").click();
+  await tick();
+  assert.equal(popup(), null);
+  assert.equal(page.document.activeElement, page.block(41).querySelector('.request-thread [data-reply="1"]'));
+  assert.equal(page.block(42).querySelector(".request-thread"), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-105 one panel keeps previews, earlier delivery, and the user's original and follow-up inputs distinct", async () => {
+  const page = mount();
+  const data = yn245();
+  const [s] = data.sections, [r] = data.requests;
+  s.updatedAt = s.status.asOf = ago(1);
+  const name = "working.png";
+  s.attachments = [{ kind: "image", name, snapshot: true, size: 12 }];
+  s.body.elements.body.children.push("files");
+  s.body.elements.files = { type: "Attachments", props: { items: [{ name }] } };
+  r.cards[0].deliverables = { reportedAt: ago(15), items: [
+    { kind: "report", key: "old", sectionId: 870, version: 3, title: "Old design", state: "history", since: ago(15) },
+  ] };
+  r.images = ["sample.png"];
+  r.replies[0].images = ["second.png"];
+  page.window.renderPage(data);
+  await tick();
+  const block = page.block(41);
+  assert.equal(block.querySelectorAll(".request-output").length, 1);
+  assert.equal(block.querySelectorAll(`time[datetime="${s.updatedAt}"]`).length, 1);
+  const panel = block.querySelector(".request-output");
+  assert.equal(page.text(panel.querySelector(".request-look-label")), "Previews");
+  assert.equal(page.text(panel.querySelector(".home-card-file")), name);
+  panel.querySelector(".request-output-toggle").click();
+  await tick();
+  assert.match(page.text(panel), /Delivered before.*Old design.*version 3/);
+  panel.querySelector('[data-step="deliverable"]').click();
+  assert.deepEqual(page.calls().at(-1), { report: { key: "old", version: 3, sectionId: 870 } });
+  const inputs = [...panel.querySelectorAll(".request-output-input button")];
+  assert.deepEqual(inputs.map(page.text), ["Original request (1)", "Follow-up #1 (1)"]);
+  inputs[0].click();
+  await tick();
+  assert.equal(page.document.activeElement, block.querySelector('[data-thread-item="mine"]'));
+  inputs[1].click();
+  await tick();
+  assert.equal(page.document.activeElement, block.querySelector('[data-thread-item="reply:1"]'));
   assert.deepEqual(page.errors, []);
 });

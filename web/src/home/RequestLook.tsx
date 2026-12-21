@@ -1,12 +1,12 @@
 import { DataAsOf } from "./DataAsOf";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Activity, ChevronRight, CornerDownRight, Files } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { useTimeDisplay } from "../time-preferences";
 import { absolute, relative } from "./format";
 import { useReportOpen } from "./report/report-open";
-import { CardAgents } from "./card-responsible";
+import type { Agent } from "../types";
 import { CardFileChip } from "./SummaryCard";
 import type { Section } from "./types";
 import { cardContent, type CardFile } from "./card-preview";
@@ -31,8 +31,11 @@ export const lookText = strings(
     now: "Work progress",
     projectReply: "Project reply",
     previews: "Previews",
+    earlierPreviews: "Earlier previews",
+    attachments: "Your uploads",
+    original: "Original request",
     allItems: (n: number) => `All ${n}`,
-    inputs: (m: number, n: number) => `Your images · #${m} (${n})`,
+    inputs: (message: string, n: number) => `${message} (${n})`,
     asOf: (time: string) => `as of ${time}`,
     later: (facts: string) => `since then ${facts}`,
     beforeFollow: "Written before your follow-up",
@@ -91,8 +94,11 @@ export const lookText = strings(
     now: "工作进展",
     projectReply: "项目回复",
     previews: "预览",
+    earlierPreviews: "早前预览",
+    attachments: "你提供的附件",
+    original: "原请求",
     allItems: (n) => `全部 ${n}`,
-    inputs: (m, n) => `你提供的图片 · #${m}（${n}）`,
+    inputs: (message, n) => `${message}（${n}）`,
     asOf: (time) => `截至 ${time}`,
     later: (facts) => `之后${facts}`,
     beforeFollow: "写于你追问之前",
@@ -255,11 +261,12 @@ function NotYet() {
  * request a joined task's Ask is under; `onResult` opens a deliverable that is no report Home has (its own way).
  */
 export function LookLines({
-  block, projectId, fact, reply = false, askCard = null, askAnswered = false, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend,
+  block, projectId, agents, fact, reply = false, askCard = null, askAnswered = false, askMore = null, onDecide, onElsewhere, onResult, onShowBlock, onResend,
   resending = false, readOnly = false, acceptActions, onShowFollowUp, bar, track, deliveryState, next,
 }: {
   block: RequestBlock;
   projectId: string;
+  agents: Agent[];
   fact: ReactNode | null;
   bar: ReactNode;
   track: boolean;
@@ -282,8 +289,8 @@ export function LookLines({
   resending?: boolean;
   readOnly?: boolean;
   acceptActions?: ReactNode;
-  /** Opens its conversation at follow-up `m`, for the images it took (R-87 §3.1 rule 7). */
-  onShowFollowUp?: (m: number) => void;
+  /** Open the original request (null) or the follow-up that carried these attachments. */
+  onShowFollowUp?: (m: number | null) => void;
 }) {
   const language = useLanguage();
   const t = lookText(language);
@@ -302,9 +309,10 @@ export function LookLines({
   const writer = now.kind !== "fact" && now.by ? withoutTask(now.by.name, now.task) : null;
   const accepting = block.action === "confirm";
   const covered = accepting && delivery && now.kind !== "fact" && now.task === delivery.task &&
-    (sameWords(now.body, delivery.body) || (now.kind === "progress" && row?.task.status === "done"));
+    (sameWords(now.body, delivery.lead) || sameWords(now.body, delivery.answer?.text));
   const taskState = row ? t.taskState[row.task.archived ? "archived" : row.task.status] ?? row.task.status : "";
-  const preview = !delivery && row?.card?.kind === "status" && row.card.attachments?.length ? row.card : null;
+  const preview = now.kind === "status" ? now.section : row?.card?.kind === "status" && !row.card.history ? row.card : null;
+  const showAge = now.kind !== "fact" && now.at && (Date.parse(now.at) !== block.last || (now.kind === "status" && now.stale));
   const headline = covered ? null : now.kind !== "fact" ? (
         <Line
           kind="now" expand
@@ -314,7 +322,7 @@ export function LookLines({
             <>
               {now.undelivered && !answer && <NotYet />}
               {before && <span className="request-look-before">{t.beforeFollow}</span>}
-              {now.at && (now.kind === "status" ? <DataAsOf at={now.at} stale={now.stale} formatLabel={t.asOf} /> : <span>{t.asOf("")}<Ago at={now.at} /></span>)}
+              {showAge && (now.kind === "status" ? <DataAsOf at={now.at} stale={now.stale} formatLabel={t.asOf} /> : <span>{t.asOf("")}<Ago at={now.at} /></span>)}
               {after.length > 0 && <span className="request-look-later">{t.later(laterText(after, p))}</span>}
             </>
           }
@@ -338,8 +346,13 @@ export function LookLines({
           <span className="request-look-text">{fact}</span>
         </div>
       ) : null;
-  const hasWork = !!bar || !!deliveryState;
-  const hasExchange = follow || (reply && block.reply) || delivery || preview;
+  const hasWork = !!bar || !!deliveryState || !!next;
+  const inputs = onShowFollowUp ? [block.request, ...block.request.replies].flatMap((message) => {
+    const count = (message.images?.length ?? 0) + (message.files?.length ?? 0);
+    return count ? [{ m: message === block.request ? null : message.n, count }] : [];
+  }) : [];
+  const files = preview?.attachments?.length ? previewFiles(preview) : [];
+  const hasExchange = follow || (reply && block.reply) || delivery || files.length > 0 || inputs.length > 0;
   return (
     <div className="request-look" data-accepting={accepting ? "" : undefined}>
       {hasWork ? (
@@ -399,10 +412,9 @@ export function LookLines({
               {block.reply.text}
             </Line>
           )}
-          {delivery && <DeliveryLine key={delivery.task + delivery.at} delivery={delivery} projectId={projectId} onResult={onResult}
-            follow={follow} imageCount={block.request.replies.find((r) => r.n === follow?.latest.n)?.images?.length ?? 0}
-            onShowFollowUp={onShowFollowUp} />}
-          {preview && <RequestPreviews key={preview.id + ":" + preview.version} section={preview} projectId={projectId} />}
+          <RequestOutputs key={JSON.stringify([delivery?.task, delivery?.at, preview?.id, preview?.version, follow?.latest.n])}
+            delivery={delivery} projectId={projectId} onResult={onResult} agents={agents} preview={preview} files={files}
+            inputs={inputs} onShowFollowUp={onShowFollowUp} follow={follow} />
           {acceptActions}
         </div>
       ) : acceptActions}
@@ -442,55 +454,84 @@ function ReplyLine({ note, m, block }: { note: FollowUpNote; m: number; block: R
   );
 }
 
-/** Working previews are labelled separately from delivered results and from the user's own uploads. */
-function RequestPreviews({ projectId, section }: { projectId: string; section: Section }) {
-  const t = lookText(useLanguage());
-  const agents = useContext(CardAgents);
-  const openReport = useReportOpen();
-  const [all, setAll] = useState(false);
+/** Only files the status actually shows, including its main figure. */
+function previewFiles(section: Section): CardFile[] {
   const { figure, files } = cardContent(section);
-  const items: CardFile[] = [...files];
-  if (figure?.kind === "image" || figure?.kind === "page") {
-    items.unshift({ kind: figure.kind, name: figure.name, kept: figure.kind === "page" || figure.kept });
-  }
-  if (!items.length) return null;
-  return (
-    <div className="request-output" data-previews="" data-expanded={all || undefined}>
-      <span className="request-look-label"><Files size={15} aria-hidden="true" />{t.previews}</span>
-      {items.length > 2 && (
-        <button className="talk-link request-output-toggle" type="button" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? t.showLess : t.allItems(items.length)}<ChevronRight size={13} aria-hidden="true" />
-        </button>
-      )}
-      <div className="request-preview-files">
-        {items.slice(0, all ? items.length : 2).map((file) => (
-          <CardFileChip key={file.name} projectId={projectId} section={section} file={file} agents={agents}
-            onReport={openReport ? (from) => openReport(projectId, section, from) : null} />
-        ))}
-      </div>
-    </div>
-  );
+  if (figure?.kind !== "image" && figure?.kind !== "page") return files;
+  return [{ kind: figure.kind, name: figure.name, kept: figure.kind === "page" || figure.kept }, ...files];
 }
 
-/**
- * The newest delivery (R-87 §3.2 rule 4): "Delivered" when it came after the newest follow-up (or with none), "Delivered
- * before" when before it; at its end who delivered it and when. Each thing it delivered on a row of its own: its short
- * answer by its title and words up to two lines (in this round only; said the same as the project's reply where its
- * words are), each report, PR and release by its kind, title and version, said delivered before the follow-up or new,
- * with one step to its whole; this round's new report with its lead up to two lines.
- */
-function DeliveryLine({ delivery, projectId, onResult, follow, onShowFollowUp, imageCount }: {
-  imageCount: number;
+/** One independent panel per request. A working preview never replaces a delivery or counts as one. */
+function RequestOutputs({ projectId, agents, preview, files, delivery, onResult, inputs, onShowFollowUp, follow }: {
+  projectId: string;
+  agents: Agent[];
+  preview: Section | null;
+  files: CardFile[];
+  delivery: LookDelivery | null;
+  onResult: (item: Deliverable, from: HTMLElement) => void;
+  inputs: { m: number | null; count: number }[];
+  onShowFollowUp?: (m: number | null) => void;
   follow: BlockFollowUp | null;
-  onShowFollowUp?: (m: number) => void;
-  delivery: LookDelivery; projectId: string; onResult: (item: Deliverable, from: HTMLElement) => void;
 }) {
   const t = lookText(useLanguage());
   const openReport = useReportOpen();
   const [all, setAll] = useState(false);
+  const count = files.length + (delivery?.items.length ?? 0) + Number(!!delivery?.answer);
+  if (!count && !inputs.length) return null;
+  const previous = preview && follow && Date.parse(preview.updatedAt) <= Date.parse(follow.latest.at);
+  const previewLabel = previous ? t.earlierPreviews : t.previews;
+  const deliveryLabel = delivery?.round === "before" ? t.deliveredBefore : t.delivered;
+  const previewFirst = files.length > 0 && (!delivery || (delivery.round === "before" && !previous));
+  const label = previewFirst ? previewLabel : delivery ? deliveryLabel : t.attachments;
+  const uploads = inputs.reduce((n, input) => n + input.count, 0);
+  return (
+    <div className={delivery ? "request-look-line request-output" : "request-output"} data-look={delivery ? "delivery" : undefined}
+      data-round={delivery?.round} data-previews={files.length || undefined} data-expanded={all || undefined}>
+      <span className="request-look-label"><Files size={15} aria-hidden="true" />{label}</span>
+      <button type="button" className="talk-link request-output-toggle" aria-expanded={all} onClick={() => setAll(!all)}>
+        {all ? t.showLess : t.allItems(count || uploads)}<ChevronRight size={13} aria-hidden="true" />
+      </button>
+      {preview && files.length > 0 && (previewFirst || all) && (
+        <div className="request-preview-files">
+          {!previewFirst && <strong>{previewLabel}</strong>}
+          {files.slice(0, all ? files.length : 2).map((file) => (
+            <CardFileChip thumbnail key={file.name} projectId={projectId} section={preview} file={file} agents={agents}
+              onReport={openReport ? (from) => openReport(projectId, preview, from) : null} />
+          ))}
+        </div>
+      )}
+      {delivery && (!previewFirst || all) && (
+        <>
+          {previewFirst && <strong>{deliveryLabel}</strong>}
+          <DeliveryItems delivery={delivery} projectId={projectId} onResult={onResult} all={all} />
+          <span className="request-look-meta request-look-by">
+            <span>{delivery.by ? t.deliveredBy(delivery.by.name) : delivery.task}</span>
+            <span aria-hidden="true"> · </span>
+            <Ago at={delivery.at} />
+          </span>
+        </>
+      )}
+      {all && uploads > 0 && (
+        <div className="request-output-input">
+          {count > 0 && <strong>{t.attachments}</strong>}
+          {inputs.map(({ m, count }) => (
+            <button className="talk-link" type="button" key={m ?? "request"} onClick={() => onShowFollowUp?.(m)}>
+              {t.inputs(m === null ? t.original : t.follow(m), count)}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Keep each title, version, delivery round and its own action together, including older report versions. */
+function DeliveryItems({ delivery, projectId, onResult, all }: {
+  delivery: LookDelivery; projectId: string; onResult: (item: Deliverable, from: HTMLElement) => void; all: boolean;
+}) {
+  const t = lookText(useLanguage());
+  const openReport = useReportOpen();
   const { answer, round } = delivery;
-  const count = delivery.items.length + Number(!!answer);
-  const images = follow?.latest ? imageCount : 0;
   const fresh = round === "this";
   const named = (title: string | null) => (title ? <span className="request-look-item-title">{title}</span> : null);
   const step = (one: DeliveryItem) => {
@@ -504,62 +545,44 @@ function DeliveryLine({ delivery, projectId, onResult, follow, onShowFollowUp, i
     return <Step label={t.whole} aria={t.wholeLabel(title)} data="deliverable" onClick={(from) => onResult(item, from)} />;
   };
   return (
-    <div className="request-look-line request-output" data-look="delivery" data-round={round} data-expanded={all || undefined}>
-      <span className="request-look-label"><Files size={15} aria-hidden="true" />{fresh ? t.delivered : t.deliveredBefore}</span>
-      <button type="button" className="talk-link request-output-toggle" aria-expanded={all} onClick={() => setAll(!all)}>
-        {all ? t.showLess : t.allItems(count)}<ChevronRight size={13} aria-hidden="true" />
-      </button>
-      <div className="request-look-text">
-        <ul className="request-look-items">
-          {answer && (
-            <li className="request-look-item" data-item="answer" data-same={fresh && answer.same ? "" : undefined}>
-              <span className="request-look-kind">{t.kind.answer}</span>
-              <div className="request-look-item-body">
-                {fresh && !answer.same ? (
-                  <Said lines={2}>{answer.title && <>{named(answer.title)} </>}{answer.text}</Said>
-                ) : (
-                  <span className="request-look-said" data-lines={1}>{answer.title ?? answer.text}</span>
-                )}
-                {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}
-              </div>
-            </li>
-          )}
-          {delivery.items.map((one, index) => {
-            const kind = one.item?.kind ?? "report";
-            const lead = fresh && one.section && one.before !== true && index === delivery.items.findIndex((other) => other.section && other.before !== true)
-              ? delivery.lead : null;
-            return (
-              <li key={index} className="request-look-item" data-item={kind} hidden={!all && index + Number(!!answer) >= 2}>
-                <span className="request-look-kind">{t.kind[kind]}</span>
-                <div className="request-look-item-body">
-                  <span className="request-look-said" data-lines={1}>
-                    {named(one.title)}
-                    {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
-                    {one.item?.kind === "pr" && <span className="request-look-version"> · #{one.item.number}</span>}
-                    {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
-                  </span>
-                  {one.before !== null && (
-                    <span className="request-look-tag" data-state={one.before ? "before" : "new"}>{one.before ? t.before : t.fresh}</span>
-                  )}
-                </div>
-                {step(one)}
-                {lead && <span className="request-look-lead"><Said lines={2}>{lead}</Said></span>}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-      {all && follow && images > 0 && onShowFollowUp && (
-        <button className="talk-link request-output-input" type="button" onClick={() => onShowFollowUp(follow.latest.n)}>
-          {t.inputs(follow.latest.n, images)}
-        </button>
+    <ul className="request-look-items">
+      {answer && (
+        <li className="request-look-item" data-item="answer" data-same={fresh && answer.same ? "" : undefined}>
+          <span className="request-look-kind">{t.kind.answer}</span>
+          <div className="request-look-item-body">
+            {(fresh || all) && !(fresh && answer.same) ? (
+              <Said lines={2}>{answer.title && <>{named(answer.title)} </>}{answer.text}</Said>
+            ) : (
+              <span className="request-look-said" data-lines={1}>{answer.title ?? answer.text}</span>
+            )}
+            {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}
+          </div>
+        </li>
       )}
-      <span className="request-look-meta request-look-by">
-        <span>{delivery.by ? t.deliveredBy(delivery.by.name) : delivery.task}</span>
-        <span aria-hidden="true"> · </span>
-        <Ago at={delivery.at} />
-      </span>
-    </div>
+      {delivery.items.map((one, index) => {
+        const kind = one.item?.kind ?? "report";
+        const lead = fresh && one.section && one.before !== true && index === delivery.items.findIndex((other) => other.section && other.before !== true)
+          ? delivery.lead : null;
+        return (
+          <li key={index} className="request-look-item" data-item={kind} hidden={!all && index + Number(!!answer) >= 2}>
+            <span className="request-look-kind">{t.kind[kind]}</span>
+            <div className="request-look-item-body">
+              <span className="request-look-said" data-lines={1}>
+                {named(one.title)}
+                {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
+                {one.item?.kind === "pr" && <span className="request-look-version"> · #{one.item.number}</span>}
+                {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
+              </span>
+              {one.before !== null && (
+                <span className="request-look-tag" data-state={one.before ? "before" : "new"}>{one.before ? t.before : t.fresh}</span>
+              )}
+            </div>
+            {step(one)}
+            {lead && <span className="request-look-lead"><Said lines={2}>{lead}</Said></span>}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 

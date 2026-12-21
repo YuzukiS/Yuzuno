@@ -133,9 +133,8 @@
   font: inherit;
   font-weight: 600;
   text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
   cursor: pointer;
 }
 .request-block-title[data-untitled] {
@@ -617,6 +616,8 @@
 }
 .request-headline {
   flex: 1 1 21rem;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
   display: grid;
   min-width: 0;
   gap: 5px;
@@ -635,6 +636,7 @@
   border-radius: 10px;
   border: 1px solid transparent;
   font: inherit;
+  font-size: .93em;
   color: var(--ink);
   background: color-mix(in srgb, var(--home-new) 10%, var(--home-surface));
   cursor: pointer;
@@ -723,8 +725,11 @@
   font: inherit;
   font-size: 0.9em;
   cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .request-progress-switch button:last-child {
+  flex: none;
   margin-left: auto;
 }
 .request-progress-switch button:hover,
@@ -753,6 +758,13 @@
   align-items: baseline;
   gap: 9px;
   padding: 9px 0;
+}
+.request-recent p {
+  margin-top: 2px;
+}
+.request-outcomes-summary {
+  font-size: .9em;
+  color: var(--home-ink-2);
 }
 .request-progress-content li > div {
   flex: 1;
@@ -1505,7 +1517,10 @@ button.request-thread-about:hover {
   display: grid;
   align-items: center;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-areas: "label toggle" "text text" "input input" "by by";
+  grid-template-areas: "label toggle";
+  justify-self: end;
+  width: min(100%, 355px);
+  overflow-wrap: anywhere;
   gap: 6px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -1521,17 +1536,32 @@ button.request-thread-about:hover {
   font-weight: 600;
   white-space: normal;
 }
-.request-output > .request-look-text,
-.request-preview-files {
-  grid-area: text;
+.request-output > :is(.request-look-items, .request-preview-files, .request-output-input, strong) {
+  grid-column: 1 / -1;
   min-width: 0;
+}
+.request-output[data-expanded] {
+  width: 100%;
+}
+.request-output[data-expanded] .home-card-file > span {
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 .request-preview-files {
   display: grid;
   gap: 6px;
 }
+.request-preview-files .home-card-file img {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+  border-radius: 4px;
+}
 .request-preview-files .home-card-file {
   justify-self: stretch;
+  border-radius: 7px;
   max-width: 100%;
 }
 .request-output > .request-output-toggle {
@@ -1544,12 +1574,14 @@ button.request-thread-about:hover {
 .request-output-toggle[aria-expanded="true"] svg {
   transform: rotate(90deg);
 }
-.request-output > .request-output-input {
-  grid-area: input;
-  justify-self: start;
+.request-output-input {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  align-items: baseline;
 }
 .request-exchange .request-output > .request-look-by {
-  grid-area: by;
+  grid-area: auto / 1 / auto / -1;
   justify-self: start;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -1573,6 +1605,17 @@ button.request-thread-about:hover {
 .request-output .request-look-step {
   font-size: .93em;
 }
+.request-output :is(.home-card-file, .request-look-step, .request-output-toggle, .request-output-input button) {
+  min-height: 32px;
+}
+.request-output .request-look-kind {
+  white-space: normal;
+  max-width: 5em;
+}
+.request-output .request-look-item-body .request-look-said[data-lines="1"] {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
 .request-output .request-look-lead {
   grid-column: 1 / -1;
 }
@@ -1588,22 +1631,86 @@ button.request-thread-about:hover {
   .request-exchange > [data-look="follow"] {
     align-self: end;
   }
-  .request-exchange .request-output:not([data-expanded]) .request-look-said[data-lines="1"] {
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-  }
 }
 @container request (max-width: 669px) {
+  .request-block-head {
+    gap: 4px 8px;
+  }
+  .request-block-time, .request-updated {
+    font-size: .88em;
+  }
+  .request-bar {
+    gap: 7px;
+    padding: 6px 8px;
+  }
+  .request-bar-cells {
+    width: 77px;
+  }
+  .request-exchange > .request-output {
+    padding: 4px 7px;
+    gap: 4px;
+  }
   .request-exchange > .request-output:not([data-expanded]) {
-    justify-self: end;
-    width: min(100%, 340px);
+    width: fit-content;
+    max-width: min(92%, 320px);
+    column-gap: 12px;
   }
   .request-exchange .request-look-item {
-    padding: 5px;
+    padding: 3px 5px;
     column-gap: 5px;
   }
-  .request-exchange > [data-look="follow"],
-  .request-exchange > [data-look="project"] {
+  .request-exchange > :is([data-look="follow"], [data-look="project"], [data-look="reply"]) {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "label" "text";
+  }
+  .request-exchange .request-look-meta {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .request-exchange > .request-output[data-previews]:not([data-expanded]):has(.request-preview-files) {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas: "label toggle files";
+    column-gap: 6px;
+  }
+  .request-output:not([data-expanded]) .request-preview-files {
+    grid-area: files;
+    display: flex;
+    gap: 4px;
+  }
+  .request-output:not([data-expanded]) .home-card-file {
+    width: 34px;
+    padding: 2px;
+    justify-content: center;
+  }
+  .request-output:not([data-expanded]) .home-card-file svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+  }
+  .request-output:not([data-expanded]) .home-card-file > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+@container request (max-width: 380px) {
+  .request-exchange .request-output .request-look-item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .request-output .request-look-item-body {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  .request-output .request-look-kind {
+    max-width: none;
+  }
+  .request-output .request-look-step {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .request-exchange .request-output > .request-look-label svg {
+    display: none;
   }
 }
