@@ -10,7 +10,9 @@
 // At 1360 px with the mouse and the keyboard, and on a 390 px phone by touch (a pinch in the viewer), in Chinese and in
 // English. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-conversation-check.mjs
+// Add --cards to exercise the R-105 progress popup and outputs on the same real page.
 import assert from "node:assert/strict";
+import { addCardCases, cardRuns, checkCards } from "./request-card-cases.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -23,7 +25,8 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
-const report = { task: "YN-273", fixture: "synthetic", runs: [], reads: [], unexpected: [], errors: [] };
+const cards = process.argv.includes("--cards");
+const report = { task: cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], unexpected: [], errors: [] };
 const HOST = "localhost:47399";
 let now = Date.now();
 const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
@@ -102,7 +105,7 @@ function data() {
   const s87 = section("yn-273", "status", "R-87 · images in the conversation", 5, ownerOf("e273"), "Images under each message.", {
     status: { asOf: at(5), validFor: 3600, stale: false }, card: bind("YN-273", "Images", "e273") });
   // R-79 and R-80: the lead's delivery after follow-up #6, with or without the front desk's reply first.
-  const delivery = (n, task, key, agent, replied) => {
+  const delivery = (n, task, key, agent, replied, pulls = []) => {
     const s = section(key, "report", `Core restarts and running turns ${n}`, 14, ownerOf(agent), "Version 8 of the design.", {
       version: 8, card: bind(task, "Restarts", agent, "done") });
     const v8 = { kind: "report", title: s.title, note: null, key, version: 8, sectionId: s.id, state: "live", currentVersion: 8, since: at(14) };
@@ -110,14 +113,17 @@ function data() {
     const card = { sectionId: s.id, key, title: s.title, live: true, responsible: who("l"),
       task: { id: task, status: "done", archived: false, progress: "Re-checking version 8.", progressAt: at(2.4), progressBy: leadBy, blocker: null },
       result: { id: `r-${n}`, status: "done", reportedAt: at(2), reportedBy: desk },
-      deliverables: { resultId: `r-${n}`, reportedAt: at(2), reportedBy: desk, items: [answer, v8] }, prs: { items: [] } };
+      deliverables: { resultId: `r-${n}`, reportedAt: at(2), reportedBy: desk, items: [...(pulls.length ? pulls : [answer]), v8] }, prs: { items: [] } };
     const r = request(n, 600, `Detailed design ${n}`, [card], { state: "ended", deliveredAt: at(2), reopenedBy: null,
       replies: [follow(6, 9, "Can we start the detailed design now?")],
       notes: [{ n: 1, note: "On it.", by: desk, at: at(599), replyTo: null }, ...(replied ? [{ n: 2, note: R79_REPLY, by: desk, at: at(8.9), replyTo: [6] }] : [])] });
     return { s, r };
   };
   const d79 = delivery(79, "YN-266", "yn-266", "e266", true);
-  const d80 = delivery(80, "YN-267", "yn-267", "e267", false);
+  const pull = (number, title) => ({ kind: "pr", title, number, repository: "example/atlas",
+    url: `https://example.test/pull/${number}`, note: null, since: at(2) });
+  const d80 = delivery(80, "YN-267", "yn-267", "e267", false,
+    [pull(1208, "Simplify the New agent form"), pull(1209, "Browse folders on the selected machine")]);
   // R-85: a task's way, read from the request's updates.
   const s85 = section("yn-271", "status", "Two rows apart", 2, ownerOf("e271"), "Two rows apart.", {
     status: { asOf: at(2), validFor: 3600, stale: false }, card: bind("YN-271", "Two rows", "e271") });
@@ -130,6 +136,7 @@ function data() {
   const r87 = request(87, 60, "Images in the conversation", [card(s87, "YN-273", "e273")], {
     text: "See images 1 and 2: the project's answer is needed too. See image 3.",
     images: ["aaa1.png", "bbb2.png", "ccc3.png"], files: [{ id: "f-1", name: "notes.txt", bytes: 120 }],
+    notes: Array.from({ length: 20 }, (_, i) => ({ n: i + 1, note: `Progress update ${i + 1}.`, by: desk, at: at(35 - i) })),
     replies: [follow(1, 50, "Show my images in the conversation too."), follow(2, 10, "And this one, from the phone.", ["ddd4.png"])] });
   const updates = {
     85: { items: [
@@ -173,7 +180,7 @@ const near = (a, b, slack, what) => assert.ok(Math.abs(a - b) <= slack, `${what}
 const touch = (cdp, type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-const runs = [
+const runs = cards ? cardRuns : [
   { name: "zh-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "zh-Hans" },
   { name: "en-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "en" },
   { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
@@ -181,10 +188,18 @@ const runs = [
 ];
 let passed = 0;
 try {
-  for (const run of runs) await check(run);
+  for (const run of runs) {
+    try {
+      await check(run);
+    } catch (error) {
+      if (!cards) throw error;
+      report.errors.push(`${run.name}: ${error.stack}`);
+      console.error(run.name, error);
+    }
+  }
 } finally {
   await browser.close();
-  await writeFile(join(output, "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(output, cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
@@ -202,15 +217,18 @@ async function check(run) {
   const result = { run: run.name, viewport: run.viewport, facts: {}, shots: [] };
   report.runs.push(result);
   const context = await browser.newContext({
-    viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1, reducedMotion: "reduce",
+    viewport: run.viewport, locale: zh ? "zh-CN" : "en-US", timezoneId: "UTC", deviceScaleFactor: run.phone ? 2 : 1,
+    colorScheme: run.theme ?? (run.language === "en" ? "dark" : "light"), reducedMotion: "reduce",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
   await context.addInitScript((language) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
   }, run.language);
   const d = data();
+  if (cards) addCardCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
     if (url.host !== HOST) {
@@ -226,6 +244,10 @@ async function check(run) {
       if (path === "/api/collaboration/github_repositories") return route.fulfill({ json: { repositories: [], links: [] } });
       report.unexpected.push(`${method} ${path}`);
       return route.fulfill({ status: 500, json: { error: "not answered by this fixture" } });
+    }
+    if (cards && path.includes("/brief/attachments/yn-287/") && path.endsWith(".png")) {
+      const kept = path.endsWith("sidebar-light.png") ? images["aaa1.png"] : images["ddd4.png"];
+      return route.fulfill({ body: kept.original, contentType: "image/png" });
     }
     const image = path.match(/^\/api\/projects\/p-dev\/images\/([\w.]+)$/);
     if (image) {
@@ -285,8 +307,8 @@ async function check(run) {
   const text = (locator) => locator.evaluate((el) => el.textContent.replace(/\s+/g, " ").trim());
   const texts = (locator) => locator.evaluateAll((all) => all.map((el) => el.textContent.replace(/\s+/g, " ").trim()));
   const block = (n) => page.locator(`[data-request-block="${n}"]`);
-  const line = (n, kind) => block(n).locator(`.request-look > .request-look-line[data-look="${kind}"]`);
-  const looks = (n) => block(n).locator(".request-look > .request-look-line").evaluateAll((all) => all.map((el) => el.dataset.look));
+  const line = (n, kind) => block(n).locator(`.request-look .request-look-line[data-look="${kind}"]`);
+  const looks = (n) => block(n).locator(".request-look .request-look-line").evaluateAll((all) => all.map((el) => el.dataset.look));
   const wider = (n) => block(n).evaluate((blockEl) => {
     const view = document.querySelector(".home-view").getBoundingClientRect();
     return [blockEl, ...blockEl.querySelectorAll("*")]
@@ -307,6 +329,11 @@ async function check(run) {
     await block(87).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(500);
 
+    if (cards) {
+      await checkCards({ run, page, block, tap, shot, result, reads: report.reads, pass: (what) => pass(run, what) });
+      return;
+    }
+
     // ---- R-87 §3.1: each message's own images, in order, whole; the viewer on the original and back ----
     await scrollTo(87);
     const figures = line(87, "follow").locator(".request-look-figures");
@@ -318,6 +345,16 @@ async function check(run) {
     }
     await block(87).locator('.request-block-body[data-view="thread"]').waitFor({ timeout: 5000 });
     await page.waitForFunction(() => document.activeElement?.matches('[data-request-block="87"] .request-thread > li[data-reply="2"]'), null, { timeout: 5000 });
+    const thread = block(87).locator(".request-block-body > .request-thread");
+    const longThread = await thread.evaluate((list) => {
+      const reply = list.querySelector('[data-reply="2"]').getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      return { height: list.clientHeight, content: list.scrollHeight, scrollTop: list.scrollTop,
+        targetVisible: reply.top < box.bottom && reply.bottom > box.top };
+    });
+    assert.ok(longThread.height < longThread.content && longThread.height <= run.viewport.height * 0.55 + 1);
+    assert.ok(longThread.scrollTop > 0 && longThread.targetVisible, "the jump reveals the follow-up inside the thread");
+    pass(run, "long conversation scrolls inside the card and reveals the selected follow-up", longThread);
     const mineRow = block(87).locator('.request-thread > li[data-thread-item="mine"]');
     await mineRow.evaluate((el) => el.scrollIntoView({ block: "start" }));
     await page.waitForFunction(() => {
@@ -483,7 +520,32 @@ async function check(run) {
     assert.equal(await text(block(80).locator(".request-state")), w("For you to accept", "等你验收"));
     assert.deepEqual(await wider(80), []);
     pass(run, "§3.2 ③: the result first, the follow-up still waiting for its reply");
+    const deliveredItems = line(80, "delivery").locator(".request-look-item");
+    assert.deepEqual(await deliveredItems.evaluateAll((items) => items.map((el) => el.dataset.item)), ["pr", "pr", "report"]);
+    assert.deepEqual(await texts(deliveredItems.locator(".request-look-tag")), [w("New", "新"), w("New", "新"), w("Delivered before your follow-up", "追问前已交")]);
+    assert.equal(await line(80, "delivery").locator(".request-look-item:visible").count(), 2, "show two outputs until All is opened");
+    await tap(line(80, "delivery").locator(".request-output-toggle"));
+    await deliveredItems.nth(2).waitFor({ state: "visible" });
+    const rowBounds = await deliveredItems.evaluateAll((items) => items.map((el) => {
+      const box = el.getBoundingClientRect();
+      const button = el.querySelector(".request-look-step");
+      const action = button.getBoundingClientRect();
+      return { title: el.querySelector(".request-look-item-title").textContent, label: button.getAttribute("aria-label"),
+        top: box.top, bottom: box.bottom, actionInside: box.left <= action.left && action.right <= box.right && box.top <= action.top && action.bottom <= box.bottom };
+    }));
+    for (const [i, row] of rowBounds.entries()) {
+      assert.ok(row.actionInside && row.label.includes(row.title), "each delivery has its own named action inside its row");
+      if (i > 0) assert.ok(row.top - rowBounds[i - 1].bottom >= 4, "adjacent deliverables are visibly separated");
+    }
+    pass(run, "two PRs and a report each keep their title, status and action together");
     await shot("r80-look", block(80));
+    await conversation(80);
+    const shortThread = await block(80).locator(".request-block-body > .request-thread").evaluate((list) => ({
+      height: list.clientHeight, content: list.scrollHeight,
+    }));
+    assert.equal(shortThread.height, shortThread.content, "a short conversation fits without scrolling");
+    assert.ok(shortThread.height < run.viewport.height * 0.55, "a short conversation does not reserve the height limit");
+    pass(run, "short conversation keeps its natural height", shortThread);
 
     // ---- R-85 §3.3: the task's way in the conversation, by who each record names, Now marked ----
     await scrollTo(85);
@@ -519,6 +581,9 @@ async function check(run) {
     result.facts.r85 = { rows: await rows.evaluateAll((all) => all.map((li) => li.dataset.who)) };
     pass(run, "§3.3: progress, the result with Done, the reopening, the status, Now marked once, older progress folded and opened", result.facts.r85);
     await shot("r85-thread", block(85));
+  } catch (error) {
+    await shot("failure").catch(() => {});
+    throw error;
   } finally {
     await context.close();
   }
