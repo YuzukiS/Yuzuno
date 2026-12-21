@@ -1,7 +1,8 @@
 // The rail led by Project Home (R-58), in a browser: Yuzu dark, project cards.
-// - Next needs you and the project cards share their left and right edges at
-//   every rail width, with a classic scrollbar's gutter and without one.
-// - The heading is one line; the first card starts near the rail's top.
+// - The heading and the first project card share their left and right edges
+//   at every rail width, with a classic scrollbar's gutter and without one.
+// - The heading stays on one line. With or without an Agent waiting, the
+//   card follows it directly, with no Next needs you button or empty row.
 // - A card's name and the row around it open its Project Home; its arrow only
 //   folds; its + stands apart from the arrow, in the heading's + column.
 // - The closed Agents are an entry at the list's end, and the closed list's
@@ -137,8 +138,9 @@ const measure = (page) =>
       headingWraps: heading.scrollWidth > heading.clientWidth + 1 || heading.getBoundingClientRect().height > 30,
       title: box(heading.querySelector(":scope > span")),
       headingAdd: box(heading.querySelector(".rail-actions .icon-button:last-child")),
-      next: box(document.querySelector(".next-needs-you")),
-      nextKbd: !!document.querySelector(".next-needs-you kbd"),
+      next: box(document.querySelector(".rail .next-needs-you")),
+      scrollable: list.scrollHeight > list.clientHeight,
+      leadState: list.querySelector('.agent-row[data-agent-id="lead"]').dataset.island,
       card: box(card),
       toggle: box(card.querySelector(".project-group-toggle")),
       name: box(card.querySelector(".project-group-name")),
@@ -159,6 +161,18 @@ const measure = (page) =>
   });
 
 const near = (a, b, tolerance = 0.5) => Math.abs(a - b) <= tolerance;
+function checkRailStart(m, waiting) {
+  const { rail, heading, card, toggle, name, fold, row } = m;
+  assert.equal(m.leadState, waiting ? "waiting" : "idle", "the Agent row still shows its own state");
+  assert.equal(m.next, null, `${rail} px: no Next needs you button in the rail`);
+  assert.ok(near(heading.left, card.left) && near(heading.right, card.right),
+    `${rail} px: the heading and first card share both edges: ${JSON.stringify({ heading, card })}`);
+  // Only the list's normal 8 px top padding comes between them.
+  assert.ok(near(card.top - heading.top - heading.height, 8) && card.top <= 56,
+    `${rail} px: no space reserved for a waiting row: ${JSON.stringify({ heading, card })}`);
+  assert.ok(name.width > 0 && (name.left + name.width <= fold.left || name.top + name.height <= fold.top) &&
+    toggle.top + toggle.height <= row.top, `${rail} px: project name, fold button and first Agent have separate space`);
+}
 const shot = async (page, name) => {
   await page.locator(".rail").screenshot({ path: resolve(output, name), animations: "disabled" });
   report.screenshots.push(name);
@@ -179,12 +193,8 @@ try {
         assert.equal(m.rail, rail, `the rail is ${rail} px`);
         assert.equal(m.widthClass, rail < 220 ? "tight" : rail < 260 ? "narrow" : null);
         assert.ok(!m.pill && !m.headingWraps, `${label} ${rail}: the heading is one line, no pill: ${JSON.stringify(m.heading)}`);
-        assert.ok(m.next, "Next needs you is shown");
-        assert.ok(near(m.next.left, m.card.left) && near(m.next.right, m.card.right),
-          `${label} ${rail}: Next needs you and the card share both edges: next ${JSON.stringify(m.next)} card ${JSON.stringify(m.card)}`);
+        checkRailStart(m, true);
         assert.ok(near(m.headingAdd.right, m.add.right, 1), `${label} ${rail}: the card's + is in the heading's + column: ${m.headingAdd.right} vs ${m.add.right}`);
-        assert.equal(m.nextKbd, rail >= 260, "the shortcut is on the button only when there is room for it");
-        assert.ok(m.card.top <= 100, `${label} ${rail}: the first card starts near the top: ${m.card.top}`);
         // + stands apart from the arrow, and is a full target.
         assert.ok(m.add.width >= 28 && m.add.height >= 28, `+ is 28 px: ${JSON.stringify(m.add)}`);
         const gap = m.add.left - (m.fold.left + m.fold.width);
@@ -207,7 +217,7 @@ try {
         await current.close();
         current = null;
       }
-      check(`${label} scrollbars: Next needs you and the cards share both edges at ${widths.join(", ")} px; the heading is one line; + in the heading's + column`);
+      check(`${label} scrollbars at ${widths.join(", ")} px: the first card follows the one-line heading directly while an Agent waits, with both edges and + aligned`);
     } finally {
       await browser.close();
     }
@@ -219,6 +229,7 @@ try {
       // The name opens the Project Home; the arrow only folds.
       current = await open(browser, { rail });
       let page = current.page;
+      const waiting = await measure(page);
       const card = page.locator('.agent-list > .project-group[data-group="p1"]');
       const fold = card.locator(".project-group-fold");
       await fold.click();
@@ -244,29 +255,37 @@ try {
       await page.locator(".rail-back").click();
       await page.locator('.agent-row[data-agent-id="mori"]').waitFor();
       await current.close();
-      // Nothing waiting: no Next needs you, the cards start higher.
+      // The same rail without a pending item keeps the first card in place.
       current = await open(browser, { rail, waiting: false });
       page = current.page;
       const m = await measure(page);
-      assert.equal(m.next, null);
-      assert.ok(m.card.top <= 56, `nothing waiting: the first card at ${m.card.top}`);
+      checkRailStart(m, false);
+      assert.ok(near(m.card.top, waiting.card.top), `${rail} px: waiting does not move the first card`);
       report.measures.push({ scrollbars: "classic", state: "nothing waiting", ...m });
       await shot(page, `nothing-waiting-${rail}.png`);
       await current.close();
       current = null;
     }
-    check("a card's row opens its Project Home and the arrow only folds; Closed opens from the list's end and its heading goes back; nothing waiting moves the cards up");
+    check("the card opens its Project Home, its arrow only folds and Closed has a way back. The first card stays put with or without a pending item");
     // The default light Garden theme keeps the same edges, its Project Home open.
     current = await open(browser, { rail: 302, theme: "light", palette: "garden" });
     const light = await measure(current.page);
-    assert.ok(near(light.next.left, light.card.left) && near(light.next.right, light.card.right), `light: ${JSON.stringify([light.next, light.card])}`);
+    checkRailStart(light, true);
     await current.page.locator('.agent-list > .project-group[data-group="p1"] .project-group-name').click();
     await current.page.locator('[data-project-home="p1"]').waitFor({ timeout: 10_000 });
     await current.page.mouse.move(0, 0);
     await shot(current.page, "home-open-302-light.png");
+    // With a long list the heading used to shrink and clip its last control.
+    await current.page.setViewportSize({ width: 1440, height: 420 });
+    const short = await measure(current.page);
+    assert.ok(short.scrollable, "the short window forces the Agent list to scroll");
+    checkRailStart(short, true);
+    assert.ok(near(short.card.top, light.card.top), "the list starts below the full heading even when it scrolls");
+    report.measures.push({ state: "short window", ...short });
+    await shot(current.page, "home-open-302-light-short.png");
     await current.close();
     current = null;
-    check("the light Garden theme keeps the same edges");
+    check("the light Garden theme keeps the heading and first card aligned even in a short window");
     // The narrowest rail's closed list: its way back keeps the arrow and the
     // count, clear of the heading's buttons (PR 1150 R1).
     current = await open(browser, { rail: 180 });

@@ -9,7 +9,9 @@
 //    decision, never a Turn end not seen here (YN-3);
 //  - Ctrl+J reaches the page, which takes it (defaultPrevented), and next
 //    needs you goes through Needs you in Core's order across Projects, and
-//    round again, never to a Turn end unseen; on a phone, by the rail's button;
+//    round again, never to a Turn end unseen;
+//  - Home keeps the count without a separate rail button, and its question
+//    opens the conversation with a tap on a phone;
 //  - a Turn end shown from the Agent list is seen on this device only (localStorage);
 //  - nothing is sent to Core but reads, read receipts and reading positions.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/attention-check.mjs
@@ -153,10 +155,12 @@ async function check(run) {
   // The row's status words, kept on its island (T-43 v4-2).
   const label = (id) => page.locator(`.agent-row[data-agent-id="${id}"] .agent-island`).getAttribute("data-status");
   const title = () => page.locator(".conversation-title h1").textContent();
-  const settled = () => page.waitForTimeout(300);
-  // Home by its toolbar button; on a phone, from the list's way back first.
+  const homeButton = page.locator(".toolbar-nav").getByRole("button", { name: /^Home/ });
+  const question = page.locator('.home-needs-you [data-needs-you="question:c:t3:q1"]');
+  const ask = page.locator(".home-needs-you #home-section-p-app-release");
   const openHome = async () => {
-    await page.getByRole("button", { name: /^Home/ }).first().click();
+    if (phone) await homeButton.tap();
+    else await homeButton.click();
     await page.locator(".home-view").waitFor({ timeout: 10_000 });
   };
   const toList = async () => {
@@ -166,14 +170,8 @@ async function check(run) {
     await page.locator(".agent-list").waitFor({ timeout: 10_000 });
   };
   const next = async () => {
-    if (phone) {
-      await toList();
-      await page.locator(".next-needs-you").click();
-    } else {
-      await page.evaluate(() => document.activeElement?.blur());
-      await page.keyboard.press("Control+j");
-    }
-    await settled();
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.keyboard.press("Control+j");
   };
   try {
     await page.goto(`https://${HOST}/`);
@@ -200,12 +198,18 @@ async function check(run) {
     const badges = await page.evaluate(() => window.__badges);
     assert.equal(badges.at(-1), 3);
     pass("the tab title and app badge count 3, an open question among them", { title: pageTitle, badge: badges.at(-1) });
+    assert.equal(await homeButton.locator(".nav-count").textContent(), "3");
+    assert.equal(await page.locator(".rail .next-needs-you").count(), 0);
+    assert.equal(await page.locator(".rail").getByRole("button", { name: /^Next needs you/ }).count(), 0);
+    pass("Home shows the count while the rail has no separate Next needs you button");
 
     // ---- Home's Needs you: what waits for the user's decision, no Turn end unseen (YN-3).
     await openHome();
-    await page.locator('[data-needs-you="question:c:t3:q1"]').waitFor({ timeout: 10_000 });
+    await question.waitFor({ timeout: 10_000 });
     const listed = await page.locator(".home-needs-you [data-needs-you]").evaluateAll((items) => items.map((i) => i.dataset.needsYou));
-    assert.deepEqual(listed, ["approval:r-1", "question:c:t3:q1", "ask:p-app:release"]);
+    // Home draws the Ask card first, then the approval and question rows in Core's order.
+    assert.deepEqual(listed, ["ask:p-app:release", "approval:r-1", "question:c:t3:q1"]);
+    assert.equal(await page.locator(".home-needs-you h2 .nav-count").textContent(), "3");
     const unseen = (outcome) => page.locator(`.home-needs-you [data-unseen="${outcome}"]`).evaluateAll((items) => items.map((i) => i.dataset.unseenAgent));
     // One row however many: Needs you's card holds every item, none drawn over the cards around it.
     const card = await page.locator(".home-needs-you").boundingBox();
@@ -216,20 +220,28 @@ async function check(run) {
     await page.screenshot({ path: join(output, `${run.name}-home.png`) });
     pass("Home's Needs you lists the question and what else waits for the user's decision, no Turn end not seen here");
 
-    // ---- Next needs you, from Home: Needs you in Core's order, and round again.
-    await next();
-    assert.equal(await title(), "Sora");
-    if (!phone) {
-      const taken = await page.evaluate(() => window.__taken);
-      assert.deepEqual(taken, [true], "the page received Ctrl+J and took it");
+    if (phone) {
+      await question.tap();
+      assert.equal(await title(), "Sora");
+      await openHome();
+      await ask.waitFor({ timeout: 10_000 });
+      await question.tap();
+      assert.equal(await title(), "Sora", "the question still opens after returning to Home");
+      pass("a tap on the question opens Sora and Home returns to Mori's Ask and Sora's question");
+    } else {
+      // The shortcut follows Core's order, counting Sora once for both waiting items.
+      await next();
+      assert.equal(await title(), "Sora");
+      await next();
+      await ask.waitFor({ timeout: 10_000 });
+      await page.waitForFunction(() => document.activeElement?.id === "home-section-p-app-release", null, { timeout: 10_000 });
+      await next();
+      assert.equal(await title(), "Sora", "and round again");
+      await page.waitForFunction(() => window.__taken.length === 3, null, { timeout: 10_000 });
+      assert.deepEqual(await page.evaluate(() => window.__taken), [true, true, true], "the page took every Ctrl+J");
+      pass("Ctrl+J cycles from Sora to Mori's Ask on Home and back to Sora");
     }
-    await next();
-    await page.locator(".home-view").waitFor({ timeout: 10_000 });
-    await page.locator("#home-section-p-app-release").waitFor({ timeout: 10_000 });
-    await next();
-    assert.equal(await title(), "Sora", "and round again");
     await page.screenshot({ path: join(output, `${run.name}-conversation.png`) });
-    pass(`next needs you: Sora (Research's request and question), Mori's Ask on Home, then Sora again${phone ? ", by the rail's button" : ", by Ctrl+J, which the page took"}`);
 
     // ---- Shown from the Agent list as long as reading marks it read (1.2 s), a Turn end is seen on this device.
     for (const [id, seen] of [["a", '{"a":30}'], ["b", '{"a":30,"b":20}']]) {
