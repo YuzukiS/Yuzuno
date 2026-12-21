@@ -215,15 +215,14 @@ async function checkFoldedMarks(browser, rail, theme, multi) {
         return [...el.children].map((mark) => {
           const box = mark.getBoundingClientRect();
           const symbol = mark.firstElementChild.getBoundingClientRect();
-          const range = document.createRange();
-          range.selectNodeContents(mark.lastChild);
+          const number = mark.querySelector(".project-group-value").getBoundingClientRect();
           const middle = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
           return {
             count: mark.textContent, background: getComputedStyle(mark).backgroundColor,
             visible: box.left >= area.left && box.right <= area.right + 0.5 && box.top >= area.top &&
               box.bottom <= area.bottom + 0.5 && mark.contains(middle),
-            gap: range.getBoundingClientRect().left - symbol.right,
-            centered: Math.abs(symbol.top + symbol.height / 2 - box.top - box.height / 2) < 1,
+            gap: number.left - symbol.right,
+            centered: Math.abs(symbol.top + symbol.height / 2 - number.top - number.height / 2) < 1,
           };
         });
       });

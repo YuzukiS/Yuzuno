@@ -272,8 +272,13 @@
   gap: 0 8px;
 }
 .project-group-sub .project-group-mark {
+  min-height: 1lh;
   padding: 0;
   background: none;
+}
+/* Centre the digits on their icons while keeping the full line for the tip. */
+.project-group-sub .project-group-value {
+  text-box: trim-both cap alphabetic;
 }
 .project-group-sub .status-dot.working {
   /* The shared dot's halo would be clipped at the start of the line. */

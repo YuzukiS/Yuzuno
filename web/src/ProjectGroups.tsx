@@ -353,19 +353,19 @@ function Summary({ needs, working, unread }: ReturnType<typeof groupSummary>) {
         {needs > 0 && (
           <span className="project-group-mark is-attention" aria-hidden="true">
             <Bell size={9} />
-            {needs}
+            <span className="project-group-value">{needs}</span>
           </span>
         )}
         {working > 0 && (
           <span className="project-group-mark" aria-hidden="true">
             <span className="status-dot working" />
-            {working}
+            <span className="project-group-value">{working}</span>
           </span>
         )}
         {unread > 0 && (
           <span className="project-group-mark" aria-hidden="true">
             <span className="project-group-ring" />
-            {unread}
+            <span className="project-group-value">{unread}</span>
           </span>
         )}
       </span>
