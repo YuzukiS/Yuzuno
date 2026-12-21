@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, resolve } from "node:path";
 import { chromium } from "playwright-core";
+import { tipText } from "./tip-browser.mjs";
 import { emptyHome, idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
@@ -58,8 +59,7 @@ const home = {
 };
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".woff2": "font/woff2", ".svg": "image/svg+xml", ".webmanifest": "application/manifest+json" };
 
-async function open(browser, { rail, waiting = true, selected = "mori", floating = false, theme = "dark", palette = "yuzu" }) {
-  const agents = agentsWith(waiting);
+async function open(browser, { rail, waiting = true, agents = agentsWith(waiting), selected = "mori", floating = false, theme = "dark", palette = "yuzu" }) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce" });
   await context.addInitScript(({ rail, selected, floating, theme, palette }) => {
     if (window !== window.top) return;
@@ -177,6 +177,69 @@ const shot = async (page, name) => {
   await page.locator(".rail").screenshot({ path: resolve(output, name), animations: "disabled" });
   report.screenshots.push(name);
 };
+
+// R-105: the working count under a folded project's name shares the row's
+// background. The total on the arrow is a separate count.
+async function checkFoldedMarks(browser, rail, theme, multi) {
+  const agents = [
+    ...agentsWith(multi),
+    { ...base, id: "pine", projectId: "p1", name: "Pine", status: "working" },
+    { ...base, id: "echo", projectId: "p1", name: "Echo", unreadCount: multi ? 2 : 0 },
+    { ...base, id: "kai", projectId: "p1", name: "Kai" },
+  ];
+  const { page, close } = await open(browser, { rail, theme, agents, palette: theme === "light" ? "garden" : "yuzu" });
+  try {
+    const group = page.locator('.project-group-cards[data-group="p1"]');
+    const toggle = group.locator(".project-group-toggle");
+    const summary = group.locator(".project-group-summary");
+    await group.locator(".project-group-fold").click();
+    await summary.waitFor({ timeout: 5000 });
+    const words = multi ? "1 needs you, 2 working, 1 unread" : "2 working";
+    for (const selected of [false, true]) {
+      if (selected) {
+        await group.locator(".project-group-name").click();
+        await page.locator('[data-project-home="p1"]').waitFor({ timeout: 5000 });
+      }
+      assert.equal(await toggle.getAttribute("aria-current"), selected ? "page" : null);
+      assert.equal(await toggle.getAttribute("aria-label"), `Open yuzuno-next's project page · 6 agents · ${words}`);
+      assert.equal(await group.locator(".project-group-count").textContent(), "6");
+      assert.equal(await summary.getAttribute("aria-label"), words);
+      const dot = await summary.locator(".status-dot.working").evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { color: style.backgroundColor, shadow: style.boxShadow };
+      });
+      assert.notEqual(dot.color, "rgba(0, 0, 0, 0)", "the working dot keeps its palette colour");
+      assert.equal(dot.shadow, "none", "no clipped halo around the dot");
+      const marks = await summary.evaluate((el) => {
+        const area = el.parentElement.getBoundingClientRect();
+        return [...el.children].map((mark) => {
+          const box = mark.getBoundingClientRect();
+          const symbol = mark.firstElementChild.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(mark.lastChild);
+          const middle = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return {
+            count: mark.textContent, background: getComputedStyle(mark).backgroundColor,
+            visible: box.left >= area.left && box.right <= area.right + 0.5 && box.top >= area.top &&
+              box.bottom <= area.bottom + 0.5 && mark.contains(middle),
+            gap: range.getBoundingClientRect().left - symbol.right,
+            centered: Math.abs(symbol.top + symbol.height / 2 - box.top - box.height / 2) < 1,
+          };
+        });
+      });
+      report.measures.push({ rail, theme, selected, dot, marks });
+      assert.deepEqual(marks.map((m) => m.count), multi ? ["1", "2", "1"] : ["2"]);
+      for (const mark of marks) {
+        assert.equal(mark.background, "rgba(0, 0, 0, 0)", "the card shows through the status mark");
+        assert.ok(mark.visible && mark.centered && mark.gap >= 3, JSON.stringify({ rail, theme, selected, mark }));
+      }
+    }
+    const tip = await tipText(page, summary);
+    for (const word of words.split(", ")) assert.ok(tip?.includes(word), `missing ${word} in ${tip}`);
+  } finally {
+    await close();
+  }
+}
 
 const widths = [180, 244, 302, 480];
 let current;
@@ -312,6 +375,11 @@ try {
     await current.close();
     current = null;
     check("the narrowest rail's closed list: the way back keeps its arrow and count, clear of the buttons");
+    for (const theme of ["light", "dark"]) {
+      await checkFoldedMarks(browser, 302, theme, false);
+      await checkFoldedMarks(browser, 180, theme, true);
+      check(`${theme}: folded status counts are legible and unboxed before and after opening the project`);
+    }
   } finally {
     await browser.close();
   }

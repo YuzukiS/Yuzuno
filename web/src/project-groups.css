@@ -266,12 +266,22 @@
   white-space: nowrap;
 }
 /* A folded card's marks sit below its name without pills. */
+.project-group-sub .project-group-summary {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
 .project-group-sub .project-group-mark {
   padding: 0;
   background: none;
 }
+.project-group-sub .status-dot.working {
+  /* The shared dot's halo would be clipped at the start of the line. */
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
 .project-group-sub .project-group-mark.is-attention {
-  background: none;
   color: var(--attention-ink, #a77b4f);
 }
 .project-group-cards .project-group-fold,
@@ -337,9 +347,6 @@
   margin-bottom: 4px;
   padding-inline: 10px;
 }
-.project-group-cards .project-group-mark {
-  background: var(--paper);
-}
 .project-group-cards.is-unassigned {
   border-style: dashed;
   background: transparent;
@@ -378,6 +385,20 @@
 }
 .rail[data-rail-width="tight"] .project-group-agents-word {
   display: none;
+}
+/* In the narrowest rail, use the space below the house as well as the
+   name for the marks. The arrow and + keep their own columns. */
+.rail[data-rail-width="tight"] .project-group-cards:has(.project-group-summary) :is(.project-group-tile, .project-group-name) {
+  grid-row: 1;
+  align-self: center;
+}
+.rail[data-rail-width="tight"] .project-group-sub:has(.project-group-summary) {
+  grid-column: 1 / 3;
+  align-self: center;
+  margin-bottom: 4px;
+}
+.rail[data-rail-width="tight"] .project-group-sub .project-group-summary {
+  column-gap: 4px;
 }
 .rail[data-rail-width] .project-group-tile {
   width: 26px;
