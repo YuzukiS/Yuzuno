@@ -20,7 +20,6 @@ export const shellText = strings({
   compacting: "Compacting",
   // A Turn end this device has not shown yet (T-42).
   unseen: { finished: "Finished · unseen", failed: "Failed · unseen" },
-  nextNeedsYou: "Next needs you",
   backTitle: "Back to the Agent list",
   back: "Agents",
   hideRail: "Hide agent sidebar",
@@ -213,7 +212,6 @@ export const shellText = strings({
   closed: "已关闭",
   compacting: "正在压缩",
   unseen: { finished: "已完成 · 未看", failed: "失败 · 未看" },
-  nextNeedsYou: "下一个需要我的",
   backTitle: "返回 Agent 列表",
   back: "Agent",
   hideRail: "隐藏 Agent 侧栏",

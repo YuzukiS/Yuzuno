@@ -258,8 +258,7 @@ test("a search opens every group, and its end folds them back, without their tra
 
 // R-58: a card is its Project Home's entry. The name and the row around it
 // open the page; the arrow after it folds and nothing else; + is last and
-// creates. The card says "Project Home" under the name, the count sits on the
-// arrow, and a folded group's marks go under the name, never beside it.
+// creates. The count sits on the arrow and a folded group's marks go under the name.
 test("a Project card: the name opens its Home, the arrow only folds, + creates; the marks go under the name (R-58)", async () => {
   const p = page();
   const doc = p.w.document;
@@ -284,7 +283,8 @@ test("a Project card: the name opens its Home, the arrow only folds, + creates; 
     assert.equal(head("B").querySelector(".project-group-toggle").hasAttribute("aria-current"), false);
     assert.equal(name.querySelector(".project-group-tile svg") !== null, true, "a house tile");
     assert.equal(name.querySelector(".project-group-name").textContent, "Project A");
-    assert.equal(name.querySelector(".project-group-home").textContent, "Project Home");
+    assert.doesNotMatch(name.textContent, /Project Home|项目主页/, "the house and name need no subtitle");
+    assert.equal(name.querySelector(".project-group-agents").textContent, "2 agents", "narrow rails keep the count");
     assert.match(name.getAttribute("aria-label"), /^Open Project A's project page · 2 agents$/);
     // The count is on the arrow, hidden from the arrow's name, which says what it does.
     const fold = head("A").querySelector(".project-group-fold");
@@ -302,7 +302,7 @@ test("a Project card: the name opens its Home, the arrow only folds, + creates; 
     await settle();
     assert.equal(p.folded("A"), true, "the arrow folds");
     assert.deepEqual(calls(), [["open", "A"], ["create", "A"]], "and asks for nothing else");
-    // Folded with an Agent waiting: the mark is under the name, on the "Project Home" line.
+    // A waiting Agent still has a mark below the folded name.
     p.w.show({ groups: groups(), selectedId: "b1", style: "cards", currentProjectId: "A" });
     const sub = head("A").querySelector(".project-group-sub");
     assert.ok(sub.querySelector(".project-group-summary"), "the marks are on the line under the name");
@@ -313,7 +313,6 @@ test("a Project card: the name opens its Home, the arrow only folds, + creates; 
     const none = head("none");
     const title = none.querySelector(".project-group-toggle");
     assert.equal(title.disabled, true);
-    assert.equal(title.querySelector(".project-group-home"), null, "no Project Home under it");
     assert.equal(title.getAttribute("aria-label"), "No project · 1 agent");
     none.querySelector(".project-group-add").click();
     assert.deepEqual(calls().at(-1), ["create", null]);

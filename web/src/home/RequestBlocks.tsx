@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
@@ -313,11 +313,11 @@ export type BlockCommon = {
 export type BlockView = "cards" | "thread";
 
 /**
- * A jump into a request's conversation (R-45 §3.4): the follow-up `reply` it lands on, with the focus, and the other
+ * A jump into a request's conversation (R-45 §3.4): the follow-up `reply` (null for the original message), and the other
  * lines it marks with it (`with`, by `threadItem`); `seq` is the jump, so the same one again is another. The marks
  * stay until the block folds or the next jump.
  */
-export type ThreadFocus = { reply: number; with?: readonly string[]; seq: number };
+export type ThreadFocus = { reply: number | null; with?: readonly string[]; seq: number };
 
 /** A line of a request's conversation, as a jump names it: its words, a follow-up by its number, a note by its place. */
 export const threadItem = {
@@ -344,13 +344,13 @@ const redone = (block: RequestBlock) =>
 const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "followUp", "accept", "condition"]);
 
 /** When a request last changed, as its head says it; when that was exactly, and when it was made, in its tip. */
-function Updated({ at, created }: { at: string; created: string }) {
+function Updated({ at, created, children }: { at: string; created: string; children?: ReactElement }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   const t = blockText(language);
   return (
     <Tip content={<TipText title={t.updatedAt(absolute(at, time))} meta={t.createdAt(absolute(created, time))} />} describe={false}>
-      <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>
+      {children ?? <time dateTime={at}>{t.updatedAgo(relative(at, language))}</time>}
     </Tip>
   );
 }
@@ -663,6 +663,12 @@ export function RequestBlockView({
     if ((open && shown === "thread") || !latest || !onShowThread) return toView("thread");
     onShowThread(request.n, { reply: latest.n, with: followMarks(latest) });
   };
+  // Links inside a request always open (or refocus) its thread. Only the footer toggles it.
+  const showMessage = (m: number | null) => {
+    if (!onShowThread) return onView("thread");
+    const item = block.follow?.items.find((one) => one.n === m);
+    onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
+  };
   const label = action === "confirm" && confirmed ? t.confirmed : action ? t.actions[action] : "";
   // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
   // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
@@ -718,7 +724,7 @@ export function RequestBlockView({
     .filter((group) => group.items.length > 0);
   const prs = block.evidence.installed.length + block.evidence.pending.length + block.evidence.open.length;
   const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
-  // Its progress, right under the first look, folded or not (R-68): the bar of its own Plan, else the one Core draws
+  // The progress headline shows its own Plan or the bar Core draws
   // from its tasks and PRs (YN-237 ③), with its next step. A next step the first look already says has no line here:
   // a joined task's Ask is its Needs you line, and a confirmation its state and its Confirm done.
   const plan = block.now?.kind === "bar" ? block.now : null;
@@ -770,11 +776,25 @@ export function RequestBlockView({
   );
   const conditions = passiveConditions(block);
   const passive = conditions.length > 0 && upFront.length === 0;
+  // If the latest event already shows its time, keep the exact update and creation times on the request number.
+  const dated = !passive && [look.delivery?.at, block.follow?.latest.at, look.reply?.at, replyNow && block.reply?.at]
+    .some((at) => at && Date.parse(at) === block.last);
+  const updated = new Date(block.last).toISOString();
+  const number = <span className="request-block-n">R-{request.n}</span>;
   const firstLook = (
     <LookLines
       block={block}
       projectId={common.projectId}
+      agents={common.agents}
       fact={factLine}
+      bar={bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!block.delivery}
+        recent={(close) => <RecentProgress projectId={common.projectId} block={block} onConversation={() => {
+          close();
+          showMessage(block.follow?.latest.n ?? null);
+        }} />} />}
+      track={!!bar && !plan}
+      deliveryState={block.delivery && <DeliveryRow delivery={block.delivery} />}
+      next={!passive && next && next.kind !== "ask" && <NextLine next={next} onShowBlock={onShowBlock} />}
       acceptActions={action === "confirm" ? actionRow : null}
       reply={replyNow}
       askCard={inline && (inline.ask?.proposal ? (
@@ -791,20 +811,8 @@ export function RequestBlockView({
       onResend={onResendFollowUp ? (m) => onResendFollowUp(request.n, m) : undefined}
       resending={!!(block.follow && resendingFollowUps?.has(block.follow.latest.n))}
       readOnly={common.readOnly}
-      onShowFollowUp={onShowThread ? (m) => {
-        const item = block.follow?.items.find((one) => one.n === m);
-        onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
-      } : undefined}
+      onShowFollowUp={onShowThread ? showMessage : undefined}
     />
-  );
-  // YN-274 (R-88): under the bar of what its Agents marked done, what Yuzuno knows of delivering its PRs, each once.
-  const delivery = block.delivery;
-  const progress = (bar || delivery) && (
-    <div className="request-block-now" data-track={bar && !plan ? "" : undefined}>
-      {bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!delivery} />}
-      {delivery && <DeliveryRow delivery={delivery} />}
-      {!passive && next && <NextLine next={next} onShowBlock={onShowBlock} />}
-    </div>
   );
   return (
     <article
@@ -818,7 +826,7 @@ export function RequestBlockView({
       tabIndex={-1}
     >
       <header className="request-block-head">
-        <span className="request-block-n">R-{request.n}</span>
+        {dated ? <Updated at={updated} created={request.createdAt}>{number}</Updated> : number}
         <button type="button" className="request-block-title" data-untitled={request.title ? undefined : ""} aria-expanded={open} onClick={onToggle}>
           {title}
         </button>
@@ -831,7 +839,7 @@ export function RequestBlockView({
         ) : (
           SAID_STATES.has(block.state) && <StateMark state={block.state} redo={redone(block)} />
         )}
-        <span className="request-block-time"><Updated at={new Date(block.last).toISOString()} created={request.createdAt} /></span>
+        {!dated && <span className="request-block-time"><Updated at={updated} created={request.createdAt} /></span>}
       </header>
       {passive ? (
         <div className="request-look" data-wait-summary="">
@@ -839,9 +847,7 @@ export function RequestBlockView({
             <NextLine key={condition.task} next={condition} onShowBlock={onShowBlock} showLabel={false} />
           ))}
         </div>
-      ) : (
-        <>{firstLook}{progress}</>
-      )}
+      ) : firstLook}
       {action !== "confirm" && actionRow}
       {/* One row of ways in (R-55, design A §4 rule 3): follow up, the conversation and the details, each once, the
           same row folded and unfolded; the one shown folds it again. What it opens comes under the row. */}
@@ -887,7 +893,7 @@ export function RequestBlockView({
         <div className="request-block-body" id={bodyId} data-view={shown}>
           {shown === "cards" ? (
             <>
-              {passive && <>{firstLook}{progress}</>}
+              {passive && firstLook}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
                   {asks.map((ask) => ask.ask?.proposal ? (
@@ -1070,6 +1076,70 @@ function Tags({ tags }: { tags: (ReactNode | null)[] | null }) {
   return shown.length ? <span className="request-thread-tags">{shown}</span> : null;
 }
 
+/** Read only for an open thread or progress popup. An older Core may have no history endpoint. */
+function useRequestHistory(projectId: string, n: number, stamp: number) {
+  const [updates, setUpdates] = useState<RequestUpdates | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    readRequestUpdates(projectId, n, controller.signal).then((read) => {
+      if (!controller.signal.aborted) {
+        setUpdates(read);
+        setFailed(false);
+      }
+    }, () => { if (!controller.signal.aborted) setFailed(true); });
+    return () => controller.abort();
+  }, [projectId, n, stamp]);
+  return { updates, failed };
+}
+
+const recentText = strings({
+  loading: "Reading progress…", failed: "Could not read the latest progress.", empty: "No recorded progress yet.",
+  results: "Result submitted", more: "Earlier records are on the task", conversation: "Open conversation",
+}, {
+  loading: "正在读取进展…", failed: "暂时无法读取最新进展。", empty: "暂无进展记录。",
+  results: "已提交结果", more: "更早的记录见任务", conversation: "查看对话",
+});
+
+/** Use the same records and attribution as Conversation. Never substitute a project reply for progress. */
+function RecentProgress({ block, projectId, onConversation }: {
+  block: RequestBlock; projectId: string; onConversation: () => void;
+}) {
+  const language = useLanguage();
+  const t = recentText(language);
+  const words = blockText(language);
+  const { updates, failed } = useRequestHistory(projectId, block.request.n, block.last);
+  const entries = updateEntries(updates, block.request, block.look.now).reverse();
+  const describe = (entry: ThreadUpdate) => {
+    switch (entry.kind) {
+      case "progress": return entry.text;
+      case "result": return entry.answer?.text || entry.listed.map((d) => d.title).join(" · ") || entry.closing || t.results;
+      case "more": return t.more;
+      case "state":
+        return entry.to === "done" ? words.line.done(entry.task)
+          : entry.to === "cancelled" ? words.update.cancelled(entry.task) : words.update.reopened(entry.task);
+    }
+  };
+  return (
+    <>
+      {failed && <p role="status">{t.failed}</p>}
+      {!failed && !entries.length && <p role="status">{updates ? t.empty : t.loading}</p>}
+      <ol className="request-recent">
+        {entries.map((entry) => (
+          <li key={entry.id}>
+            <div>
+              <b>{entry.kind === "more" ? entry.task : entry.by?.name || entry.task}</b>
+              {entry.kind !== "more" && <When at={entry.at} />}
+              <p>{describe(entry)}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <button type="button" className="talk-link" onClick={onConversation}>{t.conversation}</button>
+    </>
+  );
+}
+
 /**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
@@ -1086,15 +1156,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
   const language = useLanguage();
   const t = blockText(language);
   const u = t.update;
-  // Read when it opens and again as the request changes; one that cannot be read (an older Core) keeps what it had.
-  const [updates, setUpdates] = useState<RequestUpdates | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    readRequestUpdates(common.projectId, request.n, controller.signal).then((read) => {
-      if (!controller.signal.aborted) setUpdates(read);
-    }, () => undefined);
-    return () => controller.abort();
-  }, [common.projectId, request.n, stamp]);
+  const { updates } = useRequestHistory(common.projectId, request.n, stamp);
   const p = progressText(language).follow;
   const nameOf = useFollowUpName();
   const tag = (text: string, kind?: "ok" | "wait" | "link" | "now") => <span key={text} className="request-thread-tag" data-tag={kind}>{text}</span>;
@@ -1221,19 +1283,33 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         );
     }
   };
-  const marked = new Set(focus ? [threadItem.reply(focus.reply), ...(focus.with ?? [])] : []);
+  const focusKey = focus && (focus.reply === null ? threadItem.mine : threadItem.reply(focus.reply));
+  const marked = new Set(focusKey ? [focusKey, ...(focus?.with ?? [])] : []);
+  const historyLoaded = updates !== null;
   // Each jump lands once; its flash ends with the conversation's view.
   useEffect(() => () => flash.current?.(), []);
   useEffect(() => {
     const ol = list.current;
-    if (!focus || !ol || landed.current === focus.seq) return;
-    landed.current = focus.seq;
-    const target = ol.querySelector<HTMLElement>(`:scope > li[data-reply="${focus.reply}"]`) ?? ol;
+    if (!focus || !ol) return;
+    const landedAlready = landed.current === focus.seq;
+    const target = ol.querySelector<HTMLElement>(`:scope > li[data-thread-item="${focusKey}"]`) ?? ol;
+    // The initial history read can insert rows above the selected message. Reveal it without taking focus again.
+    if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
-    scrollWithinHome(target, "center", smooth);
+    const scrolls = ol.scrollHeight > ol.clientHeight;
+    if (scrolls && target !== ol) {
+      const row = target.getBoundingClientRect();
+      const bounds = ol.getBoundingClientRect();
+      if (landedAlready && row.bottom > bounds.top && row.top < bounds.bottom) return;
+      const offset = row.top - bounds.top - ol.clientTop;
+      ol.scrollTop += offset - Math.max(0, (ol.clientHeight - row.height) / 2);
+    }
+    if (landedAlready) return;
+    landed.current = focus.seq;
+    scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
-  }, [focus, landed]);
+  }, [focus, focusKey, historyLoaded, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>
     item.kind === "reply" ? threadItem.reply(item.reply.n)
@@ -1241,8 +1317,8 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         : item.kind === "line" ? threadItem.line(request.lines.indexOf(item.line))
           : threadItem.mine;
   return (
-    <ol ref={list} className="request-thread" tabIndex={-1}>
-      {entries.map((entry, index) => {
+    <ol ref={list} className="request-thread" aria-label={t.chatTab} tabIndex={0}>
+      {entries.map((entry) => {
         if (entry.kind === "update") return updateItem(entry.update);
         if (entry.kind === "fold") {
           return (
@@ -1256,13 +1332,14 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         }
         const item = entry.item;
         const at = new Date(item.at).toISOString();
+        // Older progress can arrive after the jump. Keep the focused message mounted as its index changes.
         const key = keyOf(item);
         const mark = { "data-thread-item": key, "data-focus": marked.has(key) ? "" : undefined };
         switch (item.kind) {
           case "mine":
             // Words a proposal opened (YN-237 ④) are the lead's, which the user chose to make a request: said so, never "You".
             return (
-              <li key={index} data-who={request.from ? "proposal" : "you"} {...mark}>
+              <li key={key} data-who={request.from ? "proposal" : "you"} tabIndex={-1} {...mark}>
                 <b>{request.from ? t.proposed(request.from.n) : t.you}</b>
                 <MessageContent text={request.text} blocks={request.textBlocks ?? undefined} />
                 <When at={at} />
@@ -1271,7 +1348,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "reply":
             return (
-              <li key={index} data-who="you" data-reply={item.reply.n} tabIndex={-1} {...mark}>
+              <li key={key} data-who="you" data-reply={item.reply.n} tabIndex={-1} {...mark}>
                 <b>{t.followUp(item.reply.n)}</b>
                 <MessageContent text={item.reply.text} blocks={item.reply.textBlocks ?? undefined} />
                 <When at={at} />
@@ -1284,7 +1361,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "note":
             return (
-              <li key={index} data-who="project" data-note={request.notes.indexOf(item.note) + 1} {...mark}>
+              <li key={key} data-who="project" data-note={request.notes.indexOf(item.note) + 1} {...mark}>
                 <ProjectWord tip={p.deskTip(nameOf(item.note.by))}>{t.projectSaid}</ProjectWord>
                 <span><NoteText text={item.note.note} own={request.n} /></span>
                 <When at={at} />
@@ -1293,7 +1370,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
             );
           case "line":
             return (
-              <li key={index} data-who="core" {...mark}>
+              <li key={key} data-who="core" {...mark}>
                 <span>
                   {item.line.kind === "ask" ? t.line.ask(item.line.title) : t.line.done(item.line.title || item.line.task)}
                   {item.line.kind === "done" && item.at > firstFollowUp && <> {tag(t.tag.core, "link")}</>}

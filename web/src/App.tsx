@@ -35,7 +35,6 @@ import {
   ArrowUp,
   ArrowUpRight,
   Bell,
-  BellRing,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -1419,9 +1418,8 @@ export function App() {
     railOpen,
     inspector && !!agent && !homeOpen,
   );
-  // The rail's width as set (R-58): under 260 px its project rows take two
-  // lines and Next needs you leaves its shortcut to its tip; under 220 px the
-  // heading's title gives way to its buttons. A phone's list is the screen.
+  // Under 260 px the project rows use the compact layout. Under 220 px
+  // the heading's title gives way to its buttons. A phone's list is the screen.
   const railWidth = panelWidths.rail.width;
   const railWidthClass =
     phone || !panelWidths.rail.visible ? null : railWidth < 220 ? "tight" : railWidth < 260 ? "narrow" : null;
@@ -3899,9 +3897,7 @@ export function App() {
         ref={railBox}
         lang={langTag(language)}
         inert={phone && !phoneList ? true : undefined}
-        // How the rail's own width lays out its heading, Next needs you and
-        // project rows (R-58): its width as set, not measured. A phone's list is
-        // the whole screen.
+        // The heading and project rows follow the configured rail width (R-58).
         data-rail-width={railWidthClass ?? undefined}
       >
         <PanelResizeHandle side="rail" size={panelWidths.rail} />
@@ -3977,29 +3973,6 @@ export function App() {
               {searchLink.kind === "agent" ? shell.openLinkedAgent : searchLink.kind === "report" ? shell.openLinkedReport : shell.openLinkedMessage}
             </button>
           )}
-          {/* Next needs you (T-42): at the top of the list, on a phone too, while
-              something waits; its own row, so the heading fits any rail. In the
-              heading's box, which is the list's (R-58): its edges are the
-              project cards' edges. A narrow rail has no room for its shortcut:
-              its tip says it then. */}
-          {needsTargets.length > 0 && (() => {
-            const next = (
-              <button
-                type="button"
-                className="next-needs-you"
-                onClick={goNextNeedsYou}
-              >
-                <BellRing size={16} />
-                <span>{shell.nextNeedsYou}</span>
-                {!phone && !railWidthClass && <kbd>{shortcutModifier} {boundKeys.nextNeedsYou}</kbd>}
-              </button>
-            );
-            return railWidthClass ? (
-              <Tip side="right" describe={false} content={<TipText title={shell.nextNeedsYou} kbd={`${shortcutModifier} ${boundKeys.nextNeedsYou}`} />}>
-                {next}
-              </Tip>
-            ) : next;
-          })()}
         </div>
         <nav className="agent-list" aria-label={shell.agents}>
           {(() => {

@@ -662,7 +662,9 @@ function CardFiles({ section, projectId, files, onReport, agents }: { section: S
 }
 
 /** One file: a kept image opens in the viewer, a kept page in the Portal, any other on the report page. */
-function CardFileChip({ section, projectId, file, onReport, agents }: { section: Section; projectId: string; file: CardFile; onReport: ((from: HTMLElement) => void) | null; agents: Agent[] }) {
+export function CardFileChip({ section, projectId, file, onReport, agents, thumbnail }: {
+  section: Section; projectId: string; file: CardFile; onReport: ((from: HTMLElement) => void) | null; agents: Agent[]; thumbnail?: boolean;
+}) {
   const workspaceId = useContext(CardFoldWorkspace);
   const attachment = section.attachments.find((item) => item.name === file.name);
   const viewer = useKeptImagePreview(projectId, section, file.kind === "image" && file.kept ? attachment : undefined, attachment?.caption);
@@ -689,7 +691,9 @@ function CardFileChip({ section, projectId, file, onReport, agents }: { section:
             else onReport?.(event.currentTarget);
           }}
         >
-          <Icon size={12} aria-hidden="true" />
+          {thumbnail && inPlace && file.kind === "image" ? (
+            <img src={attachmentUrl(projectId, section.key, file.name, section.version)} alt="" loading="lazy" />
+          ) : <Icon size={12} aria-hidden="true" />}
           <span>{file.name}</span>
         </button>
       </Tip>

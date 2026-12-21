@@ -3994,12 +3994,11 @@ test("a Turn end read past on any device is not unseen on a new one; one that en
   }
 });
 
-test("the tab title and the app badge count what Home's tab counts; next needs you goes through Needs you and round again, never to a Turn end unseen (YN-3)", async () => {
+test("Home keeps its count without a Next needs you rail button, and Ctrl+J cycles through pending decisions only", async () => {
   const badges = [];
   const p = await mount({
     workspaceAgents: attentionAgents(),
     home: attentionHome(),
-    // A rail wide enough for the button's shortcut (R-58: a narrower one leaves it to its tip).
     storage: { ...startOnSora, "yuzuno.panel-widths": JSON.stringify({ rail: 302 }) },
     before: (w) => {
       w.document.title = "Yuzuno · test";
@@ -4007,16 +4006,21 @@ test("the tab title and the app badge count what Home's tab counts; next needs y
       w.navigator.clearAppBadge = async () => badges.push(0);
     },
   });
-  const press = () => p.w.dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true }));
+  const press = () => {
+    const event = new p.w.KeyboardEvent("keydown", { key: "j", ctrlKey: true, bubbles: true, cancelable: true });
+    p.w.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, "the page took Ctrl+J");
+  };
   try {
     // Sora's request and question, and Mori's Ask.
     await waitFor(() => p.doc.title === "(3) Yuzuno · test", `the title counts: ${p.doc.title}`);
     assert.equal(badges.at(-1), 3);
-    const button = p.doc.querySelector(".next-needs-you");
-    // Its name and shortcut are on it; no tip repeats them (YN-44).
-    assert.equal(p.doc.querySelector(".rail").hasAttribute("data-rail-width"), false, "a wide rail");
-    assert.equal(button.hasAttribute("title"), false);
-    assert.match(button.textContent, /^Next needs youCtrl J$/);
+    const rail = p.doc.querySelector(".rail");
+    assert.equal(rail.hasAttribute("data-rail-width"), false, "a wide rail");
+    assert.equal(rail.querySelector(".next-needs-you"), null);
+    assert.equal(p.button("Next needs you", rail), undefined);
+    assert.equal(p.button("Home").querySelector(".nav-count").textContent, "3");
+    assert.equal(p.doc.querySelectorAll(".home-needs-you [data-needs-you]").length, 3);
     // Home is open: the first is Mori's Ask, there.
     press();
     await waitFor(() => p.scrolled.some((el) => el.id === "home-section-p-app-release"), "the Ask is shown on Home");
@@ -4024,8 +4028,8 @@ test("the tab title and the app badge count what Home's tab counts; next needs y
     press();
     await waitFor(() => shown(p) === "Sora", "then Sora, whose request and question wait");
     // Mori's failed and Hana's finished Turns, not seen here, are not in the round.
-    button.click();
-    await waitFor(() => p.doc.querySelector(".home-view"), "and round again to the Ask");
+    press();
+    await waitFor(() => p.doc.activeElement?.id === "home-section-p-app-release", "and round again to the Ask on Home");
     assert.equal(p.w.localStorage.getItem("yuzuno.turnSeen.ws-home"), null, "neither Mori's nor Hana's conversation was shown");
     assert.deepEqual(p.errors, []);
   } finally {
@@ -4807,7 +4811,7 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
 
 // R-58: the rail's heading is one line, its title and buttons; Closed is an
 // entry at the list's end, its count on it, and the closed list's heading is
-// the way back. Next needs you sits in the rail's top, over the list's box.
+// the way back.
 test("the rail's Closed entry at the list's end opens the closed Agents; its heading goes back (R-58)", async () => {
   const closed = { ...base, id: "z", name: "Pine", cwd: "/w/app", projectId: "p-app", unreadCount: 0, closedAt: "2026-11-01T00:00:00Z" };
   const p = await mount({ workspaceAgents: [...agents, closed] });
@@ -4815,12 +4819,9 @@ test("the rail's Closed entry at the list's end opens the closed Agents; its hea
     const rail = p.doc.querySelector(".rail");
     assert.equal(rail.querySelector(".agent-scope"), null, "no Active / Closed pill");
     assert.equal(rail.querySelector(".rail-heading > span").textContent, "YOUR AGENTS");
-    await waitFor(() => rail.querySelector(".rail-top .next-needs-you"), "Next needs you, in the rail's top");
-    // A 1024 px window's rail is 220 px: narrow, so the shortcut is left to the button's tip.
-    const next = rail.querySelector(".rail-top .next-needs-you");
+    await waitFor(() => p.button("Home").querySelector(".nav-count")?.textContent === "2", "two decisions on Home");
     assert.equal(rail.dataset.railWidth, "narrow");
-    assert.equal(next.textContent, "Next needs you");
-    assert.equal(next.hasAttribute("title"), false);
+    assert.equal(rail.querySelector(".next-needs-you"), null, "no separate button in a narrow rail");
     const entry = rail.querySelector(".closed-entry");
     assert.ok(entry, "a Closed entry");
     assert.equal(entry.getAttribute("aria-label"), "Show closed agents (1)");

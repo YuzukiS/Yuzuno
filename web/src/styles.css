@@ -353,11 +353,11 @@ p {
   flex-direction: column;
   min-height: 0;
 }
-/* The heading and Next needs you share the list's box (R-58): the same side
-   padding, and the same room kept for the list's scrollbar, so their edges
-   are the project cards' edges at any width. The gutter is a scrollbar's
-   width where the platform's scrollbar takes room, nothing where it floats. */
+/* Match the list's side padding and scrollbar gutter so the heading
+   stays aligned with the project cards at any rail width (R-58). */
 .rail-top {
+  /* When space runs out, let the agent list scroll below the controls. */
+  flex: none;
   padding: 12px 12px 0;
   overflow: hidden;
   scrollbar-gutter: stable;
