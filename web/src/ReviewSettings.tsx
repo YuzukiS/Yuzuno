@@ -1,10 +1,18 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "./api";
+import { ChoiceChips } from "./ChoiceChips";
+import { nameOf } from "./executor-routing-text";
 import { strings, useStrings } from "./i18n";
+import { draftOf, itemPlace as itemPlaceOf, reviewerWords, sameDraft, type OrderDraft } from "./review-order";
+import { OrderEditor, OrderNotices, unsavable, useOrderState } from "./ReviewOrder";
 import { useSaveBarPart } from "./SettingsSaveBar";
 import type { Model } from "./types";
 import "./pr-reviews.css";
 import { Tip, TipText } from "./Tip";
+
+/** How a project's new reviews choose their reviewer (YN-291): what the Workspace says, its own fixed reviewer, or
+ * an order of its own. */
+type Mode = "inherit" | "fixed" | "order";
 
 type Reviewer = { harness: "codex" | "claude"; model: string };
 type Source = "project" | "workspace" | "builtin";
@@ -46,6 +54,16 @@ const text = strings({
   useBuiltIn: "Use built-in",
   saving: "Saving…",
   save: "Save review settings",
+  // YN-291: a project's choice, and the Workspace's review order when it is on.
+  projectHow: "New reviews of this project",
+  modeInherit: "Inherit the Workspace's",
+  modeFixed: "A fixed reviewer (this project)",
+  modeOrder: "An order (this project)",
+  inheritsOrder: (names: string, source: Source) => `Inherits the review order ${source === "workspace" ? "set for this Workspace" : "built in"}: ${names || "no candidate is on"}.`,
+  ownOrder: "This project chooses its reviewer by its own review order.",
+  byOrder: "By order",
+  orderSep: " → ",
+  workspaceOrder: "New reviews follow the Workspace's review order (Executor routing → Reviews). This reviewer is used again when the order is off.",
 }, {
   section: "代码审查设置",
   title: "代码审查",
@@ -69,6 +87,15 @@ const text = strings({
   useBuiltIn: "使用内置",
   saving: "正在保存…",
   save: "保存审查设置",
+  projectHow: "此项目的新审查",
+  modeInherit: "继承 Workspace",
+  modeFixed: "固定审查者（本项目）",
+  modeOrder: "按顺序（本项目）",
+  inheritsOrder: (names, source) => `继承${source === "workspace" ? "为此 Workspace 设置的" : "内置的"}审查顺序：${names || "没有开着的候选"}。`,
+  ownOrder: "此项目按它自己的审查顺序选审查者。",
+  byOrder: "按顺序",
+  orderSep: " → ",
+  workspaceOrder: "新审查现在按 Workspace 的审查顺序选审查者（执行者路由 → 审查）。关掉顺序后，才会再用这里的审查者。",
 });
 
 /**
@@ -86,6 +113,10 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  // YN-291: this scope's review order, as Core keeps it; no view on a Core without one, which shows this block as before.
+  const order = useOrderState(projectId, active);
+  const orderView = order.view;
+  const [mode, setMode] = useState<Mode | null>(null);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -153,16 +184,18 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
   }
   /** Deletes this Workspace's (or project's) choice: new reviews use the
    * built-in reviewer (or, for a project, what it inherits). */
-  async function useBuiltIn() {
-    if (saving) return;
+  async function useBuiltIn(): Promise<boolean> {
+    if (saving) return false;
     setSaving(true);
     setError("");
     try {
       const value = await api<Settings>(path, { method: "DELETE" });
       setSaved(value);
       setDraft(value);
+      return true;
     } catch (e) {
       setError(errorText(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -173,14 +206,125 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
   // What can be cleared: this Workspace's choice, or the project's own.
   const own = projectId ? !!saved?.saved : saved?.source === "workspace";
   const locked = saving || disabled;
+  const modelReady = !!draft?.model && !(draft?.harness === "claude" && (loading || !selected));
+  // A project's choice of how (YN-291), once Core keeps review orders: inherit, its own fixed reviewer, or its own
+  // order. Saved as one change: inherit deletes the project's order and reviewer, a fixed reviewer deletes its order
+  // and saves the reviewer, an order is saved on.
+  const choosing = !!projectId && !!orderView;
+  const savedMode: Mode = orderView?.order?.enabled ? "order" : saved?.saved ? "fixed" : "inherit";
+  const shown: Mode = mode ?? savedMode;
+  const orderDraft: OrderDraft | null = order.draft ? { ...order.draft, enabled: true } : null;
+  const orderChanged = !!orderView && !!orderDraft && (!orderView.order?.enabled || !sameDraft(orderDraft, draftOf(orderView.order)));
+  const projectChanged = choosing && (shown === "inherit" ? savedMode !== "inherit" : shown === "fixed" ? savedMode !== "fixed" || changed : orderChanged);
+  const projectReady = shown === "fixed" ? modelReady
+    : shown === "order" ? !!orderView && !!orderDraft && !order.conflict && orderDraft.items.length > 0 && !unsavable(orderDraft, orderView).length : true;
+  async function saveProject(): Promise<boolean> {
+    if (shown === "order") {
+      const ok = await order.save(orderDraft);
+      if (ok) setMode(null);
+      return ok;
+    }
+    setError("");
+    if ((shown === "inherit" || orderView?.order) && !(await order.remove())) return false;
+    const ok = shown === "inherit" ? await useBuiltIn() : await save();
+    if (ok) setMode(null);
+    return ok;
+  }
+  const discard = () => {
+    setError("");
+    setDraft(saved);
+    setMode(null);
+    if (orderView) order.adopt(orderView);
+  };
   // On a page with a save bar (YN-8) the change joins it, once a model is
   // there to save; elsewhere this block has its own Save. Back to the
   // inherited reviewer stays a command here.
-  const inBar = useSaveBarPart(`review:${projectId ?? "workspace"}`, changed && draft && saved && !disabled ? {
-    ready: !!draft.model && !(draft.harness === "claude" && (loading || !selected)),
-    save,
-    discard: () => { setError(""); setDraft(saved); },
+  const inBar = useSaveBarPart(`review:${projectId ?? "workspace"}`, (choosing ? projectChanged : changed) && draft && saved && !disabled ? {
+    ready: choosing ? projectReady : modelReady,
+    save: choosing ? saveProject : save,
+    discard,
   } : null);
+  const candidateName = (id: string) => {
+    const c = orderView?.candidates.find((x) => x.id === id);
+    return c ? nameOf(c) : id;
+  };
+  const inherited = orderView?.inherited;
+  const inheritsWords = inherited?.mode === "order"
+    ? t.inheritsOrder((inherited.order?.items ?? []).filter((i) => i.enabled).map((i) => candidateName(i.id)).join(t.orderSep), inherited.source)
+    : inherited?.fixed ? t.inherits(reviewerWords(inherited.fixed.harness, inherited.fixed.model), inherited.fixed.source === "workspace" || inherited.source === "workspace" ? "workspace" : "builtin")
+    : saved?.inherited ? t.inherits(reviewerName(saved.inherited), saved.inherited.source) : "";
+  const byOrder = orderView?.effective.mode === "order";
+  const reviewerRows = draft && (
+    <>
+      <label className="settings-row">
+        <span className="settings-row-main">
+          <span className="settings-row-title">{t.harness}</span>
+          <span className="settings-row-help">{t.harnessHelp}</span>
+        </span>
+        <select
+          className="settings-select"
+          aria-label={t.harnessLabel}
+          value={draft.harness}
+          disabled={locked}
+          onChange={(e) => {
+            const harness = e.target.value as Settings["harness"];
+            setError("");
+            setDraft({
+              harness,
+              model:
+                harness === "codex"
+                  ? "gpt-6.1-sol"
+                  : saved?.harness === "claude"
+                    ? saved.model
+                    : "",
+            });
+          }}
+        >
+          <option value="codex">Codex</option>
+          <option value="claude">Claude Code</option>
+        </select>
+      </label>
+      <label className="settings-row">
+        <span className="settings-row-main">
+          <span className="settings-row-title">{t.model}</span>
+          {draft.harness === "claude" && loading ? (
+            <span className="settings-row-help" role="status">
+              {t.loadingModels}
+            </span>
+          ) : (
+            <span className="settings-row-help">
+              {(draft.harness === "claude" && selected?.description) || t.modelHelp}
+            </span>
+          )}
+        </span>
+        <select
+          className="settings-select"
+          aria-label={t.modelLabel}
+          value={draft.model}
+          disabled={locked || (draft.harness === "claude" && loading)}
+          onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+        >
+          {draft.harness === "codex" ? (
+            <option value="gpt-6.1-sol">GPT-6.1 Sol</option>
+          ) : (
+            <>
+              {!selected && (
+                <option value={draft.model}>
+                  {draft.model || t.chooseModel}
+                </option>
+              )}
+              {models.map((m) => (
+                <option key={m.id} value={m.model}>
+                  {m.displayName}
+                  {m.isDefault ? t.isDefault : ""}
+                </option>
+              ))}
+            </>
+          )}
+        </select>
+      </label>
+    </>
+  );
   return (
     <section
       id={projectId ? undefined : "settings-review"}
@@ -191,94 +335,64 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
         <div>
           <h3>{t.title}</h3>
           <p>{projectId ? t.projectIntro : t.intro}</p>
-          {saved?.source && (
+          {choosing ? (
+            <p className="settings-row-help review-settings-source" data-source={orderView.effective.source}>
+              {savedMode === "order" ? t.ownOrder
+                : savedMode === "fixed" ? t.source("project", saved?.builtIn ? reviewerName(saved.builtIn) : null)
+                : inheritsWords}
+            </p>
+          ) : saved?.source && (
             <p className="settings-row-help review-settings-source" data-source={saved.source}>
               {projectId && saved.inherited && !saved.saved
                 ? t.inherits(reviewerName(saved.inherited), saved.inherited.source)
                 : t.source(saved.source, saved.builtIn && saved.source !== "builtin" ? reviewerName(saved.builtIn) : null)}
             </p>
           )}
+          {!projectId && byOrder && <p className="settings-row-help review-settings-order-note">{t.workspaceOrder}</p>}
         </div>
         {saved && (
           <Tip content={<TipText title={t.inUse} />}>
             <span className="settings-current">
-              {saved.harness === "claude" ? "Claude Code" : "Codex"} ·{" "}
-              {saved.harness === "codex" && saved.model === "gpt-6.1-sol"
-                ? "GPT-6.1 Sol"
-                : models.find((m) => m.model === saved.model)?.displayName || saved.model}
+              {byOrder ? t.byOrder : <>
+                {saved.harness === "claude" ? "Claude Code" : "Codex"} ·{" "}
+                {saved.harness === "codex" && saved.model === "gpt-6.1-sol"
+                  ? "GPT-6.1 Sol"
+                  : models.find((m) => m.model === saved.model)?.displayName || saved.model}
+              </>}
             </span>
           </Tip>
         )}
       </header>
-      {draft && (
+      {choosing && <OrderNotices state={order} />}
+      {draft && choosing && (
         <div className="settings-group">
-          <label className="settings-row">
-            <span className="settings-row-main">
-              <span className="settings-row-title">{t.harness}</span>
-              <span className="settings-row-help">{t.harnessHelp}</span>
-            </span>
-            <select
-              className="settings-select"
-              aria-label={t.harnessLabel}
-              value={draft.harness}
-              disabled={locked}
-              onChange={(e) => {
-                const harness = e.target.value as Settings["harness"];
-                setError("");
-                setDraft({
-                  harness,
-                  model:
-                    harness === "codex"
-                      ? "gpt-6.1-sol"
-                      : saved?.harness === "claude"
-                        ? saved.model
-                        : "",
-                });
-              }}
-            >
-              <option value="codex">Codex</option>
-              <option value="claude">Claude Code</option>
-            </select>
-          </label>
-          <label className="settings-row">
-            <span className="settings-row-main">
-              <span className="settings-row-title">{t.model}</span>
-              {draft.harness === "claude" && loading ? (
-                <span className="settings-row-help" role="status">
-                  {t.loadingModels}
-                </span>
-              ) : (
-                <span className="settings-row-help">
-                  {(draft.harness === "claude" && selected?.description) || t.modelHelp}
-                </span>
-              )}
-            </span>
-            <select
-              className="settings-select"
-              aria-label={t.modelLabel}
-              value={draft.model}
-              disabled={locked || (draft.harness === "claude" && loading)}
-              onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-            >
-              {draft.harness === "codex" ? (
-                <option value="gpt-6.1-sol">GPT-6.1 Sol</option>
-              ) : (
-                <>
-                  {!selected && (
-                    <option value={draft.model}>
-                      {draft.model || t.chooseModel}
-                    </option>
-                  )}
-                  {models.map((m) => (
-                    <option key={m.id} value={m.model}>
-                      {m.displayName}
-                      {m.isDefault ? t.isDefault : ""}
-                    </option>
-                  ))}
-                </>
-              )}
-            </select>
-          </label>
+          <div className="settings-row">
+            <div className="settings-row-main">
+              <ChoiceChips className="review-mode" label={t.projectHow} value={shown} disabled={locked}
+                choices={[{ value: "inherit", label: t.modeInherit }, { value: "fixed", label: t.modeFixed }, { value: "order", label: t.modeOrder }]}
+                onChange={(value) => { setError(""); setMode(value as Mode); }} />
+              {shown === "inherit" && <p className="settings-row-help review-settings-inherits">{inheritsWords}</p>}
+            </div>
+          </div>
+          {shown === "fixed" && reviewerRows}
+          {!inBar && (projectChanged || saving) && (
+            <div className="settings-row settings-row-end">
+              <div className="settings-row-action">
+                <button type="button" className="primary-button" disabled={locked || !projectReady} onClick={() => void saveProject()}>
+                  {saving ? t.saving : t.save}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+      {choosing && shown === "order" && orderDraft && (
+        <OrderEditor view={orderView} draft={orderDraft} edit={order.edit} active={active} changed={projectChanged} projectId={projectId}
+          refusedAt={itemPlaceOf(order.refused?.path)} disabled={locked} />
+      )}
+      {draft && !choosing && (
+        <div className="settings-group">
+          {reviewerRows}
           {/* Saving is offered only once something has changed. */}
           {(own || (!inBar && (changed || saving))) && (
             <div className="settings-row settings-row-end">
@@ -292,11 +406,7 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
                   <button
                     type="button"
                     className="primary-button"
-                    disabled={
-                      locked ||
-                      !draft.model ||
-                      (draft.harness === "claude" && (loading || !selected))
-                    }
+                    disabled={locked || !modelReady}
                     onClick={() => void save()}
                   >
                     {saving ? t.saving : t.save}

@@ -2,6 +2,7 @@ import { Fragment } from "react";
 import { strings, useLanguage } from "../i18n";
 import { useTimeDisplay } from "../time-preferences";
 import { Tip, TipText } from "../Tip";
+import { recoveryClass, recoveryText } from "../review-recovery";
 import { absolute, relative } from "./format";
 import type { BlockDelivery, DeliveryItem, DeliveryLine, DeliveryStage } from "./request-delivery";
 
@@ -86,8 +87,13 @@ const TONE: Record<DeliveryStage, "fix" | "run" | "wait" | "done"> = {
 type Text = ReturnType<typeof deliveryText>;
 
 /** An open PR's stage in words, with what the facts add: the failed checks, the blocking findings, why the queue stopped. */
-export function stageWords(item: DeliveryItem, t: Text) {
+export function stageWords(item: DeliveryItem, t: Text, r: ReturnType<typeof recoveryText> = recoveryText("en")) {
   let words = t.stage[item.stage](item.failed);
+  // YN-291: a review that stopped on a known failure says why, and what to do.
+  if (item.stage === "reviewUnfinished" && item.stopped) {
+    const cls = recoveryClass(item.stopped.class);
+    words = r.stopped(r.reason[cls], r.recovery[cls]);
+  }
   if (item.stage === "reviewChanges" && item.blocking.length) words += t.findings(item.blocking.map(([p, n]) => `${p}×${n}`));
   if (item.stage === "queueStopped" && item.reason) words += t.reason(item.reason);
   if (item.stage === "reviewWaiting" && item.earlierReview) words += t.earlier;
@@ -114,6 +120,7 @@ function Checked({ item, t }: { item: DeliveryItem; t: Text }) {
 
 function Line({ line, t }: { line: DeliveryLine; t: Text }) {
   const first = line.items[0];
+  const r = recoveryText(useLanguage());
   return (
     <li data-stage={line.stage} data-tone={TONE[line.stage]}>
       <span className="request-delivery-mark" aria-hidden="true" />
@@ -126,7 +133,7 @@ function Line({ line, t }: { line: DeliveryLine; t: Text }) {
             </Tip>
           </Fragment>
         ))}{" "}
-        {stageWords(first, t)}
+        {stageWords(first, t, r)}
       </span>
       {line.items.length === 1 && first.at && <Checked item={first} t={t} />}
     </li>

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { ChevronDown, ChevronUp, CircleAlert, CircleHelp, Clock, Gauge, GripVertical, Layers, Monitor, Pencil, Plus, Tag, Wallet } from "lucide-react";
+import { ChevronDown, ChevronUp, CircleAlert, Clock, GripVertical, Pencil, Plus, Wallet } from "lucide-react";
 import { api, errorText } from "./api";
-import { PRESETS, PolicyRefused, isKnown, modelShort, moved, newCandidateId, pathPlace, presetCandidates, readPolicy, savePolicy, tiersOf, type AnyCondition, type Candidate, type Harness, type NamedMachine, type Policy, type PolicyView, type PresetId } from "./executor-routing";
+import { PRESETS, PolicyRefused, modelShort, moved, newCandidateId, pathPlace, presetCandidates, readPolicy, savePolicy, type Candidate, type Harness, type NamedMachine, type Policy, type PolicyView, type PresetId } from "./executor-routing";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
 import { langTag, useLanguage } from "./i18n";
 import { ROUTING_CREDENTIALS_CHANGED, readAccountsShared, readKeys, type AccountsView, type RoutingKey } from "./routing-keys";
@@ -10,20 +10,23 @@ import { RoutingSimulate } from "./RoutingSimulate";
 import { RoutingTemplates } from "./RoutingTemplates";
 import type { RouteCandidate, RouteRecord } from "./routing-live";
 import { useSaveBarPart } from "./SettingsSaveBar";
-import { Tip, TipText } from "./Tip";
 import { timeFormatter, useTimeDisplay } from "./time-preferences";
-import { chipText, harnessName, nameOf, problemsOf, slotWords, titleOf, usdFits, zoneWords, credentialWords, text, type Text } from "./executor-routing-text";
+import { harnessName, nameOf, problemsOf, titleOf, usdFits, credentialWords, text, type Text } from "./executor-routing-text";
 import { CandidateEditor } from "./RoutingCandidateEditor";
+import { ConditionChips } from "./RoutingChips";
+import { ReviewOrder } from "./ReviewOrder";
 import "./executor-routing.css";
 
 const savedAt = timeFormatter({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const chipIcon = (c: AnyCondition) => (c.kind === "timeWindow" ? Clock : c.kind === "quota" ? Gauge : c.kind === "dailyApiCap" ? Wallet : c.kind === "machine" ? Monitor : CircleHelp);
 
 /** Settings → Executor routing: the ordered candidates (YN-49 S4a), saved
  * whole against the version read, through the page's save bar. */
-export function ExecutorRouting({ active, onManageKeys }: { active: boolean; onManageKeys?: () => void }) {
+export function ExecutorRouting({ active, onManageKeys, onOpenReview }: { active: boolean; onManageKeys?: () => void; onOpenReview?: () => void }) {
   const language = useLanguage();
   const t = text(language);
+  // YN-291: executors' order, or reviews' (the review order); each tab keeps its own draft and part of the save bar.
+  const [tab, setTab] = useState<"execution" | "review">("execution");
+  const [reviewSeen, setReviewSeen] = useState(false);
   const time = useTimeDisplay();
   const [view, setView] = useState<PolicyView | null>(null);
   const [draft, setDraft] = useState<Policy | null>(null);
@@ -105,7 +108,7 @@ export function ExecutorRouting({ active, onManageKeys }: { active: boolean; onM
   const invalid = [...problems.values()].some((p) => p.length > 0) || capBad;
   // What Core would choose now, by this page's policy, unsaved changes included
   // (S4b); not asked while the draft can't be saved.
-  const evaluation = useLiveRouting(policy, active && !!view, invalid);
+  const evaluation = useLiveRouting(policy, active && !!view && tab === "execution", invalid);
   const edit = (change: (p: Policy) => Policy) => { setDraft((p) => (p ? change(p) : p)); setRefused(null); setSaveError(""); };
   const editCandidate = (id: string, change: (c: Candidate) => Candidate) =>
     edit((p) => ({ ...p, candidates: p.candidates.map((c) => (c.id === id ? change(c) : c)) }));
@@ -155,7 +158,15 @@ export function ExecutorRouting({ active, onManageKeys }: { active: boolean; onM
   const refusedId = refusedPlace.candidate != null ? policy?.candidates[refusedPlace.candidate]?.id : undefined;
 
   return (
-    <section className="settings-section executor-routing" aria-labelledby="routing-title" lang={langTag(language)}>
+    <section className="settings-section executor-routing" aria-labelledby={tab === "review" ? "review-order-title" : "routing-title"} lang={langTag(language)}>
+      <div className="routing-seg routing-tabs" role="group" aria-label={t.tabsLabel}>
+        <button type="button" aria-pressed={tab === "execution"} onClick={() => setTab("execution")}>{t.tabExecution}</button>
+        <button type="button" aria-pressed={tab === "review"} onClick={() => { setTab("review"); setReviewSeen(true); }}>{t.tabReview}</button>
+      </div>
+      {reviewSeen && <div className="routing-tab" hidden={tab !== "review"}>
+        <ReviewOrder active={active} machines={machines} onOpenReview={onOpenReview} />
+      </div>}
+      <div className="routing-tab" hidden={tab !== "execution"}>
       <header className="settings-section-heading">
         <div>
           <h3 id="routing-title">{t.title}</h3>
@@ -262,6 +273,7 @@ export function ExecutorRouting({ active, onManageKeys }: { active: boolean; onM
           return c ? nameOf(c) : fallback?.label || [fallback?.harness && (harnessName[fallback.harness as Harness] ?? fallback.harness), modelShort(fallback?.model ?? "")].filter(Boolean).join(" · ") || id;
         }} />
       </>}
+      </div>
     </section>
   );
 }
@@ -324,7 +336,6 @@ function CandidateList({ policy, t, keys, accounts, machines, live, open, proble
         const issues = problems.get(c.id) ?? [];
         const expanded = open === c.id;
         const dragging = drag?.from === i;
-        const readingBound = c.conditions.some((x) => x.kind === "quota") || c.credential.kind === "pool";
         const now: RouteCandidate | undefined = live?.candidates.find((x) => x.id === c.id);
         return (
           <li key={c.id} className={`routing-cand${c.enabled ? "" : " is-disabled"}${dragging ? " is-dragging" : ""}${refusedId === c.id ? " is-refused" : ""}${now?.state === "chosen" ? " is-chosen" : ""}`}
@@ -364,22 +375,7 @@ function CandidateList({ policy, t, keys, accounts, machines, live, open, proble
               </div>
             </div>
             <div className="routing-cand-body">
-              <div className="routing-chips">
-                {c.conditions.map((cond, n) => {
-                  const Icon = chipIcon(cond);
-                  const chip = <span key={n} className="routing-chip"><Icon size={13} aria-hidden="true" /><span>{chipText(cond, t, machines)}</span></span>;
-                  // A time window's chip names its first period; its tip has every one (YN-44's Tip).
-                  return isKnown(cond) && cond.kind === "timeWindow"
-                    ? <Tip key={n} content={<TipText title={`${t.timeWindow} · ${zoneWords(cond.schedule, t)}`} status={cond.inside ? t.insideOption : t.outsideOption}
-                        body={cond.schedule.slots.map((slot) => slotWords(slot, t)).join(t.slotJoin)} />}>{chip}</Tip>
-                    : chip;
-                })}
-                {c.credential.kind === "pool" && <span className="routing-chip"><Layers size={13} aria-hidden="true" /><span>{t.chipPick(c.credential.pick)}</span></span>}
-                {readingBound && <span className="routing-chip"><CircleHelp size={13} aria-hidden="true" /><span>{c.unknown === "pass" ? t.chipPass : t.chipSkip}</span></span>}
-                {/* YN-70: only when it takes one kind of work; both is as before, and says nothing. */}
-                {tiersOf(c).length === 1 && <span className="routing-chip routing-chip-tier"><Tag size={13} aria-hidden="true" />
-                  <span>{tiersOf(c)[0] === "strong" ? t.chipStrongOnly : t.chipFastOnly}</span></span>}
-              </div>
+              <ConditionChips c={c} t={t} machines={machines} />
               <CandidateLive live={now} />
               {expanded && (
                 <CandidateEditor c={c} t={t} keys={keys ?? []} keysRead={keys !== null} accounts={accounts} machines={machines} issues={issues} refusedCondition={refusedId === c.id ? refusedCondition : undefined}

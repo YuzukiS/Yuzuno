@@ -17,6 +17,8 @@ import {
 } from "./review-scope";
 import "./pr-reviews.css";
 import { randomId } from "./random-id";
+import { attemptsOf, type ReviewAttempt } from "./review-order";
+import { AttemptTrail } from "./ReviewAttempts";
 
 type Finding = {
   title: string;
@@ -75,9 +77,13 @@ type Review = {
   scope?: ReviewScope | null;
   scopeConclusion?: string | null;
   evidence?: ScopeEvidence[] | null;
+  /** YN-291: each attempt of a round chosen by a review order (a list row may carry only how many), and that order. */
+  attempts?: unknown;
+  reviewRoute?: { source?: string } | null;
 };
 type Page = {
-  settings?: { harness: string; model: string };
+  /** A review order's settings name no harness (YN-291 §2.8): `mode` "order". */
+  settings?: { harness?: string; model?: string; mode?: string; source?: string };
   reviews: Review[];
   hasMore: boolean;
   nextBefore: number | null;
@@ -96,6 +102,7 @@ const reviewsText = strings({
   title: "PR reviews",
   intro: (harness: string, model: string) =>
     `Review the full PR with ${harness} (${model}). Source is read only; tests are not run. Findings are the model’s assessment.`,
+  introOrder: (project: boolean) => `Review the full PR with the first reviewer of ${project ? "the project’s" : "the Workspace’s"} review order that can review now. Source is read only; tests are not run. Findings are the model’s assessment.`,
   notify: "Notify when finished",
   recipient: "Review result recipient",
   taskOnly: "Show in this task only",
@@ -144,6 +151,7 @@ const reviewsText = strings({
 }, {
   title: "PR 审查",
   intro: (harness, model) => `用 ${harness}（${model}）审查整个 PR。只读取源码，不运行测试。发现是模型的评估。`,
+  introOrder: (project) => `用${project ? "项目" : " Workspace "}的审查顺序里此刻第一位能审查的审查者审查整个 PR。只读取源码，不运行测试。发现是模型的评估。`,
   notify: "完成后通知",
   recipient: "审查结果的接收方",
   taskOnly: "只在此任务中显示",
@@ -222,6 +230,8 @@ export function PrReviews({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [reports, setReports] = useState<Record<string, string>>({});
+  // A round's attempts read with its record, when its list row carries only how many (YN-291).
+  const [trails, setTrails] = useState<Record<string, ReviewAttempt[]>>({});
   const [focused, setFocused] = useState<Review | null>(null);
   const focusedElement = useRef<HTMLElement | null>(null);
   const generation = useRef(0);
@@ -307,6 +317,7 @@ export function PrReviews({
     mounted.current = true;
     setPage(null);
     setReports({});
+    setTrails({});
     setError("");
     setBusy(false);
     setNotifyAgentId("");
@@ -383,6 +394,8 @@ export function PrReviews({
           ...old,
           [id]: value.rawReport || "",
         }));
+      if (value && Array.isArray(value.attempts))
+        setTrails((old) => ({ ...old, [id]: attemptsOf(value.attempts) }));
       return value;
     },
     [taskId, request],
@@ -401,6 +414,15 @@ export function PrReviews({
       : page.reviews
     : [];
   const loaded = page !== null;
+  // A finished round whose row says only how many attempts it had is read once, for its trail.
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    for (const r of shown) {
+      if (typeof r.attempts !== "number" || r.attempts < 1 || active(r) || asked.current.has(r.id)) continue;
+      asked.current.add(r.id);
+      void original(r.id);
+    }
+  }, [shown, original]);
   // The review a link names settles once, where it landed (T-19 GH-06): once
   // what it sits in has come in (the task's detail, collab-detail-in), so the
   // settle is seen whole, and then as after a smooth jump, once it holds still.
@@ -427,7 +449,7 @@ export function PrReviews({
       {controls && (
         <>
       <p className="github-hint">
-        {t.intro(
+        {page?.settings?.mode === "order" ? t.introOrder(page.settings.source === "project") : t.intro(
           // Named as it is: only an answer without a harness is Codex's, the reviewer before others could be chosen.
           harnessName(page?.settings?.harness) ?? page?.settings?.harness ?? "Codex",
           page?.settings?.model || "gpt-6.1-sol",
@@ -529,6 +551,11 @@ export function PrReviews({
             {(link?.stale || outdated === null) && (
               <p className="github-hint">{t.unverified}</p>
             )}
+            <AttemptTrail
+              attempts={Array.isArray(r.attempts) ? attemptsOf(r.attempts) : trails[r.id] ?? []}
+              source={r.reviewRoute?.source}
+              finished={!active(r)}
+            />
             <details>
               <summary>
                 {t.reviewed(short(r.headSha, t.pending), short(r.baseSha, t.pending))}

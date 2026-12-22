@@ -73,3 +73,75 @@
 .pr-review-run.focused {
   border-color: var(--accent-ink);
 }
+
+/* YN-291: a round's attempts, each a card on a line; a stopped round's way on under them. */
+.pr-review-attempts {
+  margin: 8px 0;
+  font-size: 12px;
+}
+.pr-review-run .pr-review-attempts-head {
+  margin: 0 0 6px;
+  color: var(--text-secondary);
+}
+.pr-review-attempts ol {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-left: 2px solid var(--line);
+  list-style: none;
+}
+.pr-review-attempt {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-soft) 40%, var(--surface-raised, var(--paper)));
+}
+/* Its dot on the line: green when it completed, the error ink when it failed. */
+.pr-review-attempt::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: -20px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-quiet);
+}
+.pr-review-attempt[data-outcome="completed"]::before { background: var(--accent-ink, var(--green)); }
+.pr-review-attempt[data-outcome="failed"]::before { background: var(--error-ink, var(--danger, #9c3f25)); }
+.pr-review-attempt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.pr-review-tag {
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.pr-review-tag.is-completed { border-color: transparent; background: var(--accent-wash, color-mix(in srgb, var(--green) 14%, transparent)); color: var(--accent-ink, var(--green)); }
+.pr-review-tag.is-failed,
+.pr-review-tag.is-failure { border-color: transparent; background: var(--error-wash, #fbefe9); color: var(--error-ink, #9c3f25); }
+:root[data-theme="dark"] .pr-review-tag:is(.is-failed, .is-failure) { background: var(--error-wash, #45302a); color: var(--error-ink, #f2b9a1); }
+.pr-review-run .pr-review-attempt p { margin: 0; }
+.pr-review-run .pr-review-attempt-facts,
+.pr-review-run .pr-review-attempt-code { color: var(--text-secondary); }
+.pr-review-attempt-code code { font-size: 11px; overflow-wrap: anywhere; }
+.pr-review-run .pr-review-takeover { color: var(--text-secondary); }
+.pr-review-run .pr-review-takeover.is-taken { color: var(--accent-ink, var(--green)); }
+.pr-review-run .pr-review-recovery {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--warning-wash, color-mix(in srgb, var(--yellow, #efd180) 30%, transparent));
+  color: var(--ink);
+}

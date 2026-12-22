@@ -10,6 +10,10 @@ export const harnessName: Record<Harness, string> = { claude: "Claude Code", cod
 export const providerName: Record<string, string> = { deepseek: "DeepSeek", anthropic: "Anthropic", openai: "OpenAI" };
 
 export const text = strings({
+  // YN-291: the page's two orders, from the same candidates.
+  tabsLabel: "Routing for",
+  tabExecution: "Executors",
+  tabReview: "Reviews",
   title: "Executor routing",
   intro: "When a new executor starts, Core takes the first candidate from the top whose conditions all hold now, that this machine can run, and that starts. Executors already running are never switched.",
   on: "On",
@@ -209,6 +213,9 @@ export const text = strings({
   refusedAt: (candidate: number, condition?: number) => condition != null ? `Core didn't accept condition ${condition + 1} of candidate ${candidate}:` : `Core didn't accept candidate ${candidate}:`,
   refused: "Core didn't accept the routing order:",
 }, {
+  tabsLabel: "路由用于",
+  tabExecution: "执行",
+  tabReview: "审查",
   title: "执行者路由",
   intro: "新开执行者时，Core 从上往下找第一个此刻条件都满足、这台机器能跑、启动也成功的候选。已经在运行的执行者不换。",
   on: "开启",
