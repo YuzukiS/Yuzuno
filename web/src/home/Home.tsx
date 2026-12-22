@@ -286,7 +286,8 @@ export function Home({
     const item = key ? [...(area?.querySelectorAll<HTMLElement>("[data-needs-you]") ?? [])].find((el) => holdsNeed(el, key)) : null;
     // An Ask is its card, as on its project's page; a decision, its own place in its report's card (R-107).
     const sectionKey = key?.startsWith("ask:") ? key.slice(key.lastIndexOf(":") + 1) : null;
-    const target = (sectionKey ? item?.querySelector<HTMLElement>(`[data-section-key="${CSS.escape(sectionKey)}"]`) : null)
+    // By its data, not a selector: a key may hold any character, and CSS.escape is not everywhere.
+    const target = (sectionKey ? [...(item?.querySelectorAll<HTMLElement>("[data-section-key]") ?? [])].find((el) => el.dataset.sectionKey === sectionKey) : null)
       ?? item?.querySelector<HTMLElement>(":scope > [data-section-key]") ?? item ?? area;
     if (!target) return;
     const smooth = !reducedMotion();

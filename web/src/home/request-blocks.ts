@@ -227,7 +227,13 @@ export type LookDelivery = {
 
 /** An open Ask the user decides on (YN-237 ②, "需要你"): the oldest of its own tasks', how many, and (`home`) the
  * request it is shown under when it is a task it joined. */
-export type LookAsk = { key: string; title: string; count: number; home: number | null };
+export type LookAsk = { key: string; title: string; count: number; home: number | null; check?: true };
+
+/**
+ * How a request's line names what it asks (R-107): an Ask by its question; a check by its author's question, else
+ * its report's title, never Core's default words (which are for a Home that predates checks, in English).
+ */
+export const askTitle = (s: Section) => (s.ask?.check ? s.check?.question ?? s.title : s.ask?.question || s.title);
 
 /**
  * A task a request only joined (YN-249, R-64 follow-up #1): its key, its title and the request it is shown under,
@@ -581,7 +587,7 @@ function progressOf(row: TaskRow, request: ProjectRequest): { fact: BlockFact; a
     return {
       fact: {
         kind: "replied",
-        title: replied.ask.question || replied.title,
+        title: askTitle(replied),
         reply: replied.ask.replyText ?? "",
         who: row.responsible,
         task: row.task.id,
@@ -627,7 +633,7 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
     const { ask, row } = open[0];
     const home = own.length ? null : row.home;
     return {
-      fact: { kind: "ask", title: ask.ask?.question || ask.title, key: ask.key, count: open.length, task: row.task.id, at: ask.updatedAt, home },
+      fact: { kind: "ask", title: askTitle(ask), key: ask.key, count: open.length, task: row.task.id, at: ask.updatedAt, home },
       action: home === null ? null : "answer",
     };
   }
@@ -908,7 +914,7 @@ function nextOf(state: BlockState, own: readonly TaskRow[], joined: readonly Tas
   if (state === "done" || state === "unconfirmed" || state === "deliveryFailed" || state === "followUp") return null;
   const elsewhere = openAsks(joined)[0];
   if (elsewhere)
-    return { kind: "elsewhere", task: elsewhere.row.task.id, home: elsewhere.row.home, title: elsewhere.ask.ask?.question || elsewhere.ask.title };
+    return { kind: "elsewhere", task: elsewhere.row.task.id, home: elsewhere.row.home, title: askTitle(elsewhere.ask) };
   const rows = [...own, ...joined];
   const waiting = rows.find((row) => going(row) && row.task.blocker);
   if (state === "condition" && waiting) return { kind: "condition", text: waiting.task.blocker!, task: waiting.task.id };
@@ -1166,7 +1172,8 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
   const mine = openAsks(own);
   const open = mine.length ? mine : openAsks(joined);
   const ask = open.length
-    ? { key: open[0].ask.key, title: open[0].ask.ask?.question || open[0].ask.title, count: open.length, home: mine.length ? null : open[0].row.home }
+    ? { key: open[0].ask.key, title: askTitle(open[0].ask), count: open.length, home: mine.length ? null : open[0].row.home,
+        ...(open[0].ask.ask?.check ? { check: true as const } : {}) }
     : null;
   const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
   return { now, later, ask, delivery, reply, source };
@@ -1213,7 +1220,7 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
       action: group === "done" ? null : progress.state === "followUp" && action === "confirm" ? "follow" : action,
       asks: tasks.flatMap((row) => row.asks).sort(asked),
       askedElsewhere: elsewhere.length
-        ? { home: elsewhere[0].row.home, key: elsewhere[0].ask.key, title: elsewhere[0].ask.ask?.question || elsewhere[0].ask.title, count: elsewhere.length }
+        ? { home: elsewhere[0].row.home, key: elsewhere[0].ask.key, title: askTitle(elsewhere[0].ask), count: elsewhere.length }
         : null,
       delivered,
       tasks,

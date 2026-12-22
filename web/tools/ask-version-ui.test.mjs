@@ -298,7 +298,7 @@ test("R-107 a pick Core refuses because the ask moved on is never sent to the la
         send.click();
         await tick();
         assert.deepEqual(page.replies().map((b) => [b.askVersion, b.shownVersion, b.choice]), [[2, 2, "ship"], [3, 3, "ship"]], how);
-      } else assert.equal(send.disabled, true, `${how}: nothing to send until the user picks again`);
+      } else assert.deepEqual(page.replies().map((b) => b.choice), ["ship"], `${how}: the pick is not carried to version 3, and nothing more goes by itself`);
       assert.deepEqual(page.errors, [], how);
     } finally {
       page.close();

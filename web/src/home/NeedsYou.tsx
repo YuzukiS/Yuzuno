@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Bell, CircleAlert, ClipboardCheck, MessageCircleQuestionMark, MessagesSquare, OctagonPause, ShieldCheck } from "lucide-react";
 import { PendingCard } from "../components";
 import { useLanguage } from "../i18n";
@@ -348,7 +348,10 @@ export function NeedsYou({
                     ))}
                   </div>
                 );
-              return own.map((one) => (
+              // Keyed by entry: an entry leaving never draws the cards after it anew, so the focus handed on stays.
+              return (
+                <Fragment key={entry.key}>
+                  {own.map((one) => (
                 <div
                   key={one.key}
                   className={`home-needs-card${one.kind === "approval" ? " home-approval" : ""}`}
@@ -360,7 +363,9 @@ export function NeedsYou({
                   {from(one, entry)}
                   {drawn(one)}
                 </div>
-              ));
+                  ))}
+                </Fragment>
+              );
             })}
           </div>
         )}

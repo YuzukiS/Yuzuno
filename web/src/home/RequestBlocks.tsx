@@ -26,7 +26,7 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  askUnits, authorOf, deckUnits, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
+  askTitle, askUnits, authorOf, deckUnits, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
   type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
@@ -819,7 +819,8 @@ export function RequestBlockView({
         <AskCard section={inline.lead} decisions={inline.decisions} common={common} inRequest />
       ))}
       askAnswered={!!inline && (inline.decisions.length ? inline.decisions : [inline.lead]).every((ask) => ask.ask?.state !== "open")}
-      askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
+      askMore={inline && more.length
+        ? { count: more.length, key: more[0].key, title: askTitle(more[0]), ...(more[0].ask?.check ? { check: true as const } : {}) } : null}
       onDecide={decide}
       onElsewhere={(home, key) => onAction("answer", home, key)}
       onResult={openResult}

@@ -5,6 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  askTitle,
   askUnits, askUpFront, authorOf, deckUnits, openAsk, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
   projectLine, replyOf, reportOpens, sameWords, splitLead,
 } from "../src/home/request-blocks.ts";
@@ -1210,4 +1211,13 @@ test("a Project's own report asking for a check is one of its Asks, never also o
   const { project } = pageBlocks([], [weekly, other]);
   assert.deepEqual(project.asks.map((s) => s.key), ["digest/weekly"]);
   assert.deepEqual(project.sections.map((s) => s.key), ["digest/other"]);
+});
+
+test("R-107 a request's line names a check by its author's question, else its report's title, never Core's default words", () => {
+  const check = (extra = {}) => ({ key: "rail", kind: "report", title: "Sidebar request count", version: 1,
+    ask: { question: "Please check version 1 of this report.", state: "open", check: true, reply: { options: [{ id: "ok", label: "Looks fine" }] } }, ...extra });
+  assert.equal(askTitle(check()), "Sidebar request count");
+  assert.equal(askTitle(check({ check: { question: "Do the counts match the sidebar?" } })), "Do the counts match the sidebar?");
+  assert.equal(askTitle({ key: "go", kind: "ask", title: "Go?", version: 1, ask: { question: "Ship today?", state: "open" } }), "Ship today?");
+  assert.equal(askTitle({ key: "go", kind: "ask", title: "Go?", version: 1, ask: { question: "", state: "open" } }), "Go?");
 });
