@@ -36,6 +36,10 @@ impl IntoResponse for ApiError {
             let retry = [(header::RETRY_AFTER, crate::reads::RETRY_AFTER_SECONDS.to_string())];
             return (StatusCode::SERVICE_UNAVAILABLE, retry, Json(body)).into_response();
         }
+        // A check of a machine changed or removed while it ran (YN-293).
+        if let Some(refused) = self.0.downcast_ref::<crate::machines::CheckRefused>() {
+            body["code"] = refused.code().into();
+        }
         // Nobody reads this one: its client left before the read started.
         if self.0.downcast_ref::<crate::reads::ClientLeft>().is_some() {
             body["code"] = "client_left".into();
@@ -224,6 +228,7 @@ fn browser_routes(assets: PathBuf, updates: Option<Arc<crate::updates::controlle
         .route("/api/machines",get(machines).post(add_machine))
         .route("/api/machines/{id}",axum::routing::put(update_machine).delete(remove_machine))
         .route("/api/machines/{id}/check",post(check_machine))
+        .route("/api/machines/{id}/auto-check",post(auto_check_machine))
         .route("/api/projects",get(projects).post(create_project))
         .route("/api/projects/{id}",patch(update_project).delete(delete_project))
         .route("/api/projects/{id}/services",get(project_services).post(register_service))
@@ -1215,7 +1220,7 @@ async fn machines(State(ws): State<Arc<Workspace>>) -> ApiResult<Json<Value>> {
         value["claudeAuth"] = claude_auth;
         list.push(value);
     }
-    // The most recent manual check, or null when this machine was never checked.
+    // The most recently started check, or null when this machine was never checked.
     for value in &mut list {
         let id = value["id"].as_str().unwrap_or_default().to_owned();
         value["lastCheck"] = serde_json::to_value(checks.remove(&id))?;
@@ -1339,11 +1344,18 @@ async fn remove_machine(State(ws): State<Arc<Workspace>>, Path(id): Path<String>
     let _ = ws.changes.send(json!({"machines":true}));
     Ok(Json(json!({"removed":id})))
 }
-/// A failed connection is a recorded result (200), not a request error.
+/// The user's own check. A failed connection is a recorded result (200), not
+/// a request error; a check of a machine changed or removed meanwhile is
+/// refused (400, `machine_changed` or `machine_removed`). The check runs
+/// to its end and says `{"machines":true}` whether or not its caller waits.
 async fn check_machine(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
-    let check = crate::machines::check(&ws, &id).await?;
-    let _ = ws.changes.send(json!({"machines":true}));
-    Ok(Json(serde_json::to_value(check)?))
+    Ok(Json(serde_json::to_value(crate::machines::check(&ws, &id).await?)?))
+}
+/// A check a page makes by itself (YN-293), answered as `check_machine`
+/// answers: it joins one running of the machine as stored, and never ends a
+/// stop of the machine's remote session.
+async fn auto_check_machine(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(serde_json::to_value(crate::machines::check_with(&ws, &id, crate::machines::Trigger::Auto).await?)?))
 }
 async fn apply_codex_context(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(ws.apply_codex_context(&id).await?))

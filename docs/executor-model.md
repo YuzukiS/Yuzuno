@@ -419,8 +419,8 @@ and is chosen unless you pick a template. Core then:
   `running`, those starting or running there; `waiting`, those queued for a
   slot there), `connected` (whether Core holds a live connection to an Agent
   there now; always true for this Core host, and false says only that none
-  is connected, not that the machine is down), `lastCheck` (when the user's
-  newest manual check ran and whether it reached the machine, or null) and
+  is connected, not that the machine is down), `lastCheck` (when its newest
+  check ran and whether it reached the machine, or null) and
   `projectFolder` (whether the caller's Project has a folder there, which an
   executor on another machine works in). A machine is named only by its id
   and name: no SSH destination, user, port, key, executable, folder, data

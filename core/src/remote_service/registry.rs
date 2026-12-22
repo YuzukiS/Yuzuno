@@ -833,6 +833,32 @@ impl Registry {
         FakeSession(fake)
     }
 
+    /// Tests: `machine` stopped as `host_changed`, with the identity its
+    /// first hello named kept, as `Entry::settle` leaves it (R-93).
+    #[cfg(test)]
+    pub(crate) fn host_changed(&self, machine: &RemoteMachine) {
+        let now = self.inner.clock.now();
+        let mut state = self.state();
+        let checks = state.checks;
+        if state.entry(&machine.id).is_none() {
+            state.entries.push(Entry::new(machine.clone(), now));
+        }
+        let entry = state.entry(&machine.id).expect("just added");
+        entry.retire();
+        entry.since = now;
+        entry.retry_at = None;
+        entry.stop = Some(super::protocol::Code::HostChanged.as_str());
+        entry.blocked = checks;
+        entry.identity = Some((Some("e".repeat(32)), Some("k".repeat(16))));
+    }
+
+    /// Tests: `id`'s stop and whether an identity is remembered there.
+    #[cfg(test)]
+    pub(crate) fn stop_of(&self, id: &str) -> (Option<&'static str>, bool) {
+        let mut state = self.state();
+        state.entry(id).map_or((None, false), |entry| (entry.stop, entry.identity.is_some()))
+    }
+
     #[cfg(test)]
     pub(crate) fn managing(&self) -> bool {
         self.state().manager
