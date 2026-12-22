@@ -2601,3 +2601,189 @@ fieldset.home-ask-options {
 .home-section[data-resizing]:not([data-deck-cols]) > .home-answer {
   flex: none;
 }
+
+/* R-107: what a thing asks of the user, by one mark each (§2.5): to decide, approve or answer (coral), to check a
+   version of a report (teal), to accept a request (green). The mark's text is mixed towards ink, as --home-new, so
+   it keeps 4.5:1 on its tint in every palette, light and dark. */
+.home-view,
+.home-report,
+.home-organize,
+.home-dock {
+  --home-decide: var(--coral, #ac745e);
+  --home-check: var(--state-waiting, #3d7a78);
+  --home-accept: var(--state-done, #62783c);
+}
+.home-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+  line-height: 1.65;
+  white-space: nowrap;
+  vertical-align: 0.1em;
+  --mark: var(--home-decide);
+  background: color-mix(in srgb, var(--mark) 12%, transparent);
+  color: color-mix(in srgb, var(--mark) 62%, var(--ink));
+}
+.home-mark.is-check {
+  --mark: var(--home-check);
+}
+.home-mark.is-accept {
+  --mark: var(--home-accept);
+}
+.home-question > .home-mark {
+  margin-right: 6px;
+}
+/* A report's decisions (R-107), in its card after what they rest on: each set apart by a rule, its mark, the version
+   it was asked on and what it rests on first, then its question and options. */
+.home-decisions {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.home-decision {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  scroll-margin: 24px;
+}
+.home-decision:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+.home-decision > .home-question {
+  margin: 0;
+  font-size: calc(11px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.home-decision-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.home-decision-evidence {
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  overflow-wrap: anywhere;
+}
+.home-decision-evidence > span {
+  font-weight: 600;
+  color: color-mix(in srgb, var(--home-check) 62%, var(--ink));
+}
+/* An option's consequence under its name, and its author's recommendation beside it (R-107). */
+.home-ask-pick-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.home-ask-pick-text small {
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.home-ask-recommend {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-ink, var(--green)) 10%, transparent);
+  color: var(--home-new);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-style: normal;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* A newer version since the reply was begun (R-107): said where the reply is, in the attention colour. */
+.home-ask-moved {
+  padding: 6px 10px;
+  border-left: 3px solid var(--home-attention);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--home-attention) 8%, transparent);
+  color: var(--ink);
+}
+.home-check-hint,
+.home-ask-conclusion {
+  display: block;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+/* A block changed since the reply was begun (attention), and one a decision rests on (teal): the same mark as a
+   block changed since read, in their colours. */
+.brief-change[data-change="since"] .brief-change-mark {
+  background: color-mix(in srgb, var(--home-attention) 14%, transparent);
+  color: var(--home-attention-ink);
+}
+.brief-change[data-change="evidence"] .brief-change-mark {
+  background: color-mix(in srgb, var(--home-check) 12%, transparent);
+  color: color-mix(in srgb, var(--home-check) 62%, var(--ink));
+}
+/* One request's entry in Needs you (R-107 §2.5): its name and counts, the first thing whole, then a line for each
+   other one that opens where it is. */
+.home-needs-marks {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-weight: 400;
+}
+.home-needs-group {
+  gap: 8px;
+}
+.home-needs-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+  min-width: 0;
+  font-size: calc(11px + var(--font-adjust, 3px));
+}
+.home-needs-group-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.home-needs-unit {
+  min-width: 0;
+}
+.home-needs-more {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--home-surface);
+}
+.home-needs-more > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.home-needs-more > summary::-webkit-details-marker {
+  display: none;
+}
+.home-needs-more > summary:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.home-needs-more-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.home-needs-more[open] > summary {
+  border-bottom: 1px solid var(--line);
+}
+.home-needs-more[open] > .home-section {
+  border: 0;
+}

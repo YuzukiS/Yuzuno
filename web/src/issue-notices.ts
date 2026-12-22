@@ -17,11 +17,12 @@ export type IssueNotice = {
   laterKey: string;
 };
 
-/** The cards whose newest published issue is unread, in Core's order: one each, never an older issue. */
+/** The cards whose newest published issue is unread, in Core's order: one each, never an older issue. One that asks
+ * for a check or a decision (R-107 §2.7) is left out: Needs you is its one entry. */
 export function unreadIssues(items: readonly RefreshItem[]): IssueNotice[] {
   return items.flatMap((item) => {
     const issue = item.issue;
-    if (!issue || issue.read) return [];
+    if (!issue || issue.read || issue.pending) return [];
     return [{
       projectId: item.projectId,
       identity: item.identity,

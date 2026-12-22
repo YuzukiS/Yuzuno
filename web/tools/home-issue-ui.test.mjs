@@ -328,6 +328,7 @@ test("names, dates and the issues given, from the card alone", async () => {
   assert.equal(notices.issueName(null, "Code", "digest/weekly"), "digest/weekly");
   const item = (projectId, identity, issue) => ({ projectId, projectName: "Code", identity, key: `k${identity}`, title: "T · Code", issue });
   const given = notices.unreadIssues([item("p1", 1, issueOf()), item("p1", 2, issueOf({ read: true })), item("p2", 3, null), item("p2", 4, undefined),
-    item("p2", 5, issueOf({ id: "w1", cardTitle: null }))]);
+    item("p2", 5, issueOf({ id: "w1", cardTitle: null })), item("p3", 6, issueOf({ id: "w2", pending: true }))]);
+  // An issue asking for a check or a decision (R-107 §2.7) is Needs you's alone.
   assert.deepEqual(given.map((n) => [n.laterKey, n.name]), [["p1/1/2026-12-28", "AI weekly"], ["p2/5/w1", "T"]]);
 });

@@ -5,8 +5,8 @@ import { BookOpen, CalendarClock, Check, ChevronDown, ClipboardCopy, Eye, Loader
 import { errorText } from "../api";
 import { CopyButton } from "../components";
 import type { Agent } from "../types";
-import { AskReply, withoutFormIds } from "./AskReply";
-import { changedBlocks, rememberSeenBlocks } from "./brief/block-changes";
+import { AskReply, begunChanges, withoutFormIds } from "./AskReply";
+import { changedBlocks, mergedChanges, rememberSeenBlocks, type BlockChange } from "./brief/block-changes";
 import { reportMarkdown } from "./brief/brief-copy";
 import { CardReply, cardReplySlot, hasCardReply } from "./CardReply";
 import { CardResponsible } from "./CardResponsible";
@@ -23,6 +23,7 @@ import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
 import type { Section } from "./types";
+import { isBriefSpec } from "./brief/brief-catalog";
 import { pinnable, PinsContext } from "./widget-layout";
 import { useReportOpen } from "./report/report-open";
 import { reportText } from "./report/report-text";
@@ -231,6 +232,7 @@ export const SectionCard = memo(function SectionCard({
   answer = false,
   record = false,
   inRequest = false,
+  decisions,
 }: {
   section: Section;
   projectId: string;
@@ -249,6 +251,8 @@ export const SectionCard = memo(function SectionCard({
   record?: boolean;
   /** In a request's own block (R-55): its foot says only what the task's line there does not (CardResponsible compact). */
   inRequest?: boolean;
+  /** A report's decisions (R-107): the Asks on it, drawn in its card after what they rest on, each answered there. */
+  decisions?: readonly Section[];
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -266,8 +270,10 @@ export const SectionCard = memo(function SectionCard({
   // record one toggle away (YN-230). One answered elsewhere keeps its card
   // until the next visit (card-sizes.ts).
   const replied = section.ask?.state === "replied";
+  // A report's check of its own version (R-107): the report stays whole, its check answered under it.
+  const check = !!section.ask?.check;
   const sizes = useContext(DeckSizes);
-  const short = (answer && !!section.ask && section.ask.state !== "open") || (sizes ? sizes.short(projectId, section.key, section.version, replied) : replied);
+  const short = !check && ((answer && !!section.ask && section.ask.state !== "open") || (sizes ? sizes.short(projectId, section.key, section.version, replied) : replied));
   // Its owner resolved it: nothing more is sent from its card (YN-223).
   const resolved = section.ask?.state === "resolved";
   const [rowOpen, setRowOpen] = useState(false);
@@ -357,8 +363,19 @@ export const SectionCard = memo(function SectionCard({
   // until they mark this version seen, which is what puts a report into History.
   const changed = unreadChange(section);
   const seenable = changedSinceSeen(section);
-  // Which blocks changed is marked on them; the card itself only says that it did.
-  const blocks = useMemo(() => changedBlocks(workspaceId, projectId, section), [workspaceId, projectId, section]);
+  // Which blocks changed is marked on them; the card itself only says that it did. Since a reply to it, or to a
+  // decision on it, was begun (R-107), what changed since is marked first; then what a decision rests on.
+  const blocks = useMemo(() => {
+    const evidence = new Map<string, BlockChange>();
+    for (const decision of decisions ?? [])
+      if (decision.ask?.state !== "resolved") for (const id of decision.ask?.about?.evidence ?? []) evidence.set(id, "evidence");
+    return mergedChanges(
+      section.ask ? begunChanges(workspaceId, projectId, section.key, section) : null,
+      ...(decisions ?? []).map((decision) => begunChanges(workspaceId, projectId, decision.key, section, "report")),
+      changedBlocks(workspaceId, projectId, section),
+      evidence.size ? evidence : null,
+    );
+  }, [workspaceId, projectId, section, decisions]);
   useEffect(() => rememberSeenBlocks(workspaceId, projectId, section), [workspaceId, projectId, section]);
   const stale = !!section.status?.stale;
   // A folded card still says what it is about, when it is from and whether
@@ -440,7 +457,10 @@ export const SectionCard = memo(function SectionCard({
       {badges}
     </>
   );
-  const seenButton = seenable && !readOnly && (
+  // A check or a decision on it not resolved yet (R-107): marking it seen would put it into History while it still
+  // asks, so Seen waits for them.
+  const asking = (check && section.ask?.state !== "resolved") || (decisions ?? []).some((decision) => decision.ask?.state !== "resolved");
+  const seenButton = seenable && !readOnly && !asking && (
     <button
       type="button"
       className="quiet-button home-seen"
@@ -816,7 +836,13 @@ export const SectionCard = memo(function SectionCard({
           <SectionTime label={t.nextUpdate} iso={section.time?.nextUpdate} />
         </div>
       )}
-      {!replied && section.ask && <p className="home-question">{section.ask.question}</p>}
+      {!replied && section.ask && (
+        <p className="home-question">
+          {/* A check asks in the user's language unless its author wrote its question (R-107). */}
+          {check && <span className="home-mark is-check">{t.checkHead}</span>}
+          {check ? section.check?.question ?? t.checkAsk(section.version) : section.ask.question}
+        </p>
+      )}
       {(!replied || updatedSinceReply) && (
         <div className="home-section-body">
           <SectionBody section={section} projectId={projectId} changes={blocks} />
@@ -879,10 +905,18 @@ export const SectionCard = memo(function SectionCard({
           )}
         </div>
       )}
+      {!!decisions?.length && (
+        <div className="home-decisions">
+          {decisions.map((decision) => (
+            <AttachedDecision key={decision.key} decision={decision} report={section} projectId={projectId} workspaceId={workspaceId}
+              agents={agents} readOnly={readOnly} onChanged={onChanged} />
+          ))}
+        </div>
+      )}
       {replied && (
         <details className="home-replied-details">
           <summary>{updatedSinceReply ? t.question : t.questionAndDetails}</summary>
-          <p className="home-question">{section.ask!.question}</p>
+          <p className="home-question">{check ? section.check?.question ?? t.checkAsk(section.version) : section.ask!.question}</p>
           {!updatedSinceReply && (
             <div className="home-section-body">
               <SectionBody section={section} projectId={projectId} changes={blocks} />
@@ -927,3 +961,138 @@ export const SectionCard = memo(function SectionCard({
     </article>
   );
 });
+
+/** What a decision rests on (R-107), as the report names its blocks: their titles, else their place in it. */
+function evidenceNames(report: Section, ids: readonly string[], unnamed: (n: number) => string) {
+  if (!isBriefSpec(report.body)) return [];
+  const elements = report.body.elements;
+  const order: string[] = [];
+  const walk = (id: string) => {
+    if (order.includes(id) || !elements[id]) return;
+    order.push(id);
+    (elements[id].children ?? []).forEach(walk);
+  };
+  walk(report.body.root);
+  return ids.filter((id) => elements[id]).map((id) => {
+    const title = (elements[id].props as Record<string, unknown> | undefined)?.title;
+    return typeof title === "string" && title.trim() ? title : unnamed(Math.max(1, order.indexOf(id)));
+  });
+}
+
+/**
+ * A decision on a report (R-107), in the report's card after what it rests on: the version it was asked on, the blocks
+ * it rests on, its question and its own words, then its options, answered here as any Ask, Later included. Answered, it
+ * is a conclusion on that version, never moved to a newer one.
+ */
+function AttachedDecision({ decision, report, projectId, workspaceId, agents, readOnly, onChanged }: {
+  decision: Section; report: Section; projectId: string; workspaceId: string; agents: Agent[]; readOnly: boolean; onChanged: () => void;
+}) {
+  const language = useLanguage();
+  const time = useTimeDisplay();
+  const t = homeText(language);
+  const ask = decision.ask!;
+  const about = ask.about;
+  const domId = sectionDomId(projectId, decision.key);
+  const resolved = ask.state === "resolved";
+  const replied = ask.state === "replied";
+  const deferred = !replied && !resolved && ask.deferredUntil && Date.parse(ask.deferredUntil) > Date.now() ? ask.deferredUntil : null;
+  // Its own words, with what changed since a reply to it was begun.
+  const blocks = useMemo(() => begunChanges(workspaceId, projectId, decision.key, decision), [workspaceId, projectId, decision]);
+  const evidence = useMemo(() => evidenceNames(report, about?.evidence ?? [], t.evidenceBlock), [report, about, t]);
+  return (
+    <section
+      id={domId}
+      className={`home-decision${replied ? " is-replied" : ""}${resolved ? " is-resolved" : ""}`}
+      data-section-key={decision.key}
+      data-section-version={decision.version}
+      tabIndex={-1}
+      aria-labelledby={`${domId}-title`}
+    >
+      <p className="home-decision-head">
+        <span className="home-mark is-decide">{t.decisionHead}</span>
+        {about && (
+          <span className="home-decision-on">
+            {t.decisionOn(about.version)}
+            {report.version !== about.version && ` · ${t.decisionReportNow(report.version)}`}
+          </span>
+        )}
+      </p>
+      {evidence.length > 0 && (
+        <p className="home-decision-evidence">
+          <span>{t.evidence}</span> {evidence.join(t.listJoin)}
+        </p>
+      )}
+      <h4 id={`${domId}-title`} className="home-question">{ask.question}</h4>
+      {bodyShown(decision.body) && (
+        <div className="home-section-body">
+          <SectionBody section={decision} projectId={projectId} changes={blocks} />
+        </div>
+      )}
+      {!resolved && (
+        <div className="home-ask">
+          {deferred && (
+            <p className="home-note">
+              <CalendarClock size={12} /> {t.deferredUntil(absolute(deferred, time))}
+            </p>
+          )}
+          <AskReply key={decision.key} section={decision} report={report} projectId={projectId} workspaceId={workspaceId} agents={agents}
+            readOnly={readOnly} onSent={onChanged} />
+          <ReplyDeliveryLine section={decision} projectId={projectId} workspaceId={workspaceId} agents={agents} readOnly={readOnly}
+            onChanged={onChanged} />
+          {!readOnly && !replied && <DeferAsk projectId={projectId} sectionKey={decision.key} onChanged={onChanged} />}
+        </div>
+      )}
+      {resolved && (
+        <p className="home-note">
+          <Check size={12} /> {t.resolvedBy(decision.owner.name)}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Later on an Ask (R-107: a decision's, as a card's own): Core keeps it for every device, until the time chosen. */
+function DeferAsk({ projectId, sectionKey, onChanged }: { projectId: string; sectionKey: string; onChanged: () => void }) {
+  const language = useLanguage();
+  const time = useTimeDisplay();
+  const t = homeText(language);
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function defer(until: string) {
+    setBusy(true);
+    setError("");
+    try {
+      await deferSection(projectId, sectionKey, until);
+      setOpen(false);
+      onChanged();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="home-defer">
+      <button type="button" className="quiet-button" aria-expanded={open} onClick={() => setOpen((was) => !was)}>
+        <CalendarClock size={13} />
+        {t.defer}
+      </button>
+      {open && (
+        <span role="group" aria-label={t.deferUntil}>
+          {deferChoices(language).map((choice) => (
+            <Tip key={choice.id} content={<TipText title={absolute(choice.until, time)} />}>
+              <button type="button" className="secondary-button" disabled={busy} onClick={() => void defer(choice.until)}>
+                {choice.label}
+              </button>
+            </Tip>
+          ))}
+        </span>
+      )}
+      {open && time.timeZone && time.timeZone !== systemTimeZone() && (
+        <p className="home-note home-defer-zone">{t.deferZone(timeZoneName(systemTimeZone()))}</p>
+      )}
+      {error && <p className="inline-error" role="alert">{error}</p>}
+    </div>
+  );
+}

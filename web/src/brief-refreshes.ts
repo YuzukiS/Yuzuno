@@ -34,6 +34,9 @@ export type RefreshIssue = {
   cover: string | null;
   lead: string | null;
   past: number | null;
+  /** Its report asks for a check, or a decision on it waits (R-107): Needs you is its one entry until they are
+   * resolved, so the strip leaves it out. Absent from older Cores and for every other issue. */
+  pending?: true;
 };
 /** One refresh as Core lists it, its card's name included. */
 export type RefreshItem = {

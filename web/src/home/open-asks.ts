@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { HttpError } from "../api";
 import { readHomeSnapshot, readNeedsSnapshot } from "./home-api";
+import { needsEntries } from "./needs-entries";
 import type { NeedsYouItem } from "./types";
+
+/** Each counted item's own key: only how a request's items group matters to the count. */
+const entryKey = (item: NeedsYouItem) => `${item.kind}:${item.projectId}:${item.sectionKey ?? item.n ?? item.agentId}:${item.state ?? ""}`;
 
 /** Needs you alone where Core has it (YN-221 S1). A Core without it answers 404 (its page, not JSON), or anything
  * but Needs you, and Home is read for it instead, for that Workspace from then on. */
@@ -85,6 +89,8 @@ export function useOpenAsks(workspaceId: string, away: boolean, revision: number
     return () => clearInterval(timer);
   }, [away]);
   const items = read?.workspaceId === workspaceId ? read.items : null;
-  // None is in an Agent's pendingCount, so none is counted twice. A request to accept counts once (YN-241).
-  return [items ? items.filter((item) => item.kind === "ask" || item.kind === "executor" || item.kind === "request").length : 0, report, items] as const;
+  // None is in an Agent's pendingCount, so none is counted twice. A request to accept counts once (YN-241), and a
+  // request's asks, checks and acceptance count once together, as Needs you lists them as one entry (R-107 §2.5).
+  const counted = items ? items.filter((item) => item.kind === "ask" || item.kind === "executor" || item.kind === "request") : [];
+  return [needsEntries(counted, entryKey).length, report, items] as const;
 }
