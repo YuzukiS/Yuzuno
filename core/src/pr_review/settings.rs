@@ -60,6 +60,7 @@ fn task_project(db: &rusqlite::Connection, task: &str) -> Result<Option<String>>
 }
 /// The reviewer a new review of `task` gets, and where it comes from:
 /// "project", "workspace" or "builtin".
+#[cfg(test)]
 pub(crate) fn resolve(db: &rusqlite::Connection, task: &str) -> Result<(Settings, &'static str)> {
     if let Some(project) = task_project(db, task)? {
         if let Some(own) = read_at(db, &project_key(&project))? {
@@ -121,10 +122,6 @@ impl Spec {
     }
 }
 
-/// The reviewer a new review of `task` gets.
-pub(crate) fn for_task(db: &rusqlite::Connection, task: &str) -> Result<Settings> {
-    Ok(resolve(db, task)?.0)
-}
 /// `settings` with where it comes from, as a page shows it.
 pub(crate) fn sourced(settings: Settings, source: &str) -> Result<Value> {
     let mut value = serde_json::to_value(settings)?;

@@ -23,7 +23,7 @@
 //!   kept: it is the host's own login, as a fixed reviewer's is.
 //! - The choice is fixed on the round when it is created (store.rs), with a
 //!   copy of the items and their candidates, which a takeover reads again.
-use super::order::Order;
+use super::order::{Item, Order};
 use crate::routing_policy::evaluate::{self, Assume, Inputs};
 use crate::workspace::Workspace;
 use anyhow::Result;
@@ -277,6 +277,74 @@ pub(crate) async fn next(ws: &Workspace, route: &Value, failed: &[String]) -> Re
     let items = route["items"].as_array().cloned().unwrap_or_default();
     let version = route["policyVersion"].as_i64().unwrap_or(0);
     evaluate_confirmed(ws, &items, version, failed).await
+}
+
+/// The host's own Codex login and its identity, as an order's round
+/// `parent` fixed it for its reviewer, which a round that follows it under
+/// a fixed reviewer keeps (`parentAccount`): its attempt confirms it before
+/// the prompt (reviewer.rs). A round that already keeps one passes it on
+/// (an incremental round's continuation, Dev Lead #15303). None for any
+/// other round.
+pub(crate) fn followed_account(parent: &Value) -> Option<Value> {
+    if parent["parentAccount"].is_object() {
+        return Some(parent["parentAccount"].clone());
+    }
+    if !parent["reviewRoute"].is_object() {
+        return None;
+    }
+    let account = &parent["attempts"].as_array()?.last()?["account"];
+    (account["kind"] == "login" && account["identity"].is_string()).then(|| json!({"kind": "login", "identity": account["identity"]}))
+}
+
+/// Whether `parent`'s reviewer may review again in a round that follows it
+/// (a continuation or an incremental round): under a fixed reviewer, the
+/// same harness and model on the host's own login, as before; under an
+/// order, its own candidate, still in the order and on there, with the
+/// same harness and model, and usable now. Answers the settings the round
+/// is admitted against (`{harness, model}`), and for an order its choice;
+/// or why not.
+pub(crate) async fn follow(ws: &Workspace, spec: &super::settings::Spec, parent: &Value) -> Result<(Value, Option<Choice>)> {
+    use super::settings::Spec;
+    let parent_candidate = parent["attempts"].as_array().and_then(|a| a.last()).map(|a| a["candidateId"].clone());
+    match spec {
+        Spec::Fixed(settings, _) => {
+            if parent["reviewRoute"].is_object() && parent_candidate.as_ref().is_some_and(|_| {
+                parent["attempts"].as_array().and_then(|a| a.last()).is_some_and(|a| a["account"]["kind"] != "login")
+            }) {
+                anyhow::bail!("Round {} was reviewed with a Codex home from a review order, and this task now uses a fixed reviewer on the host's own login; a round that follows it keeps its reviewer.", parent["round"]);
+            }
+            // The host's own Codex login an order's round fixed: still the
+            // same account now, and its attempt checks it again before the
+            // prompt (`followed_account`, reviewer.rs).
+            if let Some(account) = followed_account(parent) {
+                let now = super::reviewer::codex_identity(ws, &account).await.ok();
+                if now.as_deref() != account["identity"].as_str() {
+                    anyhow::bail!("Round {} was reviewed by this host's Codex login as an account it is no longer signed in to, or one that can't be confirmed now; a round that follows it keeps that account. Start a new full review instead.", parent["round"]);
+                }
+            }
+            Ok((serde_json::to_value(settings)?, None))
+        }
+        Spec::Order(order, source) => {
+            let id = parent_candidate.and_then(|c| c.as_str().map(str::to_owned)).ok_or_else(|| anyhow::anyhow!(
+                "Round {} was reviewed by a fixed reviewer, and this task now uses a review order; a round that follows it keeps its reviewer, which isn't in the order.", parent["round"]))?;
+            let item = order.items.iter().find(|i| i.id == id).filter(|i| i.enabled).ok_or_else(|| anyhow::anyhow!(
+                "Round {}'s reviewer {id} is no longer on in this task's review order; a round that follows it keeps its reviewer.", parent["round"]))?;
+            let alone = Order { items: vec![Item { id: item.id.clone(), enabled: true }], ..order.clone() };
+            let choice = choose(ws, &alone, source, &[]).await.map_err(|e| anyhow::anyhow!(
+                "Round {}'s reviewer {id} can't review now, and a round that follows it keeps its reviewer: {e:#}", parent["round"]))?;
+            if choice.chosen.harness != parent["requestedHarness"].as_str().unwrap_or_default() || choice.chosen.model != parent["requestedModel"].as_str().unwrap_or_default() {
+                anyhow::bail!("Round {}'s reviewer {id} now has another harness or model; a round that follows it keeps its reviewer.", parent["round"]);
+            }
+            // Its sign-in too: the same login or Codex home, and for Codex the
+            // account the parent round fixed, never another one.
+            let before = parent["attempts"].as_array().and_then(|a| a.last()).map_or(&Value::Null, |a| &a["account"]);
+            let now = &choice.chosen.account;
+            if ["kind", "id", "identity"].iter().any(|k| before[*k] != now[*k]) {
+                anyhow::bail!("Round {}'s reviewer {id} now signs in with another login, Codex home or account; a round that follows it keeps its reviewer.", parent["round"]);
+            }
+            Ok((json!({"harness": choice.chosen.harness, "model": choice.chosen.model}), Some(choice)))
+        }
+    }
 }
 
 fn answer(status: StatusCode, body: Value) -> Response {

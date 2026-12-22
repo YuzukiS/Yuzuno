@@ -134,21 +134,24 @@ pub(super) async fn codex_identity(ws: &Workspace, account: &Value) -> std::resu
 }
 
 /// Whether a round's attempt confirms its Codex account before the prompt:
-/// a review order's round. A fixed reviewer's round starts as before.
+/// a review order's round, and one that follows an order's round on the
+/// host's own Codex login under a fixed reviewer (`parentAccount`). Any
+/// other fixed reviewer's round starts as before.
 pub(super) fn confirms_account(run: &Value) -> bool {
-    run["reviewRoute"].is_object()
+    run["reviewRoute"].is_object() || run["parentAccount"].is_object()
 }
 
 /// In a review order, only the subscription the round was given reviews
 /// (YN-291): Codex's own account read in the attempt's process, before
 /// anything of the PR is sent, must name the identity the round fixed when
-/// it chose this reviewer (`account.identity`). Another account, or one
-/// Codex doesn't name, stops the attempt; it never reviews with another
-/// sign-in or home.
+/// it chose this reviewer (`account.identity`), or for a round that follows
+/// an order's round under a fixed reviewer, the one that round fixed
+/// (`parentAccount`). Another account, or one Codex doesn't name, stops the
+/// attempt; it never reviews with another sign-in or home.
 pub(super) async fn confirm_account(rpc: &Rpc, run: &mut Value) -> Result<()> {
     takeover::step(run, "account_unreadable");
     let answer = rpc.request("account/read", json!({"refreshToken": false})).await?;
-    let fixed = run["attempts"].as_array().and_then(|a| a.last()).and_then(|a| a["account"]["identity"].as_str()).map(str::to_owned);
+    let fixed = run["attempts"].as_array().and_then(|a| a.last()).map_or(&run["parentAccount"], |a| &a["account"])["identity"].as_str().map(str::to_owned);
     let step = match (codex_account(&answer), fixed) {
         (Ok(now), Some(fixed)) if now == fixed => return Ok(()),
         (Ok(_), Some(_)) => "identity_mismatch",

@@ -215,6 +215,25 @@ async fn a_restart_ends_a_round_of_an_order_as_unknown_and_keeps_its_attempts() 
     assert_eq!(attempt["takeover"], json!({"allowed": false, "why": "restart"}));
 }
 
+#[test]
+fn a_delivery_does_not_take_a_review_order() {
+    let lab = lab();
+    lab.order(KEY, true, false, &[("c-codex", true)]);
+    let settings = lab.ws.store.collaboration_call(None, "delivery_get", json!({"taskId": lab.task})).unwrap()["settings"].clone();
+    assert_eq!((settings["mode"].as_str(), settings["source"].as_str(), settings["version"].as_i64()), (Some("order"), Some("workspace"), Some(1)));
+    let agent: crate::model::AgentDetail = serde_json::from_value(json!({"agent": {"id": "owner", "name": "Owner", "cwd": lab.dir.path(), "model": "test",
+        "color": "sage", "threadId": "native", "status": "idle", "createdAt": "now", "updatedAt": "now", "unreadCount": 0, "pendingCount": 0,
+        "lastSeq": 0, "reviewedSeq": 0}, "turns": [], "pending": [], "artifacts": []})).unwrap();
+    lab.ws.store.insert(&agent).unwrap();
+    let version = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": lab.task})).unwrap()["task"]["version"].clone();
+    lab.ws.store.collaboration_call(None, "task_update", json!({"requestId": "assign", "taskId": lab.task, "expectedVersion": version,
+        "patch": {"assigneeAgentId": "owner"}})).unwrap();
+    let enable = json!({"requestId": "enable", "taskId": lab.task, "linkId": "7:pull:1", "baseSha": review_lab::base(), "headSha": review_lab::head(),
+        "settings": settings, "maxRounds": 2});
+    let error = lab.ws.store.collaboration_call(None, "delivery_enable", enable).err().unwrap().to_string();
+    assert!(error.contains("A review order isn't used for delivery flows yet") && error.contains("Nothing was authorized."), "{error}");
+}
+
 async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, agent: bool) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri).header("x-yuzuno-client", "desktop").header("host", "127.0.0.1:4317")
         .header("content-type", "application/json");

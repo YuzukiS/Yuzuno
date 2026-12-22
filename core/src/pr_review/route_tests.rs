@@ -3,7 +3,7 @@
 //! which reviewer a following round keeps. Synthetic candidates and
 //! readings; no account, credential or model.
 use super::*;
-use crate::pr_review::{order, tests::review_lab::{self, lab}};
+use crate::pr_review::{order, settings::{Settings, Spec}, tests::review_lab::{self, lab}};
 use crate::routing_policy::evaluate::Gathered;
 use crate::routing_readings::DaySpend;
 use chrono::TimeZone;
@@ -199,6 +199,60 @@ async fn a_round_is_chosen_from_the_order_and_keeps_a_copy_of_it() {
     assert!(error.contains("No reviewer of this task's review order can review now") && error.contains("No review was started."), "{error}");
 }
 
+#[tokio::test]
+async fn a_following_round_keeps_its_parents_reviewer_or_is_refused() {
+    let lab = lab();
+    lab.policy(vec![review_lab::claude("c-claude", "Claude Opus"), review_lab::codex_home("c-home", "Codex work")]);
+    let fixed = Spec::Fixed(Settings { harness: "claude".into(), model: "opus".into() }, "workspace");
+    let work = super::super::reviewer::codex_fingerprint(&review_lab::work_account()).unwrap();
+    let account = |kind: &str| match kind {
+        "codexHome" => json!({"kind": kind, "id": "work", "identity": work}),
+        _ => json!({"kind": kind}),
+    };
+    let by_order = |candidate: &str, kind: &str, harness: &str, model: &str| json!({"round": 1, "requestedHarness": harness, "requestedModel": model,
+        "reviewRoute": {"source": "workspace"}, "attempts": [{"candidateId": candidate, "account": account(kind)}]});
+    let by_fixed = json!({"round": 1, "requestedHarness": "claude", "requestedModel": "opus"});
+    // Fixed as before: the settings, no choice.
+    let (settings, choice) = follow(&lab.ws, &fixed, &by_fixed).await.unwrap();
+    assert_eq!(settings, json!({"harness": "claude", "model": "opus"}));
+    assert!(choice.is_none());
+    // A fixed reviewer after an order's login round: the same, compared by admit.
+    assert!(follow(&lab.ws, &fixed, &by_order("c-claude", "login", "claude", "opus")).await.unwrap().1.is_none());
+    // After an order's Codex home round: refused, never on the host's login instead.
+    let error = follow(&lab.ws, &fixed, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.err().unwrap().to_string();
+    assert!(error.contains("Codex home"), "{error}");
+    // An order: its parent's own candidate, still on there.
+    let spec = Spec::Order(order_of(&[("c-claude", true), ("c-home", true)], 2), "workspace");
+    let (settings, choice) = follow(&lab.ws, &spec, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.unwrap();
+    assert_eq!(settings, json!({"harness": "codex", "model": super::super::MODEL}));
+    let choice = choice.unwrap();
+    assert_eq!(choice.chosen.candidate["id"], "c-home");
+    assert_eq!(choice.route["items"].as_array().unwrap().len(), 1, "judged alone, never the next one");
+    assert_eq!(choice.route["orderVersion"], 2);
+    // Off there, gone, or another harness now: refused.
+    let off = Spec::Order(order_of(&[("c-claude", true), ("c-home", false)], 2), "workspace");
+    assert!(follow(&lab.ws, &off, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.is_err());
+    let gone = Spec::Order(order_of(&[("c-claude", true)], 2), "workspace");
+    assert!(follow(&lab.ws, &gone, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.is_err());
+    assert!(follow(&lab.ws, &spec, &by_order("c-claude", "login", "claude", "sonnet")).await.err().unwrap().to_string().contains("another harness or model"));
+    // A fixed reviewer's parent under an order: refused.
+    assert!(follow(&lab.ws, &spec, &by_fixed).await.err().unwrap().to_string().contains("fixed reviewer"));
+    // Its Codex home now signed in to another account, still a ChatGPT
+    // subscription: refused, never reviewed as another account.
+    lab.account(Some("work"), review_lab::subscription("user-other", "other@example.test"));
+    let error = follow(&lab.ws, &spec, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.err().unwrap().to_string();
+    assert!(error.contains("another login, Codex home or account"), "{error}");
+    // Its candidate now bound to another home: the same.
+    lab.account(Some("work"), review_lab::work_account());
+    let mut moved = by_order("c-home", "codexHome", "codex", super::super::MODEL);
+    moved["attempts"][0]["account"]["id"] = json!("personal");
+    assert!(follow(&lab.ws, &spec, &moved).await.err().unwrap().to_string().contains("another login, Codex home or account"));
+    // Its candidate can't review now: refused, never another one.
+    lab.policy(vec![review_lab::claude("c-claude", "Claude Opus")]);
+    let error = follow(&lab.ws, &spec, &by_order("c-home", "codexHome", "codex", super::super::MODEL)).await.err().unwrap().to_string();
+    assert!(error.contains("can't review now"), "{error}");
+}
+
 /// The identity of the reviewer a round was given, as the fake Codex read it.
 fn identity(answer: &Value) -> String {
     super::super::reviewer::codex_fingerprint(answer).unwrap()
@@ -332,3 +386,83 @@ async fn an_attempt_whose_codex_account_is_another_subscription_sends_no_prompt(
     let _ = rpc.close_and_wait().await;
 }
 
+/// Dev Lead #15299: a round that follows an order's round reviewed by the
+/// host's own Codex login, once the task is back on a fixed reviewer. The
+/// host now signed in to another account, or to one Codex can't name, the
+/// round is refused before it exists and the user is told to start a new
+/// full review; the same account follows, and its attempt confirms it again
+/// before the prompt (`parentAccount`). A round that was a fixed reviewer's
+/// from the start follows as before, without reading any account.
+#[tokio::test]
+async fn a_fixed_reviewer_after_an_orders_codex_login_round_keeps_its_account() {
+    use crate::rpc::Rpc;
+    let lab = lab();
+    lab.policy(vec![review_lab::codex("c-codex", "Codex login")]);
+    let choice = choose(&lab.ws, &order_of(&[("c-codex", true)], 1), "workspace", &[]).await.unwrap();
+    let login = identity(&review_lab::login_account());
+    assert_eq!(choice.chosen.account, json!({"kind": "login", "identity": login}));
+    let parent = json!({"id": "r1", "round": 1, "requestedHarness": choice.chosen.harness, "requestedModel": choice.chosen.model,
+        "reviewRoute": choice.route, "attempts": [choice.chosen.attempt(1)]});
+    let kept = super::followed_account(&parent).unwrap();
+    assert_eq!(kept, json!({"kind": "login", "identity": login}));
+    let fixed = Spec::Fixed(Settings { harness: "codex".into(), model: super::super::MODEL.into() }, "workspace");
+    // The same account: it follows, with the settings and no choice.
+    let (settings, chosen) = follow(&lab.ws, &fixed, &parent).await.unwrap();
+    assert_eq!(settings, json!({"harness": "codex", "model": super::super::MODEL}));
+    assert!(chosen.is_none());
+    // Another subscription, none, or one Codex doesn't name: refused.
+    for answer in [review_lab::subscription("user-other", "other@example.test"), json!({"account": null, "userId": null}),
+        json!({"account": {"type": "chatgpt"}, "userId": null}), json!({"account": {"type": "apiKey"}, "userId": "user-login"})] {
+        lab.account(None, answer.clone());
+        let error = follow(&lab.ws, &fixed, &parent).await.err().unwrap().to_string();
+        assert!(error.contains("no longer signed in to") && error.contains("Start a new full review instead"), "{answer}: {error}");
+    }
+    // Dev Lead #15303: the fixed incremental round that kept it passes it on
+    // to its own continuation, which is checked the same way.
+    let incremental = json!({"id": "r2", "round": 2, "kind": "incremental", "requestedHarness": "codex", "requestedModel": super::super::MODEL,
+        "previousReviewId": "r1", "parentAccount": kept});
+    assert_eq!(super::followed_account(&incremental), Some(kept.clone()));
+    let error = follow(&lab.ws, &fixed, &incremental).await.err().unwrap().to_string();
+    assert!(error.contains("Start a new full review instead"), "{error}");
+    lab.account(None, review_lab::login_account());
+    assert!(follow(&lab.ws, &fixed, &incremental).await.unwrap().1.is_none());
+    lab.account(None, review_lab::subscription("user-other", "other@example.test"));
+    assert!(follow(&lab.ws, &fixed, &incremental).await.is_err());
+    // A fixed reviewer's round from the start, or an order's Claude login
+    // round, which fixes no identity: as before, and no account is read.
+    let before = lab.codex_requests().len();
+    let by_fixed = json!({"id": "r1", "round": 1, "requestedHarness": "codex", "requestedModel": super::super::MODEL});
+    assert!(super::followed_account(&by_fixed).is_none());
+    assert!(follow(&lab.ws, &fixed, &by_fixed).await.unwrap().1.is_none());
+    let mut by_claude = parent.clone();
+    by_claude["attempts"][0]["account"] = json!({"kind": "login"});
+    assert!(super::followed_account(&by_claude).is_none());
+    assert!(follow(&lab.ws, &fixed, &by_claude).await.is_ok());
+    assert_eq!(lab.codex_requests().len(), before, "no Codex was started for them");
+    // The following round's own attempt: the host's login read again in its
+    // process before the prompt, refused as another account.
+    let child = json!({"id": "r2", "round": 2, "kind": "continuation", "parentAccount": kept});
+    assert!(super::super::reviewer::confirms_account(&child));
+    assert!(!super::super::reviewer::confirms_account(&by_fixed));
+    let attempt = |answer: Value| {
+        let mut run = child.clone();
+        let lab = &lab;
+        async move {
+            lab.account(None, answer);
+            let (tx, _rx) = tokio::sync::mpsc::channel::<Value>(32);
+            let rpc = Rpc::spawn_env(&lab.ws.program, &[], &[], tx).await.unwrap();
+            rpc.initialize().await.unwrap();
+            let outcome = super::super::reviewer::confirm_account(&rpc, &mut run).await;
+            let _ = rpc.close_and_wait().await;
+            outcome
+        }
+    };
+    let before = lab.codex_requests().len();
+    let error = attempt(review_lab::subscription("user-other", "other@example.test")).await.err().unwrap().to_string();
+    assert!(error.contains("another account than the one its round was given"), "{error}");
+    assert!(attempt(json!({"account": {"type": "chatgpt"}, "userId": null})).await.is_err());
+    assert!(attempt(review_lab::login_account()).await.is_ok());
+    let sent: Vec<Value> = lab.codex_requests().split_off(before);
+    assert!(sent.iter().all(|r| ["initialize", "initialized", "account/read"].contains(&r["method"].as_str().unwrap()) && r["home"].is_null()),
+        "only its account, on the host's login: {sent:?}");
+}

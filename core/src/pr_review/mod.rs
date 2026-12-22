@@ -286,7 +286,7 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
         .map_or(Ok(()), |problem| Err(anyhow::anyhow!("{problem} No review was started.")))?;
     // A task in a review order gets its reviewer now, before the round
     // exists (YN-291); none that can review refuses it, counting nothing.
-    let choice = choose_reviewer(&ws, &input.task_id).await?;
+    let choice = choose_reviewer(&ws, &input.task_id, input.previous_review_id.as_deref()).await?;
     // Both slots taken: the round waits for one instead of being refused (YN-192).
     let slot = ws.pr_reviews.slots.clone().try_acquire_owned().ok();
     let id = uuid::Uuid::new_v4().to_string();
@@ -312,18 +312,34 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
 }
 
 /// The reviewer a new round of `task` gets from its review order, judged
-/// before the round exists (YN-291): what the order chooses now. None
-/// under a fixed reviewer, which the round takes as before.
-async fn choose_reviewer(ws: &Arc<Workspace>, task: &str) -> Result<Option<route::Choice>> {
+/// before the round exists (YN-291): for a full round, what the order
+/// chooses now; for a round that follows another (`previous`, or a
+/// continuation's parent), that round's own reviewer, judged alone, or a
+/// refusal. None under a fixed reviewer, which the round takes as before.
+async fn choose_reviewer(ws: &Arc<Workspace>, task: &str, previous: Option<&str>) -> Result<Option<route::Choice>> {
     let key = task.to_owned();
     let spec = ws.stored(move |s| {
         let db = s.db.read()?;
         let task = crate::collaboration_store::task_key(&db, &key)?.0;
         settings::resolve_spec(&db, &task)
     }).await?;
-    match &spec {
-        settings::Spec::Order(order, source) => Ok(Some(route::choose(ws, order, source, &[]).await?)),
-        settings::Spec::Fixed(..) => Ok(None),
+    match previous {
+        None => match &spec {
+            settings::Spec::Order(order, source) => Ok(Some(route::choose(ws, order, source, &[]).await?)),
+            settings::Spec::Fixed(..) => Ok(None),
+        },
+        Some(previous) => {
+            let (task, previous) = (task.to_owned(), previous.to_owned());
+            let parent = match (ws.stored(move |s| s.pr_review_report(&task, &previous)).await, &spec) {
+                (Ok(parent), _) => parent,
+                // Under a fixed reviewer, one that isn't this task's is refused where the round is created, as before.
+                (Err(_), settings::Spec::Fixed(..)) => return Ok(None),
+                (Err(error), settings::Spec::Order(..)) => return Err(error),
+            };
+            let (_, choice) = route::follow(ws, &spec, &parent).await
+                .map_err(|refusal| anyhow::anyhow!("{refusal:#} No review was started."))?;
+            Ok(choice)
+        }
     }
 }
 
@@ -444,6 +460,8 @@ async fn launch_continuation(ws: Arc<Workspace>, actor: Option<String>, input: c
     }
     fixed_sha_problem(Some(&input.base_sha), Some(&input.head_sha), false)
         .map_or(Ok(()), |problem| Err(anyhow::anyhow!("{problem} No continuation was started.")))?;
+    let choice = choose_reviewer(&ws, &input.task_id, Some(&input.review_id)).await
+        .map_err(|e| anyhow::anyhow!("{}", e.to_string().replace("No review was started.", "No continuation was started.")))?;
     let slot = ws
         .pr_reviews
         .slots
@@ -454,7 +472,7 @@ async fn launch_continuation(ws: Arc<Workspace>, actor: Option<String>, input: c
     let create_id = id.clone();
     let create = input.clone();
     let (run, parent, created) = ws
-        .stored(move |s| s.create_pr_review_continuation(actor.as_deref(), &create, &create_id))
+        .stored(move |s| s.create_pr_review_continuation_with(actor.as_deref(), &create, &create_id, choice.as_ref()))
         .await?;
     if !created {
         return Ok(run);

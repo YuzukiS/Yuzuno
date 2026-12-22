@@ -253,9 +253,11 @@ fn link(db: &Connection, f: &Flow) -> Result<Option<Value>> {
         .find(|l| l["id"] == f.link_id))
 }
 /// The reviewer a new review of `task` would get (T-190: its project's, the
-/// Workspace's or the built-in one), as a delivery authorizes it.
+/// Workspace's or the built-in one), as a delivery authorizes it. Under a
+/// review order (YN-291) it reads `{mode: "order", ...}`, which no delivery
+/// takes: one authorized before stops as for any change of settings.
 fn settings(db: &Connection, task: &str) -> Result<Value> {
-    Ok(serde_json::to_value(crate::pr_review::settings::for_task(db, task)?)?)
+    crate::pr_review::settings::resolve_spec(db, task)?.delivery_value()
 }
 fn writable(task: &collaboration::SharedTask, actor: &collaboration::TaskActor) -> Result<()> {
     ensure!(
@@ -348,6 +350,10 @@ pub(crate) fn call(
         "Refresh the linked PR; the candidate must match its current base and head"
     );
     let config = settings(db, &id)?;
+    ensure!(
+        config["mode"] != "order",
+        "A review order isn't used for delivery flows yet: give this task's project a fixed reviewer, or start reviews by hand. Nothing was authorized."
+    );
     ensure!(
         input["settings"] == config,
         "The review settings for this task changed; read delivery_get and authorize the actual settings"

@@ -457,6 +457,11 @@ impl Store {
             data["kind"] = json!("incremental");
             data["previousReviewId"] = previous["id"].clone();
             data["incremental"] = super::incremental::record(previous);
+            // Under a fixed reviewer it keeps the Codex account an order's
+            // round fixed, which its attempt confirms (YN-291).
+            if let Some(account) = choice.is_none().then(|| super::route::followed_account(previous)).flatten() {
+                data["parentAccount"] = account;
+            }
             body = format!("Requested code review round {round} · {id}: an incremental review of a new head after round {}, reading what changed since, with its own budget and cost.", previous["round"]);
         }
         if let Some(started_before) = beyond {
@@ -495,11 +500,21 @@ impl Store {
     /// stored record, in the same transaction that reserves the budget, so
     /// two requests can never both reserve it. Returns the child, the
     /// parent it continues, and whether it was created now.
+    #[cfg(test)]
     pub(crate) fn create_pr_review_continuation(
         &self,
         actor: Option<&str>,
         input: &super::continuation::Continue,
         id: &str,
+    ) -> Result<(Value, Option<Value>, bool)> {
+        self.create_pr_review_continuation_with(actor, input, id, None)
+    }
+    pub(crate) fn create_pr_review_continuation_with(
+        &self,
+        actor: Option<&str>,
+        input: &super::continuation::Continue,
+        id: &str,
+        choice: Option<&super::route::Choice>,
     ) -> Result<(Value, Option<Value>, bool)> {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
@@ -531,9 +546,8 @@ impl Store {
                 parent["round"], used["round"], used["id"].as_str().unwrap_or_default(), used["status"].as_str().unwrap_or("unknown")
             );
         }
-        let settings = super::settings::for_task(&tx, &task)?;
-        let config = serde_json::to_value(&settings)?;
-        let admitted = super::continuation::admit(&parent, input, &config).map_err(|refusal| anyhow::anyhow!("{refusal} No continuation was started."))?;
+        let (settings, config) = reviewer(&tx, &task, choice)?;
+        let admitted = super::continuation::admit(&parent, input, &serde_json::to_value(&settings)?).map_err(|refusal| anyhow::anyhow!("{refusal} No continuation was started."))?;
         // At most two started rounds of this PR, the continuation included,
         // whichever task they belong to. A round counts unless its record
         // shows it reached no verdict (round_limit.rs): it started nothing,
@@ -560,8 +574,14 @@ impl Store {
                 error
             }
         })?;
-        let data = json!({"requestId":input.request_id,"notificationRecipient":recipient,"requestedHarness":settings.harness,"actualHarness":null,"reviewId":id,"round":round,"requestedBy":author,"source":source,"id":id,"taskId":task,"linkId":link,"repository":linked["repository"],"repositoryId":linked["repositoryId"],"number":linked["number"],"url":linked["url"],"status":"preparing","phase":"Fetching fixed PR revision","requestedModel":settings.model,"actualModel":null,"requestedBaseSha":input.base_sha,"requestedHeadSha":input.head_sha,"baseSha":null,"headSha":null,"mergeBaseSha":null,"createdAt":now(),"finishedAt":null,"conclusion":"unknown","findings":[],"error":null,"policyVersion":super::policy::VERSION,"coveragePolicyVersion":super::source::COVERAGE_VERSION,"reasonCodes":[],"acknowledgedUnreviewable":input.acknowledge_unreviewable == Some(true),"ledger":{"version":super::continuation::LEDGER_VERSION},
+        let mut data = json!({"requestId":input.request_id,"notificationRecipient":recipient,"requestedHarness":settings.harness,"actualHarness":null,"reviewId":id,"round":round,"requestedBy":author,"source":source,"id":id,"taskId":task,"linkId":link,"repository":linked["repository"],"repositoryId":linked["repositoryId"],"number":linked["number"],"url":linked["url"],"status":"preparing","phase":"Fetching fixed PR revision","requestedModel":settings.model,"actualModel":null,"requestedBaseSha":input.base_sha,"requestedHeadSha":input.head_sha,"baseSha":null,"headSha":null,"mergeBaseSha":null,"createdAt":now(),"finishedAt":null,"conclusion":"unknown","findings":[],"error":null,"policyVersion":super::policy::VERSION,"coveragePolicyVersion":super::source::COVERAGE_VERSION,"reasonCodes":[],"acknowledgedUnreviewable":input.acknowledge_unreviewable == Some(true),"ledger":{"version":super::continuation::LEDGER_VERSION},
             "kind":"continuation","parentReviewId":parent["id"],"continuation":super::continuation::record(&parent, &admitted)});
+        let mut chosen = String::new();
+        if let Some(choice) = choice {
+            chosen_by_order(&mut data, &mut chosen, choice);
+        } else if let Some(account) = super::route::followed_account(&parent) {
+            data["parentAccount"] = account;
+        }
         tx.execute("INSERT INTO pr_reviews(id,task_id,link_id,status,data) VALUES(?1,?2,?3,'preparing',?4)", params![id, task, link, data.to_string()])?;
         let mut payload = serde_json::to_value(input)?;
         payload["taskId"] = json!(task);
@@ -573,7 +593,7 @@ impl Store {
             "comment",
             &author,
             &source,
-            json!({"body":format!("Requested code review round {round} · {id}: a continuation of round {} for {targets} unread path{}, within that round's remaining budget. It is a new reviewer run with its own cost. Review execution and task acceptance remain separate.", parent["round"], if targets == 1 { "" } else { "s" }),"reviewId":id}),
+            json!({"body":format!("Requested code review round {round} · {id}: a continuation of round {} for {targets} unread path{}, within that round's remaining budget. It is a new reviewer run with its own cost.{chosen} Review execution and task acceptance remain separate.", parent["round"], if targets == 1 { "" } else { "s" }),"reviewId":id}),
         )?;
         tx.commit()?;
         Ok((data, Some(parent), true))
