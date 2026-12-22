@@ -567,6 +567,9 @@ async fn attachments_are_snapshots_on_the_core_host_and_references_otherwise() {
         (json!("data"), json!("text/csv"), json!(16), json!(true), json!(false))
     );
     assert!(snapshot.get("path").is_none() && snapshot.get("sha256").is_none(), "{snapshot}");
+    // What it holds, for Home to compare versions by (R-107); a reference has none.
+    assert_eq!(snapshot["contentId"].as_str().map(str::len), Some(32), "{snapshot}");
+    assert!(shown[1].get("contentId").is_none(), "{}", shown[1]);
     assert_eq!(snapshot["caption"], "Loss");
     let large = &shown[1];
     assert_eq!((large["snapshot"].clone(), large["mayChange"].clone(), large["size"].clone()), (json!(false), json!(true), json!(SNAPSHOT_FILE_BYTES + 1)));

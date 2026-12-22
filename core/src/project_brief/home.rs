@@ -316,7 +316,12 @@ impl<'a> Waiting<'a> {
                 if let Some(round) = row.data["askRound"]["brief"].as_i64() {
                     item["round"] = json!(round);
                 }
-                item["request"] = json!(asked_in(db, &row)?);
+                let request = asked_in(db, &row)?;
+                item["request"] = json!(request);
+                // Its name, which titles the request's one entry.
+                if let Some(n) = request {
+                    item["requestTitle"] = json!(crate::project_requests::request_name(db, id, n)?);
+                }
                 needs.push((priority, time(&since), item));
             }
             // A request delivered and settled, the user's to confirm done or

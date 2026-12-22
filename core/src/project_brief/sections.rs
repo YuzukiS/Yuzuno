@@ -679,7 +679,22 @@ fn public_attachment(stored: &Value) -> Value {
             shown[field] = value.clone();
         }
     }
+    // What a kept file holds (R-107): Home tells by it whether two versions name the same file, which a name and a
+    // size do not. Derived from the snapshot's hash, never that hash itself, which names Core's own copy. A
+    // reference has none.
+    if stored["snapshot"] == true {
+        if let Some(sha) = stored["sha256"].as_str() {
+            shown["contentId"] = json!(content_id(sha));
+        }
+    }
     shown
+}
+
+/// A kept file's content as Home compares it (R-107): the same for the same bytes, and not the name of Core's copy.
+fn content_id(sha: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("yuzuno-brief-attachment\0{sha}").as_bytes());
+    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(super) fn stale(status: &Value, now: DateTime<Utc>) -> bool {
