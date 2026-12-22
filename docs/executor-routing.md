@@ -26,6 +26,7 @@ version; a later slice adds to it.
 | YN-138 PR 2 | [A started Claude executor whose account left its pool](#claude-swap-accounts) moves to another account of it and resumes its session | This version |
 | YN-119 S3 | [DeepSeek Harness](dsh.md) (`dsh`) candidates: a DeepSeek key only, on this Core host, with dsh's own reasoning effort; the [levels](#permission-levels-yn-56) dsh keeps | This version |
 | YN-244 | [Account allowances](#account-allowances-yn-244): every account's quota and each DeepSeek key's balance, for the status bar | This version |
+| YN-291 | [The review order](#the-review-order-yn-291): code reviews choose their reviewer from routing's candidates, in an order of their own, with one takeover of a refused start | This version |
 
 An executor starts with a routing key or account only when its runtime
 profile names one. Routing sets it at the executor's dispatch, while the
@@ -1042,3 +1043,173 @@ How a read ends:
 - **When it stops early:** past that limit, on an error, or when its request goes away, its process group is killed and its folder removed. The next read removes any folder a stop left behind.
 - **One at a time:** a request that comes during a read waits for it and takes its answer.
 - **Errors:** `503 {code: "unavailable", error}` says why OpenCode could not list its models: OpenCode is off on this Core, not installed, or too slow. Any `harness` other than `opencode` gets `400 {code: "invalid"}`.
+
+## The review order (YN-291)
+
+A code review can choose its reviewer from this page's candidates instead of
+using one fixed reviewer. It reads the same candidates, conditions, readings
+and evaluation (`routing_policy::evaluate`, unchanged), in an order of its own.
+Execution's order, its switches and its choices are not changed by it.
+
+### Where it is kept, and which one a task uses
+
+- The Workspace's order is kept under `review.order`, a project's under
+  `review.order.project:{id}`, as `{version, updatedAt, enabled, autoFallback,
+  items: [{id, enabled}]}`. An item names a candidate by its `id`; its harness,
+  model, credential and conditions stay in the policy only. An item's `enabled`
+  is the review's own: a candidate turned off for execution can still review.
+- The fixed reviewer's keys (`review.settings`, `review.settings.project:{id}`)
+  are not changed. They refuse fields they don't know, so an older Core reading
+  the same Workspace keeps using its fixed reviewer and never sees an order.
+- A new review of a task uses the first of these that applies: the project's
+  order while it is on, the project's fixed reviewer, the Workspace's order
+  while it is on, the Workspace's fixed reviewer, the built-in reviewer
+  (Codex, GPT-6.1 Sol). With no order saved, or none on, reviews are exactly as
+  before. Deleting a project deletes its order.
+- A delivery flow (`delivery_enable`, `delivery_continue`) doesn't take an
+  order in this version: under one it is refused and authorizes nothing, and
+  `delivery_get` shows `settings: {mode: "order", ...}`. A delivery authorized
+  before the change stops as for any change of the review settings.
+
+### Which candidates can review
+
+| Candidate | In a review order |
+| --- | --- |
+| Claude Code on this host's login, with a model of the native catalog | Can review. The start is refused before the prompt unless Claude Code reports a subscription login (`subscriptionType`, no `apiKeySource`, first-party). |
+| Codex on this host's login, or on a listed Codex home | Can review, always with GPT-6.1 Sol; a candidate naming no model counts as Sol. Only a `chatgpt` account whose user ID or email Codex names: see [the account a Codex reviewer is given](#the-account-a-codex-reviewer-is-given). |
+| Codex with another model | Blocked (`codexModel`). |
+| A Claude candidate naming no model | Blocked (`claudeModelMissing`). |
+| A routing key | Blocked (`apiKey`): billed by use. |
+| A claude-swap account | Blocked (`pool`). Core binds an account by email and organization UUID, but Claude Code reports the organization's name before the prompt, so the account can't be confirmed. |
+| OpenCode, dsh | Blocked (`harness`). |
+| A machine condition that leaves this Core host out | Skipped (`notLocal`): reviews run here. |
+
+A blocked candidate can't be saved in an order. A skipped one can, and is
+judged again each time.
+
+### How a round's reviewer is chosen
+
+- The items that are on and can review are judged in the order's sequence, as
+  copies turned on, without tiers, for this Core host, by `evaluate`. The first
+  whose conditions hold is chosen; quota, time windows and `unknown` are judged
+  as for an executor. No one usable: the review is refused, saying each item's
+  reason, and no round is created.
+- The choice is fixed on the round when it is created: `reviewRoute` (`source`,
+  `orderVersion`, `policyVersion`, `autoFallback`, the items with their
+  candidates as they were, the evaluation record) and `attempts[0]`. A retried
+  `requestId` returns that round; a later change of the order or the policy
+  changes no started round.
+- A continuation or an incremental round keeps its parent's reviewer: under an
+  order, the parent's candidate, still on in the order, with the same harness
+  and model, and usable now; otherwise it is refused. It never takes the next
+  one. A fixed reviewer's round that follows a Codex home round is refused.
+- A Codex home reaches only that review's own app-server, as `CODEX_HOME`. No
+  review gets a routing key or a claude-swap account.
+
+### The account a Codex reviewer is given
+
+A subscription type says the account is a subscription, not whose it is. So a
+Codex reviewer is given one account, and reviews with that one only:
+
+- When it is chosen (a new round, a takeover, a round that follows another),
+  Core starts a model-less app-server in its home (the host's own login for
+  `login`) and asks Codex's `account/read`, as routing's quota reading does.
+  Nothing of the PR is sent. It is chosen only if Codex reports a `chatgpt`
+  account and names its user ID or email. The round keeps a fingerprint of
+  them (`attempts[n].account.identity`: SHA-256, its first 8 bytes), never the
+  email or the ID.
+- One that can't be confirmed is left out of that choice with why
+  (`homeMissing`, `accountUnreadable`, `notSignedIn`, `notSubscription`,
+  `identityUnconfirmed`) and the next item is judged. It is never tried on the
+  host's login or another home instead.
+- The attempt's own app-server asks `account/read` again before `thread/start`.
+  Another account, even another ChatGPT subscription, stops it with step
+  `identity_mismatch`; an answer naming no account, or a round that fixed no
+  identity, with `identity_unconfirmed`. Both are `before_prompt`, so with
+  `autoFallback` on the next reviewer may take the round, with an identity of
+  its own.
+- A round that follows another keeps its parent's login or Codex home and,
+  for Codex, the identity its parent fixed; another one refuses it.
+- A round that follows an order's round on the host's own Codex login, once
+  the task is back on a fixed reviewer, keeps that identity too: Core reads
+  the login again before it creates the round, and the round's attempt
+  confirms it before the prompt (`parentAccount`), and a round that follows
+  that one keeps it the same way. Another account, or one Codex can't name,
+  refuses it; start a new full review instead. A round that was a fixed
+  reviewer's from the start follows as before.
+- The trial of the order (`review-evaluate`) starts no Codex: it estimates
+  from the order and its conditions only, and the account is confirmed when a
+  round is created, so the reviewer a review actually gets may differ.
+- A Claude Code login keeps no identity: it is this host's own login, as for a
+  fixed reviewer, and the bridge checks only that it is a subscription.
+
+### One takeover of a refused start
+
+With `autoFallback` on (it is off by default), a round's first attempt that
+failed can be handed to the next usable reviewer of the round's own items, once,
+in the same task, slot, deadline and budgets. Each of these must hold:
+
+- a full round, not a continuation or an incremental round, and its first attempt;
+- no report: not completed, no findings, no correctness verdict;
+- no source tool call at all, not even `review_changes`;
+- not cancelled, and its process confirmed shut down before the next starts;
+- the PR's base and head still the ones the round fixed, read again from GitHub;
+- a failure of a class that qualifies, read from structured fields only, never from an error's text:
+
+| Class | What says it | Handed on |
+| --- | --- | --- |
+| `before_prompt` | A step Core takes before the prompt failed (process, Codex's isolation checks, model, account), or the Claude bridge answered `review_start_refused` with `promptQueued: false` | Yes |
+| `auth_rejected` | Claude's result: `terminal_reason: "api_error"`, status 401 or 403, type `authentication_error` or `permission_error`, no token in or out | A 403 only (PR #1213's record); a 401 is recorded |
+| `quota_rejected` | This attempt's last `rate_limit_event` said `rejected`, not on overage, and its result is an error | Yes |
+| `codex_after_prompt` | Codex's error notification after the prompt | No |
+| `unclassified` | Anything else: a timeout, a disconnect, text only | No |
+
+The second attempt gets nothing of the first one's output. Each attempt records
+`candidateId`, `harness`, `model`, `account` (`{kind: "login"}` or
+`{kind: "codexHome", id}`), `startedAt`, `promptSentAt`, `endedAt`, `outcome`,
+`failure: {class, stage, code}`, `reads`, `totalCostUsd`, `shutDown` and
+`takeover: {allowed, why, to?}`. `why` is `taken`, `off`, `notFullRound`,
+`notFirst`, `cancelled`, `report`, `sourceRead`, `notEligible`, `notShutDown`,
+`snapshotMoved`, `noNext`, `deadline` or `restart`. A restart ends a running
+round as `unknown`, its last attempt with it, and nobody takes it. The task
+gets one line from Yuzuno Core when another reviewer takes a round. On Home a
+review that stopped says `stopped: {class, code}`.
+
+### Routes
+
+These are on the same boundary as the routing policy: the user's page only,
+refusing any `Authorization` header.
+
+- `GET /api/routing/review-order` answers `{scope: "workspace", order, fixed,
+  effective: {mode, source}, policyVersion, limits: {items: 8}, candidates}`;
+  each candidate has `review: {state, code, message, messageZh}`.
+- `GET /api/projects/{id}/review-order` answers the project's `order` and own
+  `fixed`, what it `inherited`, and the same `effective`, `policyVersion`,
+  `limits` and `candidates`.
+- `PUT` on either, `{expectedVersion, order: {enabled, autoFallback, items}}`,
+  saves it whole as the next version (`expectedVersion: 0` when there is none):
+  `409 {code: "version_conflict", current}` if it changed since, `400 {code:
+  "invalid", error, path}` for an item that is blocked, unknown or listed twice,
+  or more than 8 items. `DELETE` removes it.
+- `POST /api/routing/review-evaluate {projectId?, order?, assume?}` answers
+  whom a new review would get now, with the rows of `/api/routing/evaluate`. A
+  draft `order` is judged as given (`orderVersion: -1`). Nothing is saved,
+  started or sent to a model.
+- `review_list` rows of a round an order chose have `attempts` (a count) and
+  `reviewer`; its `settings` is `{mode: "order", source, version,
+  autoFallback, items}` under an order. A fixed reviewer's rows and settings
+  are as before.
+
+### Limits of this version
+
+- claude-swap accounts don't review (see above).
+- A 401 is recorded but not handed on, and Codex after its prompt never is.
+- The bridge's `rate_limit_event`, Claude's `api_error_*` fields and Claude's
+  account report before the prompt were checked against SDK 0.3.296 with a fake
+  Claude Code; Codex's `account/read` with codex-cli 0.177.4 and an empty home.
+  No paid review was run to check them. A signed-in Codex's `email` and
+  `userId` follow Codex's protocol and were checked with a fake app-server
+  only: a Codex that names neither can't review in an order.
+- A Claude Code login's account isn't fixed on the round (see above).
+- A missing `rate_limit_event` leaves a quota refusal unclassified: it isn't
+  handed on.
