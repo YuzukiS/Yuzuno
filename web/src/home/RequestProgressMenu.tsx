@@ -1,27 +1,29 @@
-import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { strings, useStrings } from "../i18n";
 
 const menuText = strings({
-  recent: "Recent progress", steps: "Outcomes", close: "Close progress",
+  steps: "Outcomes", close: "Close progress", history: "Progress history",
 }, {
-  recent: "最近进展", steps: "各项结果", close: "收起进度",
+  steps: "各项结果", close: "收起进度", history: "查看进展记录",
 });
 
 /** A non-modal popup outside the clipping and scroll boundaries of the request card.
- * The trigger stays where it was, including when updates arrive or the view changes. */
-export function RequestProgressMenu({ id, label, anchor, onClose, recent, children }: {
+ * The trigger stays where it was, including when updates arrive or the view changes. It shows the outcomes only
+ * (R-113 §2.3, A): the bar's count as its title, the list, focused as it opens with the step the bar's line names in
+ * view, and at its foot the way to the request's progress in its conversation (`onHistory`). */
+export function RequestProgressMenu({ id, label, anchor, onClose, onHistory, children }: {
   id: string;
   label: string;
   anchor: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
-  recent: ReactNode;
+  onHistory: () => void;
   children: ReactNode;
 }) {
   const t = useStrings(menuText);
   const menu = useRef<HTMLDivElement>(null);
-  const [steps, setSteps] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const button = anchor.current;
     const panel = menu.current;
@@ -66,7 +68,15 @@ export function RequestProgressMenu({ id, label, anchor, onClose, recent, childr
       button.focus({ preventScroll: true });
     };
     place();
-    panel.querySelector("button")?.focus({ preventScroll: true });
+    const list = content.current;
+    list?.focus({ preventScroll: true });
+    // The step the bar's line names, in view in a long list: only the list scrolls.
+    const current = list?.querySelector<HTMLElement>('[aria-current="step"]');
+    if (list && current) {
+      const row = current.getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      if (row.top < box.top || row.bottom > box.bottom) list.scrollTop += row.top - box.top - 8;
+    }
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     observer?.observe(panel);
     observer?.observe(button);
@@ -94,25 +104,17 @@ export function RequestProgressMenu({ id, label, anchor, onClose, recent, childr
 
   return createPortal(
     <div className="request-progress-menu" ref={menu} role="dialog" aria-label={label} id={id}>
-      <div className="request-progress-switch" onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
-        const other = event.target === buttons[0] ? buttons[1] : event.target === buttons[1] ? buttons[0] : null;
-        if (other) {
-          event.preventDefault();
-          other.focus();
-          setSteps(other === buttons[1]);
-        }
-      }}>
-        <button type="button" aria-pressed={!steps} onClick={() => setSteps(false)}>{t.recent}</button>
-        <button type="button" aria-pressed={steps} onClick={() => setSteps(true)}>{t.steps}</button>
+      <div className="request-progress-head">
+        <p className="request-progress-title">{label}</p>
         <button type="button" aria-label={t.close} onClick={() => {
           onClose();
           anchor.current?.focus({ preventScroll: true });
         }}><X size={16} aria-hidden="true" /></button>
       </div>
-      <div className="request-progress-content" role="region" aria-label={t.recent} tabIndex={0} hidden={steps}>{recent}</div>
-      <div className="request-progress-content" role="region" aria-label={t.steps} tabIndex={0} hidden={!steps}>{children}</div>
+      <div ref={content} className="request-progress-content" role="region" aria-label={t.steps} tabIndex={0}>{children}</div>
+      <div className="request-progress-foot">
+        <button type="button" className="talk-link" onClick={onHistory}>{t.history} →</button>
+      </div>
     </div>,
     document.body,
   );

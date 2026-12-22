@@ -872,6 +872,24 @@ export function barCells(segments: readonly Segment[], most = BAR_CELLS): BarCel
   return cells;
 }
 
+/**
+ * The step a bar's line under it names (R-113 §2.1): of its author's Plan, the first step in progress in plan order,
+ * `more` the others in progress; with none in progress, the first waiting on a condition, `more` the others waiting.
+ * None for a Plan only planned or all done, and none for the bar Core draws from PRs and tasks, whose open PRs the
+ * delivery line says and whose tasks going on the work line does. Plan order, never the newest update: the line keeps
+ * its words as progress is written.
+ */
+export type BarNow = { segment: Segment; state: "doing" | "blocked"; more: number } | null;
+
+export function barNow(now: BlockNow & { kind: "bar" }): BarNow {
+  const planned = now.segments.filter((segment) => segment.plan);
+  for (const state of ["doing", "blocked"] as const) {
+    const on = planned.filter((segment) => segment.state === state);
+    if (on.length) return { segment: on[0], state, more: on.length - 1 };
+  }
+  return null;
+}
+
 /** The block's status label (R-38 §2.3), from its own tasks (`own`) and those it joined. */
 function stateOf(request: ProjectRequest, own: readonly TaskRow[], joined: readonly TaskRow[], follow: BlockFollowUp | null): BlockState {
   if (request.state === "done") return "done";

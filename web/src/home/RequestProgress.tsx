@@ -8,7 +8,7 @@ import { relative } from "./format";
 import type { RequestPull, RouteAgent } from "./project-talk-api";
 import { talkText } from "./talk-text";
 import {
-  barCells, barColumns, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
+  barCells, barColumns, barNow, type BarCell, type BlockNext, type BlockNow, type BlockState, type FollowUpTo, type PullFact, type RequestBlock,
   type Segment, type Who,
 } from "./request-blocks";
 
@@ -56,6 +56,12 @@ export const progressText = strings(
     },
     bar: (label: string, parts: string[]) => `${label}. ${parts.join("; ")}`,
     part: (name: string, state: string, count: number) => `${name}${count > 1 ? ` and ${count - 1} more` : ""}: ${state}`,
+    /** The line under a bar (R-113 §2.1): the others in progress, or, none in progress, what it waits on. */
+    current: {
+      more: (n: number) => `+${n} in progress`,
+      waiting: "Waiting on a condition",
+      moreWaiting: (n: number) => `+${n} waiting`,
+    },
     detail: (name: string, state: string, detail: string | null) => `${name} — ${state}${detail ? `: ${detail}` : ""}`,
     asking: "has one for you",
     factJoin: "; ",
@@ -117,6 +123,11 @@ export const progressText = strings(
     },
     bar: (label, parts) => `${label}。${parts.join("；")}`,
     part: (name, state, count) => `${name}${count > 1 ? `等 ${count} 项` : ""}：${state}`,
+    current: {
+      more: (n) => `另 ${n} 项在做`,
+      waiting: "等条件",
+      moreWaiting: (n) => `另 ${n} 项等条件`,
+    },
     detail: (name, state, detail) => `${name} — ${state}${detail ? `：${detail}` : ""}`,
     asking: "有一项等你",
     factJoin: "；",
@@ -186,9 +197,13 @@ function detailOf(segment: Pick<Segment, "detail" | "facts">, t: ReturnType<type
   return parts.length ? parts.join(t.factJoin) : null;
 }
 
-/** One compact trigger. The full list keeps the plan order even when the bar groups segments. */
-export function ProgressBar({ now, dim, features = false, recent }: {
-  now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean; recent: (close: () => void) => ReactNode;
+/**
+ * One compact trigger (R-113 §2.2): the bar and, under it, the step it is on, one button and one tab stop, its popup
+ * anchored under both. The popup lists the outcomes in plan order even when the bar groups segments, the ones the line
+ * names lit, and leads to the request's progress in its conversation (`onHistory`).
+ */
+export function ProgressBar({ now, dim, features = false, onHistory }: {
+  now: BlockNow & { kind: "bar" }; dim: boolean; features?: boolean; onHistory: () => void;
 }) {
   const t = progressText(useLanguage());
   const [open, setOpen] = useState(false);
@@ -197,11 +212,12 @@ export function ProgressBar({ now, dim, features = false, recent }: {
   const id = useId();
   const cells = barCells(now.segments);
   const label = barLabel(now, t, features);
+  const current = barNow(now);
   const stateOf = (cell: BarCell) => `${stateWord(cell.state, cell.segments[0].plan, t)}${cell.segments.some((s) => s.asking) ? ` · ${t.asking}` : ""}`;
   const parts = cells.map((cell) => t.part(cell.segments[0].name, stateOf(cell), cell.segments.length));
   return (
     <>
-      <button type="button" ref={anchor} className="request-bar" data-dim={dim ? "" : undefined}
+      <button type="button" ref={anchor} className="request-progress" data-dim={dim ? "" : undefined}
         aria-label={t.bar(label, parts)} aria-expanded={open} aria-controls={open ? id : undefined} aria-haspopup="dialog"
         onClick={() => setOpen(!open)}
         onKeyDown={(event) => {
@@ -210,21 +226,38 @@ export function ProgressBar({ now, dim, features = false, recent }: {
             setOpen(true);
           }
         }}>
-        <span className="request-bar-label">{(features ? t.label.features : t.label.done)(now.done, now.total)}</span>
-        <span className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} aria-hidden="true">
-          {cells.map((cell) => (
-            <span key={cell.key} className="request-bar-seg" data-state={cell.state}
-              data-asking={cell.segments.some((s) => s.asking) ? "" : undefined} />
-          ))}
+        <span className="request-bar">
+          <span className="request-bar-label">{(features ? t.label.features : t.label.done)(now.done, now.total)}</span>
+          <span className="request-bar-cells" style={{ "--bar-columns": barColumns(cells.length) } as CSSProperties} aria-hidden="true">
+            {cells.map((cell) => (
+              <span key={cell.key} className="request-bar-seg" data-state={cell.state}
+                data-asking={cell.segments.some((s) => s.asking) ? "" : undefined} />
+            ))}
+          </span>
+          <ChevronDown size={15} aria-hidden="true" />
         </span>
-        <ChevronDown size={15} aria-hidden="true" />
+        {current && (
+          <span className="request-bar-now" data-state={current.state}>
+            <span className="request-bar-seg" data-state={current.state} aria-hidden="true" />
+            {current.state === "blocked" && <span className="request-bar-now-state">{t.current.waiting} ·</span>}
+            <span className="request-bar-now-title">{current.segment.name}</span>
+            {current.more > 0 && (
+              <span className="request-bar-now-more">
+                · {current.state === "doing" ? t.current.more(current.more) : t.current.moreWaiting(current.more)}
+              </span>
+            )}
+          </span>
+        )}
       </button>
       {open && (
-        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} recent={recent(close)}>
-          <p className="request-outcomes-summary">{label}</p>
+        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} onHistory={() => {
+          close();
+          onHistory();
+        }}>
           <ol className="request-outcomes">
             {now.segments.map((s) => (
-              <li key={s.id} data-state={s.state}>
+              <li key={s.id} data-state={s.state} data-now={current && s.plan && s.state === current.state ? "" : undefined}
+                aria-current={current?.segment === s ? "step" : undefined}>
                 <span className="request-bar-seg" data-state={s.state} aria-hidden="true" />
                 <div>
                   <strong>{s.name}</strong>
