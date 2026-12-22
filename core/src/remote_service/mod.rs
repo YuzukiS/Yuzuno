@@ -35,7 +35,7 @@ mod tests;
 pub(crate) use live::router;
 pub(crate) use package::boot_command;
 pub(crate) use protocol::{Attempt, Gpu as GpuReading, MAX_JOB_ATTEMPTS};
-pub(crate) use registry::{hold_jobs, Closing, Hold, JobsView, Notice, Registry};
+pub(crate) use registry::{hold_jobs, CheckTicket, Closing, Hold, JobsView, Notice, Registry};
 #[cfg(test)]
 pub(crate) use registry::Timing;
 

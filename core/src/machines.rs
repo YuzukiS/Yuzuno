@@ -1,11 +1,21 @@
-//! Manual machine checks. A check records what Core could reach and run at
-//! that moment; it is never a live status, and nothing re-runs it in the
+//! Machine checks. A check records what Core could reach and run at that
+//! moment; it is never a live status, and nothing re-runs it in the
 //! background. Results live apart from machine configuration.
-use crate::{remote::{self, RemoteMachine}, store::Store, workspace::Workspace};
-use anyhow::{bail, Context, Result};
+//!
+//! The user's own check (`Trigger::Manual`: the Machines page, the check
+//! after a sign-in) is the one that may end a stop of the machine's remote
+//! session. An automatic one (`Trigger::Auto`, `POST
+//! /api/machines/{id}/auto-check`, YN-293), which a page makes by itself,
+//! reads and records the same things and never does: it joins a check of
+//! the machine, as stored, that is already running, and otherwise runs one
+//! of its own. Every check runs as its own task, so a caller that leaves
+//! takes nothing from the others.
+use crate::{remote::{self, RemoteMachine}, remote_service::CheckTicket, store::Store, workspace::Workspace};
+use anyhow::{Context, Result};
+use futures_util::{future::{BoxFuture, Shared}, FutureExt};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, process::Stdio, time::Instant};
+use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc, time::Instant};
 use tokio::{process::Command, time::{timeout, Duration}};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -197,6 +207,61 @@ pub struct MachineCheck {
     pub first_run: Vec<crate::machine_first_run::FirstRunItem>,
 }
 
+/// Why an SSH machine's check was not kept (`Store::record_ssh_machine_check`):
+/// the machine was changed or removed while it was being checked. Answered
+/// with its `code` (server.rs), and kept as this type for every caller of a
+/// shared check (`unshared`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckRefused {
+    MachineChanged,
+    MachineRemoved,
+}
+
+impl CheckRefused {
+    pub fn code(self) -> &'static str {
+        match self {
+            CheckRefused::MachineChanged => "machine_changed",
+            CheckRefused::MachineRemoved => "machine_removed",
+        }
+    }
+}
+
+impl std::fmt::Display for CheckRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            CheckRefused::MachineChanged => "This machine was changed while it was being tested; test it again",
+            CheckRefused::MachineRemoved => "This machine was removed while it was being tested",
+        })
+    }
+}
+
+impl std::error::Error for CheckRefused {}
+
+/// What a check of an SSH machine was given, and so what it describes: the
+/// fields `Store::record_ssh_machine_check` compares with the record as
+/// stored, the same ones whose change drops the last check
+/// (`Store::update_machine`). The Core host's is always the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct CheckKey {
+    target: String,
+    codex: String,
+    default_cwd: String,
+    root: String,
+    contained: bool,
+}
+
+impl CheckKey {
+    fn of(machine: Option<&RemoteMachine>) -> CheckKey {
+        machine.map_or_else(CheckKey::default, |machine| CheckKey {
+            target: machine.target.clone(),
+            codex: machine.codex.clone(),
+            default_cwd: machine.default_cwd.clone(),
+            root: machine.root().to_owned(),
+            contained: machine.contained,
+        })
+    }
+}
+
 /// What an SSH machine runs on, as Core last learnt it (YN-104): its newest
 /// check when that reached it, else what the newest Job attempt at its
 /// current SSH destination was told at hello (Store::attempt_platforms); None
@@ -229,16 +294,15 @@ impl Store {
     /// seconds) leaves it describing nothing stored, so it is refused. What
     /// the probe was given counts, data root and `contained` included: the
     /// same fields whose change drops the last check (Store::update_machine).
+    /// Refused as `CheckRefused`.
     pub fn record_ssh_machine_check(&self, check: &MachineCheck, started_ms: i64, probed: &RemoteMachine) -> Result<MachineCheck> {
         let db = self.db.write()?;
         let raw: Option<String> = db.query_row(
             "SELECT data FROM machines WHERE id=?1", [&probed.id], |r| r.get(0)).optional()?;
-        let Some(raw) = raw else { bail!("This machine was removed while it was being tested") };
+        let Some(raw) = raw else { return Err(CheckRefused::MachineRemoved.into()) };
         let stored: RemoteMachine = serde_json::from_str(&raw)?;
-        if (&stored.target, &stored.codex, &stored.default_cwd, stored.root(), stored.contained)
-            != (&probed.target, &probed.codex, &probed.default_cwd, probed.root(), probed.contained)
-        {
-            bail!("This machine was changed while it was being tested; test it again");
+        if CheckKey::of(Some(&stored)) != CheckKey::of(Some(probed)) {
+            return Err(CheckRefused::MachineChanged.into());
         }
         upsert_check(&db, check, started_ms)
     }
@@ -547,48 +611,184 @@ fn ssh_harnesses(info: &remote::RemoteInfo, contained: bool) -> Vec<HarnessCheck
     }]
 }
 
-/// Runs one check and stores it, whether it succeeds or fails. Unknown
-/// machines are an error; an unreachable machine is a recorded result.
-pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
-    let started = chrono::Utc::now();
-    let clock = Instant::now();
-    let mut result = MachineCheck {
-        machine_id: machine_id.into(), started_at: stamp(started), checked_at: String::new(), duration_ms: 0,
-        reachable: false, error: None, host: None, harnesses: vec![], default_folder: None, first_run: vec![],
-    };
-    // The SSH machine as this check found it stored; see record_ssh_machine_check.
-    let mut probed = None;
-    // When it started, for the remote session's stop (remote_service::registry).
-    let mut ticket = None;
-    if machine_id == "local" {
-        let (host, harnesses, folder) = check_local(ws).await;
-        result.reachable = true;
-        result.host = Some(host);
-        result.harnesses = harnesses;
-        result.default_folder = Some(folder);
+/// The user's own check (`Trigger::Manual`). Runs one check and stores it,
+/// whether it succeeds or fails. Unknown machines are an error; an
+/// unreachable machine is a recorded result.
+pub async fn check(ws: &Arc<Workspace>, machine_id: &str) -> Result<MachineCheck> {
+    check_with(ws, machine_id, Trigger::Manual).await
+}
+
+/// Who asked for a check (see the module's note).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    /// The user's own: never joins another, and may end a stop.
+    Manual,
+    /// One a page makes by itself: joins one running of the machine as
+    /// stored, and never ends a stop.
+    Auto,
+}
+
+/// A check as `trigger` asks for it. The machine is read as stored now, and
+/// the check registered before anything else is awaited, so a check asked
+/// for later always finds it. The answer is the check stored for the
+/// machine once this one was recorded (the latest started), or why it was
+/// not: `CheckRefused` when the machine changed or went meanwhile.
+pub async fn check_with(ws: &Arc<Workspace>, machine_id: &str, trigger: Trigger) -> Result<MachineCheck> {
+    let machine = if machine_id == "local" {
+        None
     } else {
         let id = machine_id.to_owned();
-        let machine = ws.stored(move |store| store.machine(&id)).await.context("Machine is not registered in this Workspace")?;
-        probed = Some(machine.clone());
-        ticket = Some(ws.machine_live.check_started(&machine));
+        Some(ws.stored(move |store| store.machine(&id)).await.context("Machine is not registered in this Workspace")?)
+    };
+    let check = ws.machine_checks_running.join_or_start(ws, machine_id, machine, trigger);
+    check.await.map_err(|error| unshared(&error))
+}
+
+type SharedCheck = Shared<BoxFuture<'static, Result<MachineCheck, Arc<anyhow::Error>>>>;
+
+/// The checks running in this Core, by machine id (YN-293): the newest
+/// started of each, which an automatic check of the machine as it is
+/// stored joins.
+#[derive(Default)]
+pub(crate) struct Running(std::sync::Mutex<RunningState>);
+
+#[derive(Default)]
+struct RunningState {
+    generations: u64,
+    /// The newest start stamp given, in milliseconds (`next_start`).
+    started_ms: i64,
+    runs: HashMap<String, Run>,
+}
+
+struct Run {
+    generation: u64,
+    key: CheckKey,
+    check: SharedCheck,
+}
+
+impl RunningState {
+    /// When a check starting now started: later than every check started
+    /// before it in this Core, by a millisecond if need be. Its result is
+    /// kept only over a check started no later (`upsert_check`), so of two
+    /// started in the same millisecond the older can never replace the
+    /// newer one's, a manual check's included.
+    fn next_start(&mut self, now: chrono::DateTime<chrono::Utc>) -> chrono::DateTime<chrono::Utc> {
+        let ms = millis(now).max(self.started_ms.saturating_add(1));
+        self.started_ms = ms;
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms).unwrap_or(now)
+    }
+}
+
+impl Running {
+    /// An automatic check joins the running one of the machine as stored;
+    /// otherwise a check starts, registered as the machine's newest. A manual
+    /// one never joins: an automatic check started before it may have read
+    /// the machine before the user acted.
+    fn join_or_start(&self, ws: &Arc<Workspace>, id: &str, machine: Option<RemoteMachine>, trigger: Trigger) -> SharedCheck {
+        let key = CheckKey::of(machine.as_ref());
+        let mut state = self.0.lock().unwrap();
+        if trigger == Trigger::Auto {
+            if let Some(run) = state.runs.get(id).filter(|run| run.key == key) {
+                return run.check.clone();
+            }
+        }
+        state.generations += 1;
+        let generation = state.generations;
+        let now = chrono::Utc::now();
+        #[cfg(test)]
+        let now = STARTS_AT.lock().unwrap().iter().find(|(machine, _)| machine == id).map_or(now, |(_, at)| *at);
+        let started = state.next_start(now);
+        // Only the user's own check of an SSH machine is numbered for its
+        // stop (remote_service::registry).
+        let ticket = machine.as_ref().filter(|_| trigger == Trigger::Manual).map(|machine| ws.machine_live.check_started(machine));
+        let task = tokio::spawn(run(ws.clone(), id.to_owned(), machine, ticket, started, generation));
+        let check = async move {
+            match task.await {
+                Ok(result) => result.map_err(Arc::new),
+                Err(error) => Err(Arc::new(anyhow::anyhow!("The check ended before it was recorded: {error}"))),
+            }
+        }.boxed().shared();
+        state.runs.insert(id.to_owned(), Run { generation, key, check: check.clone() });
+        check
+    }
+
+    #[cfg(test)]
+    pub(crate) fn running(&self, id: &str) -> bool {
+        self.0.lock().unwrap().runs.contains_key(id)
+    }
+}
+
+/// Unregisters a check as its task ends, however it ends, unless a newer
+/// one of the machine has been registered since. Made as the task first
+/// runs, never while `join_or_start` holds the lock.
+struct Finished {
+    ws: Arc<Workspace>,
+    id: String,
+    generation: u64,
+}
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        let mut state = self.ws.machine_checks_running.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.runs.get(&self.id).is_some_and(|run| run.generation == self.generation) {
+            state.runs.remove(&self.id);
+        }
+    }
+}
+
+/// A shared check's failure as each of its callers gets it: a refusal as
+/// its own type (`CheckRefused`), anything else with its message and causes.
+fn unshared(error: &Arc<anyhow::Error>) -> anyhow::Error {
+    match error.downcast_ref::<CheckRefused>() {
+        Some(refused) => anyhow::Error::new(*refused),
+        None => anyhow::Error::new(SharedFailure(error.clone())),
+    }
+}
+
+#[derive(Debug)]
+struct SharedFailure(Arc<anyhow::Error>);
+
+impl std::fmt::Display for SharedFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+impl std::error::Error for SharedFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+/// One check, run as its own task: probes, records and, for the user's own
+/// check (`ticket`) of an SSH machine, may end a stop there.
+async fn run(ws: Arc<Workspace>, machine_id: String, probed: Option<RemoteMachine>, ticket: Option<CheckTicket>,
+    started: chrono::DateTime<chrono::Utc>, generation: u64) -> Result<MachineCheck> {
+    let _finished = Finished { ws: ws.clone(), id: machine_id.clone(), generation };
+    let clock = Instant::now();
+    let mut result = MachineCheck {
+        machine_id: machine_id.clone(), started_at: stamp(started), checked_at: String::new(), duration_ms: 0,
+        reachable: false, error: None, host: None, harnesses: vec![], default_folder: None, first_run: vec![],
+    };
+    if let Some(machine) = &probed {
         // Unknown until the machine answers.
         let unsupported = HarnessCheck { harness: "claude".into(), supported: true, ..Default::default() };
-        match remote::probe(&machine).await {
+        match remote::probe(machine).await {
             Ok(info) => {
                 result.reachable = true;
                 // What a first Job there would find (YN-280), read by the
                 // Jobs helper as a start would read it.
-                let preflight = crate::jobs::machine_preflight(&machine).await;
+                let preflight = crate::jobs::machine_preflight(machine).await;
                 // GPUs as the machine session last read them; the check reads none (T-58).
                 let id = machine.id.clone();
                 let gpu = ws.stored(move |store| store.remote_gpu_sample(&id)).await.ok().flatten();
-                result.first_run = crate::machine_first_run::items(&machine, &info, &preflight, gpu.as_ref());
+                result.first_run = crate::machine_first_run::items(machine, &info, &preflight, gpu.as_ref());
                 result.harnesses = ssh_harnesses(&info, machine.contained);
                 // Its Codex login, as routing reads a machine's (YN-283): a read
                 // only, of the Codex its Agents run, as SSH signs in there.
                 // Codex doesn't run on a contained machine, so none is read.
                 if let Some(codex) = result.harnesses.iter_mut().find(|h| h.harness == "codex" && h.found).filter(|_| !machine.contained) {
-                    codex.account = Some(match remote::quota(&machine, false, Some(&machine.codex)).await {
+                    codex.account = Some(match remote::quota(machine, false, Some(&machine.codex)).await {
                         Ok(answer) => codex_account_of(&answer["codex"]),
                         Err(_) => CodexAccount { state: "unknown".into(), detail: Some("machineUnreachable".into()), ..Default::default() },
                     });
@@ -604,11 +804,21 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
                 result.harnesses = vec![unsupported];
             }
         }
+    } else {
+        let (host, harnesses, folder) = check_local(&ws).await;
+        result.reachable = true;
+        result.host = Some(host);
+        result.harnesses = harnesses;
+        result.default_folder = Some(folder);
     }
     result.checked_at = stamp(chrono::Utc::now());
     result.duration_ms = clock.elapsed().as_millis() as u64;
-    match (probed, ticket) {
-        (Some(machine), Some(ticket)) => {
+    let stored = match probed {
+        // Automatic or not, against the record as stored (an edit or removal
+        // meanwhile refuses it).
+        Some(machine) => {
+            #[cfg(test)]
+            paused(&BEFORE_RECORD, &machine_id).await;
             let made = result.clone();
             // Under the remote sessions' gate, taken only now the probe is
             // done: from the check against the record as stored, through
@@ -618,29 +828,38 @@ pub async fn check(ws: &Workspace, machine_id: &str) -> Result<MachineCheck> {
             let held = ws.machine_live.hold().await;
             let stored = ws.stored(move |store| store.record_ssh_machine_check(&result, millis(started), &machine)).await?;
             #[cfg(test)]
-            after_record(&made.machine_id).await;
-            // Only a check that reached the machine and is the one kept
-            // (the latest started) may end a stop there.
-            if stored.reachable && stored == made {
+            paused(&AFTER_RECORD, &machine_id).await;
+            // Only the user's own check that reached the machine and is the
+            // one kept (the latest started) may end a stop there.
+            if let Some(ticket) = ticket.filter(|_| stored.reachable && stored == made) {
                 ws.machine_live.check_reached(&held, &ticket);
             }
             drop(held);
-            Ok(stored)
+            stored
         }
-        _ => ws.stored(move |store| store.record_machine_check(&result, millis(started))).await,
-    }
+        None => ws.stored(move |store| store.record_machine_check(&result, millis(started))).await?,
+    };
+    let _ = ws.changes.send(serde_json::json!({"machines":true}));
+    Ok(stored)
 }
 
-/// Tests: the next check of a machine listed here stops once its result is
-/// stored, says so, and goes on when let (YN-83 PR4b).
+/// Tests: the next check of a machine listed in `BEFORE_RECORD` stops once
+/// it has probed, before it records; one in `AFTER_RECORD` once its result
+/// is stored (YN-83 PR4b). Each says so, and goes on when let.
 #[cfg(test)]
 pub(crate) type Pause = (String, std::sync::Arc<tokio::sync::Notify>, std::sync::Arc<tokio::sync::Semaphore>);
+/// Tests: every check of a machine listed here reads this as the time it
+/// starts (`RunningState::next_start`).
+#[cfg(test)]
+pub(crate) static STARTS_AT: std::sync::Mutex<Vec<(String, chrono::DateTime<chrono::Utc>)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+pub(crate) static BEFORE_RECORD: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
 pub(crate) static AFTER_RECORD: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
-async fn after_record(id: &str) {
+async fn paused(pauses: &std::sync::Mutex<Vec<Pause>>, id: &str) {
     let pause = {
-        let mut pauses = AFTER_RECORD.lock().unwrap();
+        let mut pauses = pauses.lock().unwrap();
         pauses.iter().position(|(machine, ..)| machine == id).map(|at| pauses.remove(at))
     };
     if let Some((_, stopped, go)) = pause {
@@ -1016,18 +1235,25 @@ with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "asked"), "a"
         // The data root changes while the check runs: its result is refused.
         let moved = RemoteMachine { data_root: Some("/srv/synthetic/root-b".into()), ..probed.clone() };
         store.update_machine(&moved).unwrap();
-        assert!(store.record_ssh_machine_check(&check("2026-11-10T00:00:01.000Z"), 1, &probed).is_err());
+        let refused = |error: anyhow::Error| error.downcast_ref::<CheckRefused>().copied();
+        assert_eq!(refused(store.record_ssh_machine_check(&check("2026-11-10T00:00:01.000Z"), 1, &probed).unwrap_err()),
+            Some(CheckRefused::MachineChanged));
         assert!(!store.machine_checks().unwrap().contains_key("m1"));
         // So is one that ran before the machine was contained.
         let boxed = RemoteMachine { contained: true, ..moved.clone() };
         store.update_machine(&boxed).unwrap();
-        assert!(store.record_ssh_machine_check(&check("2026-11-10T00:00:02.000Z"), 2, &moved).is_err());
+        assert_eq!(refused(store.record_ssh_machine_check(&check("2026-11-10T00:00:02.000Z"), 2, &moved).unwrap_err()),
+            Some(CheckRefused::MachineChanged));
         assert!(!store.machine_checks().unwrap().contains_key("m1"));
         // A check of the machine as it is stays, and the latest started one still wins.
         let current = check("2026-11-10T00:00:04.000Z");
         assert_eq!(store.record_ssh_machine_check(&current, 4, &boxed).unwrap(), current);
         assert_eq!(store.record_ssh_machine_check(&check("2026-11-10T00:00:03.000Z"), 3, &boxed).unwrap(), current);
         assert_eq!(store.machine_checks().unwrap()["m1"], current);
+        // A removed machine's check is refused as removed.
+        store.remove_machine("m1").unwrap();
+        assert_eq!(refused(store.record_ssh_machine_check(&check("2026-11-10T00:00:05.000Z"), 5, &boxed).unwrap_err()),
+            Some(CheckRefused::MachineRemoved));
     }
 
     /// YN-283: the provider, an API key's source by name and a login's end

@@ -184,6 +184,9 @@ pub struct Workspace {
     /// Each SSH machine's remote session, for `/api/machine-live` (YN-83 S1;
     /// see `remote_service::registry`).
     pub(crate) machine_live: crate::remote_service::Registry,
+    /// The machine checks running now, which an automatic one joins (YN-293;
+    /// see `machines::check_with`).
+    pub(crate) machine_checks_running: crate::machines::Running,
     /// The host's GPUs, read in one place for the whole process (T-58).
     pub gpus: crate::gpu_sampler::GpuSampler,
     /// Project services opened in this Core (T-151); see `services`.
@@ -296,6 +299,7 @@ impl Workspace {
             pending_replies: Default::default(),
             machine_load: Default::default(),
             machine_live: Default::default(),
+            machine_checks_running: Default::default(),
             gpus: Default::default(),
             services: Default::default(),
             previews: Default::default(),
