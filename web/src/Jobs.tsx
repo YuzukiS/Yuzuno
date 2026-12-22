@@ -2012,12 +2012,16 @@ function JobDetail({
           </dd>
           <dt>{t.directory}</dt>
           <dd>{job.cwd}</dd>
-          <dt>{t.checkpoint}</dt>
-          <dd>
-            {job.checkpoint
-              ? t.onStop(job.checkpoint.signal || "SIGTERM", job.checkpoint.graceSeconds, job.checkpoint.stoppedExitCode)
-              : t.noCheckpoint}
-          </dd>
+          {(job.checkpoint || (job.status === "running" && !job.run)) && (
+            <>
+              <dt>{t.checkpoint}</dt>
+              <dd>
+                {job.checkpoint
+                  ? t.onStop(job.checkpoint.signal || "SIGTERM", job.checkpoint.graceSeconds, job.checkpoint.stoppedExitCode)
+                  : t.noCheckpoint}
+              </dd>
+            </>
+          )}
           {(job.resumeOf || job.checkpointFrom?.jobId) && (
             <>
               <dt>{t.resumes}</dt>
