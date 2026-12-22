@@ -4,9 +4,14 @@
 // request is answered by synthetic fixtures in the page: no Core, SSH, CLI,
 // account or sign-in. What the jsdom tests cannot see: that each state of
 // the status area lays out at 390 and 1280 px, in English and Chinese,
-// without sideways overflow and without covering Create, and that opening and
-// choosing machines asks Core only for /auto-check, Check again only for
-// /check. Screenshots and report.json go to YUZUNO_BROWSER_OUTPUT.
+// without sideways overflow and without covering Create, its Details with
+// each label's text a stable gap before its value (also at the largest text
+// size); that one form, its name typed, follows the machine and runner chosen
+// (Codex on the Core host, then on an SSH machine signed out, Claude Code
+// there, and back) with one status and one sign-in each time, the name kept;
+// and that opening and choosing machines asks Core only for /auto-check,
+// Check again only for /check. Screenshots and report.json go to
+// YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_BROWSER_OUTPUT=<dir> [YUZUNO_BROWSER_BIN=<chromium>] node tools/machine-status-browser.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -30,6 +35,7 @@ const report = {
   checks: [],
   screenshots: [],
   requests: {},
+  facts: {},
   errors: [],
 };
 const check = (what) => {
@@ -61,6 +67,7 @@ const machines = [
     claudeAuth: { scope: "login", failure: null, plan: { value: "max", at: iso(600e3), agentId: "a1", agentName: "Mori" },
       quota: { source: "cswap", observedAt: iso(30e3), stale: false, week: { leftPct: 71, resetsAt: iso(-4 * 864e5) } }, others: [] } },
   { id: "bare", name: "Fresh VM", kind: "ssh", target: "fresh-vm", codex: "/opt/tools/codex", defaultCwd: "/home/lab/projects/a-very-long-folder-name-for-the-new-agent" },
+  { id: "mini", name: "Lab mini", kind: "ssh", target: "lab-mini", codex: "codex", defaultCwd: "/home/lab" },
 ];
 const answers = {
   "local auto-check": { body: checkOf("local", [codex(PLUS), claude(SUB), opencode]) },
@@ -70,6 +77,7 @@ const answers = {
   "far auto-check": { body: { ...checkOf("far", []), reachable: false, host: undefined, error: LONG_SSH, durationMs: 20000 } },
   "flaky auto-check": { status: 502, body: { error: "Core couldn’t start the check: the SSH session is still connecting" } },
   "gpu auto-check": { body: checkOf("gpu", [codex(PLUS), claude(SUB)]) },
+  "mini auto-check": { body: checkOf("mini", [codex(OUT), claude(OUT)], { host: host("lab-mini.local", "Darwin") }) },
   "bare check": { body: null },
   "bare auto-check": { body: checkOf("bare", [codex(null, { found: false, error: "找不到指定的远程 Codex：/opt/tools/codex: No such file or directory；请先安装官方 CLI" })],
     { defaultFolder: { path: "/home/lab/projects/a-very-long-folder-name-for-the-new-agent", error: "[Errno 2] No such file or directory" } }) },
@@ -94,9 +102,21 @@ const states = [
   { name: "5-old-core-stale", machine: "old", status: "outUnconfirmed", note: true },
   { name: "6-unreachable", machine: "far", status: "unreachable", details: true },
   { name: "7-request-failed", machine: "flaky", status: "outUnconfirmed", note: true },
-  { name: "8-claude-subscription", machine: "gpu", harness: "claude", status: "subscription" },
-  { name: "9-cli-missing-folder", machine: "bare", status: "toolMissing" },
+  { name: "8-claude-subscription", machine: "gpu", harness: "claude", status: "subscription", details: true },
+  { name: "9-cli-missing-folder", machine: "bare", status: "toolMissing", details: true },
 ];
+// The old New agent path of claude-sign-in-check.mjs (R-102), on the status area: one
+// opening, the name typed first, then the machine and runner chosen in turn.
+const switches = [
+  { name: "1-local-codex", status: "chatgpt", title: /^Codex · /, signIn: null },
+  { name: "2-mini-codex-signed-out", pick: ["mini"], status: "out", title: /^Codex · Lab mini$/, signIn: "codex" },
+  { name: "3-mini-claude-signed-out", pick: ["claude"], status: "out", title: /^Claude Code · Lab mini$/, signIn: "claude" },
+  { name: "4-local-codex-again", pick: ["codex", "local"], status: "chatgpt", title: /^Codex · /, signIn: null },
+];
+const signInWords = {
+  en: { codex: "Sign in to Codex with ChatGPT", claude: "Sign in to Claude subscription" },
+  "zh-Hans": { codex: "用 ChatGPT 登录 Codex", claude: "登录 Claude 订阅" },
+};
 
 let server;
 let browser;
@@ -156,6 +176,103 @@ return respond(200,{});};`;
       await page.goto(url);
       const dialog = page.locator('[role="dialog"]');
       const status = page.locator(".create-status");
+      const phone = width <= 520;
+      // Laid out: nothing past the status area, the dialog or the page; Details' labels a
+      // stable gap before their values (over them on a phone); Create shown and not covered.
+      const laidOut = async (what) => {
+        const layout = await page.evaluate(() => {
+          const area = document.querySelector(".create-status");
+          const box = document.querySelector('[role="dialog"]');
+          const edge = area.getBoundingClientRect();
+          const past = [...area.querySelectorAll("*")]
+            .filter((node) => node.getClientRects().length && node.getBoundingClientRect().right > edge.right + 1)
+            .map((node) => `${node.className || node.tagName}`);
+          const clipped = [...area.querySelectorAll(".create-status-title, .create-status-line, .create-status-reason, .create-status-error, .create-status-facts dt, .create-status-facts dd, button")]
+            .filter((node) => node.scrollWidth > node.clientWidth + 1)
+            .map((node) => `${node.className || node.tagName}`);
+          return {
+            past, clipped,
+            area: area.scrollWidth <= area.clientWidth + 1,
+            dialog: box.scrollWidth <= box.clientWidth + 1,
+            page: document.documentElement.scrollWidth <= window.innerWidth + 1,
+            insideDialog: edge.left >= box.getBoundingClientRect().left - 1 && edge.right <= box.getBoundingClientRect().right + 1,
+          };
+        });
+        assert.deepEqual(layout.past, [], `${what}: nothing ends past the status area`);
+        assert.deepEqual(layout.clipped, [], `${what}: no text cut sideways`);
+        assert.ok(layout.area && layout.dialog && layout.page && layout.insideDialog, `${what}: no sideways overflow ${JSON.stringify(layout)}`);
+
+        // Details: where each label's text and its value's text actually are (a Range
+        // over their words, not their boxes, which a long word can run out of).
+        const rows = await page.evaluate(() => {
+          const words = (node) => {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+            if (!rects.length) return null;
+            return { left: Math.min(...rects.map((r) => r.left)), right: Math.max(...rects.map((r) => r.right)),
+              top: Math.min(...rects.map((r) => r.top)), bottom: Math.max(...rects.map((r) => r.bottom)) };
+          };
+          const box = (node) => { const r = node.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; };
+          return [...document.querySelectorAll(".create-status-facts > div")].map((row) => {
+            const dt = row.querySelector("dt");
+            const dd = row.querySelector("dd");
+            return { label: dt.textContent, dt: words(dt), dtBox: box(dt), dd: words(dd), ddBox: box(dd) };
+          });
+        });
+        if (rows.length) {
+          const gaps = [];
+          for (const row of rows) {
+            const at = `${what}: Details' ${row.label}`;
+            assert.ok(row.dt && row.dd, `${at}: label and value shown`);
+            assert.ok(row.dt.right <= row.dtBox.right + 0.5 && row.dt.left >= row.dtBox.left - 0.5, `${at}: the label's text stays in its column ${JSON.stringify(row)}`);
+            assert.ok(row.dd.left >= row.ddBox.left - 0.5 && row.dd.right <= row.ddBox.right + 0.5, `${at}: the value's text stays in its column ${JSON.stringify(row)}`);
+            if (phone) {
+              assert.ok(row.dt.bottom <= row.dd.top + 0.5, `${at}: the label over its value ${JSON.stringify(row)}`);
+              assert.ok(Math.abs(row.ddBox.left - row.dtBox.left) <= 1, `${at}: the value under its label ${JSON.stringify(row)}`);
+              gaps.push(Math.round((row.dd.top - row.dt.bottom) * 10) / 10);
+            } else {
+              const gap = row.dd.left - row.dt.right;
+              assert.ok(gap >= 8, `${at}: ${gap.toFixed(1)} px between the label's text and its value's ${JSON.stringify(row)}`);
+              assert.ok(row.dd.top < row.dt.bottom && row.dt.top < row.dd.bottom, `${at}: the label beside its value ${JSON.stringify(row)}`);
+              gaps.push(Math.round(gap * 10) / 10);
+            }
+          }
+          if (!phone) {
+            const lefts = rows.map((row) => row.ddBox.left);
+            assert.ok(Math.max(...lefts) - Math.min(...lefts) <= 1, `${what}: every value starts at one edge ${JSON.stringify(lefts)}`);
+          }
+          report.facts[what] = { rows: rows.map((row) => row.label), [phone ? "labelToValueVertical" : "labelTextToValueText"]: gaps };
+        }
+
+        const create = dialog.locator(".create-actions .primary-button");
+        await create.scrollIntoViewIfNeeded();
+        // The form scrolls under its action bar, so boxes may overlap there; what
+        // counts is that Create itself is what a pointer reaches, at its middle
+        // and each corner.
+        const covered = await create.evaluate((button) => {
+          const r = button.getBoundingClientRect();
+          const points = [[0.5, 0.5], [0.1, 0.2], [0.9, 0.2], [0.1, 0.8], [0.9, 0.8]];
+          return points.filter(([x, y]) => {
+            const top = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+            return !top || !button.contains(top);
+          });
+        });
+        assert.deepEqual(covered, [], `${what}: Create is shown and not covered`);
+
+        await status.scrollIntoViewIfNeeded();
+        // Scrolled to, the status's head is seen, not under the action bar.
+        const seen = await status.locator(".create-status-title").evaluate((title) => {
+          const r = title.getBoundingClientRect();
+          const top = document.elementFromPoint(r.left + Math.min(r.width / 2, 24), r.top + r.height / 2);
+          return !!top && title.closest(".create-status").contains(top);
+        });
+        assert.ok(seen, `${what}: the status is seen once scrolled to`);
+      };
+      const shoot = async (name) => {
+        await dialog.screenshot({ path: path.join(output, name) });
+        report.screenshots.push(name);
+      };
       let nonce = 0;
       for (const state of states) {
         const what = `${label} ${state.name}`;
@@ -185,55 +302,21 @@ return respond(200,{});};`;
         assert.equal(await status.locator(".create-status-error").count(), state.note ? 1 : 0, `${what}: request note`);
         assert.equal(await status.locator(".create-status-recheck").count(), 1, `${what}: Check again`);
         if (state.checking) assert.equal(await status.getAttribute("data-checking"), "true");
+        // A check running turns in one place, beside its words, the first one too.
+        assert.equal(await status.locator(".spin").count(), state.status === "first" || state.checking ? 1 : 0, `${what}: one spinner while checking`);
 
-        // Laid out: nothing past the status area, the dialog or the page; Create shown and not covered.
-        const layout = await page.evaluate(() => {
-          const area = document.querySelector(".create-status");
-          const box = document.querySelector('[role="dialog"]');
-          const edge = area.getBoundingClientRect();
-          const past = [...area.querySelectorAll("*")]
-            .filter((node) => node.getClientRects().length && node.getBoundingClientRect().right > edge.right + 1)
-            .map((node) => `${node.className || node.tagName}`);
-          const clipped = [...area.querySelectorAll(".create-status-title, .create-status-line, .create-status-reason, .create-status-error, .create-status-facts dd, button")]
-            .filter((node) => node.scrollWidth > node.clientWidth + 1)
-            .map((node) => `${node.className || node.tagName}`);
-          return {
-            past, clipped,
-            area: area.scrollWidth <= area.clientWidth + 1,
-            dialog: box.scrollWidth <= box.clientWidth + 1,
-            page: document.documentElement.scrollWidth <= window.innerWidth + 1,
-            insideDialog: edge.left >= box.getBoundingClientRect().left - 1 && edge.right <= box.getBoundingClientRect().right + 1,
-          };
-        });
-        assert.deepEqual(layout.past, [], `${what}: nothing ends past the status area`);
-        assert.deepEqual(layout.clipped, [], `${what}: no text cut sideways`);
-        assert.ok(layout.area && layout.dialog && layout.page && layout.insideDialog, `${what}: no sideways overflow ${JSON.stringify(layout)}`);
-        const create = dialog.locator(".create-actions .primary-button");
-        await create.scrollIntoViewIfNeeded();
-        // The form scrolls under its action bar, so boxes may overlap there; what
-        // counts is that Create itself is what a pointer reaches, at its middle
-        // and each corner.
-        const covered = await create.evaluate((button) => {
-          const r = button.getBoundingClientRect();
-          const points = [[0.5, 0.5], [0.1, 0.2], [0.9, 0.2], [0.1, 0.8], [0.9, 0.8]];
-          return points.filter(([x, y]) => {
-            const top = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
-            return !top || !button.contains(top);
-          });
-        });
-        assert.deepEqual(covered, [], `${what}: Create is shown and not covered`);
-
-        await status.scrollIntoViewIfNeeded();
-        // Scrolled to, the status's head is seen, not under the action bar.
-        const seen = await status.locator(".create-status-title").evaluate((title) => {
-          const r = title.getBoundingClientRect();
-          const top = document.elementFromPoint(r.left + Math.min(r.width / 2, 24), r.top + r.height / 2);
-          return !!top && title.closest(".create-status").contains(top);
-        });
-        assert.ok(seen, `${what}: the status is seen once scrolled to`);
-        const shotName = `${language}-${width}-${state.name}.png`;
-        await dialog.screenshot({ path: path.join(output, shotName) });
-        report.screenshots.push(shotName);
+        await laidOut(what);
+        await shoot(`${language}-${width}-${state.name}.png`);
+        if (state.details) {
+          // The largest text size (24 px, controls 11 px over their base): Details still a
+          // column of labels and one of values, nothing running into the next.
+          await page.evaluate(() => document.documentElement.style.setProperty("--font-adjust", "11px"));
+          await page.waitForTimeout(100);
+          await laidOut(`${what} at the largest text`);
+          await shoot(`${language}-${width}-${state.name}-large.png`);
+          await page.evaluate(() => document.documentElement.style.removeProperty("--font-adjust"));
+          await page.waitForTimeout(50);
+        }
         if (width === 390 && (state.name === "6-unreachable" || state.name === "3-signed-out-sign-in")) {
           await page.evaluate(() => (document.documentElement.dataset.theme = "dark"));
           const dark = `${language}-${width}-${state.name}-dark.png`;
@@ -241,7 +324,7 @@ return respond(200,{});};`;
           report.screenshots.push(dark);
           await page.evaluate(() => (document.documentElement.dataset.theme = "light"));
         }
-        check(`${what}: ${state.status}${state.signIn ? " with its sign-in" : ", no sign-in"}${state.note ? ", the request's note" : ""}, Check again; no sideways overflow; Create shown and not covered`);
+        check(`${what}: ${state.status}${state.signIn ? " with its sign-in" : ", no sign-in"}${state.note ? ", the request's note" : ""}, Check again${state.details ? ", Details' labels a stable gap before their values (also at the largest text)" : ""}; no sideways overflow; Create shown and not covered`);
         if (state.recheck) await page.evaluate((key) => window.held[key](), state.recheck);
       }
       // Typing and Create while a check runs: the form never waits for it.
@@ -269,6 +352,40 @@ return respond(200,{});};`;
         ["POST /machines/studio/check", "POST /machines/bare/check"], `${label}: /check only from Check again (a 404 is never answered with it)`);
       assert.deepEqual(calls.filter((call) => !call.endsWith("check")), ["POST /agents"], `${label}: nothing else written`);
       check(`${label}: requests: /auto-check once per machine and opening, /check only from Check again, one create`);
+
+      // One opening, its name typed, then Codex on the Core host → Codex on an SSH
+      // machine signed out → Claude Code there → Codex on the Core host again: one
+      // status each time, for what is chosen; its sign-in (Codex's, then Claude's) only
+      // where signed out; the name kept; the SSH machine checked once for both runners.
+      const sent = await page.evaluate(() => window.calls.length);
+      nonce += 1;
+      await page.evaluate(() => window.show({ open: false }));
+      await page.waitForFunction(() => !document.querySelector('[role="dialog"]') && !document.querySelector(".create-status"), null, { timeout: 5_000 });
+      await page.evaluate((nonce) => window.show({ initial: { nonce, mode: "new", machineId: "local", harness: "codex" } }), nonce);
+      const form = dialog.locator("form.remote-create");
+      const draft = form.locator("label", { hasText: language === "en" ? "Name" : "名称" }).locator("input").first();
+      await draft.fill("Draft kept");
+      for (const step of switches) {
+        const what = `${label} switch ${step.name}`;
+        for (const value of step.pick || []) await form.locator(`label.choice-chip[data-value="${value}"]`).click();
+        await page.locator(`.create-status[data-status="${step.status}"]:not([data-checking])`).waitFor({ timeout: 10_000 });
+        await page.waitForTimeout(150);
+        assert.equal(await status.count(), 1, `${what}: one status`);
+        assert.match(await status.getAttribute("aria-label"), step.title, `${what}: the status of what is chosen`);
+        const entries = dialog.locator('[data-sign-in="open"]');
+        assert.equal(await entries.count(), step.signIn ? 1 : 0, `${what}: ${step.signIn ? "one sign-in" : "no sign-in"}`);
+        if (step.signIn) assert.equal((await entries.textContent()).trim(), signInWords[language][step.signIn], `${what}: ${step.signIn}'s own sign-in`);
+        assert.equal(await dialog.locator('[data-sign-in="going"]').count(), 0, `${what}: no sign-in running`);
+        assert.equal(await draft.inputValue(), "Draft kept", `${what}: the name typed is kept`);
+        await laidOut(what);
+        await shoot(`${language}-${width}-switch-${step.name}.png`);
+        check(`${what}: ${step.status}, ${step.signIn ? `${step.signIn}'s sign-in only` : "no sign-in"}; the name kept; laid out`);
+      }
+      const switched = await page.evaluate((from) => window.calls.slice(from).filter((call) => !call.startsWith("GET ")), sent);
+      report.requests[`${label} switching`] = switched;
+      assert.deepEqual(switched, ["POST /machines/local/auto-check", "POST /machines/mini/auto-check"],
+        `${label} switching: each machine checked once in the opening, whichever runner; no /check, nothing created`);
+      check(`${label} switching: the Core host and the SSH machine checked once each, by themselves`);
       await context.close();
     }
   }

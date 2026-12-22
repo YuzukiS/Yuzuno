@@ -404,24 +404,27 @@
   color: var(--text-quiet);
   font-size: calc(9px + var(--font-adjust, 3px));
 }
+/* Details: one grid for every row, so the labels' column is as wide as the
+   widest label in this language and text size, and every value starts at the
+   same edge, a stable gap after it. A value wraps in its own column. */
 .create-status-facts {
   display: grid;
-  gap: 7px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 7px 14px;
   margin: 2px 0;
   padding: 8px 10px;
   border-radius: 7px;
   background: var(--surface-soft);
-}
-.create-status-facts > div {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  gap: 2px 8px;
   font-size: calc(9px + var(--font-adjust, 3px));
   line-height: 1.55;
+}
+.create-status-facts > div {
+  display: contents;
 }
 .create-status-facts dt {
   color: var(--text-quiet);
   font-weight: 550;
+  white-space: nowrap;
 }
 .create-status-facts dd {
   display: grid;
@@ -607,8 +610,18 @@
   .create-status-body {
     padding-left: 0;
   }
-  .create-status-facts > div {
+  /* Each label over its value. */
+  .create-status-facts {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .create-status-facts > div {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .create-status-facts dt {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .create-dialog .create-advanced-toggle {
     grid-template-columns: minmax(0, 1fr) auto;
