@@ -26,7 +26,7 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  authorOf, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
+  askUnits, authorOf, deckUnits, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
   type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { SectionCard } from "./SectionCard";
@@ -341,7 +341,7 @@ const redone = (block: RequestBlock) =>
  * The states a block's head says (R-55, design A §4 rule 6): what the user needs to know. Its group says the rest (In
  * progress, Done), so its team being on it, going on or with the front desk is no mark of its own.
  */
-const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "followUp", "accept", "condition"]);
+const SAID_STATES: ReadonlySet<RequestBlock["state"]> = new Set(["deliveryFailed", "unconfirmed", "decide", "check", "followUp", "accept", "condition"]);
 
 /** When a request last changed, as its head says it; when that was exactly, and when it was made, in its tip. */
 function Updated({ at, created, children }: { at: string; created: string; children?: ReactElement }) {
@@ -469,7 +469,8 @@ export function useAsksUpFront(asks: readonly Section[]) {
   const identity = (section: Section) => (section.id === undefined ? `k:${section.key}` : `i:${section.id}`);
   for (const ask of asks) if (openAsk(ask)) latest.set(ask.key, identity(ask));
   return (section: Section) => {
-    if (section.kind !== "ask") return false;
+    // An Ask, or a report's check (R-107).
+    if (section.kind !== "ask" && !section.ask?.check) return false;
     if (openAsk(section)) {
       latest.set(section.key, identity(section));
       return true;
@@ -486,7 +487,9 @@ export function useAsksUpFront(asks: readonly Section[]) {
  * look shows is never drawn here (useAsksUpFront).
  */
 export function AnsweredAsk({ section, common }: { section: Section; common: BlockCommon }) {
-  const t = blockText(useLanguage());
+  const language = useLanguage();
+  const t = blockText(language);
+  const th = homeText(language);
   const [open, setOpen] = useState(false);
   const id = useId();
   return (
@@ -495,7 +498,12 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
         <ChevronRight size={12} className="chev" aria-hidden="true" />
         <MessageSquare size={12} aria-hidden="true" />
         {/* A form's answers without the line of IDs Core reads them by (YN-213). */}
-        <span>{t.answeredAsk(section.ask?.question || section.title, withoutFormIds(section.ask?.replyText ?? "").trim())}</span>
+        {/* A check's question in the user's language unless its author wrote one; a decision's version (R-107). */}
+        <span>{t.answeredAsk(
+          (section.ask?.check ? section.check?.question ?? th.checkAsk(section.version) : section.ask?.question || section.title)
+            + (section.ask?.about ? ` · ${th.conclusionOn(section.ask.about.version)}` : ""),
+          withoutFormIds(section.ask?.replyText ?? "").trim(),
+        )}</span>
       </button>
       {open && (
         <div id={id} className="request-task-answered-card">
@@ -535,11 +543,16 @@ const answerableHere = (section: Section) =>
  * An Ask as Home draws it, answerable where it stands (W5: the same card the block used to unfold to); `inRequest` in
  * a request's own block, whose task's line says who answers for it (R-55).
  */
-function AskCard({ section, common, inRequest = false }: { section: Section; common: BlockCommon; inRequest?: boolean }) {
+function AskCard({ section, common, inRequest = false, decisions }: {
+  section: Section; common: BlockCommon; inRequest?: boolean;
+  /** A report's decisions (R-107): `section` is then the report, drawn whole with them after what they rest on. */
+  decisions?: readonly Section[];
+}) {
   if (section.bodyOmitted) return <HistoryBodyState projectId={common.projectId} section={section} title />;
   return (
     <SectionCard
       section={section}
+      decisions={decisions?.length ? decisions : undefined}
       projectId={common.projectId}
       workspaceId={common.workspaceId}
       agents={common.agents}
@@ -674,9 +687,12 @@ export function RequestBlockView({
   // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
   // are under its way in, Decide landing there.
   const upFront = block.asks.filter(common.upFront);
-  const inline = upFront[0] && answerableHere(upFront[0]) ? upFront[0] : null;
-  const asks = upFront.filter((ask) => ask !== inline);
-  const more = asks.filter(openAsk);
+  // A decision on a report of the request is drawn in that report's card, with the others on it (R-107 §2.5).
+  const units = askUnits(upFront, [...block.tasks, ...block.joined].flatMap((row) => [row.card, ...row.earlier]).filter((s): s is Section => !!s));
+  const first = units[0];
+  const inline = first && answerableHere(first.lead) && first.decisions.every(answerableHere) ? first : null;
+  const asks = units.filter((unit) => unit !== inline);
+  const more = asks.flatMap((unit) => (unit.decisions.length ? unit.decisions : [unit.lead])).filter(openAsk);
   const { look } = block;
   // Followed up (R-45 §3.3, R-61): not the user's to confirm now, its action Follow up, so nothing says it waits for them.
   // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
@@ -797,12 +813,12 @@ export function RequestBlockView({
       next={!passive && next && next.kind !== "ask" && <NextLine next={next} onShowBlock={onShowBlock} />}
       acceptActions={action === "confirm" ? actionRow : null}
       reply={replyNow}
-      askCard={inline && (inline.ask?.proposal ? (
-        <ProposalAsk section={inline} request={request} common={common} onShowBlock={onShowBlock} />
+      askCard={inline && (inline.lead.ask?.proposal ? (
+        <ProposalAsk section={inline.lead} request={request} common={common} onShowBlock={onShowBlock} />
       ) : (
-        <AskCard section={inline} common={common} inRequest />
+        <AskCard section={inline.lead} decisions={inline.decisions} common={common} inRequest />
       ))}
-      askAnswered={!!inline && inline.ask?.state !== "open"}
+      askAnswered={!!inline && (inline.decisions.length ? inline.decisions : [inline.lead]).every((ask) => ask.ask?.state !== "open")}
       askMore={inline && more.length ? { count: more.length, key: more[0].key, title: more[0].ask?.question || more[0].title } : null}
       onDecide={decide}
       onElsewhere={(home, key) => onAction("answer", home, key)}
@@ -896,10 +912,10 @@ export function RequestBlockView({
               {passive && firstLook}
               {asks.length > 0 && (
                 <div className="request-block-asks" role="group" aria-label={t.asks(title)}>
-                  {asks.map((ask) => ask.ask?.proposal ? (
+                  {asks.map(({ lead: ask, decisions }) => ask.ask?.proposal ? (
                     <ProposalAsk key={ask.key} section={ask} request={request} common={common} onShowBlock={onShowBlock} />
                   ) : (
-                    <AskCard key={ask.key} section={ask} common={common} inRequest />
+                    <AskCard key={ask.key} section={ask} decisions={decisions} common={common} inRequest />
                   ))}
                 </div>
               )}
@@ -1014,7 +1030,9 @@ function TaskLine({ row, common }: { row: TaskRow; common: BlockCommon }) {
           {tt.openTask}
         </button>
       </p>
-      {open.map((ask) => <AskCard key={ask.key} section={ask} common={common} inRequest />)}
+      {askUnits(open, [card, ...earlier].filter((s): s is Section => !!s)).map(({ lead, decisions }) => (
+        <AskCard key={lead.key} section={lead} decisions={decisions} common={common} inRequest />
+      ))}
       {card && (
         <div className="request-task-card">
           {/* Older than the user's newest reply on the task while it goes on: what it says may be past (§3.3). */}
@@ -1394,12 +1412,13 @@ export function ProjectAsks({ block, common }: { block: ProjectBlock; common: Bl
   const language = useLanguage();
   const t = blockText(language);
   const th = homeText(language);
-  return block.asks.filter(common.upFront).map((ask) => (
+  // A decision on one of the Project's reports is drawn in that report's card (R-107 §2.5).
+  return askUnits(block.asks.filter(common.upFront), block.sections).map(({ lead: ask, decisions }) => (
     <div key={ask.key} className="home-approval project-ask" data-project-ask={ask.key}>
       <span className="home-from">
-        {t.project} · {th.from(authorOf(ask))}
+        {t.project} · {th.from(authorOf(decisions[0] ?? ask))}
       </span>
-      <AskCard section={ask} common={common} />
+      <AskCard section={ask} decisions={decisions} common={common} />
     </div>
   ));
 }
@@ -1413,9 +1432,10 @@ export function ProjectDeck({ sections, common }: { sections: readonly Section[]
   return (
     <div className="project-block-cards">
       <div ref={grid} className="home-brief">
-        {sections.map((section) =>
-          section.kind === "ask" ? (
-            <AskCard key={section.key} section={section} common={common} />
+        {/* A report with decisions on it is drawn whole, once, with them (R-107), as are a check and any Ask. */}
+        {deckUnits(sections).map(({ lead: section, decisions }) =>
+          section.kind === "ask" || section.ask?.check || decisions.length ? (
+            <AskCard key={section.key} section={section} decisions={decisions} common={common} />
           ) : (
             <SummaryCard
               key={section.key}

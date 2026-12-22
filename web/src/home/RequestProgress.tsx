@@ -20,7 +20,7 @@ import {
 export const progressText = strings(
   {
     state: {
-      done: "Done", deliveryFailed: "Not delivered", unconfirmed: "Delivery not confirmed", decide: "Your decision",
+      done: "Done", deliveryFailed: "Not delivered", unconfirmed: "Delivery not confirmed", decide: "Your decision", check: "Your check",
       followUp: "Waiting for a reply", accept: "For you to accept", condition: "Waiting on a condition", team: "Team on it", going: "In progress",
       frontDesk: "With the front desk",
     } as Record<BlockState, string>,
@@ -88,7 +88,7 @@ export const progressText = strings(
   },
   {
     state: {
-      done: "已完成", deliveryFailed: "送达失败", unconfirmed: "未确认送达", decide: "等你决定", followUp: "等回复", accept: "等你验收", condition: "等条件",
+      done: "已完成", deliveryFailed: "送达失败", unconfirmed: "未确认送达", decide: "等你决定", check: "等你检查", followUp: "等回复", accept: "等你验收", condition: "等条件",
       team: "团队在办", going: "进行中", frontDesk: "前台在看",
     },
     redo: "等新交付",

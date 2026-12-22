@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  askUpFront, authorOf, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
+  askUnits, askUpFront, authorOf, deckUnits, openAsk, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
   projectLine, replyOf, reportOpens, sameWords, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
@@ -1160,4 +1160,54 @@ test("R-87 who wrote what goes on now: the version's author Core recorded, the p
     ["progress", { agentId: "lead", name: "Dev Lead" }]);
   assert.equal(progressNow(null).by, null);
   assert.equal(progressNow(undefined).by, null);
+});
+
+// R-107 §2.5: a report's check asks as an Ask of its task, its block says "check"; a decision on a report is drawn in
+// that report's card, with the other decisions on it, where the first stands.
+test("a report's check is its task's Ask, and decisions on a report are drawn with it (R-107)", () => {
+  ids = 2000;
+  const exec = { agentId: "x287", name: "YN-287 · 本地复核", state: "active" };
+  const bound = binding("YN-287", "doing", who("x287", exec.name));
+  const checked = section("yn-287", "report", "第 4 版：去掉 Next needs you", 4, 3, exec, {
+    card: bound, ask: { question: "Please check version 4 of this report.", reply: { options: [{ id: "ok", label: "Looks fine" }], freeText: true }, state: "open", check: true, round: 40 },
+  });
+  const r105 = request(105, 60, "open", [routed(checked, "YN-287", "doing", who("x287", exec.name))]);
+  const { blocks } = pageBlocks([r105], [checked]);
+  const block105 = block(blocks, 105);
+  assert.equal(openAsk(checked), true, "a check open is an open Ask");
+  assert.deepEqual(block105.tasks[0].asks.map((s) => s.key), ["yn-287"], "the report is its task's Ask as well as its card");
+  assert.equal(block105.tasks[0].card?.key, "yn-287");
+  assert.deepEqual([block105.state, block105.group], ["check", "needs"]);
+
+  const local = section("yn-287/local", "report", "本地复核第 3 版", 3, 5, exec, { card: bound });
+  const pick = section("yn-287/local-pick", "ask", "保留 B？", 1, 5, exec, {
+    card: bound, ask: { question: "保留 B，还是继续调？", reply: { options: [{ id: "keep", label: "保留 B", detail: "不开 PR" }] }, state: "open",
+      about: { key: "yn-287/local", version: 3, evidence: ["body"] }, recommend: "keep", round: 30 },
+  });
+  const open = section("yn-287/open", "ask", "进度弹层？", 1, 5, exec, {
+    card: bound, ask: { question: "进度弹层默认收起？", reply: { freeText: true }, state: "open", about: { key: "yn-287/local", version: 3 }, round: 30 },
+  });
+  const plain = section("yn-287/push", "ask", "先不推送？", 1, 5, exec, { card: bound, ask: ask("先在本地做、不推送，可以吗？", "open") });
+  const units = askUnits([pick, plain, open], [local]);
+  assert.deepEqual(units.map((u) => [u.lead.key, u.decisions.map((d) => d.key)]),
+    [["yn-287/local", ["yn-287/local-pick", "yn-287/open"]], ["yn-287/push", []]]);
+  // A decision whose report is not there stands as itself.
+  assert.deepEqual(askUnits([pick], []).map((u) => [u.lead.key, u.decisions.length]), [["yn-287/local-pick", 0]]);
+  // A deck: the report once, with its decisions, where the first of them stands.
+  assert.deepEqual(deckUnits([local, plain, pick, open]).map((u) => [u.lead.key, u.decisions.map((d) => d.key)]),
+    [["yn-287/push", []], ["yn-287/local", ["yn-287/local-pick", "yn-287/open"]]]);
+  // A decision alone keeps the block's state "decide".
+  const r105b = request(105, 60, "open", [routed(local, "YN-287", "doing", who("x287", exec.name))]);
+  assert.equal(block(pageBlocks([r105b], [local, pick]).blocks, 105).state, "decide");
+});
+
+test("a Project's own report asking for a check is one of its Asks, never also one of its cards (R-107)", () => {
+  ids = 2100;
+  const weekly = section("digest/weekly", "report", "周报", 2, 3, lead, {
+    ask: { question: "Please check version 2 of this report.", reply: { options: [{ id: "ok", label: "Looks fine" }], freeText: true }, state: "open", check: true },
+  });
+  const other = section("digest/other", "report", "其他", 1, 3, lead);
+  const { project } = pageBlocks([], [weekly, other]);
+  assert.deepEqual(project.asks.map((s) => s.key), ["digest/weekly"]);
+  assert.deepEqual(project.sections.map((s) => s.key), ["digest/other"]);
 });

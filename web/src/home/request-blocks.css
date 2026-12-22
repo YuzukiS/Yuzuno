@@ -552,6 +552,7 @@
   border-color: var(--state-idle, var(--line));
 }
 .request-state[data-state="decide"],
+.request-state[data-state="check"],
 .request-state[data-state="accept"] {
   border-color: var(--home-attention);
   background: var(--home-attention);
