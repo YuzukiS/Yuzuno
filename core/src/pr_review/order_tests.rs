@@ -248,7 +248,28 @@ async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, 
 
 #[tokio::test]
 async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
+    // Saving a Claude candidate checks its model against Claude's catalog: a
+    // scripted bridge lists it (tests/fixtures/claude_models_bridge.mjs), so
+    // no Claude Code starts and no login is read.
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("YUZUNO_CLAUDE_BRIDGE", value),
+                None => std::env::remove_var("YUZUNO_CLAUDE_BRIDGE"),
+            }
+        }
+    }
+    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/claude_models_bridge.mjs");
+    assert!(std::path::Path::new(FIXTURE).is_file(), "the scripted Claude bridge is missing: no catalog may be read without it");
+    let _env = crate::claude::BRIDGE_ENV.lock().await;
+    let _restore = Restore(std::env::var_os("YUZUNO_CLAUDE_BRIDGE"));
+    std::env::set_var("YUZUNO_CLAUDE_BRIDGE", FIXTURE);
     let lab = lab();
+    std::fs::write(lab.dir.path().join("models.json"), json!([{"value": "opus", "displayName": "Opus"}]).to_string()).unwrap();
+    // Catalog reads so far: one folder start of the fixture each (a save
+    // with a Claude item reads it before its version is compared).
+    let reads = || std::fs::read_to_string(lab.dir.path().join("starts")).unwrap_or_default().lines().filter(|l| l.starts_with("folder ")).count();
     lab.policy(vec![review_lab::codex("c-codex", "Codex Sol"), review_lab::claude("c-claude", "Claude Opus"),
         json!({"id": "c-pool", "label": "Pool", "enabled": true, "harness": "claude", "model": "opus",
             "credential": {"kind": "pool", "manager": "cswap", "accounts": "all"}, "conditions": []})]);
@@ -266,11 +287,14 @@ async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
         let (status, _) = call(&app, method, uri, Some(body.clone()), true).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method}: an Agent's credential is refused");
     }
+    assert_eq!(reads(), 0, "a refused credential reads no catalog");
     let (status, saved) = call(&app, "PUT", uri, Some(body.clone()), false).await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!((saved["order"]["version"].as_i64(), saved["effective"]["mode"].as_str()), (Some(1), Some("order")));
+    assert_eq!(reads(), 1, "the save read the catalog from the scripted bridge");
     let (status, conflict) = call(&app, "PUT", uri, Some(body.clone()), false).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(reads(), 2, "the conflicting save read it from the scripted bridge too, before its version was compared");
     assert_eq!((conflict["code"].as_str(), conflict["current"]["order"]["version"].as_i64()), (Some("version_conflict"), Some(1)));
     // Refused before anything is saved: a blocked candidate, an unknown field, a bad version.
     let pool = json!({"expectedVersion": 1, "order": {"enabled": true, "autoFallback": false, "items": [{"id": "c-pool", "enabled": true}]}});
@@ -310,4 +334,10 @@ async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
     assert_eq!(removed["effective"], json!({"mode": "fixed", "source": "builtin"}));
     let (_, fixed) = call(&app, "POST", "/api/routing/review-evaluate", Some(json!({})), false).await;
     assert_eq!((fixed["mode"].as_str(), fixed["fixed"]["harness"].as_str()), (Some("fixed"), Some("codex")));
+    // Only those two saves read the catalog (the pool is refused before it,
+    // the project's order has no Claude item), each a folder start of the
+    // scripted bridge's own, and no prompt reached it.
+    let starts = std::fs::read_to_string(lab.dir.path().join("starts")).unwrap();
+    assert!(starts.lines().count() == 2 && starts.lines().all(|l| l.starts_with("folder ")), "{starts}");
+    assert!(!lab.dir.path().join("prompts").exists(), "no prompt was sent to the scripted bridge");
 }
