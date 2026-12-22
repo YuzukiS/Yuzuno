@@ -3,7 +3,7 @@ import { api, errorText } from "./api";
 import { ChoiceChips } from "./ChoiceChips";
 import { nameOf } from "./executor-routing-text";
 import { strings, useStrings } from "./i18n";
-import { draftOf, itemPlace as itemPlaceOf, reviewerWords, sameDraft, type OrderDraft } from "./review-order";
+import { deleteReviewOrder, draftOf, itemPlace as itemPlaceOf, readReviewOrder, reviewerWords, sameDraft, type OrderDraft } from "./review-order";
 import { OrderEditor, OrderNotices, unsavable, useOrderState } from "./ReviewOrder";
 import { useSaveBarPart } from "./SettingsSaveBar";
 import type { Model } from "./types";
@@ -64,6 +64,10 @@ const text = strings({
   byOrder: "By order",
   orderSep: " → ",
   workspaceOrder: "New reviews follow the Workspace's review order (Executor routing → Reviews). This reviewer is used again when the order is off.",
+  orderKept: (to: "fixed" | "inherit", cause: string) =>
+    `${to === "fixed" ? "The fixed reviewer was saved" : "This project's own reviewer was cleared"}, but its review order wasn't removed${cause ? ` (${cause})` : ""}, so new reviews of this project still follow that order. Save again to remove it.`,
+  orderUnread: (to: "fixed" | "inherit", cause: string) =>
+    `${to === "fixed" ? "The fixed reviewer was saved" : "This project's own reviewer was cleared"}, but whether its review order was removed is unknown${cause ? ` (${cause})` : ""}: Core couldn't be read to check, so new reviews of this project may still follow that order. Save again to retry.`,
 }, {
   section: "代码审查设置",
   title: "代码审查",
@@ -96,6 +100,10 @@ const text = strings({
   byOrder: "按顺序",
   orderSep: " → ",
   workspaceOrder: "新审查现在按 Workspace 的审查顺序选审查者（执行者路由 → 审查）。关掉顺序后，才会再用这里的审查者。",
+  orderKept: (to, cause) =>
+    `${to === "fixed" ? "固定审查者已保存" : "已清除此项目自己的审查者"}，但它的审查顺序没有删除${cause ? `（${cause}）` : ""}，此项目的新审查仍按这个顺序选审查者。再保存一次即可删除顺序。`,
+  orderUnread: (to, cause) =>
+    `${to === "fixed" ? "固定审查者已保存" : "已清除此项目自己的审查者"}，但不清楚审查顺序是否已删除${cause ? `（${cause}）` : ""}：读不到 Core 来核对，此项目的新审查可能仍按这个顺序选审查者。再保存一次即可重试。`,
 });
 
 /**
@@ -208,8 +216,8 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
   const locked = saving || disabled;
   const modelReady = !!draft?.model && !(draft?.harness === "claude" && (loading || !selected));
   // A project's choice of how (YN-291), once Core keeps review orders: inherit, its own fixed reviewer, or its own
-  // order. Saved as one change: inherit deletes the project's order and reviewer, a fixed reviewer deletes its order
-  // and saves the reviewer, an order is saved on.
+  // order. Saved as one change: inherit deletes the project's reviewer and then its order, a fixed reviewer is saved
+  // and then its order deleted, an order is saved on.
   const choosing = !!projectId && !!orderView;
   const savedMode: Mode = orderView?.order?.enabled ? "order" : saved?.saved ? "fixed" : "inherit";
   const shown: Mode = mode ?? savedMode;
@@ -225,10 +233,36 @@ export function ReviewSettings({ active, projectId, disabled = false }: { active
       return ok;
     }
     setError("");
-    if ((shown === "inherit" || orderView?.order) && !(await order.remove())) return false;
-    const ok = shown === "inherit" ? await useBuiltIn() : await save();
-    if (ok) setMode(null);
-    return ok;
+    // The project's order, while on, decides before its own reviewer (settings.rs `resolve_scope`): the reviewer is
+    // saved, or cleared to inherit, first, under the order, and the order removed last. A first step that fails
+    // leaves the order deciding as before; a removal that fails, or whose answer is lost, is read again and said,
+    // never shown as saved nor sent again unasked.
+    if (!(await (shown === "inherit" ? useBuiltIn() : save()))) return false;
+    if (shown !== "inherit" && !orderView?.order) {
+      setMode(null);
+      return true;
+    }
+    setSaving(true);
+    try {
+      let cause = "";
+      try {
+        order.adopt(await deleteReviewOrder(projectId));
+        setMode(null);
+        return true;
+      } catch (e) {
+        cause = errorText(e);
+      }
+      const now = await readReviewOrder(projectId).catch(() => null);
+      if (now) order.adopt(now);
+      if (now && !now.order?.enabled) {
+        setMode(null);
+        return true;
+      }
+      setError(now ? t.orderKept(shown, cause) : t.orderUnread(shown, cause));
+      return false;
+    } finally {
+      setSaving(false);
+    }
   }
   const discard = () => {
     setError("");

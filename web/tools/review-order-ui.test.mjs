@@ -375,7 +375,7 @@ test("a project inherits, takes a fixed reviewer or an order of its own, each wi
     ["PUT", "/api/projects/p1/review-order", { expectedVersion: 0, order: { enabled: true, autoFallback: false, items: [{ id: "sol-default", enabled: true }] } }],
   ]);
   await until(() => page.calls.some((c) => c.url.endsWith("/review-evaluate") && c.body.projectId === "p1"), "the project's own trial");
-  // A fixed reviewer: the order is deleted, then the reviewer saved.
+  // A fixed reviewer: the reviewer is saved, then the order deleted.
   const before = writes(page).length;
   radio("A fixed reviewer (this project)").click();
   await until(() => byLabel(page, "Review Harness"), "the reviewer");
@@ -386,19 +386,141 @@ test("a project inherits, takes a fixed reviewer or an order of its own, each wi
   await save(page);
   await until(() => writes(page).length === before + 2 && /Set for this project/.test(section().textContent), "saved as a fixed reviewer");
   assert.deepEqual(writes(page).slice(before).map((c) => [c.method, new URL(c.url, "http://x").pathname, c.body ?? null]), [
-    ["DELETE", "/api/projects/p1/review-order", null],
     ["POST", "/api/projects/p1/review-settings", { harness: "codex", model: "gpt-6.1-sol" }],
+    ["DELETE", "/api/projects/p1/review-order", null],
   ]);
-  // Inherit: both deleted, the order first.
+  // Inherit: both deleted, the order last.
   const then = writes(page).length;
   radio("Inherit the Workspace's").click();
   await save(page);
   await until(() => writes(page).length === then + 2 && radio("Inherit the Workspace's").checked, "inherits again");
   assert.deepEqual(writes(page).slice(then).map((c) => [c.method, new URL(c.url, "http://x").pathname]), [
-    ["DELETE", "/api/projects/p1/review-order"],
     ["DELETE", "/api/projects/p1/review-settings"],
+    ["DELETE", "/api/projects/p1/review-order"],
   ]);
   assert.deepEqual(page.errors, []);
+});
+
+test("a project leaving its order: the order goes last; a failed step leaves the order deciding, said, and retried only when asked", async () => {
+  const ORDER = { version: 1, updatedAt: null, enabled: true, autoFallback: false, items: [{ id: "sol-default", enabled: true }] };
+  let own = null;
+  let order = clone(ORDER);
+  // The next requests of each kind that fail: an answer of 500 or 503, or a removal that goes through but whose answer is lost.
+  const fail = { post: 0, clear: 0, remove: 0, lost: 0 };
+  const settingsView = () => ({ ...(own ? { ...own, source: "project" } : { harness: "claude", model: "opus", source: "workspace" }),
+    builtIn: { harness: "codex", model: "gpt-6.1-sol" }, projectId: "p1", saved: own, inherited: { harness: "claude", model: "opus", source: "workspace" } });
+  const orderView = () => ({ scope: "project", projectId: "p1", order, fixed: own,
+    inherited: { mode: "fixed", source: "workspace", order: null, fixed: { harness: "claude", model: "opus", source: "workspace" } },
+    effective: { mode: order?.enabled ? "order" : "fixed", source: order?.enabled || own ? "project" : "workspace" },
+    policyVersion: 1, limits: { items: 8 }, candidates: clone(CANDIDATES) });
+  const server = core({ project: (p, method, body) => {
+    if (p === "/api/projects/p1/review-settings") {
+      if (method === "POST") { if (fail.post && fail.post--) return [500, { error: "The reviewer couldn't be saved" }]; own = body; }
+      if (method === "DELETE") { if (fail.clear && fail.clear--) return [500, { error: "The reviewer couldn't be cleared" }]; own = null; }
+      return [200, settingsView()];
+    }
+    if (p === "/api/projects/p1/review-order") {
+      if (method === "DELETE") {
+        if (fail.remove && fail.remove--) return [503, { code: "record_busy", error: "record_busy" }];
+        order = null;
+        if (fail.lost && fail.lost--) throw new TypeError("Failed to fetch");
+      }
+      return [200, orderView()];
+    }
+    return [404, { error: "not here" }];
+  } });
+  const route = server.route;
+  server.route = (url, method, body) => (url.includes("/models?") ? [200, { models: [{ id: "opus", model: "opus", displayName: "Opus" }] }] : route(url, method, body));
+  const writesOf = (page, from) => writes(page).slice(from).map((c) => [c.method, new URL(c.url, "http://x").pathname]);
+  const POST = ["POST", "/api/projects/p1/review-settings"];
+  const CLEAR = ["DELETE", "/api/projects/p1/review-settings"];
+  const REMOVE = ["DELETE", "/api/projects/p1/review-order"];
+  const open = async () => {
+    const page = mount(server);
+    page.window.renderProject();
+    const section = () => page.document.querySelector('[aria-label="Code review for this project"]');
+    const radio = (label) => [...section().querySelectorAll(".choice-chip")].find((l) => l.textContent.includes(label))?.querySelector("input");
+    await until(() => radio("An order (this project)")?.checked, "the project's own order");
+    return { page, section, radio, alert: () => section().querySelector(".updates-error")?.textContent ?? "" };
+  };
+  const byOwnOrder = /This project chooses its reviewer by its own review order\./;
+
+  // To a fixed reviewer, its save refused: nothing is removed, the order still decides, and Save is there again.
+  let { page, section, radio, alert } = await open();
+  radio("A fixed reviewer (this project)").click();
+  await until(() => byLabel(page, "Review Harness"), "the reviewer");
+  const harness = byLabel(page, "Review Harness");
+  Object.getOwnPropertyDescriptor(page.window.HTMLSelectElement.prototype, "value").set.call(harness, "codex");
+  harness.dispatchEvent(new page.window.Event("change", { bubbles: true }));
+  await tick();
+  fail.post = 1;
+  let from = writes(page).length;
+  await save(page);
+  await until(() => /The reviewer couldn't be saved/.test(alert()), "the refused save said");
+  assert.deepEqual(writesOf(page, from), [POST], "a refused reviewer removes no order");
+  assert.ok(order && own === null, "Core kept the order and no reviewer");
+  assert.match(section().textContent, byOwnOrder);
+  assert.equal(radio("A fixed reviewer (this project)").checked, true, "the choice stays, to save again");
+  // Saved, but the order not removed: read again and said; the order still decides; nothing is sent again unasked.
+  fail.remove = 1;
+  from = writes(page).length;
+  let reads = page.calls.length;
+  await save(page);
+  await until(() => /The fixed reviewer was saved, but its review order wasn't removed .*so new reviews of this project still follow that order\. Save again to remove it\./.test(alert()), "the kept order said");
+  assert.deepEqual(writesOf(page, from), [POST, REMOVE]);
+  assert.ok(page.calls.slice(reads).some((c) => c.method === "GET" && c.url.endsWith("/api/projects/p1/review-order")), "what decides now is read again");
+  assert.ok(order && own?.harness === "codex", "Core still has the order, now with the fixed reviewer under it");
+  assert.match(section().textContent, byOwnOrder, "not shown as switched");
+  await tick(); await tick();
+  assert.deepEqual(writesOf(page, from), [POST, REMOVE], "no request is sent again unasked");
+  // Saved again by the user: the order goes.
+  from = writes(page).length;
+  await save(page);
+  await until(() => /Set for this project/.test(section().textContent), "saved as a fixed reviewer");
+  assert.deepEqual(writesOf(page, from), [POST, REMOVE]);
+  assert.equal(order, null);
+  assert.equal(alert(), "");
+  assert.deepEqual(page.errors, []);
+
+  // To inherit, with an order and a reviewer of its own: the reviewer's removal refused, then the order's answer lost.
+  own = { harness: "codex", model: "gpt-6.1-sol" };
+  order = clone(ORDER);
+  ({ page, section, radio, alert } = await open());
+  radio("Inherit the Workspace's").click();
+  fail.clear = 1;
+  from = writes(page).length;
+  await save(page);
+  await until(() => /The reviewer couldn't be cleared/.test(alert()), "the refused clear said");
+  assert.deepEqual(writesOf(page, from), [CLEAR], "a refused clear removes no order");
+  assert.ok(order && own, "Core kept both");
+  assert.match(section().textContent, byOwnOrder);
+  // The order's removal went through but its answer was lost: read again, it is gone, so the project inherits.
+  fail.lost = 1;
+  from = writes(page).length;
+  reads = page.calls.length;
+  await save(page);
+  await until(() => radio("Inherit the Workspace's").checked && !byOwnOrder.test(section().textContent) && /Inherits Claude Code · opus/.test(section().textContent), "inherits, as Core has it");
+  assert.deepEqual(writesOf(page, from), [CLEAR, REMOVE], "the removal is sent once");
+  assert.ok(page.calls.slice(reads).some((c) => c.method === "GET" && c.url.endsWith("/api/projects/p1/review-order")), "read again before it says so");
+  assert.equal(order, null);
+  assert.equal(own, null);
+  assert.equal(alert(), "");
+  // To inherit again from an order kept by a failed removal: said for inherit, in Chinese too.
+  own = { harness: "codex", model: "gpt-6.1-sol" };
+  order = clone(ORDER);
+  const zh = mount(server, "zh-Hans");
+  zh.window.renderProject();
+  const zhSection = () => zh.document.querySelector('[aria-label="此项目的代码审查"]');
+  const zhRadio = (label) => [...zhSection().querySelectorAll(".choice-chip")].find((l) => l.textContent.includes(label))?.querySelector("input");
+  await until(() => zhRadio("按顺序（本项目）")?.checked, "the order, in Chinese");
+  zhRadio("继承 Workspace").click();
+  fail.remove = 1;
+  from = writes(zh).length;
+  await save(zh, "保存");
+  await until(() => /已清除此项目自己的审查者，但它的审查顺序没有删除.*此项目的新审查仍按这个顺序选审查者。再保存一次即可删除顺序。/.test(zhSection().querySelector(".updates-error")?.textContent ?? ""), "said in Chinese");
+  assert.deepEqual(writesOf(zh, from), [CLEAR, REMOVE]);
+  assert.ok(order && own === null);
+  assert.deepEqual(zh.errors, []);
 });
 
 test("a project on a Core without review orders shows its reviewer as before", async () => {

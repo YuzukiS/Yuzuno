@@ -1066,6 +1066,12 @@ Execution's order, its switches and its choices are not changed by it.
   while it is on, the Workspace's fixed reviewer, the built-in reviewer
   (Codex, GPT-6.1 Sol). With no order saved, or none on, reviews are exactly as
   before. Deleting a project deletes its order.
+- In a project's settings, leaving its own order changes the reviewer under it
+  first and removes the order last: for a fixed reviewer, the reviewer is
+  saved and then the order deleted; to inherit, the project's own reviewer is
+  cleared and then the order deleted. If the first step fails, the order still
+  decides. If the removal fails or its answer is lost, the page reads the order
+  again and says that new reviews still follow it; saving again retries.
 - A delivery flow (`delivery_enable`, `delivery_continue`) doesn't take an
   order in this version: under one it is refused and authorizes nothing, and
   `delivery_get` shows `settings: {mode: "order", ...}`. A delivery authorized
