@@ -291,6 +291,9 @@ impl Store {
             run["error"] = json!("Core restarted before review completion was confirmed");
             super::policy::execution_reason(&mut run, "execution_unconfirmed");
             run["finishedAt"] = json!(now());
+            // A review order's round: its last attempt ends with it, and
+            // nobody takes it after a restart (YN-291).
+            super::takeover::end(&mut run, "", false, Some("restart"));
             self.save_pr_review(&run, None)?;
         }
         Ok(())
@@ -576,6 +579,15 @@ impl Store {
         Ok((data, Some(parent), true))
     }
 
+    /// A line of a round's task written by Core while the round runs: its
+    /// takeover (takeover.rs).
+    pub(crate) fn pr_review_note(&self, task: &str, review: &str, body: &str) -> Result<()> {
+        let db = self.db.write()?;
+        let actor = crate::collaboration_store::TaskActor { kind: "system".into(), id: "core".into(), name: "Yuzuno Core".into() };
+        crate::collaboration_store::activity(&db, task, "comment", &actor, &Value::Null, json!({"body": body, "reviewId": review}))?;
+        Ok(())
+    }
+
     pub(crate) fn save_pr_review(&self, data: &Value, report: Option<&str>) -> Result<()> {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
@@ -660,6 +672,13 @@ fn save_in(tx: &Connection, data: &Value, report: Option<&str>, only_queued: boo
                 }
                 if let Some(codes) = data["reasonCodes"].as_array().filter(|codes| !codes.is_empty()) {
                     body.push_str(&format!(" Review reasons: {}.", codes.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")));
+                }
+                if let Some(attempts) = data["attempts"].as_array().filter(|a| a.len() > 1) {
+                    let first = &attempts[0];
+                    body.push_str(&format!(" Attempt 1 by {} stopped before any source was read ({} {}); attempt {} by {} took the round.",
+                        first["label"].as_str().or(first["candidateId"].as_str()).unwrap_or("?"), first["failure"]["class"].as_str().unwrap_or("?"),
+                        first["failure"]["code"].as_str().unwrap_or("?"), attempts.len(),
+                        attempts[attempts.len() - 1]["label"].as_str().or(attempts[attempts.len() - 1]["candidateId"].as_str()).unwrap_or("?")));
                 }
                 body.push_str(&round_limit);
                 // Typed so the mailbox notice reads "PR #n · Code review: …"

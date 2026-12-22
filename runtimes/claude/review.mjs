@@ -132,6 +132,9 @@ export async function reviewMain() {
           // source content is separately recorded by Core.
           if (event.type === "system" && event.subtype === "init")
             emit({ type: "review_init", event });
+          // Whether this run's subscription limit refused it (YN-291).
+          if (event.type === "rate_limit_event")
+            emit({ type: "review_rate_limit", info: event.rate_limit_info ?? null });
           if (event.type === "result") emit({ type: "review_result", event });
         }
       } catch (error) {

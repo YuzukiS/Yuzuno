@@ -258,6 +258,22 @@ async fn a_codex_reviewer_is_chosen_only_with_an_identity_codex_names() {
     assert_eq!(methods, std::collections::BTreeSet::from(["account/read", "initialize", "initialized"].map(String::from)));
 }
 
+/// A takeover's next Codex reviewer is confirmed the same way.
+#[tokio::test]
+async fn a_takeovers_next_codex_reviewer_is_confirmed_before_it_is_given_the_round() {
+    let lab = lab();
+    lab.policy(vec![review_lab::claude("c-claude", "Claude Opus"), review_lab::codex_home("c-home", "Codex work"),
+        review_lab::codex("c-codex", "Codex login")]);
+    let route = choose(&lab.ws, &order_of(&[("c-claude", true), ("c-home", true), ("c-codex", true)], 1), "workspace", &[]).await.unwrap().route;
+    let (_, next_one) = next(&lab.ws, &route, &["c-claude".into()]).await.unwrap();
+    assert_eq!(next_one.unwrap().account["identity"], identity(&review_lab::work_account()));
+    lab.account(Some("work"), json!({"account": {"type": "chatgpt"}}));
+    let (record, next_one) = next(&lab.ws, &route, &["c-claude".into()]).await.unwrap();
+    assert_eq!(next_one.unwrap().candidate["id"], "c-codex");
+    let states: Vec<(&str, &str)> = record["candidates"].as_array().unwrap().iter().map(|r| (r["id"].as_str().unwrap(), r["state"].as_str().unwrap())).collect();
+    assert_eq!(states, vec![("c-claude", "failed"), ("c-home", "skipped"), ("c-codex", "chosen")]);
+}
+
 /// Dev Lead #15293's own case: the home's Codex is still signed in to a
 /// ChatGPT subscription, but to another account than the one its round was
 /// given. The attempt stops at `account/read`, before anything of the PR,
@@ -287,18 +303,23 @@ async fn an_attempt_whose_codex_account_is_another_subscription_sends_no_prompt(
             (outcome, run)
         }
     };
-    let (outcome, _) = attempt(review_lab::subscription("user-other", "other@example.test")).await;
+    let (outcome, run) = attempt(review_lab::subscription("user-other", "other@example.test")).await;
     let error = outcome.err().unwrap().to_string();
     assert!(error.contains("another account than the one its round was given"), "{error}");
+    assert_eq!(run["attempts"][0]["step"], "identity_mismatch");
+    let failure = super::super::takeover::classify(&run["attempts"][0], "");
+    assert_eq!((failure["class"].as_str(), failure["code"].as_str()), (Some("before_prompt"), Some("identity_mismatch")));
     let sent: Vec<Value> = lab.codex_requests().split_off(before);
     assert_eq!(sent.iter().map(|r| r["method"].as_str().unwrap()).collect::<Vec<_>>(), vec!["initialize", "initialized", "account/read"]);
     assert!(sent.iter().all(|r| r["home"] == lab.home().as_str()), "only its own home: {sent:?}");
     // Codex naming no account: the same, as identity_unconfirmed.
-    let (outcome, _) = attempt(json!({"account": {"type": "chatgpt"}, "userId": null})).await;
+    let (outcome, run) = attempt(json!({"account": {"type": "chatgpt"}, "userId": null})).await;
     assert!(outcome.is_err());
+    assert_eq!(run["attempts"][0]["step"], "identity_unconfirmed");
     // The account its round was given: it goes on.
     let (outcome, run) = attempt(review_lab::work_account()).await;
     assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(run["attempts"][0]["step"], "account_unreadable", "the step it was in, never reached as a failure");
     // A round that fixed no identity confirms none.
     let mut bare = run.clone();
     bare["attempts"][0]["account"] = json!({"kind": "codexHome", "id": "work"});
@@ -307,6 +328,7 @@ async fn an_attempt_whose_codex_account_is_another_subscription_sends_no_prompt(
     let rpc = Rpc::spawn_env(&lab.ws.program, &[], &env, tx).await.unwrap();
     rpc.initialize().await.unwrap();
     assert!(super::super::reviewer::confirm_account(&rpc, &mut bare).await.is_err());
+    assert_eq!(bare["attempts"][0]["step"], "identity_unconfirmed");
     let _ = rpc.close_and_wait().await;
 }
 

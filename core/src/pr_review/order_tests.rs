@@ -182,6 +182,39 @@ async fn a_round_is_created_with_the_reviewer_its_order_chose_and_keeps_it() {
     assert!(lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "fixed"), "r4", Some(&choice)).is_err());
 }
 
+#[tokio::test]
+async fn a_restart_ends_a_round_of_an_order_as_unknown_and_keeps_its_attempts() {
+    let lab = lab();
+    lab.policy(vec![review_lab::codex("c-codex", "Codex Sol")]);
+    lab.order(KEY, true, true, &[("c-codex", true)]);
+    let choice = chosen(&lab).await;
+    let (mut run, _) = lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "first"), "r1", Some(&choice)).unwrap();
+    run["status"] = json!("running");
+    run["attempts"][0]["promptSentAt"] = json!("2026-12-01T23:07:21Z");
+    lab.ws.store.save_pr_review(&run, None).unwrap();
+    // Core stops: the Workspace gone, which a task still finishing holds a
+    // moment longer, then a new Core opens the same data.
+    let Lab { dir: _dir, ws, task } = lab;
+    let path = ws.data_dir.join("workspace.sqlite");
+    let gone = std::sync::Arc::downgrade(&ws.store);
+    drop(ws);
+    for _ in 0..500 {
+        if gone.strong_count() == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let store = crate::store::Store::open(&path).unwrap();
+    store.recover_pr_reviews().unwrap();
+    let after = store.pr_review_report(&task, "r1").unwrap();
+    assert_eq!((after["status"].as_str(), after["conclusion"].as_str()), (Some("unknown"), Some("unknown")));
+    assert_eq!(after["attempts"].as_array().unwrap().len(), 1, "never tried again after a restart");
+    let attempt = &after["attempts"][0];
+    assert_eq!((attempt["candidateId"].as_str(), attempt["outcome"].as_str(), attempt["shutDown"].as_bool()), (Some("c-codex"), Some("unknown"), Some(false)));
+    assert_eq!((attempt["failure"]["class"].as_str(), attempt["failure"]["code"].as_str()), (Some("unclassified"), Some("unknown")));
+    assert_eq!(attempt["takeover"], json!({"allowed": false, "why": "restart"}));
+}
+
 async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, agent: bool) -> (StatusCode, Value) {
     let mut builder = Request::builder().method(method).uri(uri).header("x-yuzuno-client", "desktop").header("host", "127.0.0.1:4317")
         .header("content-type", "application/json");

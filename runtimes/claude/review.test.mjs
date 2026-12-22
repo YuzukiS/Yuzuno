@@ -189,6 +189,8 @@ test("a review on a subscription starts, and its rate-limit event and result rea
   const { events, answer, promptSent } = await reviewStart();
   assert.equal(answer.result.accepted, true, JSON.stringify(events));
   assert.equal(promptSent, true);
+  const limit = events.find((e) => e.type === "review_rate_limit");
+  assert.deepEqual(limit.info, { status: "rejected", rateLimitType: "seven_day", resetsAt: 1900000000, isUsingOverage: false });
   const result = events.find((e) => e.type === "review_result").event;
   assert.deepEqual([result.api_error_status, result.api_error_type, result.usage.input_tokens], [403, "permission_error", 0]);
   assert.ok(!events.some((e) => e.type === "review_start_refused"));

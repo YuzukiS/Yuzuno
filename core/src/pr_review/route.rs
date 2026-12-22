@@ -271,6 +271,14 @@ pub(crate) async fn choose(ws: &Workspace, order: &Order, source: &str, exclude:
     Ok(Choice { chosen, route })
 }
 
+/// The next reviewer of a round's own route after `failed` (a takeover):
+/// its items as the round kept them, judged with the readings now.
+pub(crate) async fn next(ws: &Workspace, route: &Value, failed: &[String]) -> Result<(Value, Option<Chosen>)> {
+    let items = route["items"].as_array().cloned().unwrap_or_default();
+    let version = route["policyVersion"].as_i64().unwrap_or(0);
+    evaluate_confirmed(ws, &items, version, failed).await
+}
+
 fn answer(status: StatusCode, body: Value) -> Response {
     (status, Json(body)).into_response()
 }

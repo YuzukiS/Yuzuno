@@ -10,6 +10,7 @@ pub(crate) mod policy;
 mod round_limit;
 mod reviewer;
 pub(crate) mod route;
+mod takeover;
 pub(crate) mod settings;
 pub(crate) mod source;
 pub(crate) mod store;
@@ -492,6 +493,9 @@ fn spawn(
         let mut claude = None;
         let mut raw = String::new();
         let mut reviewed_context = None;
+        // Whether a first attempt's process closed before a takeover was
+        // decided: Some(false) is a shutdown no one could confirm.
+        let mut closed_early: Option<bool> = None;
         // A continuation's operation gets exactly the milliseconds its parent
         // left of the 900 s; nothing is rounded up.
         let budget = parent
@@ -526,8 +530,24 @@ fn spawn(
             // Persisted before any native process exists: without it, no
             // model can have started for this run.
             run["nativeStartedAt"] = json!(now());
+            if let Some(first) = run.get_mut("attempts").and_then(Value::as_array_mut).and_then(|a| a.first_mut()) {
+                first["startedAt"] = json!(now());
+            }
             persist(&ws, &run, None).await?;
-            let reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
+            let mut reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
+            // A review order's round whose first attempt failed before any
+            // report and read nothing (takeover.rs): its process is closed
+            // and confirmed down before anything else starts.
+            if run["status"] != "completed" && takeover::may_hand_over(&run, &raw) {
+                let closed = close(&mut rpc, &mut claude).await;
+                closed_early = Some(closed.is_ok());
+                if closed.is_ok() && takeover::hand_over(&ws, &mut run, &mut raw, true).await {
+                    closed_early = None;
+                    reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
+                } else if closed.is_err() {
+                    run["attempts"][0]["takeover"] = json!({"allowed": false, "why": "notShutDown"});
+                }
+            }
             reviewed_context = Some(context);
             reviewed
         };
@@ -552,7 +572,10 @@ fn spawn(
             }
         }
         // Owned process only. No existing Agent or shared app-server is touched.
-        let cleanup = close(&mut rpc, &mut claude).await;
+        let mut cleanup = close(&mut rpc, &mut claude).await;
+        if closed_early == Some(false) && cleanup.is_ok() {
+            cleanup = Err(anyhow::anyhow!("the first attempt's reviewer did not confirm it shut down"));
+        }
         let succeeded = outcome.is_ok();
         if let Err(error) = outcome {
             let cancelled = *cancellation.borrow();
@@ -586,6 +609,15 @@ fn spawn(
             run["conclusion"] = json!("unknown");
             run["error"] = json!(format!("Reviewer shutdown could not be confirmed: {error}"));
             policy::execution_reason(&mut run, "execution_unconfirmed");
+        }
+        // The round's last attempt ends with the round (takeover.rs).
+        if run["attempts"].is_array() {
+            let cancelled = *cancellation.borrow();
+            let why = (run["status"] != "completed").then(|| {
+                let failure = run["attempts"].as_array().and_then(|a| a.last()).map(|a| takeover::classify(a, &raw)).unwrap_or_default();
+                takeover::refusal(&run, &failure, cancelled || run["status"] == "cancelled", shut_down).unwrap_or("deadline")
+            });
+            takeover::end(&mut run, &raw, shut_down, why);
         }
         // A native run that completed and whose process shut down is durable
         // first: its report and usage are stored, marked as confirmed, before

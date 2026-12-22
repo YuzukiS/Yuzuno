@@ -1,0 +1,38 @@
+{
+  "about": "PR #1213, the round of 295f084c that Claude refused (YN-291 design, section 1): the fields recorded of it, Claude Code 2.1.337 with SDK 0.3.296. The prompt was sent at 23:07:21.48 and the result came at 23:07:22.79. Local paths, session and user IDs are left out; the result's text is a placeholder, since no step reads it.",
+  "result": {
+    "type": "result",
+    "subtype": "success",
+    "is_error": true,
+    "terminal_reason": "api_error",
+    "api_error_status": 403,
+    "api_error_type": "permission_error",
+    "api_error_code": "oauth_not_allowed_for_organization",
+    "duration_ms": 1310,
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "cache_creation_input_tokens": 0,
+      "cache_read_input_tokens": 0
+    },
+    "result": "API Error: 403 (placeholder text)"
+  },
+  "round": {
+    "requestedHarness": "claude",
+    "requestedModel": "opus",
+    "status": "failed",
+    "conclusion": "unknown",
+    "contextReads": [],
+    "findings": [],
+    "nativeCorrectness": null,
+    "coverage": "0/20"
+  },
+  "rereview": {
+    "about": "eb1930fb: the same commit reviewed again by hand once the subscription was back, 20/20 with no findings, counted as one round.",
+    "status": "completed",
+    "conclusion": "no_findings",
+    "coverage": "20/20"
+  }
+}
