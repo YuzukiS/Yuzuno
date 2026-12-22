@@ -693,7 +693,7 @@ export function MachinesPage({
                 </p>
               )}
               <ClaudeSignInSection machine={machine} place="detail" language={language} now={now} onChanged={reload} />
-              <CodexSignIn machine={machine} place="detail" language={language} now={now} onChanged={reload} />
+              <CodexSignIn machine={machine} language={language} now={now} onChanged={reload} />
               {/* The id a dispatch names it by, to copy (YN-37): the Core host's is local. */}
               <div className="machine-id" role="group" aria-label={t.machineId}>
                 <span className="machine-id-label">{t.machineId}</span>
