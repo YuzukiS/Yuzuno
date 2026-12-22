@@ -527,29 +527,7 @@ fn spawn(
             // model can have started for this run.
             run["nativeStartedAt"] = json!(now());
             persist(&ws, &run, None).await?;
-            let reviewed = if run["requestedHarness"] == "claude" {
-                claude::review(
-                    &ws,
-                    &directory,
-                    &evidence,
-                    &mut run,
-                    &mut raw,
-                    &mut claude,
-                    &mut context,
-                )
-                .await
-            } else {
-                reviewer::review(
-                    &ws,
-                    &directory,
-                    &evidence,
-                    &mut run,
-                    &mut raw,
-                    &mut rpc,
-                    &mut context,
-                )
-                .await
-            };
+            let reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
             reviewed_context = Some(context);
             reviewed
         };
@@ -574,13 +552,7 @@ fn spawn(
             }
         }
         // Owned process only. No existing Agent or shared app-server is touched.
-        let cleanup = if let Some(bridge) = claude {
-            bridge.close_and_wait().await
-        } else if let Some(rpc) = rpc {
-            rpc.close_and_wait().await
-        } else {
-            Ok(())
-        };
+        let cleanup = close(&mut rpc, &mut claude).await;
         let succeeded = outcome.is_ok();
         if let Err(error) = outcome {
             let cancelled = *cancellation.borrow();
@@ -663,6 +635,36 @@ fn spawn(
         // Retain fixed source evidence with the report, including context reads.
     });
     response
+}
+
+/// One attempt of a round: its reviewer, as the round asks for it now.
+#[allow(clippy::too_many_arguments)]
+async fn run_attempt(
+    ws: &Workspace,
+    directory: &std::path::Path,
+    evidence: &str,
+    run: &mut Value,
+    raw: &mut String,
+    rpc: &mut Option<Arc<crate::rpc::Rpc>>,
+    claude: &mut Option<Arc<crate::claude::Bridge>>,
+    context: &mut source::ContextStore,
+) -> Result<()> {
+    if run["requestedHarness"] == "claude" {
+        claude::review(ws, directory, evidence, run, raw, claude, context).await
+    } else {
+        reviewer::review(ws, directory, evidence, run, raw, rpc, context).await
+    }
+}
+
+/// Closes the round's own reviewer process, if one runs, and waits for it.
+async fn close(rpc: &mut Option<Arc<crate::rpc::Rpc>>, claude: &mut Option<Arc<crate::claude::Bridge>>) -> Result<()> {
+    if let Some(bridge) = claude.take() {
+        bridge.close_and_wait().await
+    } else if let Some(rpc) = rpc.take() {
+        rpc.close_and_wait().await
+    } else {
+        Ok(())
+    }
 }
 
 /// Everything a continuation relies on, checked before any model starts:
