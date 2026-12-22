@@ -22,7 +22,7 @@ use axum::{
     extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
 use rusqlite::{params, OptionalExtension};
@@ -303,6 +303,7 @@ pub(crate) fn router() -> Router<Arc<Workspace>> {
     Router::new()
         .route("/api/routing/review-order", get(get_workspace).put(put_workspace).delete(delete_workspace))
         .route("/api/projects/{id}/review-order", get(get_project).put(put_project).delete(delete_project))
+        .route("/api/routing/review-evaluate", post(route::evaluate_route))
         .layer(DefaultBodyLimit::max(64 * 1024))
 }
 

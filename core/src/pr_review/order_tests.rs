@@ -3,7 +3,9 @@
 //! its routes. Synthetic candidates in a temporary Workspace; no account,
 //! credential or model.
 use super::*;
-use crate::pr_review::{settings::{self, Settings, Spec}, tests::review_lab::{self, lab, Lab}};
+use crate::pr_review::{route, settings::{self, Settings, Spec}, tests::review_lab::{self, lab, Lab}};
+use axum::{body::{to_bytes, Body}, http::Request};
+use tower::ServiceExt;
 
 fn draft(enabled: bool, items: &[(&str, bool)]) -> Draft {
     Draft { enabled, auto_fallback: false, items: items.iter().map(|(id, on)| Item { id: (*id).into(), enabled: *on }).collect() }
@@ -137,3 +139,123 @@ fn a_workspace_without_an_order_reviews_as_before() {
     assert_eq!(spec(&lab), ("fixed claude opus".into(), "workspace"));
 }
 
+async fn chosen(lab: &Lab) -> route::Choice {
+    let order = read_at(&lab.ws.store.db.read().unwrap(), KEY).unwrap().unwrap();
+    route::choose(&lab.ws, &order, "workspace", &[]).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_round_is_created_with_the_reviewer_its_order_chose_and_keeps_it() {
+    let lab = lab();
+    lab.policy(vec![review_lab::claude("c-claude", "Claude Opus"), review_lab::codex("c-codex", "Codex Sol")]);
+    lab.order(KEY, true, true, &[("c-codex", true), ("c-claude", true)]);
+    // A round of an order needs its choice, and a fixed reviewer's none.
+    let error = lab.ws.store.create_pr_review(None, &review_lab::start(&lab.task, "no-choice"), "x").err().unwrap().to_string();
+    assert!(error.contains("changed while the round was being set up") && error.contains("No review was started."), "{error}");
+    let choice = chosen(&lab).await;
+    let (run, created) = lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "first"), "r1", Some(&choice)).unwrap();
+    assert!(created);
+    assert_eq!((run["requestedHarness"].as_str(), run["requestedModel"].as_str()), (Some("codex"), Some(super::super::MODEL)));
+    assert_eq!(run["reviewRoute"]["orderVersion"], 1);
+    assert_eq!(run["reviewRoute"]["autoFallback"], true);
+    assert_eq!(run["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!(run["attempts"][0]["candidateId"], "c-codex");
+    let page = lab.ws.store.collaboration_call(None, "task_get", json!({"taskId": lab.task, "view": "activity", "limit": 200})).unwrap();
+    assert!(page["activities"].as_array().unwrap().iter().filter_map(|a| a["body"].as_str())
+        .any(|b| b.contains("Reviewer: Codex Sol (codex, ") && b.contains("from the workspace review order")), "{page}");
+    // The same request again: the same round, though the order changed since.
+    lab.order(KEY, true, true, &[("c-claude", true)]);
+    let again = chosen(&lab).await;
+    let (same, created) = lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "first"), "r2", Some(&again)).unwrap();
+    assert!(!created);
+    assert_eq!((same["id"].as_str(), same["requestedHarness"].as_str()), (Some("r1"), Some("codex")));
+    // A choice made from an order version no longer stored is refused.
+    let mut end = run.clone();
+    end["status"] = json!("cancelled");
+    lab.ws.store.save_pr_review(&end, None).unwrap();
+    lab.order(KEY, true, true, &[("c-codex", true)]);
+    let error = lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "stale"), "r3", Some(&again)).err().unwrap().to_string();
+    assert!(error.contains("changed while the round was being set up"), "{error}");
+    // Under a fixed reviewer a choice is refused as well.
+    lab.order(KEY, false, true, &[("c-codex", true)]);
+    let choice = route::Choice { chosen: again.chosen.clone(), route: again.route.clone() };
+    assert!(lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "fixed"), "r4", Some(&choice)).is_err());
+}
+
+async fn call(app: &axum::Router, method: &str, uri: &str, body: Option<Value>, agent: bool) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri).header("x-yuzuno-client", "desktop").header("host", "127.0.0.1:4317")
+        .header("content-type", "application/json");
+    if agent {
+        builder = builder.header("authorization", "Bearer an-agents-token");
+    }
+    let response = app.clone().oneshot(builder.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
+    let lab = lab();
+    lab.policy(vec![review_lab::codex("c-codex", "Codex Sol"), review_lab::claude("c-claude", "Claude Opus"),
+        json!({"id": "c-pool", "label": "Pool", "enabled": true, "harness": "claude", "model": "opus",
+            "credential": {"kind": "pool", "manager": "cswap", "accounts": "all"}, "conditions": []})]);
+    let app = crate::server::router(lab.ws.clone(), lab.dir.path().join("assets"));
+    let uri = "/api/routing/review-order";
+    let (status, view) = call(&app, "GET", uri, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert!(view["order"].is_null());
+    assert_eq!(view["effective"], json!({"mode": "fixed", "source": "builtin"}));
+    assert_eq!((view["policyVersion"].as_i64(), view["limits"]["items"].as_u64()), (Some(1), Some(crate::routing_policy::MAX_CANDIDATES as u64)));
+    let states: Vec<(&str, &str)> = view["candidates"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["review"]["state"].as_str().unwrap())).collect();
+    assert_eq!(states, vec![("c-codex", "usable"), ("c-claude", "usable"), ("c-pool", "blocked")]);
+    let body = json!({"expectedVersion": 0, "order": {"enabled": true, "autoFallback": true, "items": [{"id": "c-claude", "enabled": true}, {"id": "c-codex", "enabled": false}]}});
+    for method in ["PUT", "DELETE"] {
+        let (status, _) = call(&app, method, uri, Some(body.clone()), true).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method}: an Agent's credential is refused");
+    }
+    let (status, saved) = call(&app, "PUT", uri, Some(body.clone()), false).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!((saved["order"]["version"].as_i64(), saved["effective"]["mode"].as_str()), (Some(1), Some("order")));
+    let (status, conflict) = call(&app, "PUT", uri, Some(body.clone()), false).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!((conflict["code"].as_str(), conflict["current"]["order"]["version"].as_i64()), (Some("version_conflict"), Some(1)));
+    // Refused before anything is saved: a blocked candidate, an unknown field, a bad version.
+    let pool = json!({"expectedVersion": 1, "order": {"enabled": true, "autoFallback": false, "items": [{"id": "c-pool", "enabled": true}]}});
+    let (status, refused) = call(&app, "PUT", uri, Some(pool), false).await;
+    assert_eq!((status, refused["code"].as_str(), refused["path"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid"), Some("items[0].id")));
+    let extra = json!({"expectedVersion": 1, "order": {"enabled": true, "autoFallback": false, "items": []}, "settings": {}});
+    assert_eq!(call(&app, "PUT", uri, Some(extra), false).await.0, StatusCode::BAD_REQUEST);
+    let negative = json!({"expectedVersion": -1, "order": {"enabled": true, "autoFallback": false, "items": []}});
+    assert_eq!(call(&app, "PUT", uri, Some(negative), false).await.1["path"], "expectedVersion");
+    assert_eq!(read_at(&lab.ws.store.db.read().unwrap(), KEY).unwrap().unwrap().version, 1);
+    // What a new review would get now, and from a draft: read only.
+    let (status, now) = call(&app, "POST", "/api/routing/review-evaluate", Some(json!({})), false).await;
+    assert_eq!(status, StatusCode::OK, "{now}");
+    assert_eq!((now["mode"].as_str(), now["source"].as_str(), now["chosen"].as_str()), (Some("order"), Some("workspace"), Some("c-claude")));
+    let rows: Vec<&str> = now["candidates"].as_array().unwrap().iter().map(|r| r["state"].as_str().unwrap()).collect();
+    assert_eq!(rows, vec!["chosen", "off"]);
+    let draft = json!({"order": {"enabled": true, "autoFallback": false, "items": [{"id": "c-codex", "enabled": true}]}, "assume": {}});
+    let (_, tried) = call(&app, "POST", "/api/routing/review-evaluate", Some(draft), false).await;
+    assert_eq!((tried["chosen"].as_str(), tried["orderVersion"].as_i64()), (Some("c-codex"), Some(-1)), "{tried}");
+    assert_eq!(read_at(&lab.ws.store.db.read().unwrap(), KEY).unwrap().unwrap().items[0].id, "c-claude", "a draft saves nothing");
+    // A project: inherits, then its own, then removed.
+    let project = lab.project("Reviewed");
+    let project_uri = format!("/api/projects/{project}/review-order");
+    let (_, inherited) = call(&app, "GET", &project_uri, None, false).await;
+    assert_eq!((inherited["effective"]["source"].as_str(), inherited["inherited"]["mode"].as_str()), (Some("workspace"), Some("order")), "{inherited}");
+    let own = json!({"expectedVersion": 0, "order": {"enabled": true, "autoFallback": false, "items": [{"id": "c-codex", "enabled": true}]}});
+    let (status, saved) = call(&app, "PUT", &project_uri, Some(own), false).await;
+    assert_eq!((status, saved["effective"]["source"].as_str()), (StatusCode::OK, Some("project")), "{saved}");
+    let (_, fixed) = call(&app, "POST", "/api/routing/review-evaluate", Some(json!({"projectId": project})), false).await;
+    assert_eq!((fixed["source"].as_str(), fixed["chosen"].as_str()), (Some("project"), Some("c-codex")));
+    let (status, removed) = call(&app, "DELETE", &project_uri, None, false).await;
+    assert_eq!((status, removed["order"].is_null(), removed["effective"]["source"].as_str()), (StatusCode::OK, true, Some("workspace")));
+    let (status, _) = call(&app, "GET", "/api/projects/no-such-project/review-order", None, false).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Removed in the Workspace: its fixed reviewer again.
+    let (_, removed) = call(&app, "DELETE", uri, None, false).await;
+    assert_eq!(removed["effective"], json!({"mode": "fixed", "source": "builtin"}));
+    let (_, fixed) = call(&app, "POST", "/api/routing/review-evaluate", Some(json!({})), false).await;
+    assert_eq!((fixed["mode"].as_str(), fixed["fixed"]["harness"].as_str()), (Some("fixed"), Some("codex")));
+}

@@ -283,13 +283,16 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
     // could only fail against GitHub's PR after the round was counted.
     fixed_sha_problem(input.base_sha.as_deref(), input.head_sha.as_deref(), true)
         .map_or(Ok(()), |problem| Err(anyhow::anyhow!("{problem} No review was started.")))?;
+    // A task in a review order gets its reviewer now, before the round
+    // exists (YN-291); none that can review refuses it, counting nothing.
+    let choice = choose_reviewer(&ws, &input.task_id).await?;
     // Both slots taken: the round waits for one instead of being refused (YN-192).
     let slot = ws.pr_reviews.slots.clone().try_acquire_owned().ok();
     let id = uuid::Uuid::new_v4().to_string();
     let create_id = id.clone();
     let create = input.clone();
     let (run, created) = ws
-        .stored(move |s| s.create_pr_review(actor.as_deref(), &create, &create_id))
+        .stored(move |s| s.create_pr_review_with(actor.as_deref(), &create, &create_id, choice.as_ref()))
         .await?;
     if !created {
         return Ok(run);
@@ -305,6 +308,22 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
     };
     announce(&ws);
     Ok(spawn(ws, admission, slot, id, run, input.base_sha, input.head_sha, None, None))
+}
+
+/// The reviewer a new round of `task` gets from its review order, judged
+/// before the round exists (YN-291): what the order chooses now. None
+/// under a fixed reviewer, which the round takes as before.
+async fn choose_reviewer(ws: &Arc<Workspace>, task: &str) -> Result<Option<route::Choice>> {
+    let key = task.to_owned();
+    let spec = ws.stored(move |s| {
+        let db = s.db.read()?;
+        let task = crate::collaboration_store::task_key(&db, &key)?.0;
+        settings::resolve_spec(&db, &task)
+    }).await?;
+    match &spec {
+        settings::Spec::Order(order, source) => Ok(Some(route::choose(ws, order, source, &[]).await?)),
+        settings::Spec::Fixed(..) => Ok(None),
+    }
 }
 
 /// A round both review slots were taken for (YN-192) waits for one, then

@@ -14,8 +14,15 @@
 //!   can't be confirmed before the prompt (Claude reports the account's
 //!   email and organization name, Core binds an account by email and
 //!   organization UUID), so it doesn't review in this version.
-use crate::routing_policy::evaluate;
+//! - The choice is fixed on the round when it is created (store.rs), with a
+//!   copy of the items and their candidates, which a takeover reads again.
+use super::order::Order;
+use crate::routing_policy::evaluate::{self, Assume, Inputs};
+use crate::workspace::Workspace;
+use anyhow::Result;
+use axum::{body::Bytes, extract::State, http::StatusCode, response::{IntoResponse, Response}, Json};
 use serde_json::{json, Value};
+use std::sync::Arc;
 
 /// Whether a candidate can review, and why not.
 pub(crate) struct Eligibility {
@@ -91,6 +98,196 @@ pub(crate) fn candidates_view(policy: &Value) -> Value {
         row
     });
     Value::Array(rows.collect())
+}
+
+/// One item of a review order with its candidate's definition then, as a
+/// round keeps it (`reviewRoute.items`).
+pub(crate) fn snapshot(order: &Order, policy: &Value) -> Vec<Value> {
+    order.items.iter().map(|item| json!({"id": item.id, "enabled": item.enabled, "candidate": candidate(policy, &item.id)})).collect()
+}
+
+/// What an evaluation of a review order chose.
+#[derive(Clone, Debug)]
+pub(crate) struct Chosen {
+    pub candidate: Value,
+    pub harness: String,
+    pub model: String,
+    /// The credential the attempt starts with: `{kind: "login"}` or `{kind: "codexHome", id}`.
+    pub account: Value,
+}
+
+impl Chosen {
+    fn of(candidate: &Value) -> Self {
+        let harness = candidate["harness"].as_str().unwrap_or_default().to_owned();
+        let model = if harness == "codex" { super::MODEL.to_owned() } else { candidate["model"].as_str().unwrap_or_default().to_owned() };
+        let account = match candidate["credential"]["kind"].as_str() {
+            Some("codexHome") => json!({"kind": "codexHome", "id": candidate["credential"]["id"]}),
+            _ => json!({"kind": "login"}),
+        };
+        Self { candidate: candidate.clone(), harness, model, account }
+    }
+
+    /// The round's first attempt, or the next one.
+    pub(crate) fn attempt(&self, n: u64) -> Value {
+        json!({"n": n, "candidateId": self.candidate["id"], "label": self.candidate["label"], "harness": self.harness,
+            "model": self.model, "account": self.account, "startedAt": null, "promptSentAt": null, "endedAt": null,
+            "outcome": null, "failure": null, "reads": 0, "totalCostUsd": null, "shutDown": null, "takeover": null})
+    }
+}
+
+fn row(id: &str, candidate: Option<&Value>, state: &str, reason: Value) -> Value {
+    let c = candidate.unwrap_or(&Value::Null);
+    json!({"id": id, "label": c["label"], "harness": c["harness"], "model": c["model"], "state": state, "reasons": [reason], "readings": []})
+}
+
+/// Evaluates `items` (each `{id, enabled, candidate}`, in the review order)
+/// with `inputs`: the record, its rows in that order, and what it chose.
+pub(crate) fn evaluate_items(items: &[Value], version: i64, inputs: &Inputs) -> (Value, Option<Chosen>) {
+    let mut included = Vec::new();
+    for item in items {
+        let c = &item["candidate"];
+        if item["enabled"] == true && c.is_object() && eligibility(c).state == "usable" {
+            let mut copy = c.clone();
+            copy["enabled"] = true.into();
+            if let Some(map) = copy.as_object_mut() {
+                map.remove("tiers");
+            }
+            included.push(copy);
+        }
+    }
+    let view = json!({"enabled": true, "candidates": included, "whenNone": "wait"});
+    let route = evaluate::evaluate(version, &view, "review", inputs);
+    let evaluated = route.record["candidates"].as_array().cloned().unwrap_or_default();
+    let rows: Vec<Value> = items.iter().map(|item| {
+        let id = item["id"].as_str().unwrap_or_default();
+        let c = item["candidate"].as_object().map(|_| &item["candidate"]);
+        let Some(c) = c else {
+            return row(id, None, "skipped", json!({"code": "deleted", "message": "This candidate was removed from executor routing", "messageZh": "这个候选已从执行路由里删除"}));
+        };
+        if item["enabled"] != true {
+            return row(id, Some(c), "off", json!({"code": "reviewOff", "message": "Off for reviews", "messageZh": "审查里已关闭"}));
+        }
+        let e = eligibility(c);
+        if e.state != "usable" {
+            return row(id, Some(c), e.state, e.reason());
+        }
+        evaluated.iter().find(|r| r["id"] == id).cloned().unwrap_or_else(|| row(id, Some(c), "skipped", Value::Null))
+    }).collect();
+    let mut record = route.record.clone();
+    record["candidates"] = Value::Array(rows);
+    (record, route.chosen.as_ref().map(Chosen::of))
+}
+
+/// What a round in a review order is created with: the choice, and the
+/// route kept on the round (`reviewRoute`).
+pub(crate) struct Choice {
+    pub chosen: Chosen,
+    pub route: Value,
+}
+
+/// Why no reviewer of an order can review now, as a refusal says it.
+fn none_left(record: &Value) -> String {
+    let mut lines: Vec<String> = record["candidates"].as_array().into_iter().flatten().map(|r| {
+        let why = r["reasons"].as_array().into_iter().flatten().filter_map(|w| w["message"].as_str()).collect::<Vec<_>>().join("; ");
+        format!("{} ({}): {}", r["label"].as_str().or(r["id"].as_str()).unwrap_or("?"), r["state"].as_str().unwrap_or("?"), if why.is_empty() { "-" } else { &why })
+    }).collect();
+    if lines.is_empty() {
+        lines.push("the order lists no reviewer".into());
+    }
+    let earliest = record["earliest"]["at"].as_str().map(|at| format!(" The earliest one may be usable at {at} ({}).", record["earliest"]["candidate"].as_str().unwrap_or("?"))).unwrap_or_default();
+    format!("No reviewer of this task's review order can review now: {}.{earliest} Change the review order (Settings → Executor routing → Review) or the fixed reviewer, then start again. No review was started.", lines.join("; "))
+}
+
+/// The reviewer of `order` (from `source`) for a new round, judged now:
+/// what `evaluate` chooses over its items, or why none can review.
+pub(crate) async fn choose(ws: &Workspace, order: &Order, source: &str, exclude: &[String]) -> Result<Choice> {
+    let stored = ws.stored(|s| s.routing_policy()).await?;
+    let items = snapshot(order, &stored.policy);
+    let version = stored.version;
+    let gathered = ws.routing_gathered().await?;
+    let (judged, exclude) = (items.clone(), exclude.to_vec());
+    // On the blocking pool, as every evaluation is (#801 R1).
+    let (record, chosen) = tokio::task::spawn_blocking(move || {
+        let assume = Assume::default();
+        let inputs = gathered.inputs(chrono::Utc::now(), Some("local"), &exclude, None, None, &assume);
+        evaluate_items(&judged, version, &inputs)
+    }).await?;
+    let Some(chosen) = chosen else { anyhow::bail!(none_left(&record)) };
+    let route = json!({"source": source, "orderVersion": order.version, "policyVersion": version, "autoFallback": order.auto_fallback,
+        "items": items, "record": record});
+    Ok(Choice { chosen, route })
+}
+
+fn answer(status: StatusCode, body: Value) -> Response {
+    (status, Json(body)).into_response()
+}
+
+/// `POST /api/routing/review-evaluate {projectId?, order?, assume?}`: whom a
+/// new review in that scope would get now, from the same evaluation. A draft
+/// order is judged as given; without one, what the scope uses now. Read
+/// only: nothing is saved, started or sent to a model.
+pub(crate) async fn evaluate_route(State(ws): State<Arc<Workspace>>, body: Bytes) -> Response {
+    let invalid = |path: &str, error: &str| answer(StatusCode::BAD_REQUEST, json!({"code": "invalid", "error": error, "path": path}));
+    let Ok(body) = serde_json::from_slice::<Value>(&body) else { return invalid("", "The body is JSON") };
+    if body.as_object().is_some_and(|m| m.keys().any(|k| !matches!(k.as_str(), "projectId" | "order" | "assume"))) {
+        return invalid("", "The body is {projectId?, order?, assume?}");
+    }
+    let project = match &body["projectId"] {
+        Value::Null => None,
+        Value::String(id) => Some(id.clone()),
+        _ => return invalid("projectId", "projectId is a project's id"),
+    };
+    let draft = match &body["order"] {
+        Value::Null => None,
+        order => match serde_json::from_value::<super::order::Draft>(order.clone()) {
+            Ok(draft) => Some(draft),
+            Err(error) => return invalid("order", &error.to_string()),
+        },
+    };
+    let assume = Assume::from_json(&body["assume"]);
+    let scope = project.clone();
+    let resolved = ws.stored(move |s| {
+        if let Some(id) = &scope {
+            s.project(id)?;
+        }
+        Ok((s.routing_policy()?, super::settings::resolve_scope(&*s.db.read()?, scope.as_deref())?))
+    }).await;
+    let (stored, spec) = match resolved {
+        Ok(r) => r,
+        Err(error) => return invalid("projectId", &format!("{error:#}")),
+    };
+    let (order, source) = match (draft, spec) {
+        (Some(draft), _) => {
+            if let Err((path, error)) = super::order::check(&draft, &stored.policy) {
+                return invalid(&format!("order.{path}"), &error);
+            }
+            (draft.order(-1), if project.is_some() { "project" } else { "workspace" })
+        }
+        (None, super::settings::Spec::Order(order, source)) => (order, source),
+        (None, super::settings::Spec::Fixed(settings, source)) => {
+            return answer(StatusCode::OK, json!({"mode": "fixed", "source": source, "fixed": {"harness": settings.harness, "model": settings.model},
+                "policyVersion": stored.version, "chosen": null, "candidates": []}));
+        }
+    };
+    let items = snapshot(&order, &stored.policy);
+    let gathered = match ws.routing_gathered().await {
+        Ok(g) => g,
+        Err(error) => return crate::server::ApiError::from(error).into_response(),
+    };
+    let version = stored.version;
+    let judged = tokio::task::spawn_blocking(move || {
+        let inputs = gathered.inputs(chrono::Utc::now(), Some("local"), &[], None, None, &assume);
+        evaluate_items(&items, version, &inputs).0
+    }).await;
+    match judged {
+        Ok(mut record) => {
+            record["mode"] = "order".into();
+            record["source"] = source.into();
+            record["orderVersion"] = order.version.into();
+            answer(StatusCode::OK, record)
+        }
+        Err(error) => crate::server::ApiError::from(error).into_response(),
+    }
 }
 
 #[cfg(test)]

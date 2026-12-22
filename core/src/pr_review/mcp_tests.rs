@@ -366,3 +366,35 @@ fn a_round_that_ended_without_a_report_says_in_its_row_whether_it_counted() {
     bad["reviews"][0]["roundLimit"] = json!({"counts":"no","read":"some","why":"x"});
     assert!(!conforms(&list_schema(), &bad));
 }
+
+/// YN-291: a round a review order chose says how many attempts it had and
+/// its reviewer; a fixed reviewer's row has neither. Under an order the
+/// page's settings name the order.
+#[test]
+fn a_round_of_a_review_order_names_its_reviewer_and_a_fixed_ones_row_is_unchanged() {
+    let (_dir, store, task) = setup();
+    insert(&store, &task, "r1", 1);
+    insert(&store, &task, "r2", 2);
+    let attempts = json!([
+        {"n": 1, "candidateId": "opus-main", "label": "Opus main", "harness": "claude", "model": "opus", "outcome": "failed",
+         "failure": {"class": "auth_rejected", "code": "oauth_not_allowed_for_organization"}, "takeover": {"allowed": true, "why": "taken", "to": "sol-home"}},
+        {"n": 2, "candidateId": "sol-home", "label": "Sol home", "harness": "codex", "model": super::super::MODEL, "outcome": "completed"}]);
+    store.db.write().unwrap().execute("UPDATE pr_reviews SET data=json_set(data,'$.attempts',json(?1)) WHERE id='r2'",
+        [attempts.to_string()]).unwrap();
+    let mut db = store.db.write().unwrap();
+    let draft = super::super::order::Draft { enabled: true, auto_fallback: true,
+        items: vec![super::super::order::Item { id: "opus-main".into(), enabled: true }, super::super::order::Item { id: "sol-home".into(), enabled: true }] };
+    super::super::order::save(&mut db, super::super::order::KEY, 0, draft).unwrap().unwrap();
+    drop(db);
+    let page = store.list_pr_review_summaries("T-1", None).unwrap();
+    assert!(conforms(&list_schema(), &page), "{page}");
+    assert_eq!(page["settings"]["mode"], "order");
+    assert_eq!(page["settings"]["items"].as_array().unwrap().len(), 2);
+    let row = |id: &str| page["reviews"].as_array().unwrap().iter().find(|r| r["reviewId"] == id).unwrap().clone();
+    assert_eq!(row("r2")["attempts"], 2);
+    assert_eq!(row("r2")["reviewer"], json!({"candidateId": "sol-home", "label": "Sol home", "harness": "codex", "model": super::super::MODEL}));
+    assert!(row("r1").get("attempts").is_none() && row("r1").get("reviewer").is_none());
+    let mut bad = page.clone();
+    bad["settings"]["mode"] = json!("fixed");
+    assert!(!conforms(&list_schema(), &bad));
+}

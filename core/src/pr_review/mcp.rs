@@ -113,6 +113,13 @@ pub(super) fn list_row(data: &Value) -> Value {
         Value::Null
     };
     row["scopeCheckAfterReview"] = scope["checkAfterReview"].clone();
+    // Only a round a review order chose has attempts (YN-291): how many,
+    // and its reviewer now. A fixed reviewer's row is as it was.
+    if let Some(attempts) = data.get("attempts").and_then(Value::as_array) {
+        row["attempts"] = json!(attempts.len());
+        let last = attempts.last().unwrap_or(&Value::Null);
+        row["reviewer"] = json!({"candidateId": last["candidateId"], "label": last["label"], "harness": last["harness"], "model": last["model"]});
+    }
     // Set only on a round that ended without a report (round_limit.rs).
     let limit = &data["roundLimit"];
     row["roundLimit"] = if limit.is_object() {
@@ -192,7 +199,7 @@ pub(super) fn list_schema() -> Value {
         "roundLimit".into(),
         json!({"anyOf":[round_limit,{"type":"null"}]}),
     );
-    let settings = closed(
+    let fixed = closed(
         [
             ("harness".into(), json!({"type":"string"})),
             ("model".into(), json!({"type":"string"})),
@@ -204,12 +211,44 @@ pub(super) fn list_schema() -> Value {
         .into_iter()
         .collect(),
     );
+    // A review order's (YN-291): new reviews choose from these items.
+    let item = closed(
+        [
+            ("id".into(), json!({"type":"string"})),
+            ("enabled".into(), json!({"type":"boolean"})),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let order = closed(
+        [
+            ("mode".into(), json!({"type":"string","enum":["order"]})),
+            ("source".into(), json!({"type":"string","enum":["project","workspace"]})),
+            ("version".into(), json!({"type":"integer"})),
+            ("autoFallback".into(), json!({"type":"boolean"})),
+            ("items".into(), json!({"type":"array","maxItems":crate::routing_policy::MAX_CANDIDATES,"items":item})),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let settings = json!({"anyOf":[fixed, order]});
+    // Only on a round a review order chose: not required, so a fixed
+    // reviewer's row is as it was.
+    let mut rows = closed(row);
+    let reviewer = closed(
+        ["candidateId", "label", "harness", "model"]
+            .into_iter()
+            .map(|key| (key.into(), nullable("string")))
+            .collect(),
+    );
+    rows["properties"]["attempts"] = json!({"type":"integer","minimum":1});
+    rows["properties"]["reviewer"] = reviewer;
     let success = closed(
         [
             ("settings".into(), settings),
             (
                 "reviews".into(),
-                json!({"type":"array","maxItems":20,"items":closed(row)}),
+                json!({"type":"array","maxItems":20,"items":rows}),
             ),
             ("hasMore".into(), json!({"type":"boolean"})),
             ("nextBefore".into(), nullable("integer")),
