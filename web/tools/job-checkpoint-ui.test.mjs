@@ -43,11 +43,12 @@ const stopped = { ...base, ...finished, reason: "Stopped at the user's request a
 const resumed = { ...base, id: 'job-2', name: 'Train small model', status: 'queued', reserved: false, startedAt: null, cursor: 2, resumeOf: 'job-1', reason: 'Waiting for shared machine capacity' };
 const page = jobs => ({ jobs, liveJobs: [], hasMore: false, nextBefore: null });
 
-function mount(state) {
+function mount(state, language = 'en') {
   const vc = new VirtualConsole(), errors = [], calls = [];
   vc.on('jsdomError', e => errors.push(e.message));
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://isolated.test', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
   const w = dom.window;
+  w.localStorage.setItem('yuzuno.language', JSON.stringify({ language }));
   w.fetch = async (url, init = {}) => {
     calls.push({ url, method: init.method || 'GET' });
     let value;
@@ -69,7 +70,7 @@ function mount(state) {
 const button = (p, text) => [...p.doc.querySelectorAll('.job-detail button')].find(b => b.textContent.trim() === text);
 const heading = p => p.doc.querySelector('.job-detail-heading').textContent;
 const note = p => p.doc.querySelector('.job-checkpoint-note')?.textContent;
-async function open(p) { await until(() => p.doc.querySelector('[aria-label="Jobs"]')); p.doc.querySelector('[aria-label="Jobs"]').click(); await until(() => p.doc.querySelector('[role="dialog"]')); }
+async function open(p) { await until(() => p.doc.querySelector('.jobs-nav')); p.doc.querySelector('.jobs-nav').click(); await until(() => p.doc.querySelector('[role="dialog"]')); }
 const row = p => p.doc.querySelector('.job-row');
 async function select(p) { await open(p); await until(() => row(p)); row(p).click(); await until(() => p.doc.querySelector('.job-detail-heading h3')); }
 const posts = p => p.calls.filter(c => c.method === 'POST').map(c => c.url);
@@ -96,6 +97,28 @@ test('stop at a checkpoint is offered apart from pause, says how it differs, and
     assert.ok(button(p, 'Cancel'));
     assert.deepEqual(p.errors, []);
   } finally { p.close(); }
+});
+
+test('the checkpoint row says whether a running job declared one, in English and Chinese', async () => {
+  const cases = [
+    { language: 'en', checkpoint: declared, label: 'Checkpoint', text: 'On stop: SIGTERM, 120 s to save, exits 75', action: 'Stop at checkpoint' },
+    { language: 'en', checkpoint: null, label: 'Checkpoint', text: 'This job does not provide a Yuzuno checkpoint', action: null },
+    { language: 'zh-Hans', checkpoint: declared, label: '检查点', text: '停止时：SIGTERM，120 秒用于保存，退出码 75', action: '于检查点停止' },
+    { language: 'zh-Hans', checkpoint: null, label: '检查点', text: '此作业未提供 Yuzuno 检查点', action: null },
+  ];
+  for (const c of cases) {
+    const p = mount({ job: { ...base, checkpoint: c.checkpoint } }, c.language);
+    try {
+      await select(p);
+      const label = [...p.doc.querySelectorAll('.job-detail dt')].find(dt => dt.textContent === c.label);
+      assert.ok(label, `${c.language}: checkpoint label`);
+      assert.equal(label.nextElementSibling.textContent, c.text, `${c.language}: checkpoint value`);
+      const stop = button(p, c.language === 'zh-Hans' ? '于检查点停止' : 'Stop at checkpoint');
+      if (c.action) assert.ok(stop, `${c.language}: stop action`);
+      else assert.equal(stop, undefined, `${c.language}: no stop action`);
+      assert.deepEqual(p.errors, []);
+    } finally { p.close(); }
+  }
 });
 
 test('a job without a checkpoint, or paused, is not stopped at one', async () => {
