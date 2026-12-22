@@ -1417,6 +1417,9 @@ fn a_start_without_the_new_flag_serializes_as_before() {
 /// YN-12 S2: the dispatcher's copy of an executor's own round.
 mod copy;
 
+/// YN-291: a Workspace for the review order's tests.
+pub(super) mod review_lab;
+
 /// A Workspace whose GitHub is unreachable (a round that starts ends at its
 /// first read) and a task with PR 7:pull:1 linked: YN-192's queue tests.
 fn queue_workspace(dir: &std::path::Path) -> (Arc<Workspace>, String) {

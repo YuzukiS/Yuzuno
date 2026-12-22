@@ -141,6 +141,8 @@ fn settings_routes() -> Router<Arc<Workspace>> {
         .merge(crate::routing_readings::routes::router())
         .merge(crate::routing_policy::routes::router())
         .merge(crate::routing_models::routes::router())
+        // The review order beside it (YN-291).
+        .merge(crate::pr_review::order::router())
         // Backups and restores start here too (T-192, T-196; YN-79).
         .merge(crate::workspace_backup::online::changes())
         // A preview of keeping the latest backups lists host folders.

@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Settings {
     pub harness: String,
@@ -33,13 +33,13 @@ impl Default for Settings {
 pub(crate) fn read(db: &rusqlite::Connection) -> Result<Settings> {
     Ok(read_saved(db)?.unwrap_or_default())
 }
-const KEY: &str = "review.settings";
+pub(crate) const KEY: &str = "review.settings";
 /// Where a project's own reviewer is kept: beside the Workspace's, not in the
 /// project's record, as its new-Agent defaults are.
 pub(crate) fn project_key(project: &str) -> String {
     format!("review.settings.project:{project}")
 }
-fn read_at(db: &rusqlite::Connection, key: &str) -> Result<Option<Settings>> {
+pub(crate) fn read_at(db: &rusqlite::Connection, key: &str) -> Result<Option<Settings>> {
     let raw: Option<String> = db
         .query_row("SELECT value FROM workspace_meta WHERE key=?1", [key], |r| r.get(0))
         .optional()?;
@@ -71,6 +71,56 @@ pub(crate) fn resolve(db: &rusqlite::Connection, task: &str) -> Result<(Settings
         None => (Settings::default(), "builtin"),
     })
 }
+/// How a new review of a task chooses its reviewer (YN-291): a fixed
+/// reviewer, as before, or a review order (order.rs), with where it comes
+/// from. In this order: the project's order while it is on, the project's
+/// fixed reviewer, the Workspace's order while it is on, the Workspace's
+/// fixed reviewer, the built-in one. With no order saved anywhere, this is
+/// `resolve`'s answer.
+#[derive(Clone, Debug)]
+pub(crate) enum Spec {
+    Fixed(Settings, &'static str),
+    Order(super::order::Order, &'static str),
+}
+
+/// `Spec` for a task of `project`, or of none.
+pub(crate) fn resolve_scope(db: &rusqlite::Connection, project: Option<&str>) -> Result<Spec> {
+    use super::order;
+    if let Some(project) = project {
+        if let Some(own) = order::read_at(db, &order::project_key(project))?.filter(|o| o.enabled) {
+            return Ok(Spec::Order(own, "project"));
+        }
+        if let Some(own) = read_at(db, &project_key(project))? {
+            return Ok(Spec::Fixed(own, "project"));
+        }
+    }
+    if let Some(order) = order::read_at(db, order::KEY)?.filter(|o| o.enabled) {
+        return Ok(Spec::Order(order, "workspace"));
+    }
+    Ok(match read_saved(db)? {
+        Some(settings) => Spec::Fixed(settings, "workspace"),
+        None => Spec::Fixed(Settings::default(), "builtin"),
+    })
+}
+
+/// `Spec` for a new review of `task`.
+pub(crate) fn resolve_spec(db: &rusqlite::Connection, task: &str) -> Result<Spec> {
+    resolve_scope(db, task_project(db, task)?.as_deref())
+}
+
+impl Spec {
+    /// What a delivery authorizes and compares (delivery/store.rs): a fixed
+    /// reviewer as before, `{harness, model}`; an order as `{mode: "order",
+    /// ...}`, which no delivery takes.
+    pub(crate) fn delivery_value(&self) -> Result<Value> {
+        Ok(match self {
+            Spec::Fixed(settings, _) => serde_json::to_value(settings)?,
+            Spec::Order(order, source) => json!({"mode": "order", "source": source, "version": order.version,
+                "autoFallback": order.auto_fallback, "items": order.items}),
+        })
+    }
+}
+
 /// The reviewer a new review of `task` gets.
 pub(crate) fn for_task(db: &rusqlite::Connection, task: &str) -> Result<Settings> {
     Ok(resolve(db, task)?.0)
