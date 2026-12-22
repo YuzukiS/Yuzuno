@@ -32,10 +32,12 @@ export function stageAgents(agents, base) {
 
 export function addStageCases(data, { section, request, node, desk, bind, who, ownerOf, at }) {
   const by = ownerOf("e290");
+  // Core binds every section the task's executor writes to its task (cards.rs `binding`), so each is the task's here too.
+  const task = () => bind("YN-290", "Stage checks", "e290");
   const card = section("yn-290", "status", "Stage checks", 3, by, "Report 5 is up: two decisions wait, the sidebar needs your check.", {
-    status: { asOf: at(3), validFor: 3600, stale: false }, card: bind("YN-290", "Stage checks", "e290") });
+    status: { asOf: at(3), validFor: 3600, stale: false }, card: task() });
   // The report the decisions rest on: its conclusion, what it holds under and a figure, as its author named them.
-  const report = section(REPORT, "report", "Local review of the request card", 6, by, "", { version: 5 });
+  const report = section(REPORT, "report", "Local review of the request card", 6, by, "", { version: 5, card: task() });
   report.body = { root: "body", elements: {
     body: node("BriefBody", { summary: { lead: "lead", conditions: "holds", visual: "gap", size: "wide" } }, ["lead", "holds", "gap", "notes"]),
     lead: node("Markdown", { text: "Layout B keeps the progress row on one line at 320 px; layout A wraps it." }),
@@ -44,7 +46,7 @@ export function addStageCases(data, { section, request, node, desk, bind, who, o
     notes: node("Markdown", { text: "Version 5 adds the dark screenshots; version 4 had the layouts only." }),
   } };
   const decision = (key, minutes, question, about, options, recommend, text) => section(key, "ask", question, minutes, by, text, {
-    version: 1, ask: { question, state: "open", reply: { options, freeText: true }, about, ...(recommend ? { recommend } : {}), round: 41 } });
+    version: 1, card: task(), ask: { question, state: "open", reply: { options, freeText: true }, about, ...(recommend ? { recommend } : {}), round: 41 } });
   const pick = decision(PICK, 6, "Keep layout B?", { key: REPORT, version: 4, evidence: ["gap"] }, [
     { id: "keep", label: "Keep B, no PR yet", detail: "The request goes on; the next item starts from B." },
     { id: "tune", label: "Tune B further", detail: "One more round of screenshots before anything else." },
@@ -56,7 +58,7 @@ export function addStageCases(data, { section, request, node, desk, bind, who, o
   ], null, "Either works at every width.");
   // A second report of the same request, waiting on the user's check of version 1.
   const rail = section(RAIL, "report", "Sidebar request count", 4, by, "The sidebar counts open requests per project.", {
-    version: 1, check: {}, ask: { question: "Please check version 1 of this report.", state: "open", check: true,
+    version: 1, card: task(), check: {}, ask: { question: "Please check version 1 of this report.", state: "open", check: true,
       reply: { options: [{ id: "ok", label: "Looks fine" }], freeText: true }, round: 41 } });
   // An Ask of no request, written as a report: its summary named, so it has a report's face.
   const weekly = section(WEEKLY, "ask", "Weekly card: folded or open?", 20, ownerOf("l"), "", {
