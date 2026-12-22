@@ -56,9 +56,12 @@ impl Lab {
             .await.unwrap().id;
         let lab = Lab { _dir: dir, ws, base: format!("http://127.0.0.1:{port}"), project, exec, prompts, http: reqwest::Client::new(), seq: 0.into() };
         lab.until("the executor's bridge", |d| d.agent.connection_state == "connected").await;
-        // The user chooses the Project's lead, as in the Projects window.
-        let (status, body) = lab.user("PUT", &format!("/api/projects/{}/leads", lab.project), json!({"expectedVersion":0,"leadAgentIds":[LEAD]})).await;
-        assert!(status.is_success(), "{body}");
+        // The user chooses the Project's lead, as in the Projects window: against the leads as they read now.
+        let leads = format!("/api/projects/{}/leads", lab.project);
+        let (status, now) = lab.user("GET", &leads, Value::Null).await;
+        assert!(status.is_success(), "{now}");
+        let (status, body) = lab.user("PUT", &leads, json!({"expectedVersion":now["version"],"leadAgentIds":[LEAD]})).await;
+        assert!(status.is_success() && body["leadAgentIds"] == json!([LEAD]), "{body}");
         lab
     }
 
