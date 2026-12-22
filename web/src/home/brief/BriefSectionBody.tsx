@@ -31,7 +31,7 @@ import { BriefTabs, TAB_PAGES, tabPages } from "./Tabs";
 import { VARIABLE_NAME } from "../../intelligent-ui/brief-inputs.ts";
 import { useSectionStore } from "./brief-state";
 import { useBriefDensity } from "./density";
-import type { BlockChanges } from "./block-changes";
+import type { BlockChange, BlockChanges } from "./block-changes";
 import { briefText } from "./brief-text";
 import { useStrings } from "../../i18n";
 import { recordError } from "../../diagnostics";
@@ -137,7 +137,7 @@ function part<P extends object>(Part: ComponentType<P>): ComponentType<Component
         {!LAYOUT_PARTS.has(element.type) && <Drew />}
       </PartBoundary>
     );
-    if (change !== "new" && change !== "updated") return shown;
+    if (change !== "new" && change !== "updated" && change !== "since" && change !== "evidence") return shown;
     // A plain group keeps the rule that sets it apart from the block before.
     const rule = element.type === "Group" && (!props.tone || props.tone === "plain");
     return (
@@ -149,7 +149,7 @@ function part<P extends object>(Part: ComponentType<P>): ComponentType<Component
 }
 
 /** The mark on a block changed since the seen version, in the interface language. */
-function ChangeMark({ change, rule, children }: { change: "new" | "updated"; rule: boolean; children: ReactNode }) {
+function ChangeMark({ change, rule, children }: { change: BlockChange; rule: boolean; children: ReactNode }) {
   const [label, title] = useStrings(briefText).change[change];
   return (
     <div className="brief-change" data-change={change} data-rule={rule || undefined}>

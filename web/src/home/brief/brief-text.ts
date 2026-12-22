@@ -18,7 +18,10 @@ export const briefText = strings({
   change: {
     new: ["New", "Added since you marked this section seen"],
     updated: ["Updated", "Changed since you marked this section seen"],
-  } as Record<"new" | "updated", readonly [string, string]>,
+    // R-107: changed since you began answering a check or a decision on it, and what a decision rests on.
+    since: ["Changed", "Changed since you began your answer: read it before you send"],
+    evidence: ["Evidence", "A decision on this report rests on this block"],
+  } as Record<"new" | "updated" | "since" | "evidence", readonly [string, string]>,
   sources: "Sources",
   partUnreadable: "This part of the section couldn't be displayed.",
   sectionUnreadable: "This section couldn't be displayed.",
@@ -167,6 +170,8 @@ export const briefText = strings({
   change: {
     new: ["新", "自你标为已看后新增"],
     updated: ["已更新", "自你标为已看后有变化"],
+    since: ["有改动", "你开始答复后这里有改动：发送前请先看一下"],
+    evidence: ["依据", "这份报告上的决定依据这一块"],
   },
   sources: "来源",
   partUnreadable: "这张卡片的这一部分无法显示。",

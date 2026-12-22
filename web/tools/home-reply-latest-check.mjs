@@ -8,7 +8,8 @@
 //     then answered and sent to the latest version.
 //   - A report card's reply follows the card to its latest version, and when
 //     Core has a newer one than the page, goes there.
-//   - An Ask's words, refused because Core has a newer version, go there.
+//   - An Ask's words, refused because Core has a newer version, stay, and go
+//     there only as the user sends them there (R-107).
 //   - An Ask's words where its newer version asks for a choice instead (YN-213):
 //     not sent as its answer; kept, and they can go there as a note.
 //   YUZUNO_UI_DIST=<isolated build> node tools/home-reply-latest-check.mjs
@@ -242,17 +243,25 @@ try {
       await shoot(page, "notes", `card-sent-latest-${view.name}`);
       record(`${view.name}: a card reply refused at version 3 goes to version 4`, card4);
 
-      // 3. An Ask's words, refused because Core has a newer version.
+      // 3. An Ask's words, refused because Core has a newer version: nothing goes there by itself (R-107). Home reads
+      //    it, the words stay, Send says the version, and they go there as the user sends them.
       const ask = card(page, "words");
       await ask.locator(".home-text-reply [data-composer-input]").fill("Ship after QA.");
       sections[1] = { ...sections[1], version: 2, ask: { ...sections[1].ask, question: "Anything before we ship on Monday?" } };
       await ask.locator(".home-text-reply button[type=submit]").click();
+      await sent(page, writes, "words", 1);
+      await card(page, "words").locator('[role="alert"]').first().waitFor({ timeout: 10_000 });
+      await refresh(page, "words", 2);
+      const again = card(page, "words");
+      assert.equal(await again.locator(".home-text-reply [data-composer-input]").innerText(), "Ship after QA.", "the words stay");
+      assert.equal(await again.locator(".home-text-reply button[type=submit]").innerText(), "Send for version 2");
+      await shoot(page, "words", `words-confirm-latest-${view.name}`);
+      await again.locator(".home-text-reply button[type=submit]").click();
       await sent(page, writes, "words", 2);
       const said = replies(writes).filter((r) => r.key === "words");
-      assert.deepEqual(said.map((r) => [r.askVersion, r.text]), [[1, "Ship after QA."], [2, "Ship after QA."]]);
-      assert.equal(await card(page, "words").locator('[role="alert"]').count(), 0, "no refusal shown");
+      assert.deepEqual(said.map((r) => [r.askVersion, r.shownVersion, r.text]), [[1, 1, "Ship after QA."], [2, 2, "Ship after QA."]]);
       await shoot(page, "words", `words-sent-latest-${view.name}`);
-      record(`${view.name}: words refused at version 1 go to version 2`, said);
+      record(`${view.name}: words refused at version 1 go to version 2 as the user sends them there`, said);
 
       // 4. Words the ask took as its answer, refused because its newer version asks for a choice instead
       //    (YN-213): never sent as that version's answer; kept, and they can go there as a note.

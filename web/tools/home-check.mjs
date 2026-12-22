@@ -1307,7 +1307,7 @@ try {
     await release.getByRole("button", { name: "Ship today", exact: true }).click();
     const option = await until("the option reply", () => writesTo(/\/brief\/reply$/)[0]);
     assert.equal(option.path, "/api/projects/p1/brief/reply");
-    assert.deepEqual({ ...option.body, clientMessageId: typeof option.body.clientMessageId }, { key: "release", agentId: "kumo", text: "", choice: "ship", clientMessageId: "string", askVersion: 2, workspaceId: "ws" });
+    assert.deepEqual({ ...option.body, clientMessageId: typeof option.body.clientMessageId }, { key: "release", agentId: "kumo", text: "", choice: "ship", clientMessageId: "string", askVersion: 2, workspaceId: "ws", shownVersion: 2 });
     // Answered, it is Kumo's to act on (T-132): at once its answer card (YN-21, b7079262), which says whom it waits
     // for, then the question as answered and the reply as given (YN-223); no Defer; the Ask's body folded away.
     const answer = (el) => ({
@@ -1335,7 +1335,7 @@ try {
     await naming.getByRole("textbox", { name: "Reply to Name for the brief tool" }).fill("Call it brief_write.");
     await naming.getByRole("button", { name: "Send", exact: true }).click();
     const text = await until("the text reply", () => writesTo(/\/brief\/reply$/)[1]);
-    assert.deepEqual({ ...text.body, clientMessageId: typeof text.body.clientMessageId }, { key: "naming", agentId: "mori", text: "Call it brief_write.", clientMessageId: "string", askVersion: 1, workspaceId: "ws" });
+    assert.deepEqual({ ...text.body, clientMessageId: typeof text.body.clientMessageId }, { key: "naming", agentId: "mori", text: "Call it brief_write.", clientMessageId: "string", askVersion: 1, workspaceId: "ws", shownVersion: 1 });
     assert.notEqual(text.body.clientMessageId, option.body.clientMessageId);
     await until("its answer card with the text", async () => (await naming.evaluate(answer)).words === "Call it brief_write.");
     assert.equal((await naming.evaluate(answer)).ask, "Which name should the tool use?");

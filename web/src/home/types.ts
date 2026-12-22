@@ -8,7 +8,8 @@ import type { PendingRequest } from "../types";
 export type SectionKind = "ask" | "report" | "status";
 
 export type AskReply = {
-  options?: { id: string; label: string }[];
+  /** `detail` (R-107): what the option leads to, said under it. */
+  options?: { id: string; label: string; detail?: string }[];
   freeText?: true | { prompt?: string };
   /** A small Clarification form (1–8 fields, 2–12 options each). */
   form?: unknown;
@@ -37,7 +38,19 @@ export type SectionAttachment = {
    * (T-19 HM:B14); absent when it could not, or for anything not kept. */
   width?: number;
   height?: number;
+  /** What a kept file holds (R-107), derived from its content: two versions name the same file only when both kept
+   * it and these match. Absent for a reference, and from older Cores. */
+  contentId?: string;
 };
+
+/** The report a decision is about (R-107): its key, the version it was asked on and the blocks it rests on. */
+export type AskAbout = { key: string; version: number; evidence?: string[] };
+
+/**
+ * A report's check as its author wrote it (R-107): a question of its own, when it has one. Without it, Home asks in
+ * the user's language whether this version looks right.
+ */
+export type SectionCheck = { question?: string };
 
 /**
  * A Live Reference as Core sees it now, keyed `${kind}:${id}`. Core reads
@@ -129,7 +142,18 @@ export type Section = {
      * failed; with the Agent it went to. Absent once resolved, for a reply from before Core kept which message it
      * is, and from older Cores. */
     delivery?: ReplyDelivery;
+    /** A report's check of its own version (R-107): the section is the report, its replies Core's fixed ones (ok, or
+     * the user's words). Absent from older Cores and for every other ask. */
+    check?: true;
+    /** A decision on a report (R-107): the report, the version it was asked on, and the blocks it rests on. */
+    about?: AskAbout;
+    /** The option its author recommends (R-107), by id. */
+    recommend?: string;
+    /** The round it was asked in (R-107): the Brief version that opened it. A new round asks it afresh. */
+    round?: number;
   };
+  /** A report's check as written (R-107), beside `ask.check`. */
+  check?: SectionCheck;
   status?: { asOf: string; validFor: number; stale: boolean };
   time?: { due?: string; eta?: string; nextUpdate?: string };
   attachments: SectionAttachment[];
@@ -376,6 +400,8 @@ export type NeedsYouItem = {
   about?: { key: string; version: number };
   round?: number;
   request?: number | null;
+  /** That request's name (R-107): its title, or the first of the user's words while it has none. */
+  requestTitle?: string | null;
   title: string;
   since: string;
 };

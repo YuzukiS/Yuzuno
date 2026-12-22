@@ -17,7 +17,7 @@ import {
 } from "../intelligent-ui/clarification";
 import { relative } from "./format";
 import {
-  dropPendingReply, latestSection, olderCoreFiles, olderCoreImages, olderCoreNotes, outboxKey, pendingReply, resendReply, sendReply,
+  dropPendingReply, olderCoreFiles, olderCoreImages, olderCoreNotes, outboxKey, pendingReply, resendReply, sendReply,
   type HomeReplyInput,
 } from "./home-api";
 import { replyRecipient } from "./card-responsible";
@@ -30,6 +30,7 @@ import { FileAttachments } from "../FileAttachments";
 import { homeImageUrl, takesImages, validHomeImages, type HomeImage } from "./home-images";
 import { agentTakesFiles, homeFileUrl, validHomeFiles, type HomeFile } from "./home-files";
 import { repliedThenUpdated } from "./brief-layout";
+import { blocksSeen, changedSince, type BlockChanges, type BlocksSeen } from "./brief/block-changes";
 import type { AskNote, Section } from "./types";
 import { CleanupApprovalNote, cleanupOptionView, useCleanupApproval } from "./cleanup-approval";
 import { Tip, TipText } from "../Tip";
@@ -49,15 +50,20 @@ type ReplyContext = {
  * this page shows another Workspace or is older than Core expects (an older
  * Core, which does not know the field, says so too).
  */
-function askRefusal(error: unknown): "changed" | "resolved" | "archived" | "removed" | "reload" | null {
+function askRefusal(error: unknown): "changed" | "reportChanged" | "resolved" | "archived" | "removed" | "reload" | null {
   const text = errorText(error);
   if (/^ask_changed:/.test(text)) return "changed";
+  // The report a check or a decision is on changed since the user saw it (R-107): what changed is marked, and the
+  // reply goes again only as the user confirms it.
+  if (/^report_changed:/.test(text)) return "reportChanged";
+  // A page Core takes for one older than itself (R-107): never this one, which says the versions it showed.
+  if (/^(refresh_required|report_version_required):/.test(text)) return "reload";
   if (/^ask_resolved:/.test(text)) return "resolved";
   // Its task ended, and its answer left with it (R-84 ③).
   if (/^ask_archived:/.test(text)) return "archived";
   if (/^section_removed:/.test(text)) return "removed";
   if (/^(workspace_changed|ask_version_required):/.test(text)) return "reload";
-  if (error instanceof HttpError && /unknown field `(askVersion|workspaceId|form)`/.test(text)) return "reload";
+  if (error instanceof HttpError && /unknown field `(askVersion|workspaceId|form|shownVersion|aboutVersion)`/.test(text)) return "reload";
   return null;
 }
 
@@ -65,15 +71,13 @@ function askRefusal(error: unknown): "changed" | "resolved" | "archived" | "remo
  * answers. `shown` is what this window shows as sent, kept with it here only. */
 type AskSend = {
   text: string; choice?: string; shown: string; askVersion: number; form?: HomeReplyInput["form"]; images?: string[]; files?: HomeFile[];
+  /** The version of its report the user saw (R-107), for a check or a decision. */
+  aboutVersion?: number;
   /** A note (YN-213): words that answer nothing. */
   intent?: "note";
   /** The user's words beside a form's answers (YN-213). */
   note?: string;
 };
-
-/** The same reply to the ask as Core has it now, when it still answers the
- * same thing there (YN-38), or null: then nothing more is sent. */
-type Follow = (now: Section) => AskSend | null;
 
 /** One reply slot (a section, or the project), with its retry record. */
 function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string) {
@@ -84,43 +88,28 @@ function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<MessageReceipt | null>(null);
   /**
-   * A reply to an ask, to the version in `reply` (YN-38: always the one on
-   * screen). Refused because that is no longer the ask's latest version, it
-   * reads the ask as Core has it now and sends `follow`'s reply to it, as a
-   * new message: Core never had the refused one. Resolves to the version it
-   * went to.
+   * A reply to an ask, to the version on screen as the user confirmed it (R-107: `shownVersion` is always that
+   * `askVersion`, and `aboutVersion` the report's they saw). Refused because either moved on, nothing more is sent:
+   * Home reads the ask again and the user sends it to the new version, having seen what changed. Resolves to the
+   * version it went to.
    */
-  const answer = (agentId: string, reply: AskSend, follow?: Follow) =>
-    run(true, () => onward(agentId, () => sendReply(slot, projectId, { key, agentId, ...reply, workspaceId }), reply.askVersion, follow));
-  /** The unconfirmed reply again, exactly as it was sent; refused because
-   * the ask moved on, `follow`'s reply to the latest. */
-  const resend = (follow?: Follow) => {
+  const answer = (agentId: string, reply: AskSend) =>
+    run(true, async () => {
+      const value = await sendReply(slot, projectId, { key, agentId, ...reply, shownVersion: reply.askVersion, workspaceId });
+      setReceipt(value);
+      onSent();
+      return { receipt: value, version: reply.askVersion as number | null };
+    });
+  /** The unconfirmed reply again, exactly as it was sent; refused, nothing else is sent in its place. */
+  const resend = () => {
     const was = pendingReply(slot);
-    return run(true, () => onward(was?.agentId ?? "", () => resendReply(slot, projectId, key), was?.askVersion ?? null, follow));
+    return run(true, async () => {
+      const value = await resendReply(slot, projectId, key);
+      setReceipt(value);
+      onSent();
+      return { receipt: value, version: was?.askVersion ?? null };
+    });
   };
-  async function onward(agentId: string, first: () => Promise<MessageReceipt>, version: number | null, follow?: Follow) {
-    let attempt = first;
-    let at = version;
-    // The latest can move on again while this is sent: a few times, then the refusal is shown.
-    for (let tries = 0; ; tries += 1) {
-      try {
-        const value = await attempt();
-        setReceipt(value);
-        onSent();
-        return { receipt: value, version: at };
-      } catch (e) {
-        if (!follow || !key || at === null || tries >= 2 || askRefusal(e) !== "changed") throw e;
-        const now = await latestSection(projectId, key).catch(() => null);
-        const next =
-          now && !now.history && now.kind === "ask" && now.ask && now.ask.state !== "resolved" && now.version !== at
-            ? follow(now)
-            : null;
-        if (!next) throw e;
-        at = next.askVersion;
-        attempt = () => sendReply(slot, projectId, { key, agentId, ...next, workspaceId });
-      }
-    }
-  }
   async function run<T>(asks: boolean, go: () => Promise<T>) {
     if (busy) throw new Error("A reply is already being sent.");
     setBusy(true);
@@ -143,10 +132,10 @@ function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string
       const refused = asks ? askRefusal(e) : null;
       // An older Core refused the field before reading the reply: never submitted.
       if (refused === "reload" && e instanceof HttpError && e.code !== "message_not_submitted") dropPendingReply(slot);
-      setError(refused === "changed" ? t.askChanged : refused === "resolved" ? t.askResolved : refused === "archived" ? t.askArchived
-        : refused === "removed" ? t.askRemoved : refused === "reload" ? t.askReloadHome : errorText(e));
+      setError(refused === "changed" ? t.askChanged : refused === "reportChanged" ? t.askReportChanged : refused === "resolved" ? t.askResolved
+        : refused === "archived" ? t.askArchived : refused === "removed" ? t.askRemoved : refused === "reload" ? t.askReloadHome : errorText(e));
       // Home reads the ask again, so the question as it is now shows beside the reply kept.
-      if (refused === "changed" || refused === "resolved" || refused === "archived" || refused === "removed") onSent();
+      if (refused === "changed" || refused === "reportChanged" || refused === "resolved" || refused === "archived" || refused === "removed") onSent();
       throw e;
     } finally {
       setBusy(false);
@@ -197,7 +186,10 @@ function TextReply({
   onSend,
   label,
   attach,
+  sendLabel,
 }: {
+  /** What Send says when it is not plain Send: the version it sends to, as the user confirms it there (R-107). */
+  sendLabel?: string;
   /** Which reply it is (HomeComposer). */
   slot: string;
   placeholder: string;
@@ -250,14 +242,14 @@ function TextReply({
           onUploading={setUploading}
         />
         {/* Its key, as the composer's Send says it. */}
-        <Tip content={<TipText title={t.send} kbd={returnSends(sendKey, touchKeyboard()) ? "↵" : `${shortcutModifier} ↵`} />} describe={false}>
+        <Tip content={<TipText title={sendLabel ?? t.send} kbd={returnSends(sendKey, touchKeyboard()) ? "↵" : `${shortcutModifier} ↵`} />} describe={false}>
           <button
             type="submit"
             className="primary-button"
             disabled={disabled || stopped || busy || !text.trim() || replyTooLong(text)}
           >
             {busy ? <LoaderCircle size={14} className="spin" /> : <Send size={14} />}
-            {t.send}
+            {sendLabel ?? t.send}
           </button>
         </Tip>
       </form>
@@ -347,6 +339,25 @@ type FormBegun = { version: number; at: string; form?: ClarificationProps };
 const formVersions = draftStore<FormBegun>("yuzuno.home-ask-form-versions.v1");
 
 /**
+ * What a reply not sent yet was begun on (R-107): the ask's version and round, its report's version (a check's is the
+ * ask's own), and what each showed. A newer version is then answered only once the user has seen what changed: Home
+ * marks it, and the reply goes to it as the user confirms it, never by itself.
+ */
+type Begun = { version: number; about?: number; round?: number; blocks: BlocksSeen; report?: BlocksSeen; at: string };
+const begunStore = draftStore<Begun>("yuzuno.home-ask-begun.v1");
+
+/**
+ * The blocks that changed since a reply to the ask `key` was begun (R-107), on `shown`: the ask itself (a check's is its
+ * report), or the report a decision is on. Null when none was begun in this browser, or on the version shown.
+ */
+export function begunChanges(workspaceId: string, projectId: string, key: string, shown: Section, of: "ask" | "report" = "ask"): BlockChanges | null {
+  if (!workspaceId) return null;
+  const begun = begunStore.load()[outboxKey(workspaceId, projectId, key)];
+  const seen = begun && (of === "report" ? begun.report : begun.blocks);
+  return seen ? changedSince(seen, shown)?.changes ?? null : null;
+}
+
+/**
  * The reply controls an ask section declares. Every one of them sends one
  * user message through Core, to the section's owner unless the user picks
  * another Agent. Nothing here acts on the Agent's behalf. A reply always
@@ -369,8 +380,13 @@ export function AskReply({
   againRequest = 0,
   onReplied,
   onAgain,
+  report,
   ...context
-}: ReplyContext & { section: Section; inRow?: boolean; face?: boolean; againRequest?: number; onReplied?: (version: number, before: string | null) => void; onAgain?: () => void }) {
+}: ReplyContext & {
+  section: Section; inRow?: boolean; face?: boolean; againRequest?: number; onReplied?: (version: number, before: string | null) => void; onAgain?: () => void;
+  /** The report a decision is on (R-107), as Home has it now: the version of it the user sees goes with the reply. */
+  report?: Section;
+}) {
   const language = useLanguage();
   const t = homeText(language);
   const ask = section.ask!;
@@ -389,6 +405,19 @@ export function AskReply({
   const latest = useRef(draft);
   const [restored, setRestored] = useState(() => !!draft?.at && !!draft.text.trim());
   const [onlyHere, setOnlyHere] = useState(false);
+  // What a reply not sent yet was begun on (R-107), kept in this browser with its draft.
+  const [begun, setBegun] = useState<Begun | null>(() => (context.workspaceId ? begunStore.load()[slot] ?? null : null));
+  const begunRef = useRef(begun);
+  function keepBegun(next: Begun | null) {
+    begunRef.current = next;
+    setBegun(next);
+    if (context.workspaceId) begunStore.save(slot, next);
+  }
+  // Asked afresh since the user began (R-107): said until they choose again or send.
+  const [reasked, setReasked] = useState(false);
+  // Written in or sent from this form as it is mounted, even if this browser
+  // could not keep that.
+  const formTouched = useRef(false);
   const [target, setTarget] = useState(
     () => (draft?.text.trim() && draft.agentId) || kept?.agentId || recipient,
   );
@@ -415,7 +444,12 @@ export function AskReply({
   // goes with what is written next.
   const write = (patch: Partial<AskDraft>) => {
     const { version: _begun, ...was } = latest.current ?? { key: section.key, text: "" };
-    keep({ ...was, agentId: target, ...patch, at: new Date().toISOString() } as AskDraft);
+    const next = { ...was, agentId: target, ...patch, at: new Date().toISOString() } as AskDraft;
+    // Begun on the version on screen (R-107), as long as anything of it is unsent.
+    if (next.text.trim() || next.pick || next.images?.length || next.files?.length) begin();
+    else if (!formTouched.current) keepBegun(null);
+    if (patch.pick) setReasked(false);
+    keep(next);
   };
   const writeWords = ({ text, blocks, images, files }: ReplyWords) => write({ text, blocks, images, files });
   const pickTarget = (agentId: string) => {
@@ -521,13 +555,11 @@ export function AskReply({
     formVersions.save(formKey, here.begun);
     setFormEdits((n) => n + 1);
   }, [formKey, form]);
-  // Written in or sent from this form as it is mounted, even if this browser
-  // could not keep that.
-  const formTouched = useRef(false);
   // Every change of an answer, its text field's too (YN-103), as the form says it.
   function formChanged() {
     if (!form) return;
     formTouched.current = true;
+    begin();
     // Kept once per version and form, not on every keystroke.
     if (formBegun?.version === section.version && JSON.stringify(formBegun.form) === JSON.stringify(form)) return;
     setFormBegun(form);
@@ -578,14 +610,53 @@ export function AskReply({
   const filesRefusal = chosen && !agentTakesFiles(chosen) ? t.cantTakeFiles(chosen.name) : null;
   const freeText = reply.freeText;
   const prompt = typeof freeText === "object" && freeText.prompt ? freeText.prompt : t.writeReply;
-  // `reply` answers the version on screen; `follow` says what it is on the
-  // ask as Core has it, should Core have a newer one (YN-38).
-  const deliver = async (sent: AskSend, follow: Follow) => {
+  // A check of its own report, or a decision on a report (R-107): the report's version the user sees goes with the
+  // reply, as Core sends nothing once it changed.
+  const check = !!ask.check;
+  const aboutVersion = check ? section.version : ask.about ? report?.version ?? ask.about.version : undefined;
+  const aboutSent = aboutVersion !== undefined ? { aboutVersion } : {};
+  function begunNow(): Begun {
+    return {
+      version: section.version, ...(aboutVersion !== undefined ? { about: aboutVersion } : {}), ...(ask.round !== undefined ? { round: ask.round } : {}),
+      blocks: blocksSeen(section), ...(report && !check ? { report: blocksSeen(report) } : {}), at: new Date().toISOString(),
+    };
+  }
+  /** A reply is begun here: kept with what it was begun on, unless it already was. */
+  function begin() {
+    if (!begunRef.current) keepBegun(begunNow());
+  }
+  // Something of a reply not sent yet: words, a pick, what they attach, or a form's answers.
+  const unsent = !!(draft?.text.trim() || draft?.pick || draft?.images?.length || draft?.files?.length || (form && formTouched.current));
+  const moved = !!begun && unsent && (begun.version !== section.version || (begun.about ?? null) !== (aboutVersion ?? null));
+  // Asked afresh in a new round (R-107): a choice begun on the one before is not this one's.
+  const newRound = moved && begun!.round !== undefined && ask.round !== undefined && begun!.round !== ask.round;
+  useEffect(() => {
+    if (!newRound) return;
+    const was = latest.current;
+    if (was?.pick) {
+      const { pick: _old, ...rest } = was;
+      keep({ ...rest, at: new Date().toISOString() });
+    }
+    setReasked(true);
+    keepBegun(begunNow());
+    // Only as a new round arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newRound]);
+  // What changed since it was begun, of the ask and of its report: a file Core kept no copy of can't be told the same.
+  const filesUnconfirmed = useMemo(() => {
+    if (!moved || !begun) return false;
+    return !!(changedSince(begun.blocks, section)?.unconfirmed || (begun.report && report && changedSince(begun.report, report)?.unconfirmed));
+  }, [moved, begun, section, report]);
+  // Sent to the version on screen only as the user confirms it there.
+  const confirmLabel = !moved || newRound ? null
+    : begun!.version !== section.version ? t.sendForVersion(section.version) : t.sendForReportVersion(aboutVersion ?? section.version);
+  // `reply` answers the version on screen, as the user confirmed it there (R-107), with the report's they saw.
+  const deliver = async (sent: AskSend) => {
     setSentBefore(null);
     setDiscarded(false);
     // The reply's time Core showed as this was sent, before Core could have this one.
     const before = ask.repliedAt ?? null;
-    const { receipt: value, version } = await answer(target, sent, follow);
+    const { receipt: value, version } = await answer(target, { ...sent, ...aboutSent });
     setAnswerReceipt(value);
     setSentVersion(version);
     setSentText(sent.shown);
@@ -594,14 +665,17 @@ export function AskReply({
     setAgain(false);
     setCarried(false);
     setDelivered((n) => n + 1);
+    // What the reply was begun on goes with it.
+    keepBegun(null);
+    setReasked(false);
     if (version !== null) onReplied?.(version, before);
     return value;
   };
-  // A note (YN-213): to the version on screen, its words to a newer one as they are. The ask stays as it was.
-  const deliverNote = async (sent: AskSend, follow: Follow) => {
+  // A note (YN-213): to the version on screen, as any reply (R-107). The ask stays as it was.
+  const deliverNote = async (sent: AskSend) => {
     setSentBefore(null);
     setDiscarded(false);
-    const { receipt: value, version } = await answer(target, sent, follow);
+    const { receipt: value, version } = await answer(target, { ...sent, ...aboutSent });
     setSentNote({
       version: version ?? section.version, at: new Date().toISOString(), text: sent.text, agentId: target,
       ...(sent.images?.length ? { images: sent.images } : {}), ...(sent.files?.length ? { files: sent.files } : {}),
@@ -619,19 +693,11 @@ export function AskReply({
     const before = ask.repliedAt ?? null;
     setSentBefore(null);
     setResending(was);
-    // Refused because the ask moved on, never delivered: a note goes to its latest version as a note, and words
-    // answering it to the latest only where words still answer it (YN-213); a pick or a form's answers are the
-    // user's to give again there.
-    const follow: Follow | undefined = !was.choice && !was.form
-      ? (now) => was.intent === "note" || wordsAnswerAsk(now.ask!.reply) ? {
-          text: was.text, shown: was.shown ?? was.text, askVersion: now.version,
-          ...(was.images?.length ? { images: was.images } : {}), ...(was.files?.length ? { files: was.files } : {}),
-          ...(was.intent ? { intent: was.intent } : {}),
-        } : null
-      : undefined;
+    // Refused because the ask or its report moved on, never delivered: nothing goes in its place (R-107). What it
+    // said stays as the draft it was sent from, for the user to send to the new version once they have seen it.
     let went: { receipt: MessageReceipt; version: number | null };
     try {
-      went = await resend(follow);
+      went = await resend();
     } catch {
       return;
     } finally {
@@ -664,6 +730,7 @@ export function AskReply({
     if (!was.choice && written && written.text.trim() === was.text && was.sentAt && written.at
       && Date.parse(written.at) <= Date.parse(was.sentAt)) {
       keep(null);
+      keepBegun(null);
       setRestored(false);
     }
   };
@@ -706,17 +773,18 @@ export function AskReply({
   // What the ask lets the user pick (YN-213): its options and its two approaches, one of which is the decision.
   // A pick sends only its id, beside the user's words: Core quotes the label. On a newer version it goes only
   // to the same question offering the same option, worded the same (T-9).
-  type Pick = { id: string; label: string; shown: string; detail?: string; side?: "a" | "b"; offered: (now: NonNullable<Section["ask"]>) => unknown };
+  // Each says what it leads to (`detail`) and whether its author recommends it (R-107); a check's one option is said
+  // in the user's language.
+  type Pick = { id: string; label: string; shown: string; detail?: string; side?: "a" | "b"; recommended: boolean };
   const picks: Pick[] = [
-    ...(reply.options ?? []).map((option) => ({
-      id: option.id, label: option.label, shown: option.label,
-      offered: (now: NonNullable<Section["ask"]>) => now.reply.options?.find((o) => o.id === option.id) ?? null,
-    })),
+    ...(reply.options ?? []).map((option) => {
+      const label = check && option.id === "ok" ? t.checkOk : option.label;
+      return { id: option.id, label, shown: label, detail: option.detail, recommended: ask.recommend === option.id };
+    }),
     ...(reply.choice
       ? (["a", "b"] as const).map((side) => ({
           id: reply.choice![side].id, label: reply.choice![side].label, shown: `I choose: ${reply.choice![side].label}`,
-          detail: reply.choice![side].detail, side,
-          offered: (now: NonNullable<Section["ask"]>) => now.reply.choice?.[side] ?? null,
+          detail: reply.choice![side].detail, side, recommended: ask.recommend === reply.choice![side].id,
         }))
       : []),
   ];
@@ -733,17 +801,16 @@ export function AskReply({
   const wordsAnswer = (!!freeText || form === undefined) && !picked && !form
     && (!!words.trim() || !!draft?.images?.length || !!draft?.files?.length);
   const held = disabled || busy || !!pending || uploading || attachments(draft?.images, draft?.files);
-  const decideLabel = picked ? t.submitChoice(picked.label) : wordsAnswer ? t.sendReply : t.submitDecision;
+  const decideLabel = confirmLabel
+    ?? (check ? (picked ? t.checkSendOk : wordsAnswer ? t.checkSendFeedback : t.checkSend)
+      : picked ? t.submitChoice(picked.label) : wordsAnswer ? t.sendReply : t.submitDecision);
   // The decision, the user's words and what they attached, as one reply; only what was sent leaves the draft.
   const sendPick = async () => {
     if (!picked || held || replyTooLong(words)) return;
     const text = words.trim();
-    const was = JSON.stringify(picked.offered(ask));
     const shown = text ? `${picked.shown}\n\n${text}` : picked.shown;
     const sent = { text, choice: picked.id, shown, ...attached };
-    await deliver({ ...sent, askVersion: section.version }, (now) =>
-      now.ask!.question === ask.question && JSON.stringify(picked.offered(now.ask!)) === was ? { ...sent, askVersion: now.version } : null,
-    );
+    await deliver({ ...sent, askVersion: section.version });
     if (!latest.current || (latest.current.text.trim() === text && latest.current.pick === picked.id)) keep(null);
     setRestored(false);
   };
@@ -751,8 +818,8 @@ export function AskReply({
     if (!wordsAnswer || held || replyTooLong(words)) return;
     const text = words.trim();
     const sent = { text, shown: text, ...attached };
-    // To the version on screen; words go to a newer one as they are, where words still answer it.
-    await deliver({ ...sent, askVersion: section.version }, (now) => wordsAnswerAsk(now.ask!.reply) ? { ...sent, askVersion: now.version } : null);
+    // To the version on screen, as the user confirmed it (R-107).
+    await deliver({ ...sent, askVersion: section.version });
     if (!latest.current || latest.current.text.trim() === text) keep(null);
     setRestored(false);
   };
@@ -786,7 +853,7 @@ export function AskReply({
       ...(noteDraft?.images?.length ? { images: noteDraft.images.map((image) => image.id) } : {}),
       ...(noteDraft?.files?.length ? { files: noteDraft.files } : {}),
     };
-    await deliverNote({ ...sent, askVersion: section.version }, (now) => ({ ...sent, askVersion: now.version }));
+    await deliverNote({ ...sent, askVersion: section.version });
     // Only what was sent leaves: anything written while it was being sent stays.
     if (!latestNote.current || latestNote.current.text.trim() === text) keepNote(null);
     openNote(false);
@@ -805,6 +872,8 @@ export function AskReply({
         <MessageSquareReply size={14} />
         <div>
           <strong>{inRow ? t.yourReply.trim() : t.repliedWaiting(ask.state === "replied" ? section.owner.name : targetName)}</strong>
+          {/* A decision answered is a conclusion on the version it was asked on (R-107), never moved to a newer one. */}
+          {ask.about && <small className="home-ask-conclusion">{t.conclusionOn(ask.about.version)}</small>}
           {(ask.replyText || sentText) && <p>{withoutFormIds(ask.replyText || sentText)}</p>}
           <ImageAttachments
             images={(ask.replyText ? ask.replyImages ?? [] : sentImages).map((id) => ({ id }))}
@@ -847,7 +916,7 @@ export function AskReply({
       onClick={() => openNote(true)}
     >
       <MessageCircleQuestion size={14} />
-      {t.waitWhat}
+      {check ? t.checkQuestion : t.waitWhat}
     </button>
   ) : null;
   // The user's words with the decision, and what they attach: a field of the reply, never of a form's answers.
@@ -915,6 +984,16 @@ export function AskReply({
         );
       })()}
       {discarded && !pending && <p className="home-note" role="status">{t.askUnconfirmedDiscarded}</p>}
+      {/* A newer version since the reply was begun (R-107): what changed is marked above, and it goes only as confirmed. */}
+      {confirmLabel && (
+        <p className="home-note home-ask-moved" role="status">
+          {begun!.version !== section.version ? t.askVersionChanged(section.version) : t.reportVersionChanged(aboutVersion ?? section.version)}
+          {filesUnconfirmed && ` ${t.filesUnconfirmed}`}
+        </p>
+      )}
+      {reasked && <p className="home-note home-ask-moved" role="status">{t.askReasked}</p>}
+      {/* A check is not an acceptance, and looking is not an answer (R-107). */}
+      {check && <p className="home-note home-check-hint">{t.checkHint}</p>}
       {sentBefore !== null && sentBefore < section.version && (
         <p className="home-note" role="status">{t.askSentBefore(sentBefore, section.version)}</p>
       )}
@@ -938,7 +1017,17 @@ export function AskReply({
                     <span>
                       <small>{t.choose(option.side.toUpperCase())}</small>
                       <strong>{option.label}</strong>
+                      {option.recommended && <em className="home-ask-recommend">{t.recommended}</em>}
                       {option.detail && <p>{option.detail}</p>}
+                    </span>
+                  ) : option.detail || option.recommended ? (
+                    // What it leads to, under it (R-107), and the author's recommendation beside its name.
+                    <span className="home-ask-pick-text">
+                      <span>
+                        {option.label}
+                        {option.recommended && <em className="home-ask-recommend">{t.recommended}</em>}
+                      </span>
+                      {option.detail && <small>{option.detail}</small>}
                     </span>
                   ) : (
                     <span>{option.label}</span>
@@ -984,7 +1073,7 @@ export function AskReply({
               delivery={answeredHere && answerReceipt ? { status: answerReceipt.status, error: answerReceipt.error } : undefined}
               extra={decisionWords}
               secondary={waitWhatButton ?? undefined}
-              submitLabel={picked ? t.submitChoice(picked.label) : t.submitAnswers}
+              submitLabel={confirmLabel ?? (picked ? t.submitChoice(picked.label) : t.submitAnswers)}
               // One of the ask's own options picked: that is the answer, and the form's stay a draft.
               submitInstead={picked ? sendPick : undefined}
               onSubmit={context.readOnly ? undefined : async (values) => {
@@ -1000,15 +1089,12 @@ export function AskReply({
                   /* Kept on screen in this window all the same. */
                 }
                 setFormBegun(form);
-                const was = JSON.stringify(reply.form);
                 // The answers, then the user's words and what they attached, as one reply (YN-213).
                 const sent = {
                   text, shown: note ? `${withoutFormIds(text)}\n\n${note}` : text, form: answers, ...(note ? { note } : {}), ...attached,
                 };
-                // On a newer version, only to the same question and the same form.
-                await deliver({ ...sent, askVersion: section.version }, (now) =>
-                  now.ask!.question === ask.question && JSON.stringify(now.ask!.reply.form) === was ? { ...sent, askVersion: now.version } : null,
-                );
+                // To the version on screen, as the user confirmed it (R-107).
+                await deliver({ ...sent, askVersion: section.version });
                 if (!latest.current || latest.current.text.trim() === note) keep(null);
                 setRestored(false);
               }}
@@ -1089,12 +1175,11 @@ export function AskReply({
             held={!!pending}
             busy={busy}
             attach={attach}
+            sendLabel={confirmLabel ?? undefined}
             onSend={async (text, images, files) => {
               const taken = { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) };
-              // To the version on screen; words go to a newer one as they are.
-              // A newer version that asks for a choice or a form instead does not take them: they stay a draft (YN-213).
-              await deliver({ text, shown: text, askVersion: section.version, ...taken }, (now) =>
-                wordsAnswerAsk(now.ask!.reply) ? { text, shown: text, askVersion: now.version, ...taken } : null);
+              // To the version on screen, as the user confirmed it (R-107).
+              await deliver({ text, shown: text, askVersion: section.version, ...taken });
               // Only what was sent leaves: anything written while it was being sent stays.
               if (!latest.current || latest.current.text.trim() === text) keep(null);
               setRestored(false);

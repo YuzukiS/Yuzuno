@@ -174,7 +174,7 @@ test("Wait, what? opens its own field at once; its note goes alone, the decision
   const [sent] = page.replies();
   assert.deepEqual(sent, {
     key: "ship", agentId: "mori", text: "The preview won't open. Can you send a screenshot first?", clientMessageId: sent.clientMessageId,
-    askVersion: 2, workspaceId: "ws-1", intent: "note",
+    askVersion: 2, workspaceId: "ws-1", shownVersion: 2, intent: "note",
   }, "a note: no choice, no form, no words of the decision");
   // Back at the decision, as it was; the note is listed, and the Ask is not replied.
   assert.equal(page.decision().hidden, false);
@@ -272,7 +272,7 @@ test("a Core older than notes refuses them: said, nothing waits to go again, not
   assert.deepEqual(page.errors, []);
 });
 
-test("a note not confirmed goes again as it was, a note still; refused because the ask moved on, to its latest version as a note", async (t) => {
+test("a note not confirmed goes again as it was, a note still; refused because the ask moved on, it stays, sent to the latest as the user sends it (R-107)", async (t) => {
   let lose = true;
   const page = mount((body) => {
     if (lose) { lose = false; throw new TypeError("Failed to fetch"); }
@@ -292,9 +292,16 @@ test("a note not confirmed goes again as it was, a note still; refused because t
   page.render(section("ship", 2));
   page.button("Retry previous reply").click();
   await tick();
+  assert.deepEqual(page.replies().map((b) => [b.askVersion, b.intent, b.text]), [[2, "note", "Is the preview the right one?"], [2, "note", "Is the preview the right one?"]],
+    "nothing goes to version 3 by itself");
+  // Home shows version 3: the note is still there, and goes to it as the user sends it.
+  page.render(section("ship", 3));
+  await tick();
+  page.button("Send to Agent").click();
+  await tick();
   const sent = page.replies();
-  assert.deepEqual(sent.map((b) => [b.askVersion, b.intent, b.text]), [[2, "note", "Is the preview the right one?"], [2, "note", "Is the preview the right one?"],
-    [3, "note", "Is the preview the right one?"]]);
+  assert.deepEqual(sent.map((b) => [b.askVersion, b.shownVersion, b.intent, b.text]), [[2, 2, "note", "Is the preview the right one?"],
+    [2, 2, "note", "Is the preview the right one?"], [3, 3, "note", "Is the preview the right one?"]]);
   assert.equal(sent[1].clientMessageId, sent[0].clientMessageId, "the retry is the same message");
   assert.equal(page.document.querySelector(".home-ask-replied"), null, "a note never shows the Ask as answered");
   assert.deepEqual(page.errors, []);
@@ -331,7 +338,7 @@ test("words answering an ask that asked for them never answer its newer version 
       page.button("Send to Agent").click();
       await tick();
       assert.deepEqual(page.replies().at(-1), { key: "ship", agentId: "mori", text: "Ship it after QA.", clientMessageId: page.replies().at(-1).clientMessageId,
-        askVersion: 3, workspaceId: "ws-1", intent: "note" }, `${how}: as a note`);
+        askVersion: 3, workspaceId: "ws-1", shownVersion: 3, intent: "note" }, `${how}: as a note`);
       assert.deepEqual(page.errors, [], how);
     } finally {
       page.close();
@@ -339,7 +346,7 @@ test("words answering an ask that asked for them never answer its newer version 
   }
 });
 
-test("words not confirmed go again as they were; refused as the ask moved on, to its newer version only where words still answer it", async (t) => {
+test("words not confirmed go again as they were; refused as the ask moved on, never to its newer version by themselves (R-107)", async (t) => {
   for (const [how, after, goes] of [["still takes words", { ...options, freeText: true }, true], ["asks for a choice now", options, false]]) {
     let lose = true;
     const page = mount((body) => {
@@ -355,14 +362,20 @@ test("words not confirmed go again as they were; refused as the ask moved on, to
       page.button("Retry previous reply").click();
       await tick();
       const sent = page.replies();
-      assert.deepEqual(sent.map((b) => [b.askVersion, b.text, b.intent ?? null]),
-        [[2, "Ship it after QA.", null], [2, "Ship it after QA.", null], ...(goes ? [[3, "Ship it after QA.", null]] : [])], how);
+      assert.deepEqual(sent.map((b) => [b.askVersion, b.text, b.intent ?? null]), [[2, "Ship it after QA.", null], [2, "Ship it after QA.", null]], how);
       assert.equal(sent[1].clientMessageId, sent[0].clientMessageId, `${how}: the retry is the same message`);
-      if (!goes) {
-        assert.ok(page.alerts().some((a) => /The question changed before your reply was sent/.test(a)), `${how}: ${page.alerts()}`);
-        page.render(section("ship", 3, after));
-        assert.equal(composerText(page.words()), "Ship it after QA.", `${how}: kept as a draft`);
-        assert.equal(page.document.querySelector(".home-ask-replied"), null, how);
+      assert.ok(page.alerts().some((a) => /The question changed before your reply was sent/.test(a)), `${how}: ${page.alerts()}`);
+      page.render(section("ship", 3, after));
+      await tick();
+      assert.equal(composerText(page.words()), "Ship it after QA.", `${how}: kept as a draft`);
+      assert.equal(page.document.querySelector(".home-ask-replied"), null, how);
+      // Words still answer it: they go to version 3 as the user sends them there; otherwise they wait for a pick.
+      const send = page.button("Send for version 3");
+      assert.equal(send?.disabled, !goes, how);
+      if (goes) {
+        send.click();
+        await tick();
+        assert.deepEqual(page.replies().slice(2).map((b) => [b.askVersion, b.shownVersion, b.text]), [[3, 3, "Ship it after QA."]], how);
       }
       assert.deepEqual(page.errors, [], how);
     } finally {
