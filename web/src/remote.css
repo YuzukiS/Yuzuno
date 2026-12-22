@@ -268,11 +268,25 @@
   gap: 4px 8px;
   min-height: 30px;
 }
+/* The dot and the title, kept together: the title wraps beside the dot before
+   it would leave the dot alone on a line, and the time and Check again go under
+   them first. The dot is one title line high, so it sits on the first line. */
+.create-status-who {
+  display: flex;
+  flex: 1 1 12em;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  line-height: 1.5;
+}
 .create-status-mark {
   display: inline-flex;
   flex: none;
+  align-items: center;
   justify-content: center;
   width: 14px;
+  height: 1.5em;
   color: var(--text-quiet);
 }
 .create-status-dot {
@@ -294,7 +308,6 @@
   flex: 1 1 auto;
   min-width: 0;
   color: var(--ink);
-  font-size: calc(10px + var(--font-adjust, 3px));
   font-weight: 560;
   overflow-wrap: anywhere;
 }
