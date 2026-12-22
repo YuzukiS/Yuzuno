@@ -367,6 +367,57 @@ async fn the_1213_round_is_kept_when_its_record_or_the_pr_says_so() {
     assert_eq!(run["requestedHarness"], "claude");
 }
 
+/// Dev Lead #15326 ②: the PR is read again once the next reviewer is chosen
+/// and its account read, not before. A PR that moved on while that account
+/// was read is not handed on, and the round stays with its first reviewer.
+#[tokio::test]
+async fn the_pr_is_read_again_after_the_next_reviewers_account_is_read() {
+    let lab = lab();
+    let (mut run, mut raw) = refused_round(&lab, true, &[("c-claude", true), ("c-codex", true)]).await;
+    let moved = lab.dir.path().join("pull-after-account-read.json");
+    std::fs::write(&moved, json!({"base": {"sha": review_lab::base()}, "head": {"sha": "c".repeat(40)}}).to_string()).unwrap();
+    let before = lab.codex_requests().len();
+    assert!(!hand_over(&lab.ws, &mut run, &mut raw, true).await);
+    assert!(lab.codex_requests()[before..].iter().any(|r| r["method"] == "account/read" && r["home"].is_null()), "the next reviewer's account was read");
+    assert!(!moved.exists(), "the PR moved on during that read");
+    assert_eq!(run["attempts"][0]["takeover"], json!({"allowed": false, "why": "snapshotMoved"}));
+    assert_eq!((run["attempts"].as_array().unwrap().len(), run["requestedHarness"].as_str()), (1, Some("claude")));
+    assert_eq!(lab.ws.store.pr_review_report(&lab.task, "r1").unwrap()["attempts"].as_array().unwrap().len(), 1, "no handover stored");
+}
+
+/// Dev Lead #15326 ①: the round is the next reviewer's only once that is
+/// stored. Here a cancel ended the round in the store while the takeover was
+/// being decided, so it can't be saved: `hand_over` says no, which is all
+/// the review's run (mod.rs) starts a second attempt on, the first attempt's
+/// failure is kept with why, and neither the store nor the task says anyone
+/// took the round. The fake Codex got no thread or turn.
+#[tokio::test]
+async fn a_takeover_that_cant_be_stored_starts_no_second_reviewer() {
+    let lab = lab();
+    let (mut run, mut raw) = refused_round(&lab, true, &[("c-claude", true), ("c-codex", true)]).await;
+    let mut cancelled = run.clone();
+    cancelled["status"] = json!("cancelled");
+    lab.ws.store.save_pr_review(&cancelled, None).unwrap();
+    let before = lab.codex_requests().len();
+    let kept = raw.clone();
+    assert!(!hand_over(&lab.ws, &mut run, &mut raw, true).await, "no second reviewer starts");
+    let first = &run["attempts"][0];
+    assert_eq!(first["takeover"], json!({"allowed": false, "why": "notSaved"}));
+    assert_eq!(class(&first["failure"]), ("auth_rejected", "oauth_not_allowed_for_organization"));
+    assert_eq!(run["attempts"].as_array().unwrap().len(), 1);
+    assert_eq!((run["requestedHarness"].as_str(), run["status"].as_str()), (Some("claude"), Some("failed")));
+    assert_eq!(raw, kept, "the first attempt's output stays for its own record");
+    let stored = lab.ws.store.pr_review_report(&lab.task, "r1").unwrap();
+    assert_eq!((stored["status"].as_str(), stored["attempts"].as_array().unwrap().len()), (Some("cancelled"), 1));
+    assert!(stored["attempts"][0]["takeover"].is_null(), "{}", stored["attempts"][0]);
+    assert!(task_lines(&lab).iter().all(|l| !l["body"].as_str().unwrap_or_default().contains("attempt 2")), "no handover told");
+    let sent: Vec<String> = lab.codex_requests()[before..].iter().map(|r| r["method"].as_str().unwrap().to_owned()).collect();
+    assert!(!sent.iter().any(|m| m == "thread/start" || m == "turn/start"), "{sent:?}");
+    // The round's end then keeps that why (mod.rs ends it as it would have).
+    end(&mut run, &raw, true, Some("deadline"));
+    assert_eq!(run["attempts"][0]["takeover"]["why"], "notSaved");
+}
+
 /// The round's route is the one it was created with: a later change of the
 /// order or the policy changes no started round's next reviewer.
 #[tokio::test]

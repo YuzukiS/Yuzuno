@@ -21,10 +21,12 @@
 //! incremental round), its first attempt, failed before any report with a
 //! class that qualifies (before_prompt, a 403 auth_rejected, quota_rejected),
 //! with no source tool call at all (not even review_changes), not cancelled,
-//! its process confirmed shut down, the PR's base and head still the ones
-//! the round fixed, and a next reviewer of the round's own order usable now.
-//! It runs in the same task, slot and deadline, with the same evidence and
-//! budgets, and gets nothing of the first attempt's output.
+//! its process confirmed shut down, a next reviewer of the round's own
+//! order usable now, the PR's base and head, read again once that reviewer
+//! is chosen, still the ones the round fixed, and the round stored as that
+//! reviewer's before it starts. It runs in the same task, slot and deadline,
+//! with the same evidence and budgets, and gets nothing of the first
+//! attempt's output.
 use super::{persist, route};
 use crate::workspace::Workspace;
 use serde_json::{json, Value};
@@ -201,17 +203,19 @@ pub(super) fn may_hand_over(run: &Value, raw: &str) -> bool {
 
 /// After the round's first attempt failed and its process was closed
 /// (`shut_down`: confirmed): whether another reviewer takes the round. If
-/// so, the round is ready for it, and the first attempt's record is ended;
-/// otherwise that record says why not, and the round ends as it would have.
+/// so, the round is ready for it, stored as such, and the first attempt's
+/// record is ended; otherwise that record says why not, and the round ends
+/// as it would have.
+///
+/// The PR is read again only once the next reviewer is chosen, its account
+/// reads done, just before the round is given to it; and the round is given
+/// to it only once that is stored (Dev Lead #15326): a round whose record
+/// can't be saved, a cancelled one say, starts no second reviewer and tells
+/// the task of none.
 pub(super) async fn hand_over(ws: &Workspace, run: &mut Value, raw: &mut String, shut_down: bool) -> bool {
     let failure = classify(&run["attempts"][0], raw);
     run["attempts"][0]["failure"] = failure.clone();
-    let why = match refusal(run, &failure, false, shut_down) {
-        Some(why) => Some(why),
-        None if !still_fixed(ws, run).await => Some("snapshotMoved"),
-        None => None,
-    };
-    if let Some(why) = why {
+    if let Some(why) = refusal(run, &failure, false, shut_down) {
         run["attempts"][0]["takeover"] = json!({"allowed": false, "why": why});
         return false;
     }
@@ -222,22 +226,35 @@ pub(super) async fn hand_over(ws: &Workspace, run: &mut Value, raw: &mut String,
         run["attempts"][0]["takeover"] = json!({"allowed": false, "why": "noNext"});
         return false;
     };
-    // The first attempt ends here: failed, nothing read, shut down.
-    run["status"] = "failed".into();
-    end(run, raw, true, None);
-    run["attempts"][0]["takeover"] = json!({"allowed": true, "why": "taken", "to": next.candidate["id"]});
-    if super::continuation::ledger(run) {
-        run["ledger"]["attempts"] = json!([{"n": 1, "calls": 0, "nativeUsage": run["attempts"][0]["nativeUsage"]}]);
+    if !still_fixed(ws, run).await {
+        run["attempts"][0]["takeover"] = json!({"allowed": false, "why": "snapshotMoved"});
+        return false;
     }
-    reset_for_next(run);
-    raw.clear();
-    run["requestedHarness"] = next.harness.clone().into();
-    run["requestedModel"] = next.model.clone().into();
+    // The round as the next reviewer gets it: the first attempt ended
+    // there, failed, nothing read, shut down.
+    let mut taken = run.clone();
+    taken["status"] = "failed".into();
+    end(&mut taken, raw, true, None);
+    taken["attempts"][0]["takeover"] = json!({"allowed": true, "why": "taken", "to": next.candidate["id"]});
+    if super::continuation::ledger(&taken) {
+        taken["ledger"]["attempts"] = json!([{"n": 1, "calls": 0, "nativeUsage": taken["attempts"][0]["nativeUsage"]}]);
+    }
+    reset_for_next(&mut taken);
+    taken["requestedHarness"] = next.harness.clone().into();
+    taken["requestedModel"] = next.model.clone().into();
     let mut second = next.attempt(2);
     second["startedAt"] = crate::model::now().into();
-    if let Some(attempts) = run["attempts"].as_array_mut() {
+    if let Some(attempts) = taken["attempts"].as_array_mut() {
         attempts.push(second);
     }
+    taken["phase"] = json!(format!("Starting isolated {} reviewer (attempt 2)", next.harness));
+    if let Err(error) = persist(ws, &taken, None).await {
+        eprintln!("Review takeover persistence failed, so no other reviewer starts: {error:#}");
+        run["attempts"][0]["takeover"] = json!({"allowed": false, "why": "notSaved"});
+        return false;
+    }
+    *run = taken;
+    raw.clear();
     let name = |c: &Value| c["label"].as_str().or(c["candidateId"].as_str()).or(c["id"].as_str()).unwrap_or("?").to_owned();
     let line = format!("Code review round {} · {}: attempt 1 by {} stopped before any source was read ({} {}); attempt 2 by {} ({}, {}) takes it within the same round, deadline and budget.",
         run["round"], run["id"].as_str().unwrap_or_default(), name(&run["attempts"][0]), failure["class"].as_str().unwrap_or("?"),
@@ -245,10 +262,6 @@ pub(super) async fn hand_over(ws: &Workspace, run: &mut Value, raw: &mut String,
     let (task, id) = (run["taskId"].as_str().unwrap_or_default().to_owned(), run["id"].as_str().unwrap_or_default().to_owned());
     if let Err(error) = ws.stored(move |s| s.pr_review_note(&task, &id, &line)).await {
         eprintln!("Review takeover note failed: {error:#}");
-    }
-    run["phase"] = json!(format!("Starting isolated {} reviewer (attempt 2)", next.harness));
-    if let Err(error) = persist(ws, run, None).await {
-        eprintln!("Review takeover persistence failed: {error:#}");
     }
     true
 }

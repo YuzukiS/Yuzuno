@@ -1153,7 +1153,8 @@ in the same task, slot, deadline and budgets. Each of these must hold:
 - no report: not completed, no findings, no correctness verdict;
 - no source tool call at all, not even `review_changes`;
 - not cancelled, and its process confirmed shut down before the next starts;
-- the PR's base and head still the ones the round fixed, read again from GitHub;
+- the PR's base and head still the ones the round fixed, read again from GitHub once the next reviewer is chosen and its account read, just before the round is given to it;
+- the round stored as the next reviewer's before that reviewer starts: if Core can't save it (the round was cancelled meanwhile, say), no other reviewer starts and the task is told of no handover;
 - a failure of a class that qualifies, read from structured fields only, never from an error's text:
 
 | Class | What says it | Handed on |
@@ -1170,7 +1171,7 @@ The second attempt gets nothing of the first one's output. Each attempt records
 `failure: {class, stage, code}`, `reads`, `totalCostUsd`, `shutDown` and
 `takeover: {allowed, why, to?}`. `why` is `taken`, `off`, `notFullRound`,
 `notFirst`, `cancelled`, `report`, `sourceRead`, `notEligible`, `notShutDown`,
-`snapshotMoved`, `noNext`, `deadline` or `restart`. A restart ends a running
+`snapshotMoved`, `noNext`, `notSaved`, `deadline` or `restart`. A restart ends a running
 round as `unknown`, its last attempt with it, and nobody takes it. The task
 gets one line from Yuzuno Core when another reviewer takes a round. On Home a
 review that stopped says `stopped: {class, code}`.

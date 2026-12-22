@@ -108,7 +108,10 @@ pub(crate) fn work_account() -> Value {
 /// A stand-in for `codex app-server --stdio`: it records each message's
 /// method with its CODEX_HOME, answers `initialize`, answers `account/read`
 /// with its home's `account.json` (the lab folder's `login-account.json`
-/// without one; not signed in when missing), and refuses anything else.
+/// without one; not signed in when missing), and refuses anything else. A
+/// `pull-after-account-read.json` in the lab folder becomes the PR the fake
+/// `gh` answers once an `account/read` is answered: the PR moving on while
+/// an account is read.
 const FAKE_CODEX: &str = r#"#!@PY@
 import json, os, sys
 D = "@D@"
@@ -129,6 +132,9 @@ for line in sys.stdin:
     if m == "initialize":
         reply = {"result": {}}
     elif m == "account/read":
+        moved = os.path.join(D, "pull-after-account-read.json")
+        if os.path.exists(moved):
+            os.replace(moved, os.path.join(D, "pull.json"))
         try:
             with open(account) as f:
                 reply = {"result": json.load(f)}
