@@ -78,6 +78,12 @@ function mount(machines = [local]) {
     if (url.includes("/agent-defaults")) return answer(200, defaults);
     if (url.endsWith("/machines")) return answer(200, { machines });
     if (url.endsWith("/sign-in")) return answer(200, { launches: [], takesCode: true });
+    // New agent's check of the machine by itself (YN-293): it finds what the stored one did.
+    const checked = url.match(/\/machines\/([^/]+)\/auto-check$/)?.[1];
+    if (checked) {
+      const stored = machines.find((m) => m.id === checked)?.lastCheck;
+      return stored ? answer(200, stored) : answer(502, { error: "no check in this fixture" });
+    }
     if (url.includes("/claude/sessions?")) return answer(200, { sessions: [], next: null });
     if (url.endsWith("/models?harness=claude")) return answer(200, { models: [{ id: "sonnet", model: "sonnet", displayName: "Sonnet", supportsAutoMode: true }] });
     if (url.endsWith("/models")) return answer(200, { models: [{ id: "gpt", model: "gpt", displayName: "GPT" }] });
@@ -261,18 +267,20 @@ test("New agent offers a not-set-up contained machine's Claude sign-in at once; 
   const folders = lab("folders", { found: false, error: FOLDERS });
   const page = mount([local, fresh, folders]);
   try {
-    const section = () => q(page, '[data-claude-sign-in="create"]');
+    // The machine's status (YN-293): offered once this opening's own check confirmed it.
+    const section = () => q(page, ".create-status");
     await page.render({ initial: { nonce: 1, mode: "new", harness: "claude", machineId: "fresh" } });
     await until(() => section()?.querySelector('[data-sign-in="open"]'), "the fresh machine's sign-in button");
     assert.equal(section().querySelector('[data-sign-in="open"]').textContent, "Sign in to Claude subscription");
     assert.match(section().textContent, /Yuzuno’s folders for it there aren’t set up yet\. Signing in sets them up\./);
-    assert.equal(q(page, ".remote-machine-status .last-check-error"), null);
+    assert.equal(section().querySelector(".create-status-reason"), null, "no error under the check");
     await page.render({ initial: { nonce: 2, mode: "new", harness: "claude", machineId: "folders" } });
-    await until(() => q(page, ".remote-machine-status .last-check-error"), "the folders' reason");
-    assert.equal(q(page, ".remote-machine-status .last-check-error").textContent, `Claude Code: ${FOLDERS}`);
-    assert.match(section().textContent, /Claude Code was found at the last check but can’t be used yet; the check says why/);
+    await until(() => section()?.querySelector(".create-status-reason"), "the folders' reason");
+    assert.equal(section().querySelector(".create-status-reason").textContent, FOLDERS);
+    assert.match(section().textContent, /Claude Code isn’t usable on Lab folders:/);
     assert.equal(section().querySelector('[data-sign-in="open"]'), null);
-    assert.deepEqual(page.calls.filter((c) => c.method !== "GET"), []);
+    assert.deepEqual(page.calls.filter((c) => c.method !== "GET").map((c) => c.url),
+      ["/api/machines/fresh/auto-check", "/api/machines/folders/auto-check"], "each machine checked once by itself, nothing else sent");
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();

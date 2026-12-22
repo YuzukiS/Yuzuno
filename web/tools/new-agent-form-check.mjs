@@ -194,24 +194,22 @@ try {
       const there = await page.evaluate(() => ({
         folder: [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest("label")?.textContent?.startsWith("Working folder"))?.value ?? null,
         note: document.querySelector('[role="dialog"] .create-folder-source')?.textContent ?? null,
-        connection: document.querySelector('[role="dialog"] .last-check')?.textContent ?? null,
-        // The login it uses: the plain row, or, once the machine's check read it, that login (YN-283).
-        auth: document.querySelector('[role="dialog"] .create-machine-state :is(.create-auth, [data-sign-in="codex"], [data-claude-sign-in="create"])')?.textContent ?? null,
+        // The machine's status (YN-293): its check, and what it found of the login it uses.
+        connection: document.querySelector('[role="dialog"] .create-status')?.textContent ?? null,
+        auth: document.querySelector('[role="dialog"] .create-status-title')?.textContent ?? null,
       }));
       await shot("6-ssh-machine");
-      ok(`${label}: the SSH machine fills its own default folder, says so, and shows its connection line and the login it uses`,
+      ok(`${label}: the SSH machine fills its own default folder, says so, and shows its status and the login it uses`,
         there.folder === join(lab, "remote/work") && /Lab box/.test(there.note ?? "") && !!there.connection && /Lab box/.test(there.auth ?? ""), there);
       await dialog.locator('[role="radiogroup"][aria-label="Where to work"] input[value="local"]').check({ force: true });
       await page.waitForTimeout(300);
       const home = await page.evaluate(() => ({
         folder: [...document.querySelectorAll('[role="dialog"] input')].find((i) => i.closest("label")?.textContent?.startsWith("Working folder"))?.value ?? null,
-        connection: document.querySelector('[role="dialog"] .last-check')?.textContent ?? null,
+        connection: document.querySelector('[role="dialog"] .create-status')?.textContent ?? null,
       }));
-      // The Core host's connection line shows only when its own check has something to say.
-      const check = (await api("/machines")).machines.find((m) => m.id === "local")?.lastCheck ?? null;
-      const problem = !!check && (!check.reachable || !!check.harnesses?.some((h) => h.supported && !h.found));
-      ok(`${label}: back on the Core host, its folder comes back, and its connection line only if its check found a problem`,
-        home.folder === work && (problem ? home.connection !== null : home.connection === null), { ...home, problem });
+      // The Core host has its status as an SSH machine has (YN-293).
+      ok(`${label}: back on the Core host, its folder comes back, with its status`,
+        home.folder === work && home.connection !== null, home);
     }
 
     // ---- An ordinary opening starts on the form again ----

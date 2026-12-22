@@ -3,7 +3,7 @@
 // Agent chooses one; a default the chosen model can't run is not sent.
 // Fixture HTTP only; no Core.
 import "./jsdom-guard.mjs";
-import test from "node:test";
+import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -63,6 +63,11 @@ const claudeModels = [
   { id: "haiku", model: "haiku", displayName: "Haiku", supportsAutoMode: false },
 ];
 
+// Each page's window, closed once this file's tests are done: an open New
+// agent keeps a timer (its status's minute clock, YN-293) that would hold
+// Node past the last test.
+const windows = [];
+after(() => windows.forEach((window) => window.close()));
 function mount(defaults, { codexModels = [{ id: "gpt", model: "gpt", displayName: "GPT" }] } = {}) {
   const calls = [];
   const errors = [];
@@ -72,6 +77,7 @@ function mount(defaults, { codexModels = [{ id: "gpt", model: "gpt", displayName
     url: "http://isolated.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole,
   });
   const { window } = dom;
+  windows.push(window);
   window.fetch = async (url, init = {}) => {
     const body = init.body && JSON.parse(init.body);
     calls.push({ url, method: init.method || "GET", body });
@@ -397,7 +403,8 @@ test("New agent follows a language change from another window, what was typed an
   const text = page.document.body.textContent;
   assert.match(text, /一位新的小伙伴.*工作位置.*工作文件夹.*创建 Agent/s);
   assert.match(text, /操作前询问/, "agent-defaults' own words in the chosen language");
-  assert.match(text, /使用你的 Core 主机上的 Claude Code 登录。/);
+  // The machine's status (YN-293): the harness and machine, and Check again.
+  assert.match(text, /Claude Code · Core 主机.*重新检查/s);
   const zh = chosen({ harness: "Harness", model: "模型", permissions: "权限" });
   assert.deepEqual(
     { ...zh, models: zh.models.slice(1) },

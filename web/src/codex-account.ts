@@ -135,7 +135,7 @@ export function codexView(check: MachineCheck | null | undefined, machineName: s
     label = [t.chatgpt, plan].filter(Boolean).join(" · ");
     line = t.lineChatgpt(plan ?? t.planUnknown, weekWords);
   } else if (account.method === "apiKey") {
-    tone = "warn";
+    // Signed in, billed to the key: nothing to fix, only no plan (YN-293).
     label = t.apiKey;
     line = t.lineApiKey(machineName);
   } else if (account.method) {
@@ -157,6 +157,16 @@ export function codexView(check: MachineCheck | null | undefined, machineName: s
     [t.reset, na ? t.na : week?.resetsAt ? moment(week.resetsAt, now) : t.unknown],
     [t.read, check?.checkedAt && account ? t.readAt(moment(check.checkedAt, now)) : t.notRead],
   ];
-  // Every line names the machine but ChatGPT's, a line of parts: New agent adds it there.
-  return { tone, label, line, named: !chatgpt, facts, checkedAt: check?.checkedAt, read: !!account };
+  // Every line names the machine but ChatGPT's, a line of parts. A ChatGPT
+  // login's plan and week are also given apart, as New agent's status says them.
+  return {
+    tone, label, line, named: !chatgpt, facts, checkedAt: check?.checkedAt, read: !!account,
+    state: account?.state ?? null,
+    signedOut: account?.state === "signedOut",
+    chatgpt,
+    plan: plan ?? t.planUnknown,
+    week: weekWords,
+    resetsAt: week?.resetsAt && !past ? week.resetsAt : null,
+    why: why(account?.detail),
+  };
 }
