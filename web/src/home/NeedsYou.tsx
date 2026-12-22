@@ -16,6 +16,7 @@ import type { HomeData, NeedsYouItem, Section } from "./types";
 import { FoldButton, useCardFold } from "./card-fold";
 import { homeText } from "./home-text";
 import { markCounts, needsEntries, type NeedsEntry } from "./needs-entries";
+import { decidedReport } from "./request-blocks";
 import { Tip, TipText } from "../Tip";
 
 export const needsYouKey = (item: NeedsYouItem) =>
@@ -57,7 +58,11 @@ export function heldOrder(previous: readonly string[], now: readonly string[], k
 /** One thing drawn in Needs you: an Ask's card (a report with its check, or with the decisions on it, R-107), an
  * approval, a request to accept, or a row. `also`: the keys of the other items it holds (decisions on one report). */
 type Shown =
-  | { kind: "ask"; key: string; item: NeedsYouItem; projectId: string; section: Section; decisions: Section[]; also: string[] }
+  | {
+      kind: "ask"; key: string; item: NeedsYouItem; projectId: string; section: Section; decisions: Section[]; also: string[];
+      /** A decision drawn apart from its report, which is its team's (R-107): that report, read for its version only. */
+      apart?: Section;
+    }
   | { kind: "approval"; key: string; item: NeedsYouItem; projectId: string; request: PendingRequest & { agentName: string } }
   | { kind: "accept"; key: string; item: NeedsYouItem; projectId: string }
   | { kind: "row"; key: string; item: NeedsYouItem };
@@ -137,10 +142,10 @@ export function NeedsYou({
       ? panelOf(item.projectId)?.brief.sections.find((s) => s.key === item.sectionKey && (s.kind === "ask" || !!s.ask?.check))
       : undefined;
   // The report a decision is on (R-107), live on Home: the decision is drawn in its card, after what it rests on.
-  const reportOf = (item: NeedsYouItem, section: Section) => {
-    const about = section.kind === "ask" ? section.ask?.about?.key : undefined;
-    return about ? panelOf(item.projectId)?.brief.sections.find((s) => s.key === about && s.kind === "report" && !s.history) : undefined;
-  };
+  const reportOf = (item: NeedsYouItem, section: Section) => decidedReport(panelOf(item.projectId)?.brief.sections ?? [], section);
+  // One Home keeps among its team's cards, which it draws nowhere here: the decision stands apart, the report's version
+  // said on it and sent with its reply.
+  const apartOf = (item: NeedsYouItem, section: Section) => decidedReport(panelOf(item.projectId)?.brief.teamSections ?? [], section);
   // What this visit has shown, so a card answered here keeps its place until the next visit.
   const visitKey = `${workspaceId}\n${visit}`;
   const held = useRef<{ visit: string; order: string[]; items: Map<string, NeedsYouItem> }>({ visit: visitKey, order: [], items: new Map() });
@@ -181,7 +186,7 @@ export function NeedsYou({
           held.decisions.push(section);
           held.also.push(key);
         } else if (report) out.push({ kind: "ask", key, item, projectId: item.projectId, section: report, decisions: [section], also: [] });
-        else out.push({ kind: "ask", key, item, projectId: item.projectId, section, decisions: [], also: [] });
+        else out.push({ kind: "ask", key, item, projectId: item.projectId, section, decisions: [], also: [], apart: apartOf(item, section) });
         continue;
       }
       const request = item.kind === "approval" ? panelOf(item.projectId)?.pending.find((r) => r.id === item.requestId) : undefined;
@@ -273,6 +278,7 @@ export function NeedsYou({
       <SectionCard
         section={one.section}
         decisions={one.decisions.length ? one.decisions : undefined}
+        report={one.apart}
         projectId={one.projectId}
         workspaceId={workspaceId}
         agents={agentsOf(one.projectId)}

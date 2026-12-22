@@ -234,6 +234,7 @@ export const SectionCard = memo(function SectionCard({
   record = false,
   inRequest = false,
   decisions,
+  report,
 }: {
   section: Section;
   projectId: string;
@@ -254,6 +255,11 @@ export const SectionCard = memo(function SectionCard({
   inRequest?: boolean;
   /** A report's decisions (R-107): the Asks on it, drawn in its card after what they rest on, each answered there. */
   decisions?: readonly Section[];
+  /**
+   * A decision drawn apart from its report (R-107): that report, live on Home, read for its version and what its blocks
+   * were; never drawn here.
+   */
+  report?: Section;
 }) {
   const time = useTimeDisplay();
   const language = useLanguage();
@@ -713,6 +719,7 @@ export const SectionCard = memo(function SectionCard({
               inRow
               face
               againRequest={againRequest}
+              reportApart={report}
               projectId={projectId}
               workspaceId={workspaceId}
               agents={agents}
@@ -873,6 +880,7 @@ export const SectionCard = memo(function SectionCard({
           <AskReply
             key={section.key}
             section={section}
+            reportApart={report}
             projectId={projectId}
             workspaceId={workspaceId}
             agents={agents}

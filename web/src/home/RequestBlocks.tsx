@@ -304,6 +304,11 @@ export type BlockCommon = {
    * this visit, where it was until the next visit. Each Ask is drawn there only, never again in the folded part.
    */
   upFront: (section: Section) => boolean;
+  /**
+   * The live report a decision is on (R-107), wherever Home keeps it (the Project's cards or its team's), for a decision
+   * drawn apart from that report: only its version and what its blocks were are read, never drawn here.
+   */
+  reportOf?: (decision: Section) => Section | undefined;
 };
 
 /**
@@ -516,6 +521,7 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
               answer
               // Opened from its line, the record of that answer is what the user asked for (YN-230).
               record
+              report={common.reportOf?.(section)}
               projectId={common.projectId}
               workspaceId={common.workspaceId}
               agents={common.agents}
@@ -553,6 +559,8 @@ function AskCard({ section, common, inRequest = false, decisions }: {
     <SectionCard
       section={section}
       decisions={decisions?.length ? decisions : undefined}
+      // A decision drawn apart from its report (R-107): that report's version goes with the reply, as said on the card.
+      report={decisions?.length ? undefined : common.reportOf?.(section)}
       projectId={common.projectId}
       workspaceId={common.workspaceId}
       agents={common.agents}

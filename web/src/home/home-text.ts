@@ -338,6 +338,16 @@ export const homeText = strings({
     `The report is now version ${version}; what changed is marked. Nothing was sent: check it, then send.`,
   filesUnconfirmed: "Some files are only references Core kept no copy of, so whether they changed can't be told: they are marked as changed.",
   askReasked: "This was asked again for the new version, so your earlier choice was not sent. Your words are kept.",
+  // R-107: a decision drawn apart from its report, which Home keeps elsewhere: nothing of it is marked where it stands.
+  askReportChangedApart: "The report changed before your reply was sent, so nothing was sent. Your reply is kept: open the new version, then send.",
+  apartReportNow: (asked: number, now: number) =>
+    `Asked on version ${asked} of the report, which is now version ${now}. Nothing goes until you send for version ${now}.`,
+  apartSeeChanges: "Open it to see what changed.",
+  apartEvidenceChanged: (changed: number, of: number) =>
+    of === 1 ? "Since you began, the part it rests on changed." : `Since you began, ${changed} of the ${of} parts it rests on changed.`,
+  apartEvidenceSame: "Since you began, nothing it rests on changed.",
+  apartBlocksChanged: (n: number) =>
+    n === 0 ? "Since you began, no part of it changed." : n === 1 ? "Since you began, 1 part of it changed." : `Since you began, ${n} parts of it changed.`,
   checkOk: "Looks fine",
   checkSend: "Send",
   checkSendOk: "Send: looks fine",
@@ -798,6 +808,12 @@ export const homeText = strings({
   reportVersionChanged: (version) => `报告现为第 ${version} 版，改动已标出。尚未发送：看过后再发送。`,
   filesUnconfirmed: "部分附件只有引用、Core 没有留副本，无法确认是否相同，已按改动标出。",
   askReasked: "这道题按新版重新提问，你之前的选择没有发出；文字已保留。",
+  askReportChangedApart: "你的答复发出前报告有了改动，因此没有发送，答复已保留。打开新版看过后再发送。",
+  apartReportNow: (asked, now) => `这个决定按报告第 ${asked} 版提出，报告现为第 ${now} 版。按第 ${now} 版发送之前不会发出任何内容。`,
+  apartSeeChanges: "打开新版查看改动。",
+  apartEvidenceChanged: (changed, of) => (of === 1 ? "你开始答复后，它所依据的部分改了。" : `你开始答复后，它所依据的 ${of} 处中有 ${changed} 处改了。`),
+  apartEvidenceSame: "你开始答复后，它所依据的部分没有改动。",
+  apartBlocksChanged: (n) => (n === 0 ? "你开始答复后，报告没有改动。" : `你开始答复后，报告有 ${n} 处改动。`),
   checkOk: "没问题",
   checkSend: "发送",
   checkSendOk: "发送：没问题",

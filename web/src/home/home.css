@@ -2710,6 +2710,16 @@ fieldset.home-ask-options {
   background: color-mix(in srgb, var(--home-attention) 8%, transparent);
   color: var(--ink);
 }
+/* A decision apart from its report (R-107): what it says first, the report's new version to open after it, below it
+   where the card is narrow. */
+.home-ask-apart {
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.home-ask-apart > p {
+  flex: 1 1 16rem;
+  margin: 0;
+}
 .home-check-hint,
 .home-ask-conclusion {
   display: block;

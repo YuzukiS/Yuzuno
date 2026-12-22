@@ -31,6 +31,8 @@ import { homeImageUrl, takesImages, validHomeImages, type HomeImage } from "./ho
 import { agentTakesFiles, homeFileUrl, validHomeFiles, type HomeFile } from "./home-files";
 import { repliedThenUpdated } from "./brief-layout";
 import { blocksSeen, changedSince, type BlockChanges, type BlocksSeen } from "./brief/block-changes";
+import { useReportOpen } from "./report/report-open";
+import { reportText } from "./report/report-text";
 import type { AskNote, Section } from "./types";
 import { CleanupApprovalNote, cleanupOptionView, useCleanupApproval } from "./cleanup-approval";
 import { Tip, TipText } from "../Tip";
@@ -79,8 +81,9 @@ type AskSend = {
   note?: string;
 };
 
-/** One reply slot (a section, or the project), with its retry record. */
-function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string) {
+/** One reply slot (a section, or the project), with its retry record. `apart`: a decision drawn apart from its report
+ * (R-107), whose changes are not marked where it stands. */
+function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string, apart = false) {
   const t = useStrings(homeText);
   const slot = outboxKey(workspaceId, projectId, key);
   const [kept] = useState(() => pendingReply(slot));
@@ -132,7 +135,8 @@ function useReply({ projectId, workspaceId, onSent }: ReplyContext, key?: string
       const refused = asks ? askRefusal(e) : null;
       // An older Core refused the field before reading the reply: never submitted.
       if (refused === "reload" && e instanceof HttpError && e.code !== "message_not_submitted") dropPendingReply(slot);
-      setError(refused === "changed" ? t.askChanged : refused === "reportChanged" ? t.askReportChanged : refused === "resolved" ? t.askResolved
+      setError(refused === "changed" ? t.askChanged : refused === "reportChanged" ? (apart ? t.askReportChangedApart : t.askReportChanged)
+        : refused === "resolved" ? t.askResolved
         : refused === "archived" ? t.askArchived : refused === "removed" ? t.askRemoved : refused === "reload" ? t.askReloadHome : errorText(e));
       // Home reads the ask again, so the question as it is now shows beside the reply kept.
       if (refused === "changed" || refused === "reportChanged" || refused === "resolved" || refused === "archived" || refused === "removed") onSent();
@@ -381,17 +385,26 @@ export function AskReply({
   onReplied,
   onAgain,
   report,
+  reportApart,
   ...context
 }: ReplyContext & {
   section: Section; inRow?: boolean; face?: boolean; againRequest?: number; onReplied?: (version: number, before: string | null) => void; onAgain?: () => void;
   /** The report a decision is on (R-107), as Home has it now: the version of it the user sees goes with the reply. */
   report?: Section;
+  /**
+   * The report a decision is on, live on Home but drawn apart from it (R-107): its version is said here and goes with the
+   * reply only as said; what its blocks were is kept with a reply begun, to say whether what the decision rests on
+   * changed. Its content is never drawn here.
+   */
+  reportApart?: Section;
 }) {
   const language = useLanguage();
   const t = homeText(language);
   const ask = section.ask!;
   const reply = ask.reply;
-  const { answer, resend, busy, error, kept } = useReply(context, section.key);
+  // A decision drawn apart from its report (R-107), whether Home has that report or not.
+  const apart = !report && !!ask.about && !ask.check;
+  const { answer, resend, busy, error, kept } = useReply(context, section.key, apart);
   // An ask on a card bound to a task goes to whoever answers for the card (YN-86 §3.3), while they are open in
   // the Project; else to its author. The user can pick another all the same.
   const recipient = replyRecipient(section, context.agents);
@@ -613,12 +626,13 @@ export function AskReply({
   // A check of its own report, or a decision on a report (R-107): the report's version the user sees goes with the
   // reply, as Core sends nothing once it changed.
   const check = !!ask.check;
-  const aboutVersion = check ? section.version : ask.about ? report?.version ?? ask.about.version : undefined;
+  const reportNow = report ?? (apart ? reportApart : undefined);
+  const aboutVersion = check ? section.version : ask.about ? reportNow?.version ?? ask.about.version : undefined;
   const aboutSent = aboutVersion !== undefined ? { aboutVersion } : {};
   function begunNow(): Begun {
     return {
       version: section.version, ...(aboutVersion !== undefined ? { about: aboutVersion } : {}), ...(ask.round !== undefined ? { round: ask.round } : {}),
-      blocks: blocksSeen(section), ...(report && !check ? { report: blocksSeen(report) } : {}), at: new Date().toISOString(),
+      blocks: blocksSeen(section), ...(reportNow && !check ? { report: blocksSeen(reportNow) } : {}), at: new Date().toISOString(),
     };
   }
   /** A reply is begun here: kept with what it was begun on, unless it already was. */
@@ -645,11 +659,24 @@ export function AskReply({
   // What changed since it was begun, of the ask and of its report: a file Core kept no copy of can't be told the same.
   const filesUnconfirmed = useMemo(() => {
     if (!moved || !begun) return false;
-    return !!(changedSince(begun.blocks, section)?.unconfirmed || (begun.report && report && changedSince(begun.report, report)?.unconfirmed));
-  }, [moved, begun, section, report]);
+    return !!(changedSince(begun.blocks, section)?.unconfirmed || (begun.report && reportNow && changedSince(begun.report, reportNow)?.unconfirmed));
+  }, [moved, begun, section, reportNow]);
+  // A decision drawn apart from its report, which moved on since it was asked (R-107): the card says so, with whether
+  // what it rests on changed since the reply was begun, and the reply goes to the report's version only as said there.
+  const apartMoved = apart && !!reportApart && reportApart.version !== ask.about!.version;
+  const apartChanged = useMemo(() => {
+    if (!apartMoved || !begun?.report || begun.report.version === reportApart!.version) return null;
+    const changes = changedSince(begun.report, reportApart!)?.changes ?? new Map();
+    const evidence = ask.about!.evidence ?? [];
+    return evidence.length
+      ? { evidence: evidence.length, changed: evidence.filter((id) => changes.has(id)).length }
+      : { evidence: 0, changed: changes.size };
+  }, [apartMoved, begun, reportApart, ask.about]);
+  const openReport = useReportOpen();
   // Sent to the version on screen only as the user confirms it there.
-  const confirmLabel = !moved || newRound ? null
-    : begun!.version !== section.version ? t.sendForVersion(section.version) : t.sendForReportVersion(aboutVersion ?? section.version);
+  const confirmLabel = moved && !newRound
+    ? begun!.version !== section.version ? t.sendForVersion(section.version) : t.sendForReportVersion(aboutVersion ?? section.version)
+    : apartMoved && !moved ? t.sendForReportVersion(reportApart!.version) : null;
   // `reply` answers the version on screen, as the user confirmed it there (R-107), with the report's they saw.
   const deliver = async (sent: AskSend) => {
     setSentBefore(null);
@@ -985,11 +1012,34 @@ export function AskReply({
       })()}
       {discarded && !pending && <p className="home-note" role="status">{t.askUnconfirmedDiscarded}</p>}
       {/* A newer version since the reply was begun (R-107): what changed is marked above, and it goes only as confirmed. */}
-      {confirmLabel && (
+      {confirmLabel && moved && !(apartMoved && begun!.version === section.version) && (
         <p className="home-note home-ask-moved" role="status">
           {begun!.version !== section.version ? t.askVersionChanged(section.version) : t.reportVersionChanged(aboutVersion ?? section.version)}
           {filesUnconfirmed && ` ${t.filesUnconfirmed}`}
         </p>
+      )}
+      {/* Drawn apart from its report (R-107): the report's new version, whether what the decision rests on changed since
+          the reply was begun, and that version opened from here; the one it was asked on opens from the card's head. */}
+      {apartMoved && (
+        <div className="home-note home-ask-moved home-ask-apart" role="status">
+          <p>
+            {t.apartReportNow(ask.about!.version, reportApart!.version)}
+            {" "}
+            {!apartChanged ? t.apartSeeChanges
+              : apartChanged.evidence ? (apartChanged.changed ? t.apartEvidenceChanged(apartChanged.changed, apartChanged.evidence) : t.apartEvidenceSame)
+                : t.apartBlocksChanged(apartChanged.changed)}
+            {filesUnconfirmed && ` ${t.filesUnconfirmed}`}
+          </p>
+          {openReport && (
+            <button
+              type="button"
+              className="talk-link"
+              onClick={(event) => openReport(context.projectId, { key: reportApart!.key, version: reportApart!.version, id: reportApart!.id }, event.currentTarget)}
+            >
+              {reportText(language).openVersion(reportApart!.version)}
+            </button>
+          )}
+        </div>
       )}
       {reasked && <p className="home-note home-ask-moved" role="status">{t.askReasked}</p>}
       {/* A check is not an acceptance, and looking is not an answer (R-107). */}

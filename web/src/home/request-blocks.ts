@@ -486,6 +486,12 @@ export const openAsk = (section: Section) => !section.history && section.ask?.st
 /** A report's check of its own version (R-107), which its task's Asks hold beside the report as its card. */
 const checking = (section: Section) => section.kind === "report" && !!section.ask?.check && !section.history && section.ask.state !== "resolved";
 
+/** The live report among `sections` that the decision `ask` is on (R-107), if it is one of them. */
+export function decidedReport(sections: readonly Section[], ask: Section): Section | undefined {
+  const about = ask.kind === "ask" ? ask.ask?.about?.key : undefined;
+  return about ? sections.find((s) => s.key === about && s.kind === "report" && !s.history) : undefined;
+}
+
 /**
  * Asks as Home draws them (R-107 §2.5): a decision on a report one of `reports` is, in that report's card with the other
  * decisions on it, where the first of them stands; any other Ask, and a report's check, as itself.
@@ -494,8 +500,7 @@ export function askUnits(asks: readonly Section[], reports: readonly Section[]):
   const units: { lead: Section; decisions: Section[] }[] = [];
   const byReport = new Map<string, { lead: Section; decisions: Section[] }>();
   for (const ask of asks) {
-    const about = ask.kind === "ask" ? ask.ask?.about?.key : undefined;
-    const report = about ? reports.find((s) => s.key === about && s.kind === "report" && !s.history) : undefined;
+    const report = decidedReport(reports, ask);
     if (!report) {
       units.push({ lead: ask, decisions: [] });
       continue;
