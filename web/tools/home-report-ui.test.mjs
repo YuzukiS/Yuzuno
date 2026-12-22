@@ -1128,3 +1128,35 @@ test("R-82 S3: closing a report on the whole of Home takes its dock away; the re
   assert.equal(dock(page), null, "the dock went with it");
   assert.deepEqual(page.errors, []);
 });
+
+test("R-107: a decision opens the report version it rests on, read by the report's identity; the page says reading is no reply, hides Seen and Go answer lands on the decision", async (t) => {
+  // Report eval is at version 5; the user's decision rests on version 4 (synthetic data).
+  const live = section("eval", 7, 5, { seen: { version: 3, at: "2026-11-02T09:00:00Z" } });
+  const pick = section("eval/pick", 11, 1, { kind: "ask", title: "Keep model B?",
+    body: { root: "b", elements: { b: { type: "BriefBody", props: {}, children: ["w"] }, w: { type: "Markdown", props: { text: "Keeping B ends the comparison." } } } },
+    ask: { question: "Keep model B?", reply: { options: [{ id: "keep", label: "Keep B" }, { id: "more", label: "Run more seeds" }] }, state: "open",
+      about: { key: "eval", version: 4, evidence: [] } } });
+  const page = await openHome(() => homeData([live, pick]), null, (url) => {
+    if (url === "/api/projects/p1/brief/refreshes/7/versions/4") return section("eval", 7, 4, { history: false, body: reportBody("Version 4: model B lowers loss by 3%.") });
+  });
+  t.after(page.close);
+  // The decision is drawn inside its report's card, and the card offers no Seen while it waits.
+  const decision = await until(() => page.document.querySelector('.home-decision[data-section-key="eval/pick"]'), "the decision in its report's card");
+  assert.ok(decision.closest('[data-section-key="eval"]'), "inside the report's card");
+  const opener = page.button(decision, "Open version 4");
+  assert.ok(opener, "the version the decision rests on can be opened");
+  opener.click();
+  const report = await until(page.report, "the report");
+  await until(() => report.querySelector(".report-lead")?.textContent.includes("Version 4"), "version 4 read from Core");
+  assert.ok(page.requests.some((r) => r.url === "/api/projects/p1/brief/refreshes/7/versions/4"), "read by the report's identity");
+  const notices = [...report.querySelectorAll(".report-notice p")].map((p) => p.textContent);
+  assert.ok(notices.some((text) => /Version 4 of this report, the one your decision rests on; version 5 is current\./.test(text)), notices.join(" | "));
+  assert.ok(notices.some((text) => /A decision on this report waits for you\. Reading it is not a reply\./.test(text)), notices.join(" | "));
+  assert.equal(report.querySelector(".home-seen"), null, "no Seen while a decision on it waits");
+  // Go answer closes the page and lands on the decision where it is answered; nothing was sent.
+  await page.press(report, "Go answer");
+  await until(() => !page.report(), "the report closed");
+  await until(() => page.document.activeElement?.getAttribute?.("data-section-key") === "eval/pick", "focus on the decision");
+  assert.deepEqual(page.requests.filter((r) => r.method !== "GET" && /reply|seen|defer/.test(r.url)).map((r) => r.url), [], "reading and Go answer send nothing");
+  assert.deepEqual(page.errors, []);
+});

@@ -45,6 +45,13 @@ export const reportText = strings({
     `You are reading version ${shown}. Version ${now} has arrived; parts of version ${shown} read from its files may no longer show.`,
   notKept: (shown: number) => `Version ${shown} is no longer on Home. This is what the page read of it; parts read from its files may no longer show.`,
   revised: (shown: number, now: number) => `An earlier version of this card, version ${shown}, as its history keeps it for 30 days; version ${now} is current.`,
+  // R-107: the version a decision rests on, and what still waits on the user here.
+  restsOn: (shown: number, now: number) => `Version ${shown} of this report, the one your decision rests on; version ${now} is current.`,
+  waitsCheck: (n: number) => `Version ${n} waits on your check. Reading it is not a reply.`,
+  waitsDecision: (count: number) =>
+    count === 1 ? "A decision on this report waits for you. Reading it is not a reply." : `${count} decisions on this report wait for you. Reading it is not a reply.`,
+  waitsAnswer: "This Ask waits for your answer. Reading it is not a reply.",
+  goAnswer: "Go answer",
   history: (reason: Reason): string =>
     reason === "seen"
       ? "You marked this report seen; it is in History."
@@ -110,6 +117,11 @@ export const reportText = strings({
   arrived: (shown: number, now: number) => `你正在阅读第 ${shown} 版。第 ${now} 版已送达；第 ${shown} 版中读自文件的部分可能已无法显示。`,
   notKept: (shown: number) => `第 ${shown} 版已不在 Home 上。这是本页读到的内容；读自文件的部分可能已无法显示。`,
   revised: (shown: number, now: number) => `这张卡的旧版本：第 ${shown} 版，历史保留 30 天；当前是第 ${now} 版。`,
+  restsOn: (shown: number, now: number) => `此报告的第 ${shown} 版，即你的决定所依据的一版；当前是第 ${now} 版。`,
+  waitsCheck: (n: number) => `第 ${n} 版等你检查。读过不算答复。`,
+  waitsDecision: (count: number) => (count === 1 ? "此报告有 1 项决定等你。读过不算答复。" : `此报告有 ${count} 项决定等你。读过不算答复。`),
+  waitsAnswer: "这个 Ask 等你回答。读过不算答复。",
+  goAnswer: "去回答",
   history: (reason: Reason): string =>
     reason === "seen" ? "你已将此报告标为已读，它在历史中。" : reason === "resolved" ? "此项已解决，它在历史中。"
       : reason === "archived" ? "已归档：此报告所在卡片的任务已结束，它在历史中。"

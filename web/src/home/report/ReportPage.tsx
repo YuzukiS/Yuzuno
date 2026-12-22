@@ -22,7 +22,7 @@ import type { BodyDrawn } from "../brief/BriefSectionBody";
 import { BriefStateScope } from "../brief/brief-state";
 import { DataAsOf } from "../DataAsOf";
 import { SectionTime } from "../SectionCard";
-import type { HomeData, Section, SectionAttachment } from "../types";
+import type { HomeData, ProjectPanel, Section, SectionAttachment } from "../types";
 import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, reportRequests, type FigureEntry, type OutlineEntry, type ReportPlace, type ReportReading, type ReportRequest } from "./report-model";
 import { reportText } from "./report-text";
 import { useOpenedReceipt } from "./report-opened";
@@ -49,7 +49,7 @@ const RAIL_ID = "report-sources";
  * What has become of the version linked is said, never guessed.
  */
 export function ReportPage({
-  link,
+  link: given,
   back,
   data,
   historyEpoch = "",
@@ -69,6 +69,7 @@ export function ReportPage({
   onFollowUp,
   onShowRequest,
   onReading,
+  onAnswer,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -100,20 +101,28 @@ export function ReportPage({
   onShowRequest?: (n: number) => void;
   /** The version on screen and the requests its card came from, each time they change; null once the page goes. */
   onReading?: (reading: ReportReading | null) => void;
+  /** Closes the page and shows the Ask, check or decision `key` where it is answered (R-107 "Go answer"). */
+  onAnswer?: (key: string) => void;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
   const t = useStrings(reportText);
   const home = homeText(language);
   const links = useMessageLinks();
-  const snapshot = data?.projects.find((p) => p.project.id === link.projectId);
+  const snapshot = data?.projects.find((p) => p.project.id === given.projectId);
+  const liveOf = snapshot && [...snapshot.brief.sections, ...(snapshot.brief.teamSections ?? [])].find((s) => s.key === given.key);
+  // The version a decision on this report rests on (R-107): Core keeps it while the decision needs it. Opened from a
+  // decision that names only the report's key and version, it is read by the live report's identity.
+  const restsOn = !!snapshot && !!liveOf && given.version < liveOf.version
+    && decisionsOn(snapshot, given.key).some((s) => s.ask?.about?.version === given.version);
+  const link: ReportLink = given.sectionId === undefined && restsOn && typeof liveOf?.id === "number" ? { ...given, sectionId: liveOf.id } : given;
   const initial = data ? reportPlace(link, snapshot) : null;
   const revisionKey = historyRevision(snapshot, historyEpoch);
   const lookup = !!snapshot?.brief.historyCount && initial?.kind !== "found";
   const exact = useHistoryPages(workspaceId, link.projectId, revisionKey,
     lookup ? new URLSearchParams({ key: link.key, version: String(link.version) }).toString() : null);
   const row = exact.entries.find((s) => link.sectionId === undefined || link.sectionId === s.id);
-  const liveNow = snapshot && [...snapshot.brief.sections, ...(snapshot.brief.teamSections ?? [])].find((s) => s.key === link.key);
+  const liveNow = liveOf;
   // For a reply, prove that a seen report is still the newest entry under its key.
   // For a link whose version has left History, offer versions of that identity a page at a time.
   const checkLatest = row?.historyReason === "seen" && !readOnly && !liveNow && !snapshot?.brief.history.some((s) => s.key === link.key);
@@ -139,7 +148,7 @@ export function ReportPage({
   const [revised, setRevised] = useState<Section | null>(null);
   const revisionId = place?.kind === "unavailable" && typeof link.sectionId === "number" && liveNow && liveNow.id === link.sectionId
     && ((liveNow.card && (liveNow.revisions ?? []).some((revision) => revision.version === link.version))
-      || (!!liveNow.refresh && link.version < liveNow.version)) ? link.sectionId : null;
+      || (!!liveNow.refresh && link.version < liveNow.version) || restsOn) ? link.sectionId : null;
   useEffect(() => {
     if (revisionId === null) return;
     const controller = new AbortController();
@@ -285,6 +294,10 @@ export function ReportPage({
       {t.openVersion(newer.version)}
     </button>
   );
+  // What still waits on the user about this report (R-107 §2.5): reading it here is no reply, so the page says so and
+  // offers its place, never a reply of its own.
+  const pending = liveNow && snapshot ? waitingOn(snapshot, liveNow) : null;
+  const waiting = !readOnly && onAnswer ? pending : null;
   const notice = !data ? null : place?.kind === "found" ? (
     place.section.history ? (
       <Notice actions={openNewer}>
@@ -293,7 +306,7 @@ export function ReportPage({
       </Notice>
     ) : null
   ) : revision && newer ? (
-    <Notice actions={openNewer}>{t.revised(revision.version, newer.version)}</Notice>
+    <Notice actions={openNewer}>{restsOn ? t.restsOn(revision.version, newer.version) : t.revised(revision.version, newer.version)}</Notice>
   ) : shown ? (
     <Notice actions={openNewer ?? toProject}>{newer ? t.arrived(shown.version, newer.version) : t.notKept(shown.version)}</Notice>
   ) : place?.kind === "unavailable" ? (
@@ -360,8 +373,9 @@ export function ReportPage({
         </p>
         <span className="report-actions" role="group" aria-label={t.actions}>
           {href && <CopyButton text={href} label={t.copyLink} />}
-          {page?.kind === "report" && !page.bodyOmitted && <CopyButton text={() => reportMarkdown(page, link.projectId, language, time)} label={home.copyReport} />}
-          {live && !oldIssue && shown && changedSinceSeen(shown) && !readOnly && (
+          {(page?.kind === "report" || page?.kind === "ask") && !page.bodyOmitted && <CopyButton text={() => reportMarkdown(page, link.projectId, language, time)} label={home.copyReport} />}
+          {/* Not while a check or a decision on it waits (R-107): seeing it is no answer. */}
+          {live && !oldIssue && shown && changedSinceSeen(shown) && !readOnly && !pending && (
             <button type="button" className="quiet-button home-seen" disabled={seeing} onClick={() => void seen()} aria-label={home.seenLabel(shown.title)}>
               {seeing ? <LoaderCircle size={13} className="spin" /> : <Eye size={13} />}
               {home.seen}
@@ -420,6 +434,11 @@ export function ReportPage({
           </div>
         )}
         {!oldIssue && notice}
+        {waiting && (
+          <Notice actions={<button type="button" className="report-notice-main" onClick={() => onAnswer?.(waiting.key)}>{t.goAnswer}</button>}>
+            {waiting.kind === "check" ? t.waitsCheck(waiting.version) : waiting.kind === "decide" ? t.waitsDecision(waiting.count) : t.waitsAnswer}
+          </Notice>
+        )}
         {page?.bodyOmitted && <HistoryBodyState projectId={link.projectId} section={page} title />}
         {replyable && shown && replying && (
           <CardReply
@@ -694,6 +713,22 @@ function ReportSource({ requests, target, ended, onFollowUp, onShowRequest }: {
       {onFollowUp && ended && <p className="report-source-note">{t.endedNote}</p>}
     </div>
   );
+}
+
+/** The decisions on report `key` (R-107): Asks naming it in `about`, live or kept in History. */
+function decisionsOn(panel: ProjectPanel, key: string): Section[] {
+  return [...panel.brief.sections, ...(panel.brief.teamSections ?? []), ...panel.brief.history].filter((s) => s.ask?.about?.key === key);
+}
+
+type Waiting = { key: string; kind: "check" | "decide" | "ask"; version: number; count: number };
+
+/** What on Home still waits on the user's answer about `live`: the Ask itself, its check, or its first open decision. */
+function waitingOn(panel: ProjectPanel, live: Section): Waiting | null {
+  if (live.history) return null;
+  if (live.kind === "ask" && live.ask?.state === "open") return { key: live.key, kind: "ask", version: live.version, count: 1 };
+  if (live.ask?.check && live.ask.state === "open") return { key: live.key, kind: "check", version: live.version, count: 1 };
+  const open = decisionsOn(panel, live.key).filter((s) => !s.history && s.ask?.state === "open");
+  return open.length ? { key: open[0].key, kind: "decide", version: live.version, count: open.length } : null;
 }
 
 function Notice({ children, actions }: { children: ReactNode; actions: ReactNode }) {

@@ -1223,6 +1223,19 @@ export function Home({
           const projectId = report.link.projectId;
           closeReport(() => onOpenRequest?.(projectId, n));
         }}
+        onAnswer={(key) => {
+          // Back where it is answered (R-107): its card on the project's page, its entry in Needs you, else that page.
+          const projectId = report.link.projectId;
+          closeReport(() => {
+            if (projectId === project) {
+              jumpToEl(() => document.getElementById(sectionDomId(projectId, key)), "center", true);
+              return;
+            }
+            const item = data?.needsYou.find((n) => n.projectId === projectId && n.kind === "ask" && n.sectionKey === key);
+            if (item) jumpToItem.current(item);
+            else onOpenProject?.(projectId, key);
+          });
+        }}
       />
     )}
     {/* The stage's second row (YN-212 §4.1): its scroller ends where the dock begins, so nothing is under it. A report

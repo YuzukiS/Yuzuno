@@ -16,6 +16,7 @@ import { DeckSizes } from "./card-sizes";
 import { packDeckOf } from "./deck-packing";
 import { FoldButton, useCardFold } from "./card-fold";
 import { sectionConditions, sectionSummary, unmaintained } from "./card-summary";
+import { summaryOf } from "./report/report-model";
 import { absolute, deferChoices, relative } from "./format";
 import { deferSection, type SeenMark } from "./home-api";
 import { DataAsOf } from "./DataAsOf";
@@ -380,7 +381,8 @@ export const SectionCard = memo(function SectionCard({
   const stale = !!section.status?.stale;
   // A folded card still says what it is about, when it is from and whether
   // anyone still keeps it up to date (T-173); unfolded, the body says so.
-  const summary = useMemo(() => (section.kind === "ask" ? null : sectionSummary(section)), [section]);
+  // An Ask has one only where its author named its summary, as a report's (R-107 §3 PR-3): its question is its face.
+  const summary = useMemo(() => (section.kind === "ask" && !summaryOf(section) ? null : sectionSummary(section)), [section]);
   // What the author's conclusion holds under goes with it (T-18).
   const conditions = useMemo(() => (summary ? sectionConditions(section) : null), [summary, section]);
   const sub = topic !== undefined;
@@ -767,7 +769,7 @@ export const SectionCard = memo(function SectionCard({
             <span>{relative(section.updatedAt, language)}</span>
           </Tip>
         </span>
-        {openReport && section.kind !== "ask" && (
+        {openReport && (section.kind !== "ask" || !!summary) && (
           <button
             type="button"
             className="quiet-button home-report-open"
@@ -776,6 +778,17 @@ export const SectionCard = memo(function SectionCard({
           >
             <BookOpen size={13} />
             {reportWords.openReport}
+          </button>
+        )}
+        {/* A decision drawn apart from its report (an answer's record, or its report off Home): the version it rests on. */}
+        {openReport && section.ask?.about && (
+          <button
+            type="button"
+            className="quiet-button home-report-open"
+            onClick={(event) => section.ask?.about && openReport(projectId, { key: section.ask.about.key, version: section.ask.about.version }, event.currentTarget)}
+          >
+            <BookOpen size={13} />
+            {reportWords.openVersion(section.ask.about.version)}
           </button>
         )}
         {replyable && !bound && (
@@ -795,7 +808,9 @@ export const SectionCard = memo(function SectionCard({
         )}
         {/* Written from the stored body when clicked, so the clipboard write
             stays in the click (Safari) and a folded card copies in full. */}
-        {section.kind === "report" && <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={t.copyReport} />}
+        {(section.kind === "report" || !!(section.kind === "ask" && summary)) && (
+          <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={t.copyReport} />
+        )}
         {!readOnly && <PinButton section={section} projectId={projectId} />}
         {seenButton}
       </header>
@@ -998,6 +1013,7 @@ function AttachedDecision({ decision, report, projectId, workspaceId, agents, re
   const deferred = !replied && !resolved && ask.deferredUntil && Date.parse(ask.deferredUntil) > Date.now() ? ask.deferredUntil : null;
   // Its own words, with what changed since a reply to it was begun.
   const blocks = useMemo(() => begunChanges(workspaceId, projectId, decision.key, decision), [workspaceId, projectId, decision]);
+  const openReport = useReportOpen();
   const evidence = useMemo(() => evidenceNames(report, about?.evidence ?? [], t.evidenceBlock), [report, about, t]);
   return (
     <section
@@ -1015,6 +1031,15 @@ function AttachedDecision({ decision, report, projectId, workspaceId, agents, re
             {t.decisionOn(about.version)}
             {report.version !== about.version && ` · ${t.decisionReportNow(report.version)}`}
           </span>
+        )}
+        {about && openReport && report.version !== about.version && (
+          <button
+            type="button"
+            className="talk-link home-decision-open"
+            onClick={(event) => openReport(projectId, { key: report.key, version: about.version, id: report.id }, event.currentTarget)}
+          >
+            {reportText(language).openVersion(about.version)}
+          </button>
         )}
       </p>
       {evidence.length > 0 && (
