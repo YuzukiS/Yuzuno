@@ -32,7 +32,7 @@ fn only_a_subscription_login_or_a_listed_codex_home_on_this_host_can_review() {
         (candidate("codex", "", login()), ("usable", "codexSol")),
         (candidate("codex", super::super::MODEL, login()), ("usable", "usable")),
         (candidate("codex", "gpt-test", login()), ("blocked", "codexModel")),
-        (candidate("codex", "", home.clone()), ("blocked", "codexHome")),
+        (candidate("codex", "", home.clone()), ("usable", "codexSol")),
         (candidate("claude", "opus", pool), ("blocked", "pool")),
         (candidate("claude", "opus", key.clone()), ("blocked", "apiKey")),
         (candidate("codex", "", key.clone()), ("blocked", "apiKey")),
@@ -197,5 +197,116 @@ async fn a_round_is_chosen_from_the_order_and_keeps_a_copy_of_it() {
     // Nobody usable: refused, with each one's reason.
     let error = choose(&lab.ws, &order_of(&[("c-claude", false), ("c-gone", true)], 3), "workspace", &[]).await.err().unwrap().to_string();
     assert!(error.contains("No reviewer of this task's review order can review now") && error.contains("No review was started."), "{error}");
+}
+
+/// The identity of the reviewer a round was given, as the fake Codex read it.
+fn identity(answer: &Value) -> String {
+    super::super::reviewer::codex_fingerprint(answer).unwrap()
+}
+
+/// A Codex reviewer is chosen with the identity its account names now, as a
+/// fingerprint; one whose identity can't be confirmed is left out with why,
+/// and the next one judged. Codex is only asked `account/read`.
+#[tokio::test]
+async fn a_codex_reviewer_is_chosen_only_with_an_identity_codex_names() {
+    let lab = lab();
+    lab.policy(vec![review_lab::codex_home("c-home", "Codex work"), review_lab::codex("c-codex", "Codex login"),
+        review_lab::claude("c-claude", "Claude Opus")]);
+    let order = order_of(&[("c-home", true), ("c-codex", true), ("c-claude", true)], 1);
+    let choice = choose(&lab.ws, &order, "workspace", &[]).await.unwrap();
+    assert_eq!((choice.chosen.account["kind"].as_str(), choice.chosen.account["id"].as_str()), (Some("codexHome"), Some("work")));
+    assert_eq!(choice.chosen.account["identity"], identity(&review_lab::work_account()));
+    assert_ne!(identity(&review_lab::work_account()), identity(&review_lab::login_account()));
+    let kept = serde_json::to_string(&json!([choice.route, choice.chosen.attempt(1)])).unwrap();
+    assert!(!kept.contains("work@example.test") && !kept.contains("user-work"), "no email or user ID is kept: {kept}");
+    // The same account read again has the same identity; a case or space
+    // change of its email is the same account.
+    let again = review_lab::subscription("user-work", "  Work@Example.TEST ");
+    assert_eq!(identity(&again), identity(&review_lab::work_account()));
+    // Each case its home can't be confirmed in: left out with why, and the
+    // next reviewer of the order chosen, on the host's own login.
+    let cases = [
+        (json!({"account": {"type": "chatgpt", "planType": "plus"}, "userId": null}), "identityUnconfirmed"),
+        (json!({"account": {"type": "apiKey"}, "userId": "user-work"}), "notSubscription"),
+        (json!({"account": null, "userId": null, "requiresOpenaiAuth": true}), "notSignedIn"),
+        (json!("not an answer"), "notSignedIn"),
+    ];
+    for (answer, code) in cases {
+        lab.account(Some("work"), answer.clone());
+        let choice = choose(&lab.ws, &order, "workspace", &[]).await.unwrap();
+        assert_eq!(choice.chosen.candidate["id"], "c-codex", "{answer}");
+        assert_eq!(choice.chosen.account, json!({"kind": "login", "identity": identity(&review_lab::login_account())}));
+        let row = &choice.route["record"]["candidates"][0];
+        assert_eq!((row["id"].as_str(), row["state"].as_str(), row["reasons"][0]["code"].as_str()), (Some("c-home"), Some("skipped"), Some(code)), "{answer}");
+    }
+    // A home no longer listed: the same, never the host's login in its place.
+    lab.account(Some("work"), review_lab::work_account());
+    lab.ws.store.save_codex_homes(&[]).unwrap();
+    let choice = choose(&lab.ws, &order, "workspace", &[]).await.unwrap();
+    assert_eq!(choice.route["record"]["candidates"][0]["reasons"][0]["code"], "homeMissing");
+    assert_eq!(choice.chosen.candidate["id"], "c-codex");
+    // Neither Codex confirmed: Claude, whose login keeps no identity.
+    lab.account(None, json!({"account": {"type": "chatgpt"}, "userId": ""}));
+    let choice = choose(&lab.ws, &order, "workspace", &[]).await.unwrap();
+    assert_eq!(choice.chosen.account, json!({"kind": "login"}));
+    assert_eq!(choice.route["record"]["candidates"][1]["reasons"][0]["code"], "identityUnconfirmed");
+    // Nobody left: refused, and the refusal says why.
+    let error = choose(&lab.ws, &order_of(&[("c-home", true), ("c-codex", true)], 1), "workspace", &[]).await.err().unwrap().to_string();
+    assert!(error.contains("this version can't confirm its identity") && error.contains("No review was started."), "{error}");
+    // Codex was only ever asked to start and read its account.
+    let methods: std::collections::BTreeSet<String> = lab.codex_requests().iter().map(|r| r["method"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(methods, std::collections::BTreeSet::from(["account/read", "initialize", "initialized"].map(String::from)));
+}
+
+/// Dev Lead #15293's own case: the home's Codex is still signed in to a
+/// ChatGPT subscription, but to another account than the one its round was
+/// given. The attempt stops at `account/read`, before anything of the PR,
+/// with step identity_mismatch: no thread or turn is started, and no other
+/// home or the host's login is tried in its place.
+#[tokio::test]
+async fn an_attempt_whose_codex_account_is_another_subscription_sends_no_prompt() {
+    use crate::rpc::Rpc;
+    let lab = lab();
+    lab.policy(vec![review_lab::codex_home("c-home", "Codex work")]);
+    let order = lab.order(order::KEY, true, false, &[("c-home", true)]);
+    let choice = choose(&lab.ws, &order, "workspace", &[]).await.unwrap();
+    let (run, created) = lab.ws.store.create_pr_review_with(None, &review_lab::start(&lab.task, "first"), "r1", Some(&choice)).unwrap();
+    assert!(created);
+    let before = lab.codex_requests().len();
+    let attempt = |answer: Value| {
+        let mut run = run.clone();
+        let lab = &lab;
+        async move {
+            lab.account(Some("work"), answer);
+            let env = vec![("CODEX_HOME".to_owned(), crate::routing_keys::Secret::new(lab.home()))];
+            let (tx, _rx) = tokio::sync::mpsc::channel::<Value>(32);
+            let rpc = Rpc::spawn_env(&lab.ws.program, &[], &env, tx).await.unwrap();
+            rpc.initialize().await.unwrap();
+            let outcome = super::super::reviewer::confirm_account(&rpc, &mut run).await;
+            let _ = rpc.close_and_wait().await;
+            (outcome, run)
+        }
+    };
+    let (outcome, _) = attempt(review_lab::subscription("user-other", "other@example.test")).await;
+    let error = outcome.err().unwrap().to_string();
+    assert!(error.contains("another account than the one its round was given"), "{error}");
+    let sent: Vec<Value> = lab.codex_requests().split_off(before);
+    assert_eq!(sent.iter().map(|r| r["method"].as_str().unwrap()).collect::<Vec<_>>(), vec!["initialize", "initialized", "account/read"]);
+    assert!(sent.iter().all(|r| r["home"] == lab.home().as_str()), "only its own home: {sent:?}");
+    // Codex naming no account: the same, as identity_unconfirmed.
+    let (outcome, _) = attempt(json!({"account": {"type": "chatgpt"}, "userId": null})).await;
+    assert!(outcome.is_err());
+    // The account its round was given: it goes on.
+    let (outcome, run) = attempt(review_lab::work_account()).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    // A round that fixed no identity confirms none.
+    let mut bare = run.clone();
+    bare["attempts"][0]["account"] = json!({"kind": "codexHome", "id": "work"});
+    let (tx, _rx) = tokio::sync::mpsc::channel::<Value>(32);
+    let env = vec![("CODEX_HOME".to_owned(), crate::routing_keys::Secret::new(lab.home()))];
+    let rpc = Rpc::spawn_env(&lab.ws.program, &[], &env, tx).await.unwrap();
+    rpc.initialize().await.unwrap();
+    assert!(super::super::reviewer::confirm_account(&rpc, &mut bare).await.is_err());
+    let _ = rpc.close_and_wait().await;
 }
 

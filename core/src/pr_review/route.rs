@@ -14,6 +14,13 @@
 //!   can't be confirmed before the prompt (Claude reports the account's
 //!   email and organization name, Core binds an account by email and
 //!   organization UUID), so it doesn't review in this version.
+//! - A chosen Codex reviewer's account is read when it is chosen (Codex's
+//!   own `account/read`, model-less): only a ChatGPT subscription whose
+//!   account Codex names, kept as a fingerprint (`account.identity`). Its
+//!   attempt checks the same identity before anything of the PR is sent
+//!   (reviewer.rs `confirm_account`). One that can't be confirmed is left
+//!   out with why and the next one judged. A Claude login has no identity
+//!   kept: it is the host's own login, as a fixed reviewer's is.
 //! - The choice is fixed on the round when it is created (store.rs), with a
 //!   copy of the items and their candidates, which a takeover reads again.
 use super::order::Order;
@@ -58,9 +65,6 @@ pub(crate) fn eligibility(candidate: &Value) -> Eligibility {
         return said("blocked", "pool",
             "This version can't confirm this account's identity: Claude Code doesn't name a claude-swap account before the prompt is sent, so it doesn't review",
             "这一版无法确认该账号身份：发出提示前 Claude Code 给不出 claude-swap 账号是哪一个，所以不用于审查");
-    }
-    if kind == "codexHome" {
-        return said("blocked", "codexHome", "A Codex home doesn't review yet", "Codex 目录暂不用于审查");
     }
     if !matches!(kind, "login" | "codexHome") {
         return said("skipped", "unknownCredential", "A credential this Core does not know", "这个 Core 不认识的凭据");
@@ -112,7 +116,8 @@ pub(crate) struct Chosen {
     pub candidate: Value,
     pub harness: String,
     pub model: String,
-    /// The credential the attempt starts with: `{kind: "login"}` or `{kind: "codexHome", id}`.
+    /// The credential the attempt starts with: `{kind: "login"}` or
+    /// `{kind: "codexHome", id}`, for Codex with its `identity` (`evaluate_confirmed`).
     pub account: Value,
 }
 
@@ -198,20 +203,68 @@ fn none_left(record: &Value) -> String {
     format!("No reviewer of this task's review order can review now: {}.{earliest} Change the review order (Settings → Executor routing → Review) or the fixed reviewer, then start again. No review was started.", lines.join("; "))
 }
 
+/// Why a Codex reviewer's account can't be confirmed now
+/// (`reviewer::codex_identity`'s step), as its row says it.
+fn unconfirmed(step: &str) -> Value {
+    let (code, message, message_zh) = match step {
+        "home_missing" => ("homeMissing", "Its Codex home is no longer listed", "它的 Codex 目录已不在列表里"),
+        "not_signed_in" => ("notSignedIn", "Its Codex is not signed in", "它的 Codex 没有登录"),
+        "not_subscription" => ("notSubscription", "Its Codex is not signed in with a ChatGPT subscription", "它的 Codex 登录的不是 ChatGPT 订阅"),
+        "identity_unconfirmed" => ("identityUnconfirmed", "Codex doesn't name its account, so this version can't confirm its identity",
+            "Codex 没有给出账号信息，这一版无法确认该账号身份"),
+        _ => ("accountUnreadable", "Its Codex account could not be read, so its identity can't be confirmed", "读不到它的 Codex 账号，无法确认身份"),
+    };
+    json!({"code": code, "message": message, "messageZh": message_zh})
+}
+
+/// What `evaluate` chooses over `items` (`failed` left out, as having
+/// failed before), with a chosen Codex reviewer's identity confirmed now
+/// and fixed on its account (`account.identity`, a fingerprint). One whose
+/// identity can't be confirmed is left out with why, and the next one is
+/// judged: never the same reviewer on another sign-in or home.
+async fn evaluate_confirmed(ws: &Workspace, items: &[Value], version: i64, failed: &[String]) -> Result<(Value, Option<Chosen>)> {
+    let gathered = Arc::new(ws.routing_gathered().await?);
+    let mut exclude = failed.to_vec();
+    let mut left_out: Vec<(String, Value)> = Vec::new();
+    loop {
+        let (gathered, judged, excluded) = (gathered.clone(), items.to_vec(), exclude.clone());
+        // On the blocking pool, as every evaluation is (#801 R1).
+        let (mut record, chosen) = tokio::task::spawn_blocking(move || {
+            let assume = Assume::default();
+            let inputs = gathered.inputs(chrono::Utc::now(), Some("local"), &excluded, None, None, &assume);
+            evaluate_items(&judged, version, &inputs)
+        }).await?;
+        for row in record["candidates"].as_array_mut().into_iter().flatten() {
+            if let Some((_, reason)) = left_out.iter().find(|(id, _)| row["id"] == id.as_str()) {
+                row["state"] = "skipped".into();
+                row["reasons"] = json!([reason]);
+            }
+        }
+        let Some(mut chosen) = chosen else { return Ok((record, None)) };
+        if chosen.harness != "codex" {
+            return Ok((record, Some(chosen)));
+        }
+        match super::reviewer::codex_identity(ws, &chosen.account).await {
+            Ok(identity) => {
+                chosen.account["identity"] = identity.into();
+                return Ok((record, Some(chosen)));
+            }
+            Err(step) => {
+                let id = chosen.candidate["id"].as_str().unwrap_or_default().to_owned();
+                left_out.push((id.clone(), unconfirmed(step)));
+                exclude.push(id);
+            }
+        }
+    }
+}
+
 /// The reviewer of `order` (from `source`) for a new round, judged now:
 /// what `evaluate` chooses over its items, or why none can review.
 pub(crate) async fn choose(ws: &Workspace, order: &Order, source: &str, exclude: &[String]) -> Result<Choice> {
     let stored = ws.stored(|s| s.routing_policy()).await?;
     let items = snapshot(order, &stored.policy);
     let version = stored.version;
-    let gathered = ws.routing_gathered().await?;
-    let (judged, exclude) = (items.clone(), exclude.to_vec());
-    // On the blocking pool, as every evaluation is (#801 R1).
-    let (record, chosen) = tokio::task::spawn_blocking(move || {
-        let assume = Assume::default();
-        let inputs = gathered.inputs(chrono::Utc::now(), Some("local"), &exclude, None, None, &assume);
-        evaluate_items(&judged, version, &inputs)
-    }).await?;
+    let (record, chosen) = evaluate_confirmed(ws, &items, version, exclude).await?;
     let Some(chosen) = chosen else { anyhow::bail!(none_left(&record)) };
     let route = json!({"source": source, "orderVersion": order.version, "policyVersion": version, "autoFallback": order.auto_fallback,
         "items": items, "record": record});
@@ -225,7 +278,8 @@ fn answer(status: StatusCode, body: Value) -> Response {
 /// `POST /api/routing/review-evaluate {projectId?, order?, assume?}`: whom a
 /// new review in that scope would get now, from the same evaluation. A draft
 /// order is judged as given; without one, what the scope uses now. Read
-/// only: nothing is saved, started or sent to a model.
+/// only: nothing is saved, started or sent to a model, and no Codex is
+/// started: a Codex reviewer's account is confirmed when a round is created.
 pub(crate) async fn evaluate_route(State(ws): State<Arc<Workspace>>, body: Bytes) -> Response {
     let invalid = |path: &str, error: &str| answer(StatusCode::BAD_REQUEST, json!({"code": "invalid", "error": error, "path": path}));
     let Ok(body) = serde_json::from_slice::<Value>(&body) else { return invalid("", "The body is JSON") };

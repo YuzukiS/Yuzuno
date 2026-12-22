@@ -38,7 +38,12 @@ pub(super) async fn review(
         .as_str()
         .context("Missing frozen Claude model")?
         .to_owned();
-    let started = bridge.request(json!({"op":"review_start","cwd":directory,"model":model,"prompt":reviewer::prompt(evidence),"schema":reviewer::schema(evidence)})).await?;
+    let mut start = json!({"op":"review_start","cwd":directory,"model":model,"prompt":reviewer::prompt(evidence),"schema":reviewer::schema(evidence)});
+    // A reviewer from a review order runs on a subscription only (YN-291).
+    if run["reviewRoute"].is_object() {
+        start["requireSubscription"] = true.into();
+    }
+    let started = bridge.request(start).await?;
     run["resolvedModel"] = started["resolvedModel"].clone();
     // Which CLI and SDK ran this review, and where the CLI was found.
     if started["provenance"].is_object() {

@@ -59,6 +59,109 @@ pub(super) fn arguments() -> Vec<String> {
         .collect()
 }
 
+/// The environment of a Codex reviewer's `account` (`{kind: "login"}` or
+/// `{kind: "codexHome", id}`): its Codex home's CODEX_HOME, else nothing
+/// (the host's own login, as every review had before). None when its home
+/// is no longer listed: it doesn't review, and never in another home.
+async fn home_env(ws: &Workspace, account: &Value) -> Result<Option<Vec<(String, crate::routing_keys::Secret)>>> {
+    let Some(home) = account["id"].as_str().filter(|_| account["kind"] == "codexHome") else {
+        return Ok(Some(Vec::new()));
+    };
+    let homes = ws.stored(|s| s.codex_homes()).await?;
+    Ok(homes.into_iter().find(|h| h.id == home).map(|h| vec![("CODEX_HOME".into(), crate::routing_keys::Secret::new(h.home))]))
+}
+
+/// The environment a round's Codex attempt starts with: its account's
+/// (`home_env`) as its review order chose it, else nothing.
+async fn attempt_home(ws: &Workspace, run: &Value) -> Result<Vec<(String, crate::routing_keys::Secret)>> {
+    let account = run["attempts"].as_array().and_then(|a| a.last()).map_or(&Value::Null, |a| &a["account"]);
+    home_env(ws, account).await?.with_context(|| format!(
+        "The Codex home {} this reviewer is bound to is no longer listed: it doesn't review, and never in another home", account["id"].as_str().unwrap_or("?")))
+}
+
+/// A Codex account's identity as a round keeps it (YN-291): the user ID and
+/// email `account/read` names, hashed as `routing_accounts::fingerprint`
+/// hashes claude-swap's, so neither is kept. None when Codex names neither.
+pub(super) fn codex_fingerprint(answer: &Value) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let email = answer["account"]["email"].as_str().map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty());
+    let user = answer["userId"].as_str().map(str::trim).filter(|u| !u.is_empty());
+    if email.is_none() && user.is_none() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"yuzuno-codex-account\0");
+    hash.update(user.unwrap_or("").as_bytes());
+    hash.update(b"\0");
+    hash.update(email.as_deref().unwrap_or("").as_bytes());
+    Some(hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect())
+}
+
+/// What Codex's `account/read` answer says of a review order's Codex
+/// reviewer: its identity, or the step it stops at. Only a ChatGPT
+/// subscription whose account Codex names reviews: the type alone says it
+/// is a subscription, not whose.
+pub(super) fn codex_account(answer: &Value) -> std::result::Result<String, &'static str> {
+    let account = &answer["account"];
+    if !account.is_object() {
+        return Err("not_signed_in");
+    }
+    if account["type"] != "chatgpt" {
+        return Err("not_subscription");
+    }
+    codex_fingerprint(answer).ok_or("identity_unconfirmed")
+}
+
+/// The identity of a Codex reviewer's `account` now, read as routing's quota
+/// reading reads it: Codex's own `account/read` in a model-less app-server
+/// of that home. Nothing of a PR is sent. Or the step it stops at.
+pub(super) async fn codex_identity(ws: &Workspace, account: &Value) -> std::result::Result<String, &'static str> {
+    let env = match home_env(ws, account).await {
+        Ok(Some(env)) => env,
+        Ok(None) => return Err("home_missing"),
+        Err(_) => return Err("account_unreadable"),
+    };
+    let read = async {
+        let session = crate::codex_sessions::ReadSession::open_with(&ws.program, &env).await?;
+        let answer = session.0.request_within("account/read", json!({"refreshToken": false}), std::time::Duration::from_secs(10)).await;
+        let _ = session.close().await;
+        answer
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(20), read).await {
+        Ok(Ok(answer)) => codex_account(&answer),
+        _ => Err("account_unreadable"),
+    }
+}
+
+/// Whether a round's attempt confirms its Codex account before the prompt:
+/// a review order's round. A fixed reviewer's round starts as before.
+pub(super) fn confirms_account(run: &Value) -> bool {
+    run["reviewRoute"].is_object()
+}
+
+/// In a review order, only the subscription the round was given reviews
+/// (YN-291): Codex's own account read in the attempt's process, before
+/// anything of the PR is sent, must name the identity the round fixed when
+/// it chose this reviewer (`account.identity`). Another account, or one
+/// Codex doesn't name, stops the attempt; it never reviews with another
+/// sign-in or home.
+pub(super) async fn confirm_account(rpc: &Rpc, run: &mut Value) -> Result<()> {
+    let answer = rpc.request("account/read", json!({"refreshToken": false})).await?;
+    let fixed = run["attempts"].as_array().and_then(|a| a.last()).and_then(|a| a["account"]["identity"].as_str()).map(str::to_owned);
+    let step = match (codex_account(&answer), fixed) {
+        (Ok(now), Some(fixed)) if now == fixed => return Ok(()),
+        (Ok(_), Some(_)) => "identity_mismatch",
+        (Ok(_), None) => "identity_unconfirmed",
+        (Err(step), _) => step,
+    };
+    bail!("{}", match step {
+        "not_signed_in" => "Codex is not signed in for this reviewer; it doesn't review, and never with another sign-in",
+        "not_subscription" => "This reviewer's Codex is signed in without a ChatGPT subscription, so it doesn't review",
+        "identity_mismatch" => "This reviewer's Codex is signed in to another account than the one its round was given; it doesn't review, and never with another sign-in",
+        _ => "Codex did not name this reviewer's account, so its identity can't be confirmed; it doesn't review",
+    })
+}
+
 pub(super) async fn review(
     ws: &Workspace,
     directory: &Path,
@@ -69,9 +172,16 @@ pub(super) async fn review(
     context: &mut source::ContextStore,
 ) -> Result<()> {
     let (events, mut rx) = mpsc::channel(256);
-    let rpc = Rpc::spawn_in(&ws.program, &arguments(), events, Some(directory)).await?;
+    // A reviewer from a review order with a Codex home runs in that home and
+    // nowhere else (YN-291): its CODEX_HOME, in this one process's
+    // environment. One no longer listed doesn't start, never in another home.
+    let env = attempt_home(ws, run).await?;
+    let rpc = Rpc::spawn_review(&ws.program, &arguments(), events, directory, &env).await?;
     *owned = Some(rpc.clone());
     rpc.initialize().await?;
+    if confirms_account(run) {
+        confirm_account(&rpc, run).await?;
+    }
     let config = rpc
         .request("config/read", json!({"includeLayers":false}))
         .await?;

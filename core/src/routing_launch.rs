@@ -11,6 +11,10 @@
 //!   only: the Claude bridge Core spawns for this Agent, or this Agent's
 //!   `opencode serve`. Core's own environment never holds it, so no other
 //!   Agent, Job, review run or catalog read sees it.
+//! - **A review** (YN-291) runs on the host's own login, except a round
+//!   whose review order chose a Codex home: its Codex app-server alone gets
+//!   that home's CODEX_HOME (pr_review/reviewer.rs `attempt_home`). No
+//!   review gets a routing key or a claude-swap account.
 //! - **A claude-swap account** is resolved from a fresh `cswap list` at each
 //!   start (routing_accounts::resolve): the host's current default login
 //!   starts on the plain host login; another listed account starts through
