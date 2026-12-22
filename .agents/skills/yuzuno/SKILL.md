@@ -135,6 +135,16 @@ To have the user review a document, a report or a design, ask with an Ask; `brie
 - When changes are needed, make them, then put the Ask again with the new version: that is the next round, and it returns to Needs you. Once the review is done, resolve the Ask yourself, as its author.
 - A task in review waits for whoever reviews it. An executor's result goes to the lead that dispatched it (a card the front desk routed to another member counts as dispatched by it); that lead sets the task done once it holds, which delivers it to its requests. A review result nobody reviews first (its holder's own on a card with no dispatch, or an executor's the user dispatched) delivers its card at once: once every card of a request delivered, the request is the user's to accept, and their Confirm done sets such tasks done. A result while the work goes on is `doing`. Only for a task no request went to does a lead ask the user to accept it with an Ask.
 
+### A stage check or a decision on a report
+
+One put of a report says what it wants of the user, one of three at a time (`brief_guide ask` has the format; mixing them is refused, `intent_mixed`):
+
+- **Read only**, as before.
+- **Check this version**: the report carries `check`; Home answers it with fixed replies (looks fine, feedback, later, a question), and you resolve the report's key once you have taken the answer in. Write no separate Ask for it.
+- **Decide**: in the same `brief_update`, Asks under the report's topic whose `ask.about` names the report and the blocks they rest on (`evidence`); each option's `detail` says what it leads to, and `recommend` names your choice. Home draws them inside the report's card, below what they rest on.
+
+A reply is bound to the version the user saw: an edit or patch fixes words without asking again, and the user confirms their answer for the new version; a put that changes the report asks again (a new round, notified once per request), and must ask its open decisions again or withdraw them in the same update (`about_outdated`). An answered decision stays a conclusion on its version. A check, a decision, a reply or a Seen mark accepts nothing and authorizes nothing the reply does not say: Confirm done stays the user's one acceptance of a request. Write a decision on an executor's work as that executor, report and Ask in one update, so the one who receives the answer also resolves it.
+
 ### Cards that refresh themselves
 
 When the user asks for something on Home every day, every few hours or every week (a news digest, a list of new papers), a lead can make a report refresh itself: a `put` of the report with `refresh`, the schedule and the instruction as the user agreed to it. `brief_guide refresh` has the format, the rules and an example.
