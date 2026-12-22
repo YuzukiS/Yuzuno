@@ -270,8 +270,12 @@ async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
     // Catalog reads so far: one folder start of the fixture each (a save
     // with a Claude item reads it before its version is compared).
     let reads = || std::fs::read_to_string(lab.dir.path().join("starts")).unwrap_or_default().lines().filter(|l| l.starts_with("folder ")).count();
+    // The pool is off for execution, so the router's quota reader has no
+    // claude-swap to read (routing_readings/quota.rs `needs` takes enabled
+    // candidates only) and no cswap starts; a review order still refuses it
+    // for what it is.
     lab.policy(vec![review_lab::codex("c-codex", "Codex Sol"), review_lab::claude("c-claude", "Claude Opus"),
-        json!({"id": "c-pool", "label": "Pool", "enabled": true, "harness": "claude", "model": "opus",
+        json!({"id": "c-pool", "label": "Pool", "enabled": false, "harness": "claude", "model": "opus",
             "credential": {"kind": "pool", "manager": "cswap", "accounts": "all"}, "conditions": []})]);
     let app = crate::server::router(lab.ws.clone(), lab.dir.path().join("assets"));
     let uri = "/api/routing/review-order";
@@ -282,6 +286,7 @@ async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
     assert_eq!((view["policyVersion"].as_i64(), view["limits"]["items"].as_u64()), (Some(1), Some(crate::routing_policy::MAX_CANDIDATES as u64)));
     let states: Vec<(&str, &str)> = view["candidates"].as_array().unwrap().iter().map(|c| (c["id"].as_str().unwrap(), c["review"]["state"].as_str().unwrap())).collect();
     assert_eq!(states, vec![("c-codex", "usable"), ("c-claude", "usable"), ("c-pool", "blocked")]);
+    assert_eq!(view["candidates"][2]["review"]["code"], "pool", "{view}");
     let body = json!({"expectedVersion": 0, "order": {"enabled": true, "autoFallback": true, "items": [{"id": "c-claude", "enabled": true}, {"id": "c-codex", "enabled": false}]}});
     for method in ["PUT", "DELETE"] {
         let (status, _) = call(&app, method, uri, Some(body.clone()), true).await;
@@ -300,6 +305,7 @@ async fn the_users_page_reads_saves_and_removes_an_order_and_an_agent_cannot() {
     let pool = json!({"expectedVersion": 1, "order": {"enabled": true, "autoFallback": false, "items": [{"id": "c-pool", "enabled": true}]}});
     let (status, refused) = call(&app, "PUT", uri, Some(pool), false).await;
     assert_eq!((status, refused["code"].as_str(), refused["path"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid"), Some("items[0].id")));
+    assert!(refused["error"].as_str().unwrap().starts_with("c-pool: This version can't confirm this account's identity"), "refused as a pool: {refused}");
     let extra = json!({"expectedVersion": 1, "order": {"enabled": true, "autoFallback": false, "items": []}, "settings": {}});
     assert_eq!(call(&app, "PUT", uri, Some(extra), false).await.0, StatusCode::BAD_REQUEST);
     let negative = json!({"expectedVersion": -1, "order": {"enabled": true, "autoFallback": false, "items": []}});
