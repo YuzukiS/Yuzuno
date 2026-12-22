@@ -368,6 +368,14 @@ export type NeedsYouItem = {
   deliveredAt?: string | null;
   /** What that delivery suggests the user may follow up (R-72), or null; none from an older Core. */
   suggestedFollowUps?: SuggestedFollowUps | null;
+  /** An ask (R-107): a check of its report, a decision on a report, or an ask; the version it was listed at (a check's
+   * is its report's), the report a decision is on, the round it was asked in, and the request it is part of. None from an
+   * older Core. */
+  mode?: "check" | "decide" | "ask";
+  version?: number;
+  about?: { key: string; version: number };
+  round?: number;
+  request?: number | null;
   title: string;
   since: string;
 };

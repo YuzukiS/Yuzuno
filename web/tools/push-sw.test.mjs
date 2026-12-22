@@ -65,6 +65,12 @@ test("a push shows Core's words, bounded; one it can't read still shows somethin
     data: { workspaceId: "w-1", open: "request", projectId: "p-1", n: 4 } } });
   for (const bad of [{ projectId: undefined }, { projectId: "p 1" }, { n: 0 }, { n: 1.5 }, { n: "4" }])
     assert.equal(notificationFor({ ...request, ...bad }).title, "Yuzuno", JSON.stringify(bad));
+  // An Ask's push (R-107): its Project and first item go with it; one it can't hold opens Home, as a worker before it did.
+  const ask = { v: 1, kind: "needsYou", workspaceId: "w-1", open: "home", projectId: "p-1", key: "yn-287/local",
+    title: "R-105 · Decide 1 item", body: "Atlas · asked by Lead", tag: "yuzuno:needsYou:ask:p-1/R-105" };
+  assert.deepEqual(JSON.parse(JSON.stringify(notificationFor(ask).options.data)), { workspaceId: "w-1", open: "home", projectId: "p-1", key: "yn-287/local" });
+  assert.deepEqual(JSON.parse(JSON.stringify(notificationFor({ ...ask, key: "Bad Key" }).options.data)), { workspaceId: "w-1", open: "home" });
+  assert.equal(notificationFor({ ...ask, kind: "stageCheck" }).title, ask.title, "a check is a kind it knows");
   const long = notificationFor({ ...payload, title: "x".repeat(500), body: "y".repeat(900) });
   assert.equal(long.title.length, 200);
   assert.equal(long.options.body.length, 400);
@@ -82,6 +88,10 @@ test("a click goes only where this worker's own scope leads: the Agent, the Home
   assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", projectId: "p/1", n: 4 }), `${scope}#/home?w=w-1&p=p%2F1&r=4`);
   assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", projectId: "p-1", n: -4 }), scope);
   assert.equal(linkFor(scope, { workspaceId: "w-1", open: "request", n: 4 }), scope);
+  // R-107: an Ask's first item on its Project's page; without a page or with a key it can't hold, Home.
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "home", projectId: "p-1", key: "yn-287/local" }), `${scope}#/home?w=w-1&p=p-1&k=yn-287%2Flocal`);
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "home", key: "rail" }), `${scope}#/home?w=w-1`);
+  assert.equal(linkFor(scope, { workspaceId: "w-1", open: "home", projectId: "p-1", key: "../x" }), `${scope}#/home?w=w-1`);
 });
 
 test("a click brings an open Yuzuno window forward and tells it where to go, or opens one", async () => {

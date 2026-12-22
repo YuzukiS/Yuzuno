@@ -2059,6 +2059,8 @@ export function App() {
       setSettingsAt({ editor: "backup", nonce: Date.now() });
       setUpdatesOpen(true);
     } else if (notice.request) openRequest(notice.request.projectId, notice.request.n);
+    // An Ask notice (R-107): its first item, on its Project's page.
+    else if (notice.section) openProject(notice.section.projectId, notice.section.key);
     else if (notice.home) goHome();
     else if (notice.agentId) selectAgent(notice.agentId);
   }, backupRun, refreshRuns);
@@ -2868,7 +2870,7 @@ export function App() {
       setNotice(shell.linkOtherHome);
       return;
     }
-    if (link.projectId) enterProject(link.projectId, undefined, "replace", link.request ? { n: link.request } : undefined);
+    if (link.projectId) enterProject(link.projectId, link.key, "replace", link.request ? { n: link.request } : undefined);
     else goHome();
   }
   /** Opens the report a link names (T-18) over Home; from a message, Back

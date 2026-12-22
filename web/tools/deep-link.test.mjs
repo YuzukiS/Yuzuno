@@ -87,6 +87,13 @@ test("a Home link names its Workspace only, as a push notification opens it (T-2
   for (const text of ["#/home?w=ws-1&r=12", "#/home?w=ws-1&p=p-1&r=0", "#/home?w=ws-1&p=p-1&r=-1", "#/home?w=ws-1&p=p-1&r=1.5", "#/home?w=ws-1&p=p-1&r=x",
     "#/home?w=ws-1&p=p-1&r=012", "#/home?w=ws-1&p=p-1&r=99999999999999999", "#/home?w=ws-1&p=p-1&r=1&r=2"])
     assert.equal(parseHomeLink(text), null, text);
+  // R-107: an Ask's push opens its first item, a section key on a Project's page; never without the page.
+  const section = homeLinkHref("https://phone.example.ts.net/", { workspaceId: "ws-1", projectId: "p-1", key: "yn-287/local" });
+  assert.equal(section, "https://phone.example.ts.net/#/home?w=ws-1&p=p-1&k=yn-287%2Flocal");
+  assert.deepEqual(parseHomeLink(section), { workspaceId: "ws-1", projectId: "p-1", key: "yn-287/local" });
+  assert.equal(homeLinkHref("https://phone.example.ts.net/", { workspaceId: "ws-1", key: "rail" }), "https://phone.example.ts.net/#/home?w=ws-1", "no page, no key");
+  for (const text of ["#/home?w=ws-1&k=rail", "#/home?w=ws-1&p=p-1&k=Rail", "#/home?w=ws-1&p=p-1&k=a/b/c", "#/home?w=ws-1&p=p-1&k=-x", "#/home?w=ws-1&p=p-1&k=a&k=b"])
+    assert.equal(parseHomeLink(text), null, text);
   // A message or Agent link is still read as one, not as a Home.
   assert.equal(parseAppLink("#/agent?w=ws-1&a=agent-a").kind, "agent");
 });

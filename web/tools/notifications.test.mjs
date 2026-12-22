@@ -110,10 +110,22 @@ test("this device's choices: off until turned on; a saved value keeps what it ho
     assert.deepEqual(prefs.parseNotificationPrefs(saved), prefs.defaultNotificationPrefs, JSON.stringify(saved));
   assert.deepEqual(prefs.parseNotificationPrefs({ enabled: true, categories: { finished: false, other: true }, muted: true, extra: 1 }), {
     enabled: true,
-    categories: { needsYou: true, requestAccept: false, failed: true, finished: false, backupFailed: false },
+    categories: { needsYou: true, stageCheck: true, requestAccept: false, failed: true, finished: false, backupFailed: false },
     preview: false,
     muted: true,
   });
+});
+
+test("stage checks are a kind of their own that follows a device's needsYou until chosen (R-107)", () => {
+  // Saved before stage checks: as needsYou was, so a device that turned requests off gets no checks after it updates.
+  assert.equal(prefs.parseNotificationPrefs({ enabled: true, categories: { needsYou: false } }).categories.stageCheck, false);
+  assert.equal(prefs.parseNotificationPrefs({ enabled: true, categories: { needsYou: true } }).categories.stageCheck, true);
+  assert.equal(prefs.parseNotificationPrefs({ enabled: true }).categories.stageCheck, true);
+  // Chosen, it is its own: checks off with requests on, or the other way round.
+  const chosen = prefs.parseNotificationPrefs({ enabled: true, categories: { needsYou: true, stageCheck: false } });
+  assert.equal(prefs.notifies(chosen, { state: "allowed" }, "stageCheck"), false);
+  assert.equal(prefs.notifies(chosen, { state: "allowed" }, "needsYou"), true);
+  assert.equal(prefs.parseNotificationPrefs({ categories: { needsYou: false, stageCheck: true } }).categories.stageCheck, true);
 });
 
 test("a daily backup's failure is a kind of its own, off until chosen, also where an Agent's failure is on (T-196)", () => {
@@ -333,11 +345,47 @@ test("a new Ask in Needs you notifies once; approvals there come from the Agent 
   const ask = { kind: "ask", projectId: "p1", agentId: "a", agentName: "Mori", sectionKey: "release/ship", title: "Ship 0.4 today?", since: "" };
   const approval = { kind: "approval", projectId: "p1", agentId: "b", agentName: "Hana", requestId: "q1", title: "Run npm ci?", since: "" };
   assert.deepEqual(events.askNotices(null, [ask], true), []);
-  assert.deepEqual(events.askNotices([], [ask, approval], true), [
-    { kind: "needsYou", tag: "yuzuno:needsYou:ask:p1/release/ship", title: "Mori asks you", body: "Ship 0.4 today?", home: true },
+  assert.deepEqual(events.askNotices([], [ask, approval], true).map(({ asked, ...notice }) => notice), [
+    { kind: "needsYou", tag: "yuzuno:needsYou:ask:p1/release/ship", title: "Mori asks you", body: "Ship 0.4 today?", home: true,
+      section: { projectId: "p1", key: "release/ship" } },
   ]);
   assert.equal(events.askNotices([], [ask], false)[0].body, "An Ask is waiting for your answer on Home.");
   assert.deepEqual(events.askNotices([ask], [ask, approval], true), []);
+});
+
+// R-107 §2.6: the Asks and checks one publication asks in one request are one notice, worded from what it asks; each
+// device keeps the kinds it wants first, then merges; Later is quiet in the same round, a new round is asked again.
+test("one notice per request per publication, narrowed to this device's kinds before merging (R-107)", () => {
+  const item = (key, mode, extra = {}) => ({ kind: "ask", projectId: "p1", agentId: "a", agentName: "Mori", sectionKey: key, title: `About ${key}`,
+    since: "t12", mode, round: 12, request: 105, version: mode === "check" ? 1 : 3, ...extra });
+  const rail = item("yn-287/rail", "check");
+  const local = item("yn-287/local", "decide", { about: { key: "yn-287/local", version: 3 } });
+  const [one, ...rest] = events.askNotices([], [rail, local], false);
+  assert.deepEqual(rest, [], "one notice for the request");
+  assert.deepEqual([one.kind, one.tag, one.title, one.body, one.section], ["needsYou", "yuzuno:needsYou:ask:p1/R-105",
+    "R-105 · Decide 1 item, check version 1", "Waiting for you on Home.", { projectId: "p1", key: "yn-287/local" }]);
+  const wants = (...kinds) => (kind) => kinds.includes(kind);
+  const decide = events.narrowed(one, wants("needsYou"));
+  assert.deepEqual([decide.title, decide.section.key], ["R-105 · Decide 1 item", "yn-287/local"]);
+  const check = events.narrowed(one, wants("stageCheck"));
+  assert.deepEqual([check.kind, check.title, check.section.key, check.tag], ["stageCheck", "R-105 · Check version 1", "yn-287/rail", one.tag]);
+  assert.equal(events.narrowed(one, wants("finished", "failed")), null, "none it wants: none");
+  // Narrowed first, then merged: a burst counts only what this device keeps.
+  const other = item("yn-300/go", "decide", { request: 106, round: 14 });
+  const many = events.askNotices([], [rail, local, other, item("yn-301/go", "decide", { request: 107 }), item("yn-302/rail", "check", { request: 108 })], false);
+  assert.equal(many.length, 4);
+  const shown = events.merged(many.flatMap((notice) => events.narrowed(notice, wants("stageCheck")) ?? []));
+  assert.deepEqual(shown.map((notice) => notice.title), ["R-105 · Check version 1", "R-108 · Check version 1"]);
+  // Read again, or one answered: nothing. Deferred, then back in the same round: nothing; a new round: asked again.
+  const rounds = new events.AskRounds();
+  assert.deepEqual(events.askNotices(null, [rail, local], false, rounds), [], "the first read tells of nothing");
+  assert.deepEqual(events.askNotices([rail, local], [local], false, rounds), []);
+  assert.deepEqual(events.askNotices([local], [rail, local], false, rounds), [], "back from Later in round 12");
+  const again = events.askNotices([rail, local], [{ ...rail, round: 15, version: 2 }, local], false, rounds);
+  assert.deepEqual(again.map((notice) => notice.title), ["R-105 · Updated: check version 2 again"]);
+  // Of no request: grouped by the report a decision is on, led by who asks.
+  const lone = events.askNotices([], [item("digest", "check", { request: null }), item("digest/go", "decide", { request: null, about: { key: "digest", version: 1 } })], false);
+  assert.deepEqual(lone.map((notice) => [notice.title, notice.tag]), [["Mori · Decide 1 item, check version 1", "yuzuno:needsYou:ask:p1/digest"]]);
 });
 
 // YN-241: a request that comes to wait for the user to accept it, once each time it comes, by its Project and number.

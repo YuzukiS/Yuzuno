@@ -25,12 +25,32 @@ export type Notice = {
   home?: boolean;
   request?: { projectId: string; n: number };
   backup?: { workspaceId: string };
+  /** The section a click opens on its Project's page (R-107): the first item
+   * of an Ask notice that this device kept. */
+  section?: { projectId: string; key: string };
+  /** What an Ask notice tells of, item by item (R-107): narrowed to the kinds
+   * this device wants (`narrowed`), it is worded again from those it keeps. */
+  asked?: Asked;
 };
+
+/** One Ask or check of an Ask notice (R-107). */
+export type AskPart = {
+  kind: "needsYou" | "stageCheck";
+  mode: "check" | "decide" | "ask";
+  key: string;
+  version?: number;
+  /** Asked again in a new round while the user had it. */
+  again: boolean;
+  agentName: string;
+  title: string;
+};
+/** The Asks and checks of one request (or report, or Ask) one read found new. */
+export type Asked = { projectId: string; request: number | null; parts: AskPart[]; preview: boolean };
 
 export type AgentState = Pick<Agent, "id" | "name" | "status" | "pendingCount" | "closedAt" | "workSummary" | "error">;
 
 /** A failure or a request before a finished Turn (T-188: failures and approvals first). */
-const priority: Record<NotificationCategory, number> = { needsYou: 0, requestAccept: 0, failed: 1, backupFailed: 1, finished: 2 };
+const priority: Record<NotificationCategory, number> = { needsYou: 0, stageCheck: 0, requestAccept: 0, failed: 1, backupFailed: 1, finished: 2 };
 const PREVIEW_CHARS = 140;
 /** More at once than this become one notification. */
 export const BURST = 3;
@@ -131,25 +151,99 @@ export function refreshNotices(before: RefreshItem[] | null, after: RefreshItem[
   });
 }
 
+const counted = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
+
+/** An Ask notice worded from the items it tells of, as Core's push words it
+ * (core/src/web_push/notices.rs); none when it keeps none. One Ask alone, of
+ * no request, is told of as before R-107. */
+function worded(asked: Asked, tagged: string): Notice | null {
+  const first = asked.parts[0];
+  if (!first) return null;
+  // Decisions and Asks come first (askNotices): a notice with any is a needsYou.
+  const kind = first.kind;
+  const section = { projectId: asked.projectId, key: first.key };
+  const said = asked.preview && first.title ? clip(first.title) : "";
+  if (asked.parts.length === 1 && first.mode === "ask" && asked.request === null && !first.again)
+    return { kind: "needsYou", tag: tagged, title: `${first.agentName} asks you`, body: said || "An Ask is waiting for your answer on Home.",
+      home: true, section, asked };
+  const count = (mode: AskPart["mode"]) => asked.parts.filter((part) => part.mode === mode).length;
+  const checks = asked.parts.filter((part) => part.mode === "check");
+  const what = [
+    count("decide") ? `decide ${counted(count("decide"), "item", "items")}` : "",
+    count("ask") ? `answer ${counted(count("ask"), "Ask", "Asks")}` : "",
+    checks.length === 1 ? (checks[0].version ? `check version ${checks[0].version}` : "check a report") : checks.length ? `check ${checks.length} reports` : "",
+  ].filter(Boolean).join(", ");
+  const words = asked.parts.every((part) => part.again) ? `Updated: ${what} again` : what.charAt(0).toUpperCase() + what.slice(1);
+  const lead = asked.request === null ? first.agentName : `R-${asked.request}`;
+  return { kind, tag: tagged, title: `${lead} · ${words}`, body: said || "Waiting for you on Home.", home: true, section, asked };
+}
+
+/** A notice as this device shows it (R-107): an Ask notice keeps only the
+ * items of the kinds `wants` takes, and is none when it keeps none; any other
+ * is shown when its kind is wanted. */
+export function narrowed(notice: Notice, wants: (kind: NotificationCategory) => boolean): Notice | null {
+  if (!notice.asked) return wants(notice.kind) ? notice : null;
+  return worded({ ...notice.asked, parts: notice.asked.parts.filter((part) => wants(part.kind)) }, notice.tag);
+}
+
+/** The rounds of Asks this page has read (R-107), by Project, key and round:
+ * an Ask back from Later in the same round is no news. Bounded. */
+export class AskRounds {
+  static readonly KEPT = 512;
+  private order: string[] = [];
+  private known = new Set<string>();
+  has(id: string) {
+    return this.known.has(id);
+  }
+  add(id: string) {
+    if (this.known.has(id)) return;
+    this.known.add(id);
+    this.order.push(id);
+    while (this.order.length > AskRounds.KEPT) this.known.delete(this.order.shift()!);
+  }
+}
+
 /**
- * Notices for Asks that are new in Home's Needs you, and for executors you
- * dispatched that are new there (T-43 S4a: a result waiting for your
- * release, a start that failed, a task blocked). Approvals there are the
- * Agents' requests, which the Agent list already gives. Each opens Home.
+ * Notices for Asks and checks that are new in Home's Needs you (R-107): one
+ * per request (or report they are on, or Ask) with items in a round the read
+ * before did not have, worded from what it asks and opening its first item;
+ * a new round of an Ask the user had is asked again. An Ask back from Later
+ * in a round this page read before (`rounds`) is no news, nor is answering
+ * one. And for executors you dispatched that are new there (T-43 S4a: a
+ * result waiting for your release, a start that failed, a task blocked).
+ * Approvals there are the Agents' requests, which the Agent list already
+ * gives. Each opens Home.
  */
-export function askNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[], preview: boolean): Notice[] {
-  if (!before) return [];
-  const key = (item: NeedsYouItem) => `${item.projectId}/${item.sectionKey ?? ""}`;
-  const seen = new Set(before.filter((item) => item.kind === "ask").map(key));
-  const asks = after
-    .filter((item) => item.kind === "ask" && item.sectionKey && !seen.has(key(item)))
-    .map((item) => ({
-      kind: "needsYou" as const,
-      tag: tag("needsYou", `ask:${key(item)}`),
-      title: `${item.agentName} asks you`,
-      body: preview && item.title ? clip(item.title) : "An Ask is waiting for your answer on Home.",
-      home: true,
+export function askNotices(before: NeedsYouItem[] | null, after: NeedsYouItem[], preview: boolean, rounds: AskRounds = new AskRounds()): Notice[] {
+  const asked = after.filter((item) => item.kind === "ask" && item.sectionKey);
+  const place = (item: NeedsYouItem) => `${item.projectId}/${item.sectionKey}`;
+  // An Ask asked before rounds (an older Core) is one round however often it is read.
+  const round = (item: NeedsYouItem) => `${place(item)}@${item.round ?? item.since}`;
+  const fresh = before ? asked.filter((item) => !rounds.has(round(item)) && !before.some((was) => was.kind === "ask" && round(was) === round(item))) : [];
+  for (const item of [...(before ?? []).filter((was) => was.kind === "ask" && was.sectionKey), ...asked]) rounds.add(round(item));
+  const had = new Set((before ?? []).filter((item) => item.kind === "ask").map(place));
+  const groups = new Map<string, NeedsYouItem[]>();
+  for (const item of fresh) {
+    const group = `${item.projectId}/${item.request ? `R-${item.request}` : item.about?.key ?? item.sectionKey}`;
+    groups.set(group, [...(groups.get(group) ?? []), item]);
+  }
+  const asks = [...groups].flatMap(([group, items]) => {
+    const parts: AskPart[] = items.map((item) => ({
+      kind: item.mode === "check" ? "stageCheck" : "needsYou",
+      mode: item.mode ?? "ask",
+      key: item.sectionKey!,
+      version: item.mode === "check" ? item.version : undefined,
+      again: had.has(place(item)),
+      agentName: item.agentName,
+      title: item.title,
     }));
+    // What to decide or answer first, then what to check (a click opens the first).
+    parts.sort((a, b) => Number(a.kind === "stageCheck") - Number(b.kind === "stageCheck"));
+    const notice = worded({ projectId: items[0].projectId ?? "", request: items[0].request ?? null, parts, preview }, tag("needsYou", `ask:${group}`));
+    return notice ? [notice] : [];
+  });
+  // The first read tells of nothing: it is what later ones are compared with.
+  if (!before) return asks;
   // An executor's need is its Agent and state: in that state again, it is the same need.
   const need = (item: NeedsYouItem) => `${item.agentId}:${item.state ?? ""}`;
   const waiting = new Set(before.filter((item) => item.kind === "executor").map(need));

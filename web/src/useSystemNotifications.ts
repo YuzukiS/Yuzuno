@@ -4,7 +4,7 @@ import type { NeedsYouItem } from "./home/types";
 import { readRefreshes, type RefreshItem } from "./brief-refreshes";
 import { knownDesktopNotifier, readDesktopNotifier, useDesktopNotifier } from "./desktop-notifier";
 import { browserHost, notificationAccess, reachesSystem, showSystemNotification } from "./notification-access";
-import { agentNotices, askNotices, backupNotice, merged, refreshNotices, refreshTurns, requestNotices, type AgentState, type BackupRun, type Notice } from "./notification-events";
+import { agentNotices, AskRounds, askNotices, backupNotice, merged, narrowed, refreshNotices, refreshTurns, requestNotices, type AgentState, type BackupRun, type Notice } from "./notification-events";
 import { resultLine } from "./home/request-accept";
 import { notifies } from "./notification-prefs";
 import { useNotificationPrefs } from "./notification-store";
@@ -110,8 +110,11 @@ export function useSystemNotifications(
     refreshes: RefreshItem[] | null;
     refreshTurnIds: Set<string>;
     shown: Set<string>;
+    /** The rounds of Asks read on this page (R-107): one back from Later in the same round is no news. */
+    rounds: AskRounds;
   };
-  const fresh = (): Seen => ({ workspaceId, agents: null, asks: null, backup: undefined, refreshes: null, refreshTurnIds: new Set(), shown: new Set() });
+  const fresh = (): Seen => ({ workspaceId, agents: null, asks: null, backup: undefined, refreshes: null, refreshTurnIds: new Set(), shown: new Set(),
+    rounds: new AskRounds() });
   const last = useRef<Seen>(fresh());
   const before = () => {
     if (last.current.workspaceId !== workspaceId) last.current = fresh();
@@ -124,7 +127,8 @@ export function useSystemNotifications(
     if (!now.enabled || now.muted || !notices.length) return;
     const host = browserHost(isNative, knownDesktopNotifier());
     const access = notificationAccess(host);
-    const wanted = notices.filter((notice) => notifies(now, access, notice.kind));
+    // Each notice narrowed to the kinds this device wants first (R-107), then merged: an Ask notice says only those.
+    const wanted = notices.flatMap((notice) => narrowed(notice, (kind) => notifies(now, access, kind)) ?? []);
     // In the desktop app the app decides from its window, given `whenAway`
     // (T-188): the page's own reading was not to be trusted there (until
     // YN-199 a minimized Windows window's page said it was visible).
@@ -163,7 +167,7 @@ export function useSystemNotifications(
     if (!asks) return;
     const seen = before();
     const preview = prefs.current.preview;
-    const notices = [...askNotices(seen.asks, asks, preview), ...requestNotices(seen.asks, asks, preview, (item) => resultLine(item.result, null, item.projectId))];
+    const notices = [...askNotices(seen.asks, asks, preview, seen.rounds), ...requestNotices(seen.asks, asks, preview, (item) => resultLine(item.result, null, item.projectId))];
     seen.asks = asks;
     show(notices);
     // eslint-disable-next-line react-hooks/exhaustive-deps
