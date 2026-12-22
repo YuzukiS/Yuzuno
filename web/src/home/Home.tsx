@@ -312,8 +312,11 @@ export function Home({
   const historyEvents = useRef(historyChanges);
   historyEvents.current = historyChanges;
   const manualReads = useRef(0);
+  // The same presses, for the projects' cards: each reads every project's requests again (R-115).
+  const [refreshes, setRefreshes] = useState(0);
   const explicitRefresh = () => {
     manualReads.current++;
+    setRefreshes((n) => n + 1);
     setRefreshing(true);
     reload();
   };
@@ -1168,6 +1171,9 @@ export function Home({
               panels={panels}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
               onOpen={(projectId) => onOpenProject?.(projectId)}
+              workspaceId={workspaceId}
+              summaries={!readOnly && !!workspaceId}
+              refreshes={refreshes}
             />
           </div>
           {/* The design preview has no workspace: its own default layout, not changed. */}

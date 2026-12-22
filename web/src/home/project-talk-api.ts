@@ -300,7 +300,8 @@ const shown = (request: ProjectRequest): ProjectRequest => ({
 });
 
 /** The Project's requests, newest first: the newest page, or those numbered below `before`; `limit` of them (Core's
- * own default, 20, without it). */
+ * own default, 20, without it). `kept` is always a list here; `keptPresent` says whether Core's answer had one, which a
+ * Core from before YN-237 never sends (R-115: such a page says nothing of the older requests it leaves out). */
 export const readRequests = (projectId: string, before?: number, signal?: AbortSignal, limit?: number) => {
   const query = new URLSearchParams();
   if (before) query.set("before", String(before));
@@ -310,6 +311,7 @@ export const readRequests = (projectId: string, before?: number, signal?: AbortS
     ...page,
     requests: page.requests.map(shown),
     kept: (page.kept ?? []).map(shown),
+    keptPresent: Array.isArray(page.kept),
   }));
 };
 

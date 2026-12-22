@@ -1,5 +1,7 @@
-/* The projects on the whole of Home (ProjectList.tsx, R-70): one row a project in Project Priority, as many to a row
- * as fit at 220 px each, else one; its name opens its page. Colours are Home's own (home.css). */
+/* The projects on the whole of Home (ProjectList.tsx, R-70): one card a project in Project Priority, as many to a row
+ * as fit at 220 px each, else one; the whole card opens its page. Under its name, its requests (R-115, design D): a
+ * bar and their numbers. Colours are Home's own (home.css); the bar's three parts are told apart by fill, hatching
+ * and tint, never by colour alone, and each has its words beside it. */
 .project-list {
   display: grid;
   gap: 8px;
@@ -34,24 +36,47 @@
   min-width: 0;
   scroll-margin: 16px;
 }
-.project-list-open {
+/* Cards in one row are as tall as the tallest; each one's words start at its top. */
+.project-list-card {
+  position: relative;
   display: flex;
   flex: 1;
-  align-items: center;
-  gap: 8px;
+  align-self: stretch;
   min-width: 0;
-  min-height: 40px;
-  padding: 8px 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--home-surface);
+}
+.project-list-open {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
   color: inherit;
   font-size: calc(11px + var(--font-adjust, 3px));
   font-weight: 600;
   text-align: start;
 }
+/* Its name alone (no summary read, as in the design preview): centred, as before R-115. */
+.project-list-card:not([data-summary]) .project-list-open {
+  justify-content: center;
+}
 .project-list-open:hover {
   background: color-mix(in srgb, var(--home-soft) 55%, var(--home-surface));
+}
+.project-list-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 22px;
 }
 .project-list-open .project-dot {
   flex: none;
@@ -72,6 +97,106 @@
 }
 .project-list-row > .home-reorder {
   flex: none;
+}
+
+/* The bar (design D §2): in proportion within the project, each part at least 6 px. */
+.project-summary-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+}
+.project-summary-bar.is-empty {
+  display: block;
+  border: 1px dashed color-mix(in srgb, var(--ink) 55%, var(--paper));
+  border-radius: 3px;
+}
+.project-summary-part {
+  flex: 1 1 0;
+  min-width: 6px;
+  border-radius: 3px;
+}
+.project-summary-swatch {
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 8px;
+  border-radius: 2px;
+}
+/* Need you: solid. Waiting on a condition: hatched, outlined. The rest in progress: a tint. */
+.project-summary-part.is-needs,
+.project-summary-swatch.is-needs {
+  background: var(--ink);
+}
+.project-summary-part.is-waiting,
+.project-summary-swatch.is-waiting {
+  background: repeating-linear-gradient(135deg, var(--ink) 0 1.6px, transparent 1.6px 4.4px);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+.project-summary-part.is-doing,
+.project-summary-swatch.is-doing {
+  background: color-mix(in srgb, var(--ink) 30%, var(--paper));
+}
+.project-summary-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 400;
+  line-height: 1.4;
+}
+.project-summary-total {
+  color: var(--ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.project-summary-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.project-summary-key.is-needs {
+  color: var(--ink);
+  font-weight: 700;
+}
+/* A state with no numbers (none, reading, failed), and the line under a count that is the least there is. */
+.project-summary-note {
+  display: block;
+  min-width: 0;
+  color: var(--home-ink-2);
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 400;
+  line-height: 1.4;
+}
+.project-summary-legend + .project-summary-note {
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.project-summary-failed {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+/* Retry is its own button in the card's corner, not part of the one that opens the page; the words stay clear of it. */
+.has-retry .project-summary-failed {
+  padding-right: 62px;
+}
+.project-list-retry {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--home-surface);
+  color: var(--ink);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.project-list-retry:hover {
+  border-color: var(--home-ink-2);
 }
 @media (max-width: 520px) {
   .project-list-note {
