@@ -50,6 +50,9 @@ export const BRIEF_LIMITS = {
   tabs: 6,
   titleChars: 120,
   questionChars: 500,
+  // A decision attached to a report (R-107): the blocks of that report's
+  // version it names as its evidence.
+  aboutEvidence: 8,
   // A proposal's words (YN-237 ④): what the new request would ask, as the
   // user's words of a request are read: why, its effect, what it would do.
   proposalChars: 2000,
@@ -714,7 +717,8 @@ const element = z.discriminatedUnion("type", [
 ]);
 const bodySchema = z.strictObject({ root: id, elements: z.record(id, element) });
 
-const replyOption = z.strictObject({ id, label: short });
+// detail (R-107): what choosing it leads to, shown under its label.
+const replyOption = z.strictObject({ id, label: short, detail: text.optional() });
 const approach = z.strictObject({ id, label: short, detail: text.optional() });
 const askSchema = z.strictObject({
   question: z.string().trim().min(1).max(L.questionChars),
@@ -735,7 +739,20 @@ const askSchema = z.strictObject({
     title: z.string().trim().min(1).max(L.titleChars),
     text: z.string().trim().min(1).max(L.proposalChars),
   }).optional(),
+  // A decision on a report (R-107): the report under the same topic it is
+  // asked about, the version Core binds it to (its own once the update is
+  // written) and the blocks of it the user should read first.
+  about: z.strictObject({
+    key: z.string().regex(BRIEF_KEY_PATTERN, "Use the report's key, topic or topic/sub, under this ask's topic."),
+    version: z.number().int().min(1).optional(),
+    evidence: z.array(id).min(1).max(L.aboutEvidence).optional(),
+  }).optional(),
+  // The option (or choice) you recommend (R-107), by its id.
+  recommend: id.optional(),
 });
+// A report that asks the user to check this version of it (R-107): Core
+// answers it with fixed replies (fine, feedback, later, a question).
+const checkSchema = z.strictObject({ question: z.string().trim().min(1).max(L.questionChars).optional() });
 
 /** A proposal's replies (YN-237 ④), by their ids: open it as a new request linked to this one, fold it into this one,
  * or note it for later. Only "new" makes Core do anything; the other two reach the lead as any reply does. */
@@ -755,6 +772,7 @@ const sectionSchema = z.strictObject({
   title: z.string().trim().min(1).max(L.titleChars),
   body: bodySchema,
   ask: askSchema.optional(),
+  check: checkSchema.optional(),
   status: statusSchema.optional(),
   time: timeSchema.optional(),
   attachments: z.array(attachmentSchema).max(L.attachments).optional(),
@@ -791,7 +809,12 @@ export const BRIEF_PROBLEM_CODES = {
   ask_without_reply: "An ask without options, freeText, form or choice.",
   invalid_proposal: `A proposal's ask whose options are not new, merge and later, or that also offers a form or a choice.`,
   status_required: "kind status without status.",
-  misplaced_field: "ask or status on a section of another kind.",
+  misplaced_field: "ask or status on a section of another kind, or check on one that is not a report.",
+  about_other_topic: "An ask's about names a key outside the ask's own topic, or the ask's own key.",
+  about_with_gate: "An ask with both about and gate: a gate's approval is asked on its own.",
+  about_with_proposal: "An ask with both about and proposal: a proposal is asked on its own.",
+  decision_detail_required: "An ask with about whose option or approach has no detail: a decision says what each choice leads to.",
+  recommend_unknown: "An ask's recommend that names none of its options or approaches.",
   root: "The root is not a BriefBody.",
   component_count: `Fewer than 1 or more than ${L.components} components.`,
   not_a_tree: `Elements are shared, cyclic or deeper than ${L.depth} levels.`,
@@ -874,6 +897,8 @@ export class BriefError extends ResultError {
 
 type Path = (string | number)[];
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+/** A key's topic: the part before its slash, the whole key without one. */
+const topicOf = (key: string) => key.split("/")[0];
 function valueAt(value: unknown, path: Path): unknown {
   for (const step of path) {
     if (!value || typeof value !== "object") return undefined;
@@ -1574,7 +1599,26 @@ export function checkBriefSection(envelope: unknown, previousBody?: unknown): Br
     const ids = (options ?? []).map((o) => o.id);
     if (section.ask.proposal && (form || choice || ids.length !== PROPOSAL_OPTIONS.length || !PROPOSAL_OPTIONS.every((id) => ids.includes(id))))
       add(problem("invalid_proposal", "ask.reply", `A proposal's reply is options with the ids ${PROPOSAL_OPTIONS.join(", ")} (labels yours, e.g. "Open a new request", "Fold into R-n", "Note it for later"), with freeText if you like; no form or choice.`, "ask"));
+    // A decision on a report (R-107): under the report's topic, on its own, and each choice says where it leads.
+    const { about, recommend } = section.ask;
+    if (about) {
+      if (about.key === section.key || topicOf(about.key) !== topicOf(section.key))
+        add(problem("about_other_topic", "ask.about.key", `about names a report under this ask's own topic ${topicOf(section.key)}, e.g. ${topicOf(section.key)} or ${topicOf(section.key)}/result, and not the ask's own key.`, "ask"));
+      if (section.ask.gate)
+        add(problem("about_with_gate", "ask.about", "A gate's approval is asked on its own: leave out about, or ask the decision in another ask.", "ask"));
+      if (section.ask.proposal)
+        add(problem("about_with_proposal", "ask.about", "A proposal is asked on its own: leave out about, or ask the decision in another ask.", "ask"));
+      const bare = [...(options ?? []).map((o, index) => [o, `ask.reply.options.${index}.detail`] as const),
+        ...(choice ? [[choice.a, "ask.reply.choice.a.detail"] as const, [choice.b, "ask.reply.choice.b.detail"] as const] : [])]
+        .find(([option]) => !option.detail?.trim());
+      if (bare)
+        add(problem("decision_detail_required", bare[1], `A decision on a report says what each choice leads to: give "${bare[0].id}" a detail, e.g. "Pushes and opens one PR; nothing merges by itself".`, "ask"));
+    }
+    if (recommend !== undefined && !ids.includes(recommend) && choice?.a.id !== recommend && choice?.b.id !== recommend)
+      add(problem("recommend_unknown", "ask.recommend", `recommend names one of this ask's options or approaches by id; "${recommend}" is none of them.`, "ask"));
   }
+  if (section.check && section.kind !== "report")
+    add(problem("misplaced_field", "check", `check is only for kind report; this section is ${section.kind}. A status changes as its facts do, so ask about it in an ask, or put a report with check.`, "sections"));
   const files = new Map<string, NonNullable<BriefSection["attachments"]>[number]>();
   (section.attachments ?? []).forEach((attachment, index) => {
     const at = `attachments.${index}`;
@@ -2515,7 +2559,8 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `- markdown instead of body, for a section that is text: Core makes the body one Markdown block "text" under the BriefBody, then "files", an Attachments block of every registered attachment; size (${CARD_SIZES.join(", ")}) names the card's size, as summary {lead:"text", size}. Give body or markdown, not both. It works for every kind: an ask's explanation, a status's state. A later edit or patch reaches the text at /elements/text/props/text, e.g. {op:"put", key:"release", kind:"report", title:"core.25 is out", markdown:"**core.25** is installed; the two regressions are fixed in core.26.", size:"small"}.`,
     `edit {op:"edit", key, elements:{<id>: {type, props, children?}}, status?} replaces blocks of a section you own by id and keeps the rest as it was: the other blocks and their order, title, attachments, time and the ask's state. Each id is one the body already has, or a new block named as a child by a block you edit; the root is not edited (rearrange with put). Core checks the whole section again. For a status section, status {asOf, validFor} says when its facts are from; an edit of blocks or a patch that sends none sets asOf to the time of the write and keeps validFor (an edit of task alone keeps asOf), and an edit may send status alone, without elements. Day to day, edit the blocks that changed, e.g. {op:"edit", key:"overview", elements:{progress:{type:"Plan", props:{steps:[...]}}}}; put a section to create it or change its layout.`,
     `patch {op:"patch", key, patch:[...], status?} changes single values of a section you own by RFC 6902 operations (add, remove, replace, move, copy, test) on its body; each path (and from) is a JSON Pointer into body, e.g. {op:"patch", key:"work", patch:[{op:"replace", path:"/elements/tasks/props/items/1/note", value:"Merged."}]}. On an array, @<id> names its one item whose id is <id> wherever an index can go, so the path stays right when items are added or reordered: /elements/runs/props/rows/@r8/cells/status is the status of row r8; as the last token of add it is the place before that item. Indices, - and object keys mean what they always do (on an object @x is the key "@x"), and an id is unescaped like any token (~1 is /). It keeps what edit keeps and Core checks the whole section again; it may also add a block and name it under the root (/elements/<id>, then /elements/<root>/children/-). Operations apply in order; a path or from that is not in the body (an @<id> that names no item, or two), a from of "" (the whole body) for move or copy, or a test whose value differs, refuses the change (patch_path, patch_test), and so does a patch that would build a body far over the limit (too_large); nothing is changed then. Use it for one note, one state or one value; edit to replace whole blocks; put to create a section or change its title.`,
-    `Other changes: {op:"resolve", key} resolves your ask; {op:"remove", key} removes your section (reports and status go to history); {op:"claim", key} takes an orphaned section of your Project; change it in a later brief_update, not in the one that claims it.`,
+    `- check (a report's put): {question?} asks the user to check this version of the report, the report itself being what is checked: write no separate ask for it. Home answers it with fixed replies: it looks fine, feedback in their words, later, or a question; without question Home asks "Please check version N". Until it is resolved the report shows no Seen and stays on Home, and its Task's request waits for it before it can be accepted. A check approves nothing that can't be undone: its "fine" is a message to you, never a release, merge or authorization. resolve the report's key once you have taken the answer in: the check closes and the report stays until the user marks it seen. While it is unresolved, the report can't be removed or put without check (check_unresolved). Not on a status, whose version changes with its facts (misplaced_field).`,
+    `Other changes: {op:"resolve", key} resolves your ask, or a report's check (the report stays); {op:"remove", key} removes your section (reports and status go to history); {op:"claim", key} takes an orphaned section of your Project; change it in a later brief_update, not in the one that claims it.`,
     `brief_get's you.recentlyLeft lists your sections that left the live Brief in the last ${L.historyDays} days and are not live again, newest first, at most ${L.recentlyLeft}: {key, kind, title, version, reason, at}, reason seen (the user marked that version seen), removed, resolved or archived (the Task of its card ended); recentlyLeftMore counts the rest. An edit, resolve, remove or claim naming one of them is refused with not_found, saying why it left; put writes it again.`,
     `Only a section's owner changes it, but for a Task's card (above). To add to another Agent's section, put your own section under its key as topic/sub; Home shows them together with each author.`,
     `Pass expectedVersion from brief_get. On version_conflict the rejection includes latest: the Brief's version, the sections you change as they are now and every section's index entry (brief_get keys reads any other whole); merge and retry with a new requestId. Nothing requires an update each turn; noChange:true is still accepted and changes nothing.`,
@@ -2534,7 +2579,15 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `The user's answer reaches you as an ordinary message quoting the section. The ask then shows "replied": it leaves Needs you, and brief_get lists it in you.repliedAsks (key, title, repliedAt, the reply in short, updatedSinceReply). It stays until you resolve it with {op:"resolve", key}; nothing closes it for you.`,
     `The user may also write to you about an ask without answering it (Home's "Wait, what?"): a message that begins "Note from the user on Home" and names the version they saw. A note chooses nothing, answers nothing of a form and approves nothing; the ask stays as it was, open in Needs you or replied. Take it as a question or a remark: revise the ask (edit or put it), or resolve or remove it if it no longer applies, and act on no option as chosen.`,
     `When to resolve: a preference or information you asked for, once you have taken it in; an action the reply authorizes, only after that action is confirmed done and its result is on the existing Task or a Brief section. A green CI or a whole Task being done is not that action. While it runs, or after it fails, keep the ask replied and report progress on the Task or Brief: edit keeps it replied, while put asks it again. Ask again only when the user has something new to decide. A reply executes nothing by itself: act on what the user has authorized, an explicit reply included, without asking for it again, and never infer a retry, merge or wider permission from an answer that does not grant it.`,
-    `brief_get's you.openAsks counts your unresolved asks, open or replied.`,
+    `- about {key, version?, evidence?}: a decision on a report (R-107). Put the report and its decisions in one brief_update: each decision is an ask under the report's topic whose about names the report (a live report of this Project: about_not_report; under the ask's own topic: about_other_topic). Home shows the decisions inside the report's card, its conclusion, figure and conditions above their options, as one entry of the user's Needs you. Core binds about.version to the report's version as this update leaves it; one you write must be that version (about_version_mismatch). evidence names up to ${L.aboutEvidence} blocks of that version the user should read first (about_evidence_unknown when it has no such block). Every option and approach of a decision has a detail (decision_detail_required). Not with gate or proposal (about_with_gate, about_with_proposal).`,
+    `- detail (on an option, as on an approach): what choosing it leads to, e.g. "Pushes and opens one PR; nothing merges by itself". recommend: the id of the option or approach you recommend (recommend_unknown when it names none); Home marks it.`,
+    `Which to use. A stage result the user should look over: a report with check. A next step that needs the user's authorization, with a report it rests on: a decision on that report (about). Authorization to go on with no report: an ask under the Task's card (yn-90/go-on), without about. A preference: an ask of its own, outside any request. A periodic report or an announcement: a report alone, read only.`,
+    `Write a decision to be decided on the spot: question is the question; the ask's body says in 1-3 sentences why it is asked now; what was checked and what was not goes in the report's summary.conditions; each option's detail says what it leads to, and recommend names your choice; the longer background stays in the report's body or details.`,
+    `One intent per report at a time: read only, a check, or decisions (intent_mixed otherwise). While a report's check is unresolved, no decision may be put about it; a put of a report with check resolves, in the same update, every decision still open about it. To ask for a check and a decision in one publication, use two reports of the same request.`,
+    `Rounds: a put of a report with check, a new ask, and a put of an ask whose question, options (detail and recommend too), about or body changed start a new round: Home asks again, a later of the user's ends, and the user is notified once per request and update, a check and decisions of one update in one notice. edit and patch never start one: use them to fix words, and put when the evidence or scope changes. A put of a report with decisions still open about it must, in the same update, put each again (asking it anew) or resolve it (withdrawing it), else about_outdated names them; an answered decision stays the user's answer to the version they saw.`,
+    `The user's reply is bound to the version they saw: Home never sends it to a newer one. When an ask or the report it is about changed since, Home shows what changed and the user sends again for the new version, or answers it afresh in a new round.`,
+    `Who handles a reply: it goes to the Agent that does the work (the responsible Agent of the Task's card it is under, else its owner; a decision's to the responsible Agent of its report's Task), and only the ask's owner resolves it. When they differ (a lead's ask under an executor's card), the recipient acts on it, puts the outcome on its Task and tells the owner (task_comment with notifyAgentId); Core sends the owner one copy, and the owner resolves it. Write a decision on an executor's work as that executor, its report and its ask in one update, so the one who acts also resolves; a lead who asks for an executor resolves its own ask.`,
+    `brief_get's you.openAsks counts your unresolved asks and checks, open or replied.`,
     `Answers never execute actions: nothing in a Brief merges, deploys or approves; Core approvals stay separate. The one thing a reply makes Core do is a proposal's new: open that request.`,
   ],
   content: [
@@ -2634,6 +2687,10 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `- invalid_task: task names no Task, a Task of another Project or an archived one, or comes from a member who is not a lead (see sections).`,
     `- not_card_responsible: an executor's report or status sub-topic outside the card of the Task it is the current executor of (see sections).`,
     `- visual_dropped: a put of a report leaves out the card's figure or a structured block its last version showed, and drops does not name them; the reason lists them with how to keep them (see sections).`,
+    `- about_not_report, about_version_mismatch, about_evidence_unknown: a decision's about names no live report of this Project, a version other than the one this update leaves it at, or a block that version does not have (see ask).`,
+    `- intent_mixed: a decision about a report whose check is unresolved, or a report put with check while a decision about it stays open (see ask).`,
+    `- about_outdated: a put of a report that leaves decisions about it open; put each again or resolve it in the same update (see ask). about_open: removing a report while a decision about it is open.`,
+    `- check_unresolved: removing a report whose check is unresolved, or putting it without check (see sections).`,
     `- not_project_lead, refresh_report_only, refresh_invalid, refresh_needs_user_turn, refresh_too_often, refresh_limit: a refresh from a member who is not a lead, on a section that is not a report, that does not read, made or made faster outside a Turn the user started, more often than the user allows, or one more than the user allows on at once (see refresh).`,
     `Repairs: when a section fails these checks for a slip Core can fix without guessing, Core repairs it and accepts the update instead: the answer (and a validateOnly check that passes) lists repairs {code, path, reason, guide}, at most ${L.callProblems} in all (moreRepairs counts the rest), a section that needs more than ${L.repairsPerSection} is refused as sent, and Home marks the section while a repair stays: a put replaces them all; an edit removes those of the blocks it replaces, and those of the section as a whole (its tree, the root's layout, an ask's options) stay until a put. Send it right next time: the repairs say what Core changed. Outside the body Core repairs only an ask's reply options (reply_options), and a put's unused registration is shown in the body, never changed or removed: it never repairs key, kind, title, the ask's question or its other replies, status, time or an attachment's registration, nor an ask without a usable reply, anything over a limit, a reference to a file, source or research record, a ResearchDesk or Sources block, or content a component needs and you did not give (a Finding's source). When the repaired section still fails, the rejection lists the problems of the section as you sent it. Codes:`,
     ...Object.entries(BRIEF_REPAIR_CODES).map(([code, meaning]) => `- ${code}: ${meaning}`),

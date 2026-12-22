@@ -187,7 +187,7 @@ export function reportPlace(link: Pick<ReportLink, "key" | "version" | "sectionI
 }
 
 /** The report link to a section as Home shows it. */
-export function linkTo(projectId: string, section: Section): Omit<ReportLink, "workspaceId"> {
+export function linkTo(projectId: string, section: Pick<Section, "key" | "version"> & { id?: Section["id"] }): Omit<ReportLink, "workspaceId"> {
   return {
     projectId,
     key: section.key,

@@ -11,9 +11,14 @@ import { api, HttpError } from "./api";
 import type { NotificationCategory, NotificationPrefs } from "./notification-prefs";
 
 /** What Core pushes: a Turn ended (finished or failed), an Agent needs you,
- * or a request waits for you to accept it (YN-241). */
-export type PushKind = "needsYou" | "requestAccept" | "finished" | "failed";
-export const pushKinds: PushKind[] = ["needsYou", "requestAccept", "failed", "finished"];
+ * a report asks you to check its version (R-107), or a request waits for you
+ * to accept it (YN-241). */
+export type PushKind = "needsYou" | "stageCheck" | "requestAccept" | "finished" | "failed";
+export const pushKinds: PushKind[] = ["needsYou", "stageCheck", "requestAccept", "failed", "finished"];
+/** Tells Core the kinds name stageCheck on their own (R-107): a subscription
+ * without it gets checks when it gets needsYou. A Core from before stage
+ * checks refuses stageCheck (push_kind_unknown). */
+const KINDS_FORMAT = 2;
 
 /** Whether this device can have them:
  * - `available`: the Home Screen app on an iPhone or iPad, from a secure page.
@@ -123,13 +128,14 @@ export async function enablePush(host: PushHost, kinds: PushKind[], stale?: Push
   const { publicKey } = await api<{ publicKey: string }>("/push/key", { method: "POST", body: "{}" });
   const subscription = await registration.pushManager.getSubscription()
     ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: base64url(publicKey) });
-  const state = await api<PushState>("/push/subscriptions", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), kinds }) });
+  const state = await api<PushState>("/push/subscriptions", { method: "POST",
+    body: JSON.stringify({ ...subscription.toJSON(), kinds, kindsFormat: KINDS_FORMAT }) });
   return { permission, state };
 }
 
 /** Tells Core what this device wants now (the same subscription, new kinds). */
 export async function updatePushKinds(subscription: PushSubscription, kinds: PushKind[]): Promise<PushState> {
-  return api<PushState>("/push/subscriptions", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), kinds }) });
+  return api<PushState>("/push/subscriptions", { method: "POST", body: JSON.stringify({ ...subscription.toJSON(), kinds, kindsFormat: KINDS_FORMAT }) });
 }
 
 /** What Core says of this device's subscription. */

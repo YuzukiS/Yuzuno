@@ -53,6 +53,15 @@ pub(super) fn set_order(store: &Store, ids: &[String]) -> Result<Vec<String>> {
     Ok(effective(&projects, ids))
 }
 
+/// The request an ask or a check is part of (R-107): the first by number of
+/// those routed to the task it is the card of (`Cards::binding`, its own task,
+/// its card's under its topic, a gate's or its executor's). None for one of
+/// no request's task.
+pub(super) fn asked_in(db: &Connection, row: &sections::Row) -> Result<Option<i64>> {
+    let Some(task) = cards::Cards::new(db).binding(row)? else { return Ok(None) };
+    Ok(crate::project_requests::requests_of_task(db, &task)?.first().map(|(n, _)| *n))
+}
+
 fn time(at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(at).ok().map(|at| at.with_timezone(&Utc))
 }
@@ -292,10 +301,26 @@ impl<'a> Waiting<'a> {
                 }
                 let since = row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone());
                 let mut item = json!({"kind":"ask","projectId":id,"agentId":row.owner_id,
-                    "agentName":self.owner(&row).name,"sectionKey":row.key,"title":row.data["title"],"since":since});
+                    "agentName":self.owner(&row).name,"sectionKey":row.key,"title":row.data["title"],"since":since,
+                    "version":row.version});
                 // An executor's gate (T-43 S4): the rail shows its executor waiting for you.
                 if row.data["ask"]["gate"].is_object() {
                     item["gate"] = row.data["ask"]["gate"].clone();
+                }
+                // What it asks (R-107): a check of a report, a decision on one, or an ask; the round it was asked in
+                // and the request it is part of, which Home groups an entry and a notice by.
+                item["mode"] = json!(row.mode());
+                if let Some((report, version)) = row.about() {
+                    item["about"] = json!({"key":report,"version":version});
+                }
+                if let Some(round) = row.data["askRound"]["brief"].as_i64() {
+                    item["round"] = json!(round);
+                }
+                let request = asked_in(db, &row)?;
+                item["request"] = json!(request);
+                // Its name, which titles the request's one entry.
+                if let Some(n) = request {
+                    item["requestTitle"] = json!(crate::project_requests::request_name(db, id, n)?);
                 }
                 needs.push((priority, time(&since), item));
             }
@@ -390,7 +415,7 @@ impl<'a> Shown<'a> {
         // apart from `seen`, which a report's Seen mark sets.
         if row.live {
             section["opened"] = self.opened.get(&row.identity).map(|(version, at)| json!({"version":version,"at":at})).into();
-            if let Some(notes) = self.notes.get(&row.identity).filter(|_| row.kind == "ask") {
+            if let Some(notes) = self.notes.get(&row.identity).filter(|_| row.carries_ask()) {
                 section["ask"]["notes"] = json!(notes);
             }
         }
@@ -605,6 +630,15 @@ pub(super) struct ReplyInput {
     /// Never with `version`, which is a card's.
     #[serde(default)]
     pub ask_version: Option<i64>,
+    /// A reply to an ask from a Home that knows rounds (R-107): the version of
+    /// the ask on screen when the user confirmed it, which must be the version
+    /// sent (`ask_version`). A Home without it predates them (ask_reply).
+    #[serde(default)]
+    pub shown_version: Option<i64>,
+    /// A reply to a report's check or to a decision on a report (R-107): the
+    /// version of that report the user saw, which must be its version now.
+    #[serde(default)]
+    pub about_version: Option<i64>,
     #[serde(default)]
     pub workspace_id: Option<String>,
     /// A form's answers (T-9), beside the text Home writes of them: by
@@ -664,7 +698,8 @@ pub(super) struct FormReply {
 /// read back only to show the reply (input_origin::annotate), never sent to
 /// the Agent. Nothing in it is read from the section as it is later.
 fn snapshot(project: &str, row: Option<&sections::Row>, title: Option<&str>, choice: Option<&(String, String)>, text: Option<&str>, form: Option<Value>) -> Value {
-    let ask = row.filter(|row| row.kind == "ask").map(|row| &row.data["ask"]);
+    let asked = row.map(sections::ask_of).filter(Value::is_object);
+    let ask = asked.as_ref();
     let options = ask.map(|ask| {
         let reply = &ask["reply"];
         let mut options: Vec<&Value> = reply["options"].as_array().into_iter().flatten().collect();
@@ -685,6 +720,24 @@ fn snapshot(project: &str, row: Option<&sections::Row>, title: Option<&str>, cho
         "text":text,
         "form":form,
     })
+}
+
+/// `snapshot` of a reply to a decision or a report's check (R-107), with the
+/// report it was about as the user saw it: its key, version, title and the
+/// first words of its lead, so the answered decision says which version it
+/// was an answer to however the report changes after.
+fn snapshot_about(mut kept: Value, about: Option<&sections::Row>, check: bool) -> Value {
+    if let Some(report) = about {
+        let body = &report.data["body"];
+        let lead = body["elements"][body["root"].as_str().unwrap_or_default()]["props"]["summary"]["lead"].as_str()
+            .and_then(|lead| body["elements"][lead]["props"]["text"].as_str())
+            .map(|text| text.chars().take(300).collect::<String>());
+        kept["about"] = json!({"key":report.key,"version":report.version,"title":report.data["title"],"lead":lead});
+        if check {
+            kept["check"] = json!(true);
+        }
+    }
+    kept
 }
 
 /// A form reply's answers (T-9) as the ask's version offered them: each
@@ -782,7 +835,7 @@ fn delivery(kept: &sections::KeptReply) -> Option<Value> {
 /// version's form labels them, only while the ask is still that version and the reply's text says exactly those
 /// answers (form_answers), so nothing is guessed: a note beside them, or any other text, leaves the reply as sent.
 fn answered(row: &sections::Row, project: &str, kept: &sections::KeptReply) -> Option<Value> {
-    if row.kind != "ask" || !matches!(row.ask_state.as_deref(), Some("replied" | "resolved")) {
+    if !row.carries_ask() || !matches!(row.ask_state.as_deref(), Some("replied" | "resolved")) {
         return None;
     }
     if let Some(snapshot) = &kept.snapshot {
@@ -819,7 +872,8 @@ fn with_options(mut snapshot: Value, row: &sections::Row, kept: &sections::KeptR
 
 /// The option of an ask's reply with this id: (id, label).
 pub(super) fn choice(row: &sections::Row, id: &str) -> Option<(String, String)> {
-    let reply = &row.data["ask"]["reply"];
+    let asked = sections::ask_of(row);
+    let reply = &asked["reply"];
     let mut options: Vec<&Value> = reply["options"].as_array().into_iter().flatten().collect();
     options.extend([&reply["choice"]["a"], &reply["choice"]["b"]]);
     options.into_iter().find(|option| option["id"] == id).map(|option| {
@@ -885,7 +939,8 @@ pub(super) fn compose_note(project: &str, row: &sections::Row, text: &str) -> St
 /// The section's question (or title) quoted, one `> ` line each.
 fn quote_question(message: &mut String, row: &sections::Row) {
     let title = row.data["title"].as_str().unwrap_or_default();
-    let quoted = row.data["ask"]["question"].as_str().filter(|_| row.kind == "ask").unwrap_or(title);
+    let asked = sections::ask_of(row);
+    let quoted = asked["question"].as_str().unwrap_or(title);
     let quoted: String = quoted.chars().take(500).collect();
     for line in quoted.lines() {
         message.push_str(&format!("> {line}\n"));
@@ -906,7 +961,7 @@ fn quote(mut message: String, row: &sections::Row, choice: Option<&(String, Stri
     if let Some(note) = note.map(str::trim).filter(|note| !note.is_empty()) {
         message.push_str(&format!("\nWith these answers, the user wrote:\n{note}\n"));
     }
-    if row.kind == "ask" {
+    if row.carries_ask() {
         // How the owner closes it, in short: the whole rule is the Brief's
         // hard rule 4 in the MCP server instructions and the guide's part ask.
         message.push_str(&format!(
@@ -1240,13 +1295,21 @@ fn said_digest(choice: Option<&str>, text: &str, form: Option<&FormReply>, image
 /// written on (ask_notes), and the ask stays as it was.
 async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, version: i64) -> Result<MessageReceipt> {
     let key = input.key.clone().context("A reply to an ask names its section")?;
-    let (id, wanted) = (project.clone(), key.clone());
-    let (workspace, name, current) = ws.stored(move |store| {
+    let (id, wanted, seen_about) = (project.clone(), key.clone(), input.about_version);
+    let (workspace, name, current, report_now, report_seen) = ws.stored(move |store| {
         let workspace = store.workspace_id()?;
         let db = store.db.read()?;
         let labels = crate::projects::project_labels(&db)?;
         let (name, _) = labels.get(&id).context("project_not_found: no Project has this ID")?;
-        Ok((workspace, name.clone(), sections::find(&db, &id, &wanted, None)?))
+        let current = sections::find(&db, &id, &wanted, None)?;
+        // The report a decision is about (R-107): as it is now, and the version the user saw.
+        let about = current.as_ref().and_then(|row| row.data["ask"]["about"]["key"].as_str().filter(|_| row.kind == "ask")).map(str::to_owned);
+        let (now, seen) = match &about {
+            Some(report) => (sections::live_key(&db, &id, report)?,
+                match seen_about { Some(version) => sections::find(&db, &id, report, Some(version))?, None => None }),
+            None => (None, None),
+        };
+        Ok((workspace, name.clone(), current, now, seen))
     }).await?;
     if input.workspace_id.as_deref() != Some(workspace.as_str()) {
         return Err(not_submitted(
@@ -1294,12 +1357,47 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         // The first send's files: a retry carries them again.
         (ws.send_message_from(&input.agent_id, previous.input, Vec::new(), previous.files, None).await?, false)
     } else {
+        // Bound to the version the user saw (R-107), and never sent to another: a Home that says which version was
+        // on screen when the user confirmed (shownVersion) sends that version; one that does not predates rounds and
+        // answers only a plain ask that is still the version it sent. A check or a decision needs the report's
+        // version too, which only a newer Home sends.
+        let live = current.as_ref().filter(|row| row.live && row.unresolved_ask());
+        let bound = live.is_some_and(|row| row.is_check() || row.about().is_some());
+        let refused = |code: &str, why: String| not_submitted(format!("{code}: {why} Nothing was sent, and your reply is kept."));
+        match input.shown_version {
+            None if bound => return Err(refused("report_version_required", format!(
+                "`{key}` is about a report, and this Home window predates answers bound to the version of the report you saw. \
+                 Reload Home and answer again."))),
+            None if live.is_some_and(|row| row.version != version) => return Err(refused("refresh_required", format!(
+                "`{key}` changed after this Home window showed version {version}, and the window is older than Core, so it can't \
+                 show what changed. Reload Home and answer again."))),
+            Some(on_screen) if on_screen != version => return Err(refused("shown_version_mismatch", format!(
+                "this reply was confirmed on version {on_screen} of `{key}` but sent for version {version}; Core does not guess \
+                 which one you meant. Answer again."))),
+            _ => {}
+        }
+        if let (Some(row), Some(_)) = (shown.as_ref(), input.shown_version) {
+            let report = match row.about() {
+                Some((report, _)) => Some((report, report_now.as_ref().map(|now| now.version))),
+                None if row.is_check() => Some((row.key.as_str(), Some(row.version))),
+                None => None,
+            };
+            if let Some((report, now)) = report {
+                match input.about_version {
+                    None => return Err(refused("report_version_required", format!(
+                        "`{key}` is about the report {report}, and this reply does not say which version of it you saw. Answer again."))),
+                    Some(seen) if Some(seen) != now => return Err(refused("report_changed", format!(
+                        "the report {report} changed after you saw version {seen}. Look at what changed and answer again."))),
+                    _ => {}
+                }
+            }
+        }
         let Some(row) = &shown else {
             let (code, why) = match &current {
                 None => ("section_removed", "it is no longer on Home"),
                 Some(row) if row.history_reason.as_deref() == Some("removed") => ("section_removed", "its author removed it"),
                 Some(row) if row.kind == "ask" && row.history_reason.as_deref() == Some("archived") => ("ask_archived", "its task has ended"),
-                Some(row) if row.kind == "ask" && !row.unresolved_ask() => ("ask_resolved", "its author resolved it"),
+                Some(row) if row.carries_ask() && !row.unresolved_ask() => ("ask_resolved", "its author resolved it"),
                 _ => ("ask_changed", "it changed after you began this reply"),
             };
             return Err(not_submitted(format!(
@@ -1318,8 +1416,9 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         // The user's own words as the reply showed them: beside a form's
         // answers, its note.
         let words = if form.is_some() { note } else { extra_text(chosen.as_ref(), &input.text) };
+        let about = if row.is_check() { Some(row) } else { report_seen.as_ref() };
         let mut origin = json!({"kind":"home","projectId":project,"key":key,"version":version,"sectionId":row.identity,"workspaceId":workspace,"reply":digest,
-            "home":snapshot(&name, Some(row), None, chosen.as_ref(), words, form)});
+            "home":snapshot_about(snapshot(&name, Some(row), None, chosen.as_ref(), words, form), about, row.is_check())});
         // A note says so beside its snapshot, which stays the shape Core writes (input_origin).
         if noting {
             origin["intent"] = json!("note");
@@ -1336,7 +1435,7 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
             text: if noting {
                 compose_note(&name, row, &input.text)
             } else {
-                let answer = compose_answer(&name, row, chosen.as_ref(), &input.text, note);
+                let answer = with_lines(compose_answer(&name, row, chosen.as_ref(), &input.text, note), &answer_lines(row, &input.agent_id));
                 match &proposal {
                     Some(proposal) => format!("{answer}{}", proposal_said(proposal, chosen.as_ref())),
                     None => answer,
@@ -1402,7 +1501,8 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         let kept = shown.as_ref().map(|row| {
             let answers = input.form.as_ref().and_then(|form| form_answers(row, form, &input.text).ok());
             let words = if input.form.is_some() { note } else { extra_text(chosen.as_ref(), &input.text) };
-            snapshot(&name, Some(row), None, chosen.as_ref(), words, answers)
+            let about = if row.is_check() { Some(row) } else { report_seen.as_ref() };
+            snapshot_about(snapshot(&name, Some(row), None, chosen.as_ref(), words, answers), about, row.is_check())
         });
         let (store, key, id, images, files) = (ws.store.clone(), key.clone(), project.clone(), input.images.clone(), input.files.clone());
         let (agent, client) = (input.agent_id.clone(), input.client_message_id.clone());
@@ -1412,6 +1512,25 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         });
         if crate::db::blocking(marked).await? {
             announce(ws, Some(&project));
+        }
+        // The report answered about is read at the version the user saw (R-107), and so is the issue it is.
+        let seen = match shown.as_ref() {
+            Some(row) if row.is_check() => Some((row.key.clone(), row.version)),
+            _ => report_seen.as_ref().map(|report| (report.key.clone(), report.version)),
+        };
+        if let Some((report, at)) = seen {
+            let (store, id) = (ws.store.clone(), project.clone());
+            if let Err(error) = crate::db::blocking(move || sections::read_by_reply(&store, &id, &report, at)).await {
+                eprintln!("Home delivered an answer about a report of Project {project} but could not mark it read: {error:#}");
+            }
+        }
+        // The ask's owner resolves it; when the reply went to another Agent, Core tells the owner once (R-107).
+        if let Some(row) = shown.as_ref().filter(|row| row.owner_id != input.agent_id) {
+            let asked = row.key.clone();
+            let (store, row, to, client, id) = (ws.store.clone(), row.clone(), input.agent_id.clone(), input.client_message_id.clone(), name.clone());
+            if let Err(error) = crate::db::blocking(move || copy_owner(&store, &id, &row, &to, &client)).await {
+                eprintln!("Home delivered an answer to {asked} of Project {project} but could not copy it to the ask's owner: {error:#}");
+            }
         }
     }
     // The answer goes into the activity of the task the ask is the card of (R-84 ④), once per message, in the order
@@ -1448,6 +1567,62 @@ async fn ask_reply(ws: &Arc<Workspace>, project: String, input: ReplyInput, vers
         }
     }
     Ok(receipt)
+}
+
+/// What a reply to an ask adds after its head (R-107): which report a decision
+/// or a check is about, and, when the reply goes to an Agent other than the
+/// ask's owner, that the owner resolves it. The head stays as it was, so
+/// whatever reads it still does.
+fn answer_lines(row: &sections::Row, recipient: &str) -> Vec<String> {
+    let mut lines = vec![];
+    if let Some((report, version)) = row.about() {
+        lines.push(format!("It decides on report {report} v{version}."));
+    }
+    if row.is_check() {
+        lines.push(format!("It is a check of report {} v{}; a check approves nothing irreversible.", row.key, row.version));
+    }
+    if row.owner_id != recipient {
+        let owner = &row.owner_name;
+        lines.push(format!(
+            "This ask is {owner}'s: act on the reply, put the outcome on your task, and tell {owner} (task_comment with notifyAgentId); {owner} resolves it."));
+    }
+    lines
+}
+
+/// `message` with `lines` after its first line.
+fn with_lines(message: String, lines: &[String]) -> String {
+    if lines.is_empty() {
+        return message;
+    }
+    match message.split_once('\n') {
+        Some((head, rest)) => format!("{head}\n{}\n{rest}", lines.join("\n")),
+        None => format!("{message}\n{}", lines.join("\n")),
+    }
+}
+
+/// The copy of a reply its ask's owner gets when the reply went to another
+/// Agent (R-107): once per reply, by its recipient and clientMessageId, so a
+/// retry sends none again. False when it was sent before.
+fn copy_owner(store: &Store, project: &str, row: &sections::Row, recipient: &str, client: &str) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    let id = format!("ask-copy-{:x}", Sha256::digest(format!("{recipient}\n{client}").as_bytes()));
+    let db = store.db.write()?;
+    let sent: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM collaboration_messages WHERE id=?1)", [&id], |r| r.get(0))?;
+    if sent {
+        return Ok(false);
+    }
+    let to: String = db.query_row("SELECT COALESCE(json_extract(data,'$.agent.name'),?2) FROM agents WHERE id=?1", params![recipient, recipient], |r| r.get(0))
+        .optional()?.unwrap_or_else(|| recipient.to_owned());
+    let body = format!(
+        "The user answered your ask `{key}` v{version} on Home in {project}; the reply went to {to}, who acts on it and puts the outcome \
+         on its task. Resolve the ask once that is done: brief_update {{op:\"resolve\", key:\"{key}\"}}. It stays in your \
+         you.repliedAsks until then.", key = row.key, version = row.version);
+    crate::collaboration_store::insert_message(&db, json!({"id":id,"seq":0,
+        "sender":{"kind":"system","id":"core","name":"Yuzuno Core"},
+        "recipient":{"kind":"agent","id":row.owner_id,"name":row.owner_name},"body":body,"taskId":null,
+        "replyTo":null,"threadId":id,"createdAt":now(),"priority":"normal","source":{"askCopy":row.key},
+        "metadata":{"kind":"askCopy","projectId":row.project_id,"key":row.key,"version":row.version,"to":recipient}}))?;
+    Ok(true)
 }
 
 /// Why the request a proposal's "new" asks for is not open although the reply reached its lead (YN-237 ④): by the

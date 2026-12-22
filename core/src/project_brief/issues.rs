@@ -152,12 +152,18 @@ fn cover(data: &Value) -> Option<String> {
 /// without one: its edition id and title, the version to open (`live`: the
 /// card's live version; else one history keeps), whether the user read it,
 /// the card's title, cover image and lead in that version, and `past`, the
-/// newest earlier version that is another issue, to open its past issues.
+/// newest earlier version that is another issue, to open its past issues;
+/// `pending` while the user is asked to check or decide on it (R-107).
 pub(super) fn view(db: &Connection, project: &str, identity: i64) -> Result<Value> {
     let Some(latest) = latest_in(&kept(db, project, identity)?) else { return Ok(Value::Null) };
     let row = sections::identity_version(db, project, identity, latest.version)?;
     let data = row.as_ref().map(|row| &row.data);
-    Ok(json!({
+    // An issue whose check or a decision on it waits for the user (R-107) is in Needs you instead: one entry for it.
+    let pending = match row.as_ref().filter(|row| row.live) {
+        Some(row) => sections::waits_for_user(db, row)?,
+        None => false,
+    };
+    let mut view = json!({
         "id":latest.edition.id,
         "title":latest.edition.title,
         "version":latest.version,
@@ -167,5 +173,9 @@ pub(super) fn view(db: &Connection, project: &str, identity: i64) -> Result<Valu
         "cover":data.and_then(cover),
         "lead":data.and_then(|data| super::refresh_writes::lead(&data["body"])),
         "past":latest.past,
-    }))
+    });
+    if pending {
+        view["pending"] = json!(true);
+    }
+    Ok(view)
 }

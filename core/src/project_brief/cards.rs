@@ -408,15 +408,29 @@ pub(super) fn archive(db: &Connection, row: &Row, at: &str) -> Result<()> {
 /// an ask the user has answered (R-84 ③): it stays replied, with its answer
 /// readable in History, and nobody needs to resolve it once its task is
 /// over. An ask still open stays, the user's to answer, and Home says its
-/// task has ended. A report an older Core kept live unread still leaves
-/// when it is opened (`mark_opened`). Implicit bindings archive nothing. No
-/// section, version, Seen or opened mark changes, nor the Brief's version,
-/// as with a Seen mark; a release later hands what stays to the executor's
-/// dispatcher (`hand_over`).
+/// task has ended. So does a report a decision on it still waits on (R-107,
+/// as Seen keeps it: `sections::waits_for_user`), an answered decision this
+/// end archives aside, whatever order the rows come in: a reply to the
+/// decision is checked against the report as it is live. Its own answered
+/// check leaves with it, as any answered ask. A report an older Core kept
+/// live unread, or one kept for a decision that is handled since, still
+/// leaves when it is opened (`mark_opened`). Implicit bindings archive
+/// nothing. No section, version, Seen or opened mark changes, nor the
+/// Brief's version, as with a Seen mark; a release later hands what stays
+/// to the executor's dispatcher (`hand_over`).
 pub(crate) fn task_closed(db: &Connection, task: &str) -> Result<()> {
     let rows = sections::bound_to(db, task)?;
     let at = now();
-    for row in rows.iter().filter(|row| !row.unresolved_ask() || row.replied_ask()) {
+    let (reports, others): (Vec<&Row>, Vec<&Row>) =
+        rows.iter().filter(|row| !row.unresolved_ask() || row.replied_ask()).partition(|row| row.kind == "report");
+    // The asks this end archives first: what keeps a report is what stays live after it.
+    for row in others {
+        archive(db, row, &at)?;
+    }
+    for row in reports {
+        if !row.replied_ask() && sections::waits_for_user(db, row)? {
+            continue;
+        }
         archive(db, row, &at)?;
     }
     Ok(())
@@ -443,9 +457,11 @@ pub(super) fn answered_after_end(db: &Connection, row: &Row) -> Result<bool> {
 /// it resolves them or they are answered, and so does a card of a task
 /// still open, by its own `task` or its topic's: the task's executor writes
 /// under it, and it leaves with its task (`task_closed`, review c6e802f3).
-/// An Agent that moves to another Project leaves its sections to be
-/// claimed, as before. No version changes, nor the Brief's, as with a card
-/// archived with its task.
+/// So does a report whose check, or a decision on it, waits for the user
+/// (R-107, as Seen keeps it: `sections::waits_for_user`); once they are
+/// handled it leaves as any report does. An Agent that moves to another
+/// Project leaves its sections to be claimed, as before. No version
+/// changes, nor the Brief's, as with a card archived with its task.
 pub(crate) fn lead_left(db: &Connection, agent: &str, project: &str) -> Result<()> {
     let at = now();
     for row in sections::live(db, project)?.iter().filter(|row| row.owner_id == agent && row.kind != "ask") {
@@ -453,6 +469,10 @@ pub(crate) fn lead_left(db: &Connection, agent: &str, project: &str) -> Result<(
             if !task_ended(db, &task)? {
                 continue;
             }
+        }
+        // Only asks decide this, and this leaves none of them.
+        if sections::waits_for_user(db, row)? {
+            continue;
         }
         db.execute(
             "UPDATE project_brief_sections SET live=0,history_reason='lead-left',history_at=?2 WHERE seq=?1 AND live=1",
@@ -568,7 +588,7 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
     let mut seen = std::collections::HashSet::new();
     let mut asks = vec![];
     for row in sections::live(db, project)?.into_iter().chain(sections::history(db, project)?) {
-        if row.kind != "ask" || !seen.insert(row.identity) || cards.binding(&row)?.as_deref() != Some(task) {
+        if !row.carries_ask() || !seen.insert(row.identity) || cards.binding(&row)?.as_deref() != Some(task) {
             continue;
         }
         // One its task's end archived (R-84 ③) stays answered, never taken on by its owner.
@@ -577,8 +597,17 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
             Some("archived") if row.replied_ask() => "replied".into(),
             _ => "resolved".into(),
         };
-        asks.push(json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
-            "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())}));
+        let mut ask = json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
+            "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())});
+        // A report's check, and a decision's report (R-107).
+        if row.is_check() {
+            ask["check"] = json!(true);
+            ask["version"] = json!(row.version);
+        }
+        if let Some((report, version)) = row.about() {
+            ask["about"] = json!({"key":report,"version":version});
+        }
+        asks.push(ask);
     }
     Ok(asks)
 }

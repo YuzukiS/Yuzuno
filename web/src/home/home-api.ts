@@ -35,6 +35,12 @@ export type HomeReplyInput = {
    * `version`, which is a card's. */
   askVersion?: number;
   workspaceId?: string;
+  /** The version of the ask on screen when the user confirmed this reply (R-107): always `askVersion` from this page,
+   * which never sends a reply to a version the user did not confirm. Core refuses a reply without it to a check or a
+   * decision, and one where the two differ. */
+  shownVersion?: number;
+  /** A check's or a decision's report (R-107): the version of it the user saw. Core sends nothing once it changed. */
+  aboutVersion?: number;
   /** A form's answers (T-9), beside `text`, which must say exactly them
    * (AskReply's formText): Core checks both against that version's form and
    * keeps the answers by label, or sends nothing. */
@@ -289,6 +295,7 @@ export async function sendReply(
   reply: {
     key?: string; agentId: string; text: string; choice?: string; version?: number; title?: string;
     askVersion?: number; workspaceId?: string; form?: HomeReplyInput["form"]; shown?: string;
+    shownVersion?: number; aboutVersion?: number;
     /** Images the user attached (YN-134), by their IDs in the Project's images. */
     images?: string[];
     /** Files the user attached (YN-145), as the Project's files saved them. */
@@ -308,6 +315,8 @@ export async function sendReply(
     (kept.title ?? null) === (reply.title ?? null) &&
     (kept.askVersion ?? null) === (reply.askVersion ?? null) &&
     (kept.workspaceId ?? null) === (reply.workspaceId ?? null) &&
+    (kept.shownVersion ?? null) === (reply.shownVersion ?? null) &&
+    (kept.aboutVersion ?? null) === (reply.aboutVersion ?? null) &&
     JSON.stringify(kept.form ?? null) === JSON.stringify(reply.form ?? null) &&
     JSON.stringify(kept.images ?? []) === JSON.stringify(reply.images ?? []) &&
     JSON.stringify(kept.files ?? []) === JSON.stringify(reply.files ?? []) &&
@@ -322,6 +331,9 @@ export async function sendReply(
         ...(reply.choice ? { choice: reply.choice } : {}),
         ...(reply.version !== undefined ? { version: reply.version, title: reply.title ?? "" } : {}),
         ...(reply.askVersion !== undefined ? { askVersion: reply.askVersion, workspaceId: reply.workspaceId ?? "" } : {}),
+        // The versions the user confirmed it on (R-107): only to an ask, so a card's reply goes as before.
+        ...(reply.shownVersion !== undefined ? { shownVersion: reply.shownVersion } : {}),
+        ...(reply.aboutVersion !== undefined ? { aboutVersion: reply.aboutVersion } : {}),
         ...(reply.form ? { form: reply.form } : {}),
         // Only with images or files: a reply without goes to an older Core as before.
         ...(reply.images?.length ? { images: reply.images } : {}),

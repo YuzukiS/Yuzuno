@@ -105,16 +105,20 @@ export interface HomeLink {
   /** A request's number on that page, whose block it opens (YN-241: a push
    * about a request to accept). */
   request?: number;
+  /** A section of that page to open (R-107: a push about an Ask or a check
+   * opens its first item); only with `projectId`. */
+  key?: string;
 }
 
 const HOME_PATH = "#/home?";
-const HOME_FIELDS = { w: "workspaceId", p: "projectId", r: "request" } as const;
+const HOME_FIELDS = { w: "workspaceId", p: "projectId", r: "request", k: "key" } as const;
 
 /** The link to a Workspace's Home, on `base` (this client's page, without query or fragment). */
 export function homeLinkHref(base: string, link: HomeLink): string {
   const params = new URLSearchParams({ w: link.workspaceId });
   if (link.projectId) params.set("p", link.projectId);
   if (link.projectId && link.request) params.set("r", String(link.request));
+  if (link.projectId && link.key) params.set("k", link.key);
   return `${base}${HOME_PATH}${params}`;
 }
 
@@ -124,6 +128,7 @@ export function parseHomeLink(text: string): HomeLink | null {
   const link = linkFields(text, HOME_PATH, HOME_FIELDS);
   if (!link?.workspaceId) return null;
   const { request, ...rest } = link;
+  if (rest.key !== undefined && (!rest.projectId || !SECTION_KEY.test(rest.key))) return null;
   if (request === undefined) return rest as HomeLink;
   if (!rest.projectId || !/^[1-9][0-9]{0,15}$/.test(request) || !Number.isSafeInteger(Number(request))) return null;
   return { ...(rest as HomeLink), request: Number(request) };

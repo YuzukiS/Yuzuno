@@ -567,6 +567,9 @@ async fn attachments_are_snapshots_on_the_core_host_and_references_otherwise() {
         (json!("data"), json!("text/csv"), json!(16), json!(true), json!(false))
     );
     assert!(snapshot.get("path").is_none() && snapshot.get("sha256").is_none(), "{snapshot}");
+    // What it holds, for Home to compare versions by (R-107); a reference has none.
+    assert_eq!(snapshot["contentId"].as_str().map(str::len), Some(32), "{snapshot}");
+    assert!(shown[1].get("contentId").is_none(), "{}", shown[1]);
     assert_eq!(snapshot["caption"], "Loss");
     let large = &shown[1];
     assert_eq!((large["snapshot"].clone(), large["mayChange"].clone(), large["size"].clone()), (json!(false), json!(true), json!(SNAPSHOT_FILE_BYTES + 1)));
@@ -1254,7 +1257,7 @@ async fn a_reply_quotes_its_section_joins_the_running_turn_and_marks_the_ask_onl
     // A reply that is not sent leaves the ask open.
     close(&ws, "c", true);
     let workspace = ws.store.workspace_id().unwrap();
-    let reply = |choice: Option<&str>| home::ReplyInput { key: Some("decide".into()), agent_id: "c".into(),
+    let reply = |choice: Option<&str>| home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "c".into(),
         text: "Go".into(), client_message_id: "m1".into(), choice: choice.map(str::to_owned), version: None, title: None,
         ask_version: Some(1), workspace_id: Some(workspace.clone()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     assert!(home::reply(&ws, project.clone(), reply(Some("left"))).await.is_err());
@@ -1273,7 +1276,7 @@ async fn a_reply_quotes_its_section_joins_the_running_turn_and_marks_the_ask_onl
 async fn a_card_reply_names_the_version_on_screen_and_never_another() {
     let (_dir, ws, project) = lab();
     accept(&ws, "a", input("c1", 0, vec![put("news", "report"), put("now", "status"), put("decide", "ask")])).await;
-    let reply = |key: &str, version: i64, title: &str, text: &str, id: &str| home::ReplyInput {
+    let reply = |key: &str, version: i64, title: &str, text: &str, id: &str| home::ReplyInput { shown_version: None, about_version: None,
         key: Some(key.into()), agent_id: "b".into(), text: text.into(), client_message_id: id.into(),
         choice: None, version: Some(version), title: Some(title.into()), ask_version: None, workspace_id: None, form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let refused = |error: anyhow::Error, code: &str| {
@@ -1337,7 +1340,7 @@ async fn a_card_reply_names_the_version_on_screen_and_never_another() {
     let origin = |id: &str| sent_from(&ws, "b", id);
     assert_eq!(origin("r5"), (json!({"kind":"home","projectId":project,"key":"news","version":2,"workspaceId":workspace}),
         snapshot(json!({"sectionKind":"report","title":"About news","text":"Thanks"}))));
-    let answer = home::ReplyInput { key: Some("decide".into()), agent_id: "b".into(), text: String::new(),
+    let answer = home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "b".into(), text: String::new(),
         client_message_id: "r7".into(), choice: Some("left".into()), version: None, title: None,
         ask_version: Some(1), workspace_id: Some(workspace.clone()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let _ = home::reply(&ws, project.clone(), answer).await;
@@ -1359,7 +1362,7 @@ async fn a_long_reply_from_home_is_handed_to_the_agent_whole() {
     accept(&ws, "a", input("c1", 0, vec![put("news", "report")])).await;
     let workspace = ws.store.workspace_id().unwrap();
     for (id, words) in [("chinese", "长".repeat(8_000)), ("ascii", "a".repeat(30_000))] {
-        let reply = home::ReplyInput {
+        let reply = home::ReplyInput { shown_version: None, about_version: None,
             key: Some("news".into()), agent_id: "b".into(), text: words.clone(), client_message_id: id.into(),
             choice: None, version: Some(1), title: Some("About news".into()), ask_version: None, workspace_id: None, form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
         let result = home::reply(&ws, project.clone(), reply).await;
@@ -1385,7 +1388,7 @@ fn longest_reply() -> String {
 async fn a_reply_over_the_limit_is_refused_and_says_its_bytes() {
     let (_dir, ws, project) = lab();
     accept(&ws, "a", input("c1", 0, vec![put("news", "report")])).await;
-    let reply = |id: &str, text: String| home::ReplyInput {
+    let reply = |id: &str, text: String| home::ReplyInput { shown_version: None, about_version: None,
         key: Some("news".into()), agent_id: "b".into(), text, client_message_id: id.into(),
         choice: None, version: Some(1), title: Some("About news".into()), ask_version: None, workspace_id: None, form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let _ = home::reply(&ws, project.clone(), reply("most", longest_reply())).await;
@@ -1447,7 +1450,7 @@ async fn an_ask_reply_is_bound_to_the_version_on_screen_and_marks_only_that_vers
     let (_dir, ws, project) = lab();
     accept(&ws, "a", input("q1", 0, vec![put("decide", "ask"), put("news", "report"), put("gone", "report")])).await;
     let workspace = ws.store.workspace_id().unwrap();
-    let reply = |version: Option<i64>, choice: Option<&str>, text: &str, id: &str| home::ReplyInput {
+    let reply = |version: Option<i64>, choice: Option<&str>, text: &str, id: &str| home::ReplyInput { shown_version: None, about_version: None,
         key: Some("decide".into()), agent_id: "b".into(), text: text.into(), client_message_id: id.into(),
         choice: choice.map(str::to_owned), version: None, title: None, ask_version: version, workspace_id: Some(workspace.clone()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let refused = |error: anyhow::Error, code: &str| {
@@ -1507,8 +1510,12 @@ async fn an_ask_reply_is_bound_to_the_version_on_screen_and_marks_only_that_vers
     assert!(other.to_string().contains("already used for another message"), "{other}");
     let newer = home::reply(&ws, project.clone(), reply(Some(2), Some("left"), "Go", "m1")).await.unwrap_err();
     assert!(newer.to_string().contains("already used for another message"), "{newer}");
-    // A new message to version 1, which Home no longer has: refused and kept.
-    refused(home::reply(&ws, project.clone(), reply(Some(1), None, "Go anyway", "m2")).await.unwrap_err(), "ask_changed");
+    // A new message to version 1, which Home no longer has: refused and kept. A Home that knows rounds is told what
+    // changed (R-107 §2.4); one older than Core, which would send again for version 2 on ask_changed, to reload.
+    let mut shown = reply(Some(1), None, "Go anyway", "m2");
+    shown.shown_version = Some(1);
+    refused(home::reply(&ws, project.clone(), shown).await.unwrap_err(), "ask_changed");
+    refused(home::reply(&ws, project.clone(), reply(Some(1), None, "Go anyway", "m2")).await.unwrap_err(), "refresh_required");
     assert!(receipt("m2").is_none());
     // Marking binds the version too: version 1's reply leaves version 2 as it is.
     assert!(!sections::mark_replied(&ws.store, &project, "decide", 1, "late").unwrap());
@@ -1565,7 +1572,7 @@ async fn a_delivered_form_reply_keeps_its_answers_by_id_with_the_version_it_answ
         input: crate::model::MessageInput { client_message_id: "f1".into(), text: message, text_blocks: None, images: vec![],
             expected_turn_id: Some("t1".into()), question: None, clarification: None } };
     ws.store.update_meta("b", "message/requested", &json!({}), move |m| m.message_receipts.push(sent)).unwrap();
-    let reply = home::ReplyInput { key: Some("setup".into()), agent_id: "b".into(), text: text.clone(), client_message_id: "f1".into(),
+    let reply = home::ReplyInput { shown_version: None, about_version: None, key: Some("setup".into()), agent_id: "b".into(), text: text.clone(), client_message_id: "f1".into(),
         choice: None, version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.clone()), form: Some(form.clone()), images: vec![], files: vec![], intent: Default::default(), note: None };
     home::reply(&ws, project.clone(), reply).await.unwrap();
     assert_eq!(kept(&ws), Some(json!({"version":1,"formId":"prefs","answers":{"checks":["wide","keys"]}})));
@@ -1628,7 +1635,7 @@ async fn a_home_reply_keeps_what_the_user_saw_and_its_retry_keeps_the_first() {
         {"id":"checks","type":"multi","label":"Checks","required":false,"options":[{"id":"keys","label":"Keyboard"},{"id":"wide","label":"Wide text"}]}]}});
     accept(&ws, "a", input("s1", 0, vec![setup, put("decide", "ask"), put("news", "report")])).await;
     let workspace = ws.store.workspace_id().unwrap();
-    let ask = |key: &str, choice: Option<&str>, text: &str, form: Option<&Value>, id: &str| home::ReplyInput {
+    let ask = |key: &str, choice: Option<&str>, text: &str, form: Option<&Value>, id: &str| home::ReplyInput { shown_version: None, about_version: None,
         key: Some(key.into()), agent_id: "b".into(), text: text.into(), client_message_id: id.into(), choice: choice.map(str::to_owned),
         version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.clone()),
         form: form.map(|form| serde_json::from_value(form.clone()).unwrap()), images: vec![], files: vec![], intent: Default::default(), note: None };
@@ -1763,7 +1770,7 @@ async fn a_form_reply_home_sends_is_kept_by_label_and_any_other_text_sends_nothi
     accept(&ws, "a", input("s1", 0, vec![setup])).await;
     let workspace = ws.store.workspace_id().unwrap();
     let sent = fixture["sent"]["text"].as_str().unwrap();
-    let reply = |text: &str, id: &str, answers: bool| home::ReplyInput { key: Some("setup".into()), agent_id: "b".into(), text: text.into(),
+    let reply = |text: &str, id: &str, answers: bool| home::ReplyInput { shown_version: None, about_version: None, key: Some("setup".into()), agent_id: "b".into(), text: text.into(),
         client_message_id: id.into(), choice: None, version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.clone()),
         form: answers.then(|| serde_json::from_value(fixture["sent"]["form"].clone()).unwrap()), images: vec![], files: vec![], intent: Default::default(), note: None };
     for (id, other) in [("x1", format!("{sent}\n")), ("x2", sent.replacen("\u{6df1}\u{8272}", "\u{6d45}\u{8272}", 1)),
@@ -1800,7 +1807,7 @@ fn round_text(review: &str, note: &str) -> String {
         said(review), said(note), Value::from(review), Value::from(note))
 }
 fn round_reply(workspace: &str, text: &str, review: &str, id: &str) -> home::ReplyInput {
-    home::ReplyInput { key: Some("after".into()), agent_id: "b".into(), text: text.into(), client_message_id: id.into(), choice: None,
+    home::ReplyInput { shown_version: None, about_version: None, key: Some("after".into()), agent_id: "b".into(), text: text.into(), client_message_id: id.into(), choice: None,
         version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.into()),
         form: Some(serde_json::from_value(json!({"formId":"round","answers":{"review":review,"note":""}})).unwrap()), images: vec![], files: vec![], intent: Default::default(), note: None }
 }
@@ -1890,10 +1897,10 @@ async fn a_reply_names_its_section_so_home_tells_it_from_a_later_one_under_its_k
     let workspace = ws.store.workspace_id().unwrap();
     let (plan, decide) = (identity(&ws, &project, "plan"), identity(&ws, &project, "decide"));
     assert_ne!(plan, decide);
-    let card = home::ReplyInput { key: Some("plan".into()), agent_id: "b".into(), text: "Looks right".into(), client_message_id: "r1".into(),
+    let card = home::ReplyInput { shown_version: None, about_version: None, key: Some("plan".into()), agent_id: "b".into(), text: "Looks right".into(), client_message_id: "r1".into(),
         choice: None, version: Some(1), title: Some("About plan".into()), ask_version: None, workspace_id: None, form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let _ = home::reply(&ws, project.clone(), card).await;
-    let ask = home::ReplyInput { key: Some("decide".into()), agent_id: "b".into(), text: String::new(), client_message_id: "r2".into(),
+    let ask = home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "b".into(), text: String::new(), client_message_id: "r2".into(),
         choice: Some("left".into()), version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let _ = home::reply(&ws, project.clone(), ask).await;
     assert_eq!((section_id(&ws, "b", "r1"), section_id(&ws, "b", "r2")), (json!(plan), json!(decide)));
@@ -2213,6 +2220,8 @@ mod as_of_tests;
 mod proposal_tests;
 #[path = "revision_tests.rs"]
 mod revision_tests;
+#[path = "report_ask_tests.rs"]
+mod report_ask_tests;
 
 /// The user's Overview layout: a summary across the top, then two columns.
 fn overview() -> Value {
@@ -2372,7 +2381,7 @@ async fn home_shows_a_replied_asks_reply_as_the_user_gave_it_to_that_version() {
         input: crate::model::MessageInput { client_message_id: "m1".into(), text: message, text_blocks: None, images: vec![],
             expected_turn_id: Some("t1".into()), question: None, clarification: None } };
     ws.store.update_meta("b", "message/requested", &json!({}), move |m| m.message_receipts.push(sent)).unwrap();
-    let reply = || home::ReplyInput { key: Some("decide".into()), agent_id: "b".into(), text: "Go".into(), client_message_id: "m1".into(),
+    let reply = || home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "b".into(), text: "Go".into(), client_message_id: "m1".into(),
         choice: Some("left".into()), version: None, title: None, ask_version: Some(1), workspace_id: Some(workspace.clone()), form: None,
         images: vec![], files: vec![], intent: Default::default(), note: None };
     home::reply(&ws, project.clone(), reply()).await.unwrap();
@@ -2393,7 +2402,7 @@ async fn home_shows_a_replied_asks_reply_as_the_user_gave_it_to_that_version() {
         input: crate::model::MessageInput { client_message_id: client.into(),
             text: home::compose_ask("Code", &row, Some(&(choice.to_owned(), label.to_owned())), text), text_blocks: None,
             images: vec![], expected_turn_id: Some("t1".into()), question: None, clarification: None } };
-    let again = |client: &str, choice: &str, text: &str| home::ReplyInput { key: Some("decide".into()), agent_id: "b".into(), text: text.into(),
+    let again = |client: &str, choice: &str, text: &str| home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "b".into(), text: text.into(),
         client_message_id: client.into(), choice: Some(choice.into()), version: None, title: None, ask_version: Some(1),
         workspace_id: Some(workspace.clone()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
     let m2 = accepted("m2", "right", "Right", "Delivered on its retry");

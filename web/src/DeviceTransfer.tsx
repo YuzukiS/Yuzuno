@@ -46,7 +46,7 @@ const text = strings({
   // Each language is named in its own words, as Settings → Language names them.
   languages: { system: "System", en: "English", "zh-Hans": "简体中文" } as Record<LanguageChoice, string>,
   interfaceLanguage: "Interface language",
-  kinds: { needsYou: "An Agent needs you", requestAccept: "A request is ready for you to accept", failed: "A Turn failed", finished: "A Turn finished",
+  kinds: { needsYou: "An Agent needs you", stageCheck: "Stage checks", requestAccept: "A request is ready for you to accept", failed: "A Turn failed", finished: "A Turn finished",
     backupFailed: "A daily backup failed" } as Record<NotificationCategory, string>,
   choices: { preview: "Show what was written", muted: "Mute on this device" },
   on: "On",
@@ -94,7 +94,7 @@ const text = strings({
   timeZone: "时区",
   languages: { system: "系统", en: "English", "zh-Hans": "简体中文" },
   interfaceLanguage: "界面语言",
-  kinds: { needsYou: "有 Agent 需要你", requestAccept: "请求待验收", failed: "Turn 失败", finished: "Turn 完成", backupFailed: "每日备份失败" },
+  kinds: { needsYou: "有 Agent 需要你", stageCheck: "阶段检查", requestAccept: "请求待验收", failed: "Turn 失败", finished: "Turn 完成", backupFailed: "每日备份失败" },
   choices: { preview: "显示所写的内容", muted: "在此设备上静音" },
   on: "开",
   off: "关",

@@ -21,6 +21,8 @@ export const deliveryText = strings(
     viewLabel: (agent: string) => `View the conversation with ${agent}`,
     sendAgain: "Send again",
     sending: "Sending…",
+    /** Its recipient is not its owner (R-107 §2.8): the owner marks it handled, once the recipient has acted on it. */
+    ownerResolves: (owner: string) => `${owner} marks it handled`,
   },
   {
     queued: (agent) => `已排队，等 ${agent} 接收`,
@@ -35,6 +37,7 @@ export const deliveryText = strings(
     viewLabel: (agent) => `查看与 ${agent} 的对话`,
     sendAgain: "再发一次",
     sending: "正在发送…",
+    ownerResolves: (owner) => `由 ${owner} 标记已处理`,
   },
 );
 
@@ -89,6 +92,9 @@ export function ReplyDeliveryLine({
         ...(snapshot.choice ? { choice: snapshot.choice.id } : {}),
         shown: label ? (text ? `${label}\n\n${text}` : label) : text,
         askVersion: section.version,
+        // The versions the user answered (R-107): Core sends nothing once either moved on.
+        shownVersion: section.version,
+        ...(ask.check ? { aboutVersion: section.version } : ask.about ? { aboutVersion: ask.about.version } : {}),
         workspaceId,
         ...(ask.replyImages?.length ? { images: ask.replyImages } : {}),
         ...(ask.replyFiles?.length ? { files: ask.replyFiles } : {}),
@@ -106,6 +112,7 @@ export function ReplyDeliveryLine({
       <p className="home-reply-delivery-state">
         <Icon size={13} aria-hidden="true" />
         <span>{t[delivery.status](name)}</span>
+        {delivery.agentId !== section.owner.agentId && <span className="home-reply-delivery-owner"> · {t.ownerResolves(section.owner.name)}</span>}
       </p>
       {trouble && (
         <>

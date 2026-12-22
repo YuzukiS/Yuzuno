@@ -32,7 +32,11 @@ type Access = { label: string; help: string };
 // one included, stays in English (notification-events.ts).
 const text = strings({
   kinds: {
-    needsYou: { title: "An Agent needs you", help: "A request to approve or answer, or a new Ask on Home." },
+    needsYou: { title: "An Agent needs you", help: "A request to approve or answer, a new Ask or a decision on Home." },
+    stageCheck: {
+      title: "Stage checks",
+      help: "A report asks you to check its version. Answering it approves nothing: an Agent still asks before anything it can’t undo. Off, the check still waits in Needs you; a notification of a request that also asks you to decide tells only of the decision.",
+    },
     requestAccept: {
       title: "A request is ready for you to accept",
       help: "One of your requests to a project has its work delivered and waits for you to confirm it done or follow it up, as Home’s Needs you lists it: once each time it comes there, not again while it waits. A click opens that request on its project’s page. Off until you turn it on.",
@@ -136,7 +140,11 @@ const text = strings({
   unavailableHelp: "Notifications while Yuzuno is closed, except push notifications in the iPhone or iPad Home Screen app; notification sounds or quiet hours of its own.",
 }, {
   kinds: {
-    needsYou: { title: "有 Agent 需要你", help: "需要你批准或回答的请求，或 Home 上新的 Ask。" },
+    needsYou: { title: "有 Agent 需要你", help: "需要你批准或回答的请求，或 Home 上新的 Ask、决定。" },
+    stageCheck: {
+      title: "阶段检查",
+      help: "某份报告请你检查这一版。答复不会放行任何操作：不可撤销的事，Agent 仍会另行询问。关闭后，检查仍在“需要你处理”里；同一请求同时请你决定时，通知只说决定。",
+    },
     requestAccept: {
       title: "请求待验收",
       help: "你向项目提的某个请求已交付，等你确认完成或继续跟进，即 Home 的“需要你处理”里列出的那一项：每次进入时通知一次，等待期间不重复。点开即到项目页上的这个请求。默认关闭，需你开启。",

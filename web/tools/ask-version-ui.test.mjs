@@ -12,10 +12,10 @@ import { composerText, setComposerText } from "./composer-driver.mjs";
 // A reply to an ask names the version of the ask it answers and the
 // Workspace that page showed (T-9): every way of answering (an option, a
 // choice, a form, free text) sends `askVersion` and `workspaceId`, never a
-// card's `version`. It always answers the latest version (YN-38): the one on
-// screen, and when Core refuses that because it has a newer one, Home reads
-// the ask again and the reply goes there, as long as it answers the same
-// thing there; words always do. Answers begun on an earlier version are
+// card's `version`. It answers the version on screen, as the user confirmed it
+// there (R-107: `shownVersion`); when Core refuses that because it has a newer
+// one, Home reads the ask again and nothing goes there until the user sends it,
+// having seen what changed. Answers begun on an earlier version are
 // carried to the latest by field and option ID, never to an option the user
 // did not pick, and the form says what changed. A retry of a send not
 // confirmed goes again exactly as it was. The real AskReply, with Core
@@ -245,50 +245,60 @@ test("a form's answers go as the text Home writes of them with the same ids besi
   assert.deepEqual(page.errors, []);
 });
 
-test("YN-38 words Core refuses because the ask moved on go to its latest version, read then, as a new message; no step, no other read", async (t) => {
+test("R-107 words Core refuses because the ask moved on go nowhere by themselves: kept, said, and sent to the latest as the user confirms it there", async (t) => {
   const page = mount((body) => body.askVersion === 2 ? refused("ask_changed: version 2 of the ask `plan` can't be answered now") : accepted(body));
   t.after(page.close);
   page.render(section("plan", 2));
   await page.type("Plan A, as discussed.");
-  // Core already has version 3, which still takes words as an answer (YN-213); this page has not read it yet.
-  page.box.asks.plan = section("plan", 3, said, { question: "Which plan should we take now?" });
   page.sendButton().click();
   await tick();
+  assert.deepEqual(page.replies().map((b) => [b.askVersion, b.shownVersion, b.text]), [[2, 2, "Plan A, as discussed."]], JSON.stringify(page.posts));
+  assert.equal(page.homeReads(), 0, "nothing goes to a version the user has not seen, so this reads none itself");
+  assert.equal(page.box.sent, 1, "Home reads the ask again");
+  assert.ok(page.notes().some((n) => /The question changed before your reply was sent, so nothing was sent/.test(n)), JSON.stringify(page.notes()));
+  // Home's read brings version 3: the words stay, what changed is said, and they go there only as the user sends them.
+  page.render(section("plan", 3, said, { question: "Which plan should we take now?" }));
+  await tick();
+  assert.equal(page.fieldValue(), "Plan A, as discussed.");
+  assert.ok(page.notes().some((n) => /^Version 3 has changes that may touch what this rests on/.test(n)), JSON.stringify(page.notes()));
+  assert.equal(page.replies().length, 1, "nothing sent by itself");
+  page.button("Send for version 3").click();
+  await tick();
   const sent = page.replies();
-  assert.equal(sent.length, 2, JSON.stringify(page.posts));
-  assert.deepEqual(sent.map((b) => [b.askVersion, b.text]), [[2, "Plan A, as discussed."], [3, "Plan A, as discussed."]]);
+  assert.deepEqual(sent.map((b) => [b.askVersion, b.shownVersion]), [[2, 2], [3, 3]]);
   assert.notEqual(sent[1].clientMessageId, sent[0].clientMessageId, "Core never had the refused one: a new message");
-  assert.equal(page.homeReads(), 1, "Home read the ask once, after the refusal");
-  assert.ok(!page.notes().some((n) => /nothing was sent/.test(n)), JSON.stringify(page.notes()));
   assert.equal(page.outbox().length, 0);
-  // Answered: the answer shows in place, and the draft is gone.
   assert.match(page.document.querySelector(".home-ask-replied")?.textContent ?? "", /Plan A, as discussed\./);
-  assert.ok(!page.button("Refer it to version 3"));
   assert.deepEqual(page.errors, []);
 });
 
-test("YN-38 a pick Core refuses because the ask moved on goes to the latest only where it asks the same and offers the same option, worded the same", async (t) => {
+test("R-107 a pick Core refuses because the ask moved on is never sent to the latest by itself, however alike the two are", async (t) => {
   const cases = [
-    // [what the latest version is, whether the pick goes there]
+    // [what the latest version is, whether the pick is still offered there]
     ["the body changed, the question and options did not", (v) => section("opt", v), true],
-    ["the option is worded otherwise", (v) => section("opt", v, { ...everything, options: [{ id: "ship", label: "Ship tomorrow" }, everything.options[1]] }), false],
+    ["the option is worded otherwise", (v) => section("opt", v, { ...everything, options: [{ id: "ship", label: "Ship tomorrow" }, everything.options[1]] }), true],
     ["the option is gone", (v) => section("opt", v, { ...everything, options: [everything.options[1], { id: "hold", label: "Hold" }] }), false],
-    ["the question changed", (v) => section("opt", v, everything, { question: "Ship the hotfix today?" }), false],
+    ["the question changed", (v) => section("opt", v, everything, { question: "Ship the hotfix today?" }), true],
   ];
-  for (const [how, latest, goes] of cases) {
+  for (const [how, latest, offered] of cases) {
     const page = mount((body) => body.askVersion === 2 ? refused("ask_changed: version 2 of the ask `opt` can't be answered now") : accepted(body));
     try {
       page.render(section("opt", 2));
-      page.box.asks.opt = latest(3);
       await page.choose("Ship today");
       await tick();
-      const sent = page.replies();
-      assert.deepEqual(sent.map((b) => [b.askVersion, b.choice]), goes ? [[2, "ship"], [3, "ship"]] : [[2, "ship"]], `${how}: ${JSON.stringify(sent)}`);
-      assert.equal(page.homeReads(), 1, how);
-      if (!goes) {
-        assert.ok(page.notes().some((n) => /The question changed before your reply was sent, so nothing was sent/.test(n)), `${how}: ${JSON.stringify(page.notes())}`);
-        assert.equal(page.box.sent, 1, `${how}: Home reads the ask again, to show the latest`);
-      }
+      assert.deepEqual(page.replies().map((b) => [b.askVersion, b.choice]), [[2, "ship"]], `${how}: ${JSON.stringify(page.replies())}`);
+      assert.ok(page.notes().some((n) => /The question changed before your reply was sent, so nothing was sent/.test(n)), `${how}: ${JSON.stringify(page.notes())}`);
+      assert.equal(page.box.sent, 1, `${how}: Home reads the ask again, to show the latest`);
+      page.render(latest(3));
+      await tick();
+      const send = page.button("Send for version 3");
+      assert.ok(send, `${how}: the one button says where it sends`);
+      assert.equal(page.radio("Ship")?.checked ?? false, offered, `${how}: the pick stays where it is still offered`);
+      if (offered) {
+        send.click();
+        await tick();
+        assert.deepEqual(page.replies().map((b) => [b.askVersion, b.shownVersion, b.choice]), [[2, 2, "ship"], [3, 3, "ship"]], how);
+      } else assert.deepEqual(page.replies().map((b) => b.choice), ["ship"], `${how}: the pick is not carried to version 3, and nothing more goes by itself`);
       assert.deepEqual(page.errors, [], how);
     } finally {
       page.close();
@@ -529,29 +539,33 @@ test("④ YN-38 a removed option leaves its field empty, never at another option
   assert.deepEqual(page.errors, []);
 });
 
-test("YN-38 a form's answers Core refuses because the ask moved on go to the latest only when it asks the same with the same form; otherwise they stay, carried, to be sent", async (t) => {
+test("R-107 a form's answers Core refuses because the ask moved on stay, carried, and go to the latest only as the user sends them there", async (t) => {
   const c = core((body) => body.askVersion === 2 && "ask_changed: version 2 of the ask `form` can't be answered now");
   const page = mount((body) => c.answer(body));
   t.after(page.close);
   const f = formOf(page);
-  // The same question and form: sent there as they are.
+  // The same question and form: nothing more goes by itself; the user sends it to version 3.
   page.render(section("same", 2, { form }));
-  page.box.asks.same = section("same", 3, { form });
   f.radio("Core").click();
   await tick();
   f.submit().click();
   await tick();
-  assert.deepEqual(page.replies().map((b) => [b.key, b.askVersion]), [["same", 2], ["same", 3]]);
+  assert.deepEqual(page.replies().map((b) => [b.key, b.askVersion, b.shownVersion]), [["same", 2, 2]]);
+  assert.ok(page.notes().some((n) => /The question changed before your reply was sent, so nothing was sent/.test(n)), JSON.stringify(page.notes()));
+  page.render(section("same", 3, { form }));
+  await tick();
+  assert.equal(f.submit().textContent.trim(), "Send for version 3");
+  f.submit().click();
+  await tick();
+  assert.deepEqual(page.replies().map((b) => [b.key, b.askVersion, b.shownVersion]), [["same", 2, 2], ["same", 3, 3]]);
   assert.equal(c.delivered.size, 1);
-  // Another form: nothing more goes; the latest shows with the answers carried.
+  // Another form: the latest shows with the answers carried, what changed said on each field.
   page.render(section("other", 2, { form: strict }));
-  page.box.asks.other = section("other", 3, { form: strictLater });
   f.radio("Core").click();
   await tick();
   f.submit().click();
   await tick();
   assert.deepEqual(page.replies().slice(2).map((b) => [b.key, b.askVersion]), [["other", 2]], "not sent to a form the user has not seen");
-  assert.ok(page.notes().some((n) => /The question changed before your reply was sent, so nothing was sent/.test(n)), JSON.stringify(page.notes()));
   page.render(section("other", 3, { form: strictLater }));
   await tick();
   assert.deepEqual(f.carried("First part"), ["No longer offered: “Core”. Choose again."]);

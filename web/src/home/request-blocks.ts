@@ -227,7 +227,13 @@ export type LookDelivery = {
 
 /** An open Ask the user decides on (YN-237 ②, "需要你"): the oldest of its own tasks', how many, and (`home`) the
  * request it is shown under when it is a task it joined. */
-export type LookAsk = { key: string; title: string; count: number; home: number | null };
+export type LookAsk = { key: string; title: string; count: number; home: number | null; check?: true };
+
+/**
+ * How a request's line names what it asks (R-107): an Ask by its question; a check by its author's question, else
+ * its report's title, never Core's default words (which are for a Home that predates checks, in English).
+ */
+export const askTitle = (s: Section) => (s.ask?.check ? s.check?.question ?? s.title : s.ask?.question || s.title);
 
 /**
  * A task a request only joined (YN-249, R-64 follow-up #1): its key, its title and the request it is shown under,
@@ -253,7 +259,7 @@ export type BlockLook = { now: LookNow; later: StaleFact[]; ask: LookAsk | null;
  * (team); else going on (going); no task yet (frontDesk).
  */
 export type BlockState =
-  "done" | "deliveryFailed" | "unconfirmed" | "decide" | "followUp" | "accept" | "condition" | "team" | "going" | "frontDesk";
+  "done" | "deliveryFailed" | "unconfirmed" | "decide" | "check" | "followUp" | "accept" | "condition" | "team" | "going" | "frontDesk";
 
 /**
  * One outcome on a request's bar (R-38 §3): a step of the Plan its task's card names as `summary.progress`. Its text
@@ -474,8 +480,48 @@ function unique(sections: readonly Section[]) {
 
 const newestFirst = (a: Section, b: Section) => Number(a.history) - Number(b.history) || time(b.updatedAt) - time(a.updatedAt);
 
-/** An Ask the user has not answered, live. */
-export const openAsk = (section: Section) => section.kind === "ask" && !section.history && section.ask?.state === "open";
+/** An Ask the user has not answered, live; or a report's check of its version (R-107), which asks as one. */
+export const openAsk = (section: Section) => !section.history && section.ask?.state === "open";
+
+/** A report's check of its own version (R-107), which its task's Asks hold beside the report as its card. */
+const checking = (section: Section) => section.kind === "report" && !!section.ask?.check && !section.history && section.ask.state !== "resolved";
+
+/** The live report among `sections` that the decision `ask` is on (R-107), if it is one of them. */
+export function decidedReport(sections: readonly Section[], ask: Section): Section | undefined {
+  const about = ask.kind === "ask" ? ask.ask?.about?.key : undefined;
+  return about ? sections.find((s) => s.key === about && s.kind === "report" && !s.history) : undefined;
+}
+
+/**
+ * Asks as Home draws them (R-107 §2.5): a decision on a report one of `reports` is, in that report's card with the other
+ * decisions on it, where the first of them stands; any other Ask, and a report's check, as itself.
+ */
+export function askUnits(asks: readonly Section[], reports: readonly Section[]): { lead: Section; decisions: Section[] }[] {
+  const units: { lead: Section; decisions: Section[] }[] = [];
+  const byReport = new Map<string, { lead: Section; decisions: Section[] }>();
+  for (const ask of asks) {
+    const report = decidedReport(reports, ask);
+    if (!report) {
+      units.push({ lead: ask, decisions: [] });
+      continue;
+    }
+    const unit = byReport.get(report.key);
+    if (unit) unit.decisions.push(ask);
+    else {
+      const made = { lead: report, decisions: [ask] };
+      byReport.set(report.key, made);
+      units.push(made);
+    }
+  }
+  return units;
+}
+
+/** A deck's cards as Home draws them (R-107): each once, a report with decisions on it where the first of them stands. */
+export function deckUnits(sections: readonly Section[]) {
+  const units = askUnits(sections, sections);
+  const decided = new Set(units.filter((unit) => unit.decisions.length).map((unit) => unit.lead.key));
+  return units.filter((unit) => unit.decisions.length || !decided.has(unit.lead.key));
+}
 
 /**
  * Asks in the order they were put, oldest first: by Home's identity, which a new section gets in turn and a new
@@ -503,7 +549,8 @@ function rowsOf(requests: readonly ProjectRequest[], sections: readonly Section[
         .sort(newestFirst);
       const placeholder = cards.find(isPlaceholder) ?? null;
       const real = cards.filter((s) => !isPlaceholder(s));
-      const asks = bound.filter((s) => s.kind === "ask").sort(newestFirst);
+      // A report asking for a check of its version is one of them too (R-107), as well as its card.
+      const asks = bound.filter((s) => s.kind === "ask" || checking(s)).sort(newestFirst);
       const card = real[0] ?? null;
       const replied = Math.max(0, ...asks.map((a) => time(a.ask?.repliedAt)));
       rows.set(id, {
@@ -545,7 +592,7 @@ function progressOf(row: TaskRow, request: ProjectRequest): { fact: BlockFact; a
     return {
       fact: {
         kind: "replied",
-        title: replied.ask.question || replied.title,
+        title: askTitle(replied),
         reply: replied.ask.replyText ?? "",
         who: row.responsible,
         task: row.task.id,
@@ -591,7 +638,7 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
     const { ask, row } = open[0];
     const home = own.length ? null : row.home;
     return {
-      fact: { kind: "ask", title: ask.ask?.question || ask.title, key: ask.key, count: open.length, task: row.task.id, at: ask.updatedAt, home },
+      fact: { kind: "ask", title: askTitle(ask), key: ask.key, count: open.length, task: row.task.id, at: ask.updatedAt, home },
       action: home === null ? null : "answer",
     };
   }
@@ -830,7 +877,9 @@ function stateOf(request: ProjectRequest, own: readonly TaskRow[], joined: reado
   if (request.state === "done") return "done";
   if (request.delivery === "rejected") return "deliveryFailed";
   if (!reached(request.delivery)) return "unconfirmed";
-  if (openAsks(own).length) return "decide";
+  // Only checks of a report's version (R-107): said as such, apart from a decision.
+  const mine = openAsks(own);
+  if (mine.length) return mine.every(({ ask }) => ask.ask?.check) ? "check" : "decide";
   if (request.state === "ended" || request.state === "answered") {
     // Followed up after its newest delivery (R-61): what came before is taken back until something new is delivered;
     // the front desk's reply delivers nothing. Core says so; an older Core, only while that follow-up waits (R-45 §3.3).
@@ -864,13 +913,13 @@ export function passiveConditions(block: RequestBlock): Extract<BlockNext, { kin
 
 /** The one real next step (R-38 §2.3), the first of these that holds. */
 function nextOf(state: BlockState, own: readonly TaskRow[], joined: readonly TaskRow[], segments: readonly Segment[]): BlockNext | null {
-  if (state === "decide") return { kind: "ask" };
+  if (state === "decide" || state === "check") return { kind: "ask" };
   if (state === "accept") return { kind: "accept" };
   // The follow-up zone says whom its follow-up waits for (R-45 §3.3).
   if (state === "done" || state === "unconfirmed" || state === "deliveryFailed" || state === "followUp") return null;
   const elsewhere = openAsks(joined)[0];
   if (elsewhere)
-    return { kind: "elsewhere", task: elsewhere.row.task.id, home: elsewhere.row.home, title: elsewhere.ask.ask?.question || elsewhere.ask.title };
+    return { kind: "elsewhere", task: elsewhere.row.task.id, home: elsewhere.row.home, title: askTitle(elsewhere.ask) };
   const rows = [...own, ...joined];
   const waiting = rows.find((row) => going(row) && row.task.blocker);
   if (state === "condition" && waiting) return { kind: "condition", text: waiting.task.blocker!, task: waiting.task.id };
@@ -1128,7 +1177,8 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
   const mine = openAsks(own);
   const open = mine.length ? mine : openAsks(joined);
   const ask = open.length
-    ? { key: open[0].ask.key, title: open[0].ask.ask?.question || open[0].ask.title, count: open.length, home: mine.length ? null : open[0].row.home }
+    ? { key: open[0].ask.key, title: askTitle(open[0].ask), count: open.length, home: mine.length ? null : open[0].row.home,
+        ...(open[0].ask.ask?.check ? { check: true as const } : {}) }
     : null;
   const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
   return { now, later, ask, delivery, reply, source };
@@ -1175,7 +1225,7 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
       action: group === "done" ? null : progress.state === "followUp" && action === "confirm" ? "follow" : action,
       asks: tasks.flatMap((row) => row.asks).sort(asked),
       askedElsewhere: elsewhere.length
-        ? { home: elsewhere[0].row.home, key: elsewhere[0].ask.key, title: elsewhere[0].ask.ask?.question || elsewhere[0].ask.title, count: elsewhere.length }
+        ? { home: elsewhere[0].row.home, key: elsewhere[0].ask.key, title: askTitle(elsewhere[0].ask), count: elsewhere.length }
         : null,
       delivered,
       tasks,
@@ -1230,12 +1280,13 @@ export function pageBlocks(requests: readonly ProjectRequest[], sections: readon
     .flatMap((d) => (d.kind === "report" ? [`i:${d.sectionId}`, `k:${d.key}`] : [])));
   const deliveredHere = (s: Section) => s.kind === "report" && (s.id !== undefined ? delivered.has(`i:${s.id}`) : delivered.has(`k:${s.key}`));
   const rest = all.filter((s) => !s.history && !isPlaceholder(s) && !taken.has(taskOf(s) ?? "") && !deliveredHere(s) && !proposed.has(s.key));
-  const asks = rest.filter((s) => s.kind === "ask").sort(asked);
+  // A report asking for a check (R-107) is one of its Asks, drawn as one, never a second time among its cards.
+  const asks = rest.filter((s) => s.kind === "ask" || checking(s)).sort(asked);
   const project: ProjectBlock | null = rest.length
     ? {
         kind: "project",
         key: "project",
-        sections: rest.filter((s) => s.kind !== "ask"),
+        sections: rest.filter((s) => s.kind !== "ask" && !checking(s)),
         asks,
         unread: rest.some(changedSinceSeen),
         last: Math.max(0, ...rest.map((s) => time(s.updatedAt))),

@@ -170,6 +170,59 @@ test("ask validity: a question plus options, freeText, a form or a choice", () =
   assert.match(first(status({ asOf: "2026-10-17 08:00", validFor: 60 })).reason, /ISO 8601 time with a time zone/);
 });
 
+test("a report may ask for a check, and an ask may be a decision on a report (R-107)", () => {
+  const report = (extra) => section("Markdown", { text: "x" }, { key: "yn-287/local", ...extra });
+  const ask = (value, extra = {}) => section("Markdown", { text: "x" }, { key: "yn-287/local-pick", kind: "ask", ask: value, ...extra });
+  const options = [{ id: "keep", label: "Keep B", detail: "Stays local; nothing is pushed" },
+    { id: "open", label: "Open a PR", detail: "Pushes and opens one PR; nothing merges by itself" }];
+  // A check, with or without its question, is a report's; on another kind it is misplaced.
+  assert.deepEqual(checkBriefSection(report({ check: {} })).check, {});
+  assert.equal(checkBriefSection(report({ check: { question: "Is version 4 right?" } })).check.question, "Is version 4 right?");
+  assert.equal(first(report({ check: { question: "x".repeat(501) } })).code, "too_long");
+  assert.equal(first(report({ check: { question: "Q", reply: {} } })).code, "unknown_field");
+  const onStatus = first(section("Markdown", { text: "x" }, { kind: "status", status: { asOf: "2026-12-21T08:00:00Z", validFor: 60 }, check: {} }));
+  assert.equal(onStatus.code, "misplaced_field");
+  assert.equal(onStatus.path, "check");
+  assert.equal(first(ask({ question: "Q", reply: { freeText: true } }, { check: {} })).code, "misplaced_field");
+  // A report asks no ask of its own: its decisions are asks about it.
+  assert.equal(first(report({ ask: { question: "Q", reply: { freeText: true } } })).code, "misplaced_field");
+  // A decision: about a report under its own topic, every choice with its detail, a recommendation it offers.
+  const decision = checkBriefSection(ask({ question: "Keep B?", about: { key: "yn-287/local", evidence: ["cmp", "limits"] },
+    reply: { options, freeText: { prompt: "Or your words" } }, recommend: "keep" }));
+  assert.deepEqual(decision.ask.about, { key: "yn-287/local", evidence: ["cmp", "limits"] });
+  assert.equal(decision.ask.recommend, "keep");
+  assert.equal(decision.ask.reply.options[1].detail, "Pushes and opens one PR; nothing merges by itself");
+  assert.ok(checkBriefSection(ask({ question: "Keep B?", about: { key: "yn-287", version: 3 }, reply: { options } })));
+  for (const key of ["yn-288/local", "yn-287/local-pick", "other"])
+    assert.equal(first(ask({ question: "Q", about: { key }, reply: { options } })).code, "about_other_topic", key);
+  const bare = first(ask({ question: "Q", about: { key: "yn-287/local" }, reply: { options: [options[0], { id: "open", label: "Open" }] } }));
+  assert.equal(bare.code, "decision_detail_required");
+  assert.equal(bare.path, "ask.reply.options.1.detail");
+  const approach = { a: { id: "a", label: "A", detail: "Leads to A" }, b: { id: "b", label: "B" } };
+  assert.equal(first(ask({ question: "Q", about: { key: "yn-287/local" }, reply: { choice: approach } })).path, "ask.reply.choice.b.detail");
+  assert.equal(first(ask({ question: "Q", about: { key: "yn-287/local" }, gate: { taskId: "YN-287", step: 2 }, reply: { options } })).code, "about_with_gate");
+  const proposal = { request: 105, title: "T", text: "Why" };
+  const withProposal = problems(ask({ question: "Q", about: { key: "yn-287/local" }, proposal,
+    reply: { options: ["new", "merge", "later"].map((id) => ({ id, label: id, detail: "d" })) } })).map((p) => p.code);
+  assert.ok(withProposal.includes("about_with_proposal"), withProposal.join());
+  assert.equal(first(ask({ question: "Q", about: { key: "yn-287/local", evidence: [] }, reply: { options } })).code, "invalid_field");
+  assert.equal(first(ask({ question: "Q", about: { key: "yn-287/local", evidence: items(9, (i) => `b${i}`) }, reply: { options } })).code, "too_many");
+  // Every ask may say where each option leads and which one is recommended; the recommendation is one it offers.
+  assert.ok(checkBriefSection(ask({ question: "Q", reply: { options }, recommend: "open" })));
+  assert.ok(checkBriefSection(ask({ question: "Q", reply: { choice: approach }, recommend: "b" })));
+  const unknown = first(ask({ question: "Q", reply: { options }, recommend: "later" }));
+  assert.equal(unknown.code, "recommend_unknown");
+  assert.equal(unknown.path, "ask.recommend");
+  // Without about, a detail stays optional, as before.
+  assert.ok(checkBriefSection(ask({ question: "Q", reply: { options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] } })));
+  // The guide tells which intent to use and what Core refuses across sections.
+  const guide = briefGuide();
+  for (const code of ["intent_mixed", "about_outdated", "about_not_report", "about_version_mismatch", "about_evidence_unknown", "check_unresolved", "about_open"])
+    assert.match(guide, new RegExp(code), code);
+  assert.match(briefGuide("ask"), /Which to use\. A stage result the user should look over: a report with check/);
+  assert.match(briefGuide("sections"), /A check approves nothing that can't be undone/);
+});
+
 test("the key is topic or topic/sub", () => {
   for (const key of ["a", "round-12", "0x", "round-12/review", "a/b", `${"a".repeat(48)}/${"b".repeat(48)}`])
     assert.ok(checkBriefSection({ ...section("Markdown", { text: "x" }), key }), key);

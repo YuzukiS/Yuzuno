@@ -22,7 +22,7 @@ pub(crate) mod routes;
 mod split;
 mod suggested;
 mod updates;
-pub(crate) use acceptance::{awaiting, awaiting_numbers};
+pub(crate) use acceptance::{awaiting, awaiting_numbers, request_name};
 pub(crate) use front_desk::lead_left;
 pub(crate) use pending::desk_changed;
 pub(crate) use progress::{actor as recorded_actor, handoffs, task_requests};

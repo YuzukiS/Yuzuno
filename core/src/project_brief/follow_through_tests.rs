@@ -35,7 +35,7 @@ fn bound(key: &str, kind: &str, task: &str) -> Value {
 
 /// Home's answer to version `version` of the ask `key`, owned by a: Left, and these words.
 fn answer(ws: &Workspace, key: &str, version: i64, client: &str, text: &str) -> home::ReplyInput {
-    home::ReplyInput { key: Some(key.into()), agent_id: "a".into(), text: text.into(), client_message_id: client.into(),
+    home::ReplyInput { shown_version: None, about_version: None, key: Some(key.into()), agent_id: "a".into(), text: text.into(), client_message_id: client.into(),
         choice: Some("left".into()), version: None, title: None, ask_version: Some(version),
         workspace_id: Some(ws.store.workspace_id().unwrap()), form: None, images: vec![], files: vec![],
         intent: Default::default(), note: None }

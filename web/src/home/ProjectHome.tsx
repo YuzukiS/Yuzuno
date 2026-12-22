@@ -29,7 +29,7 @@ import { talkText } from "./talk-text";
 import { openTask } from "./CardResponsible";
 import { KeptCardReplies, referableHistory } from "./CardReply";
 import {
-  askUpFront, blockCounts, blockOfSection, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
+  askUpFront, blockCounts, blockOfSection, decidedReport, openAsk, pageBlocks, type BlockAction, type BlockGroup, type RequestBlock,
 } from "./request-blocks";
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
 import type { ReportReading } from "./report/report-model";
@@ -693,7 +693,12 @@ export function ProjectHome({
     );
   }
   const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
-  const common: BlockCommon = { projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront };
+  // A decision's report, live among the Project's cards or its team's (R-107): read for its version where the decision
+  // is drawn apart from it, never drawn there.
+  const reportOf = (decision: Section) => decidedReport([...sections, ...(team ?? [])], decision);
+  const common: BlockCommon = {
+    projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront, reportOf,
+  };
   const release = installed?.release ?? null;
   const activity = (
     <>

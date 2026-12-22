@@ -23,16 +23,16 @@ fn holds(ws: &Workspace, agent: &str, images: &[String]) -> bool {
 }
 
 fn reply(agent: &str, text: &str, id: &str, images: &[String]) -> home::ReplyInput {
-    home::ReplyInput { key: None, agent_id: agent.into(), text: text.into(), client_message_id: id.into(), choice: None,
+    home::ReplyInput { shown_version: None, about_version: None, key: None, agent_id: agent.into(), text: text.into(), client_message_id: id.into(), choice: None,
         version: None, title: None, ask_version: None, workspace_id: None, form: None, images: images.to_vec(), files: vec![], intent: Default::default(), note: None }
 }
 
 fn card(agent: &str, text: &str, id: &str, images: &[String]) -> home::ReplyInput {
-    home::ReplyInput { key: Some("news".into()), version: Some(1), title: Some("About news".into()), ..reply(agent, text, id, images) }
+    home::ReplyInput { shown_version: None, about_version: None, key: Some("news".into()), version: Some(1), title: Some("About news".into()), ..reply(agent, text, id, images) }
 }
 
 fn ask(ws: &Workspace, agent: &str, text: &str, id: &str, images: &[String]) -> home::ReplyInput {
-    home::ReplyInput { key: Some("decide".into()), choice: Some("left".into()), ask_version: Some(1),
+    home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), choice: Some("left".into()), ask_version: Some(1),
         workspace_id: Some(ws.store.workspace_id().unwrap()), ..reply(agent, text, id, images) }
 }
 

@@ -54,6 +54,9 @@ export const lookText = strings(
     elsewhere: (n: number) => `under R-${n}`,
     decide: "Decide",
     decideLabel: (title: string) => `Decide: ${title}`,
+    /** A report's check (R-107): looked at, never decided. */
+    check: "Check",
+    checkLabel: (title: string) => `Check: ${title}`,
     /** R-87 §3.2 rule 4: what the newest result delivered, after the newest follow-up (or with none), else before it. */
     delivered: "Delivered",
     deliveredBefore: "Delivered before",
@@ -115,6 +118,8 @@ export const lookText = strings(
     elsewhere: (n) => `在 R-${n} 下`,
     decide: "去决定",
     decideLabel: (title) => `去决定：${title}`,
+    check: "去检查",
+    checkLabel: (title) => `去检查：${title}`,
     delivered: "交付",
     deliveredBefore: "上次交付",
     deliveredBy: (who) => who,
@@ -279,7 +284,7 @@ export function LookLines({
   /** `askCard` is answered: its line says so, in whichever group its block now is (R-84 ①), not that it needs you. */
   askAnswered?: boolean;
   /** The open Asks of its own besides `askCard`: how many, and the first, which Decide lands on. */
-  askMore?: { count: number; key: string; title: string } | null;
+  askMore?: { count: number; key: string; title: string; check?: true } | null;
   onDecide: (key: string) => void;
   /** Shows another request's block: one this was opened from, or one opened from it (YN-237 ④). */
   onShowBlock: (n: number) => void;
@@ -387,7 +392,7 @@ export function LookLines({
           kind="ask"
           label={t.needs}
           meta={ask.home !== null ? t.elsewhere(ask.home) : undefined}
-          action={<Step label={t.decide} aria={t.decideLabel(ask.title)} data="decide"
+          action={<Step label={ask.check ? t.check : t.decide} aria={ask.check ? t.checkLabel(ask.title) : t.decideLabel(ask.title)} data={ask.check ? "check" : "decide"}
             onClick={() => (ask.home === null ? onDecide(ask.key) : onElsewhere(ask.home, ask.key))} />}
         >
           {ask.title}
@@ -395,7 +400,8 @@ export function LookLines({
         </Line>
       )}
       {askCard && askMore && (
-        <Line kind="ask" label="" action={<Step label={t.decide} aria={t.decideLabel(askMore.title)} data="decide" onClick={() => onDecide(askMore.key)} />}>
+        <Line kind="ask" label="" action={<Step label={askMore.check ? t.check : t.decide} aria={askMore.check ? t.checkLabel(askMore.title) : t.decideLabel(askMore.title)}
+          data={askMore.check ? "check" : "decide"} onClick={() => onDecide(askMore.key)} />}>
           {askMore.title}
           {askMore.count > 1 ? t.more(askMore.count - 1) : ""}
         </Line>

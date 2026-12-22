@@ -257,3 +257,33 @@ async fn the_read_marks_are_a_new_table_and_opening_again_keeps_every_row() {
     let after = counts(&ws);
     assert_eq!((&after[..4], after[4]), (&before[..4], 0));
 }
+
+/// R-107 §2.7: an issue that asks the user to check it is not in the issue
+/// strip (`pending`): Needs you is its one entry. Answered, it is read at the
+/// version answered and still waits for its owner; resolved, it is an issue
+/// like any other.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_issue_asking_for_a_check_is_pending_and_read_once_answered() {
+    let (_dir, ws, project, identity) = weekly().await;
+    write(&ws, &project, json!({"op":"put","key":KEY,"kind":"report","title":"Synthetic weekly · Code",
+        "body":body("The Dec 21 issue.", edition("2026-12-21", "published")),"check":{},
+        "attachments":[{"name":"cover.png","path":cover_file(&ws)}]})).await;
+    let shown = issue(&ws, identity);
+    assert_eq!((shown["pending"].clone(), shown["read"].clone()), (json!(true), json!(false)), "{shown}");
+    let version = live(&ws, &project).version;
+    let reply = || super::home::ReplyInput { key: Some(KEY.into()), agent_id: "a".into(), text: String::new(), client_message_id: "c1".into(),
+        choice: Some("ok".into()), version: None, title: None, ask_version: Some(version), shown_version: Some(version), about_version: Some(version),
+        workspace_id: Some(ws.store.workspace_id().unwrap()), form: None, images: vec![], files: vec![], intent: Default::default(), note: None };
+    super::home::reply(&ws, project.clone(), reply()).await.unwrap();
+    ws.store.update_receipt_picking("a", "test/accepted", &json!({}), "c1", |meta| {
+        for receipt in meta.message_receipts.iter_mut().filter(|r| r.input.client_message_id == "c1") {
+            receipt.status = "accepted".into();
+            receipt.error = None;
+        }
+    }, |_| ()).unwrap();
+    super::home::reply(&ws, project.clone(), reply()).await.unwrap();
+    let shown = issue(&ws, identity);
+    assert_eq!((shown["pending"].clone(), shown["read"].clone()), (json!(true), json!(true)), "{shown}");
+    write(&ws, &project, json!({"op":"resolve","key":KEY})).await;
+    assert!(issue(&ws, identity).get("pending").is_none());
+}

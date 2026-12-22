@@ -15,7 +15,7 @@ fn proposal(key: &str, under: i64, title: &str) -> Value {
 }
 
 fn answer(ws: &Workspace, key: &str, choice: &str, id: &str) -> home::ReplyInput {
-    home::ReplyInput { key: Some(key.into()), agent_id: "a".into(), text: String::new(), client_message_id: id.into(), choice: Some(choice.into()),
+    home::ReplyInput { shown_version: None, about_version: None, key: Some(key.into()), agent_id: "a".into(), text: String::new(), client_message_id: id.into(), choice: Some(choice.into()),
         version: None, title: None, ask_version: Some(1), workspace_id: Some(ws.store.workspace_id().unwrap()), form: None, images: vec![],
         files: vec![], intent: home::ReplyIntent::Answer, note: None }
 }

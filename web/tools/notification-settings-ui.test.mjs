@@ -291,7 +291,7 @@ test("kinds, preview and mute are this device's choices; muting keeps them", asy
   page.box("Show what was written").click();
   page.box("Mute on this device").click();
   await until(() => page.saved().muted, "muted");
-  assert.deepEqual(page.saved(), { enabled: true, categories: { needsYou: true, requestAccept: false, failed: true, finished: false, backupFailed: false }, preview: true, muted: true });
+  assert.deepEqual(page.saved(), { enabled: true, categories: { needsYou: true, stageCheck: true, requestAccept: false, failed: true, finished: false, backupFailed: false }, preview: true, muted: true });
   assert.match(page.doc.querySelector(".settings-current").textContent, /Muted/);
   page.box("Mute on this device").click();
   await until(() => !page.saved().muted, "unmuted");
@@ -310,7 +310,7 @@ test("a daily backup's failure is off until ticked, with an Agent's failure on; 
   assert.match(row, /names no folder or error; Settings → Backup & restore shows the last run and why/);
   page.box("A daily backup failed").click();
   await until(() => page.saved().categories.backupFailed === true, "chosen");
-  assert.deepEqual(page.saved().categories, { needsYou: true, requestAccept: false, failed: true, finished: true, backupFailed: true });
+  assert.deepEqual(page.saved().categories, { needsYou: true, stageCheck: true, requestAccept: false, failed: true, finished: true, backupFailed: true });
   page.close();
 });
 
@@ -327,7 +327,7 @@ test("a request ready to accept is off until ticked, saved on this device; its w
   assert.match(row, /A click opens that request on its project’s page/);
   page.box("A request is ready for you to accept").click();
   await until(() => page.saved().categories.requestAccept === true, "chosen");
-  assert.deepEqual(page.saved().categories, { needsYou: true, requestAccept: true, failed: true, finished: true, backupFailed: false });
+  assert.deepEqual(page.saved().categories, { needsYou: true, stageCheck: true, requestAccept: true, failed: true, finished: true, backupFailed: false });
   page.window.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
   page.window.dispatchEvent(new page.window.StorageEvent("storage", { key: "yuzuno.language" }));
   await until(() => page.text().includes("请求待验收"), "in Chinese");
@@ -543,18 +543,18 @@ test("push: asked from the click first, then registered, keyed and subscribed fo
     ["register", "/sw.js", "/", "none"],
     ["POST", "/api/push/key", {}],
     ["subscribe", 65, true],
-    ["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "failed", "finished"] }],
+    ["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "stageCheck", "failed", "finished"], kindsFormat: 2 }],
   ]);
   assert.match(page.text(), /On for this device, for what you choose below/);
   const before = page.pushLog.length;
   page.box("A Turn finished").click();
   await until(() => page.pushLog.length > before, "the new kinds sent");
-  assert.deepEqual(page.pushLog.slice(before).map(step), [["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "failed"] }]]);
+  assert.deepEqual(page.pushLog.slice(before).map(step), [["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "stageCheck", "failed"], kindsFormat: 2 }]]);
   // A request ready to accept (YN-241): pushed once ticked, as the open page notifies it.
   const ticked = page.pushLog.length;
   page.box("A request is ready for you to accept").click();
   await until(() => page.pushLog.length > ticked, "the request kind sent");
-  assert.deepEqual(page.pushLog.slice(ticked).map(step), [["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "requestAccept", "failed"] }]]);
+  assert.deepEqual(page.pushLog.slice(ticked).map(step), [["POST", "/api/push/subscriptions", { endpoint, expirationTime: null, keys, kinds: ["needsYou", "stageCheck", "requestAccept", "failed"], kindsFormat: 2 }]]);
   const on = page.pushLog.length;
   page.box(PUSH).click();
   await until(() => !page.box(PUSH).checked, "off");

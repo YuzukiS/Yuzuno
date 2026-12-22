@@ -38,7 +38,7 @@ fn said(ws: &Workspace, project: &str, client: &'static str, version: i64, choic
 
 /// Home's send of `said` to the ask's owner a.
 fn input_of(ws: &Workspace, said: &Said) -> home::ReplyInput {
-    home::ReplyInput { key: Some("decide".into()), agent_id: "a".into(), text: said.text.into(), client_message_id: said.client.into(),
+    home::ReplyInput { shown_version: None, about_version: None, key: Some("decide".into()), agent_id: "a".into(), text: said.text.into(), client_message_id: said.client.into(),
         choice: Some(said.choice.into()), version: None, title: None, ask_version: Some(said.version),
         workspace_id: Some(ws.store.workspace_id().unwrap()), form: None, images: said.images.clone(), files: said.files.clone(),
         intent: Default::default(), note: None }

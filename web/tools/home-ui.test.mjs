@@ -1409,7 +1409,7 @@ test("replies go to the owner with the chosen option; a retry keeps its client i
     const [first, retry] = p.posts(/\/brief\/reply$/);
     assert.match(first.url, /\/api\/projects\/p-app\/brief\/reply$/);
     // A reply to an ask names the version answered and the Workspace (T-9).
-    assert.deepEqual(Object.keys(first.body).sort(), ["agentId", "askVersion", "clientMessageId", "key", "text", "workspaceId"]);
+    assert.deepEqual(Object.keys(first.body).sort(), ["agentId", "askVersion", "clientMessageId", "key", "shownVersion", "text", "workspaceId"]);
     assert.deepEqual([first.body.askVersion, first.body.workspaceId], [3, "ws-home"]);
     assert.equal(retry.body.askVersion, first.body.askVersion, "the same version on retry");
     assert.equal(first.body.key, "release");
@@ -3183,7 +3183,7 @@ test("an Ask's unsent reply is kept across a reload with its recipient and versi
     await waitFor(() => /Replied · waiting for/.test(card(again, "p-app", "release").textContent), "delivered");
     const [sent] = again.posts(/\/brief\/reply$/);
     // The version on screen and the Workspace, never a card's version or title (T-9).
-    assert.deepEqual(keys(sent.body), ["agentId", "askVersion", "clientMessageId", "key", "text", "workspaceId"]);
+    assert.deepEqual(keys(sent.body), ["agentId", "askVersion", "clientMessageId", "key", "shownVersion", "text", "workspaceId"]);
     assert.deepEqual([sent.body.askVersion, sent.body.workspaceId], [3, "ws-home"]);
     assert.deepEqual([sent.body.key, sent.body.agentId, sent.body.text], ["release", "b", "Only after the docs land."]);
     assert.equal(askDrafts(again)[releaseSlot()].text, "Only after the docs land. And the changelog.");
@@ -3201,7 +3201,7 @@ test("an Ask's unsent reply is kept across a reload with its recipient and versi
   }
 });
 
-test("YN-38 an Ask asked again while the user writes keeps the words and sends them to the latest version: on screen, or Core's when it refused the one on screen (T-182)", async () => {
+test("R-107 an Ask asked again while the user writes keeps the words, says what changed and sends them to the latest version only as the user confirms it there (T-182)", async () => {
   // Core refuses any version but the one it has now (project_brief/home.rs).
   const p = await mount({ open: "p-app",
     replyAnswer: (body) => {
@@ -3226,24 +3226,34 @@ test("YN-38 an Ask asked again while the user writes keeps the words and sends t
     const send = () => sendOf(release());
     assert.equal(send().disabled, false, "no step before it can be sent");
     assert.equal(p.button("Refer it to version 4", release()), undefined);
+    // Begun on version 3 (R-107): Send says where it sends, and the change is said beside it.
+    assert.equal(send().textContent.trim(), "Send for version 4");
+    assert.match(release().textContent, /Version 4 has changes that may touch what this rests on/);
     send().click();
     await waitFor(() => p.posts(/\/brief\/reply$/).length === 1, "sent");
-    assert.deepEqual(keys(p.posts(/\/brief\/reply$/)[0].body), ["agentId", "askVersion", "clientMessageId", "key", "text", "workspaceId"]);
-    assert.equal(p.posts(/\/brief\/reply$/)[0].body.askVersion, 4, "to the version on screen");
+    assert.deepEqual(keys(p.posts(/\/brief\/reply$/)[0].body), ["agentId", "askVersion", "clientMessageId", "key", "shownVersion", "text", "workspaceId"]);
+    assert.deepEqual([p.posts(/\/brief\/reply$/)[0].body.askVersion, p.posts(/\/brief\/reply$/)[0].body.shownVersion], [4, 4], "to the version on screen");
     await waitFor(() => p.w.localStorage.getItem(ASK_DRAFTS) === null, "no draft after delivery");
-    // Begun again; Core has version 5 before Home reads it: refused there,
-    // the words go to version 5 as a new message, with nothing to press.
+    // Begun again; Core has version 5 before Home reads it: refused there, and nothing goes to version 5 by itself
+    // (R-107). Home reads it; the words stay, and go there as the user sends them.
     p.button("Reply again", release()).click();
     await pause();
     await type(p, askField(p), "Monday is fine.");
     ask(5, "Ship the release on Tuesday?");
     send().click();
-    await waitFor(() => p.posts(/\/brief\/reply$/).length === 3, "refused once, then sent to version 5");
+    await waitFor(() => p.posts(/\/brief\/reply$/).length === 2, "refused once");
+    await waitFor(() => release().dataset.sectionVersion === "5", "Home read version 5");
+    assert.match(release().textContent, /nothing was sent/i);
+    assert.equal(composerText(askField(p)), "Monday is fine.", "the words stay");
+    await pause();
+    assert.equal(p.posts(/\/brief\/reply$/).length, 2, "nothing sent by itself");
+    assert.equal(send().textContent.trim(), "Send for version 5");
+    send().click();
+    await waitFor(() => p.posts(/\/brief\/reply$/).length === 3, "sent to version 5");
     const [, refusedOne, sent] = p.posts(/\/brief\/reply$/).map((c) => c.body);
-    assert.deepEqual([refusedOne.askVersion, sent.askVersion, sent.text], [4, 5, "Monday is fine."]);
+    assert.deepEqual([refusedOne.askVersion, sent.askVersion, sent.shownVersion, sent.text], [4, 5, 5, "Monday is fine."]);
     assert.notEqual(sent.clientMessageId, refusedOne.clientMessageId);
     await waitFor(() => /Replied · waiting for/.test(release().textContent), "shown as answered");
-    assert.doesNotMatch(release().textContent, /nothing was sent/i);
     assert.equal(p.w.localStorage.getItem(ASK_DRAFTS), null);
     assert.deepEqual(p.errors, []);
   } finally {

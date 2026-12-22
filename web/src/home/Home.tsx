@@ -24,7 +24,7 @@ import { HomeReadContext, type HomeRead } from "./home-read";
 import { arrangeWidgets, HomeWidgets, type HomeWidget } from "./HomeWidgets";
 import { askKey, HomeJumps, nextAsk, scrollWithinHome, waitingAsks } from "./HomeJumps";
 import { MachineWidget } from "./MachineWidget";
-import { NeedsYou, needsYouKey } from "./NeedsYou";
+import { holdsNeed, NeedsYou, needsYouKey } from "./NeedsYou";
 import { ProjectList } from "./ProjectList";
 import { PinNotes, PinnedSection } from "./PinnedSection";
 import { previewHome, previewProjectAgents } from "./preview-home";
@@ -283,9 +283,12 @@ export function Home({
    * scrolls Home's scroller only, clear of the bar. */
   const showNeeds = useRef((key: string | null, within = false) => {
     const area = document.getElementById("home-current-needs");
-    const item = key ? [...(area?.querySelectorAll<HTMLElement>("[data-needs-you]") ?? [])].find((el) => el.dataset.needsYou === key) : null;
-    // An Ask is its card, as on its project's page.
-    const target = item?.querySelector<HTMLElement>(":scope > [data-section-key]") ?? item ?? area;
+    const item = key ? [...(area?.querySelectorAll<HTMLElement>("[data-needs-you]") ?? [])].find((el) => holdsNeed(el, key)) : null;
+    // An Ask is its card, as on its project's page; a decision, its own place in its report's card (R-107).
+    const sectionKey = key?.startsWith("ask:") ? key.slice(key.lastIndexOf(":") + 1) : null;
+    // By its data, not a selector: a key may hold any character, and CSS.escape is not everywhere.
+    const target = (sectionKey ? [...(item?.querySelectorAll<HTMLElement>("[data-section-key]") ?? [])].find((el) => el.dataset.sectionKey === sectionKey) : null)
+      ?? item?.querySelector<HTMLElement>(":scope > [data-section-key]") ?? item ?? area;
     if (!target) return;
     const smooth = !reducedMotion();
     const show = () => {
@@ -617,7 +620,7 @@ export function Home({
     const onCard =
       item.kind === "approval"
         ? !!panel?.pending.some((request) => request.id === item.requestId)
-        : !!panel?.brief.sections.some((section) => section.kind === "ask" && section.key === item.sectionKey);
+        : !!panel?.brief.sections.some((section) => (section.kind === "ask" || !!section.ask?.check) && section.key === item.sectionKey);
     if (onCard) {
       showNeeds.current(needsYouKey(item), within);
       return;
@@ -1220,6 +1223,19 @@ export function Home({
         onShowRequest={(n) => {
           const projectId = report.link.projectId;
           closeReport(() => onOpenRequest?.(projectId, n));
+        }}
+        onAnswer={(key) => {
+          // Back where it is answered (R-107): its card on the project's page, its entry in Needs you, else that page.
+          const projectId = report.link.projectId;
+          closeReport(() => {
+            if (projectId === project) {
+              jumpToEl(() => document.getElementById(sectionDomId(projectId, key)), "center", true);
+              return;
+            }
+            const item = data?.needsYou.find((n) => n.projectId === projectId && n.kind === "ask" && n.sectionKey === key);
+            if (item) jumpToItem.current(item);
+            else onOpenProject?.(projectId, key);
+          });
         }}
       />
     )}

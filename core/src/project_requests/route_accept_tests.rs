@@ -480,6 +480,27 @@ async fn an_open_ask_of_its_own_or_a_proposal_under_it_stands_in_needs_you_inste
     assert_eq!(lab.accepting().await, vec![n]);
 }
 
+// R-107: a report of the request's own task asking the user to check it
+// stands in Needs you as an open Ask does, as a check of that request: the
+// request is not the user's to accept while it waits. Resolved, it is.
+#[tokio::test]
+async fn an_open_check_of_its_own_stands_in_needs_you_instead() {
+    let lab = lab();
+    let n = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
+    let code = lab.route("desk", n, "导出", "好。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    let rail = format!("{}/rail", code.to_lowercase());
+    lab.brief("lead", json!({"op":"put","key":rail,"kind":"report","title":"导出第一版","body":ask_body("第一版已能导出"),
+        "check":{},"task":code})).await;
+    lab.end(&code, "done");
+    let needs = lab.needs().await;
+    assert_eq!(needs.iter().map(|item| (item["kind"].clone(), item["mode"].clone(), item["request"].clone())).collect::<Vec<_>>(),
+        [(json!("ask"), json!("check"), json!(n))], "its check, not the request: {needs:?}");
+    lab.brief("lead", json!({"op":"resolve","key":rail})).await;
+    assert_eq!(lab.accepting().await, vec![n]);
+}
+
 // A request settled and confirmed before Core asked for confirmations
 // (CONFIRM_FROM after its every change) is done: none of those is listed.
 // Without a title yet, a request is named by its first words.

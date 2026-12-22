@@ -57,6 +57,17 @@ fn clip(text: &str, most: usize) -> String {
     text.chars().take(most - 1).collect::<String>() + "…"
 }
 
+/// A request's name as its block says it (R-107): its title, or the first of the user's words while it has none.
+/// None for a number the Project has no request under.
+pub(crate) fn request_name(db: &Connection, project: &str, n: i64) -> Result<Option<String>> {
+    let found: Option<(Option<String>, String)> = db
+        .query_row("SELECT title,text FROM project_requests WHERE project_id=?1 AND n=?2", params![project, n], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    Ok(found.map(|(title, text)| title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| clip(&text, HINT_CHARS))))
+}
+
 /// The requests of `project` that wait for the user to accept them, by number.
 /// None for an archived Project: Home's Needs you reads active Projects
 /// alone, and Web Push reads what Needs you lists (the Lead on YN-241, 13205).

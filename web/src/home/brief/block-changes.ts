@@ -2,8 +2,10 @@ import type { Section } from "../types";
 import { readVersion } from "../brief-layout";
 import { isBriefSpec, type BriefElement } from "./brief-catalog";
 
-/** How a block differs from the version the user last read (marked seen, or a report opened whole: YN-86). */
-export type BlockChange = "new" | "updated";
+/** How a block differs from the version the user last read (marked seen, or a report opened whole: YN-86); or
+ * (R-107) that it changed since the user began answering a check or a decision on it (`since`), or that a decision
+ * rests on it (`evidence`). */
+export type BlockChange = "new" | "updated" | "since" | "evidence";
 export type BlockChanges = ReadonlyMap<string, BlockChange>;
 
 /** What this device saw of a section: each block's fingerprint at the seen version. */
@@ -45,29 +47,92 @@ function strings(value: unknown, into: Set<string>) {
  * own. An attachment it names counts as part of it, by what Core sends of
  * the file (its time of copy changes with every write, so it is left out).
  */
-function fingerprint(element: BriefElement, section: Section) {
+function fingerprint(element: BriefElement, section: Section, content = false) {
   const named = new Set<string>();
   strings(element.props, named);
   const files = (section.attachments ?? [])
     .filter((file) => named.has(file.name))
-    .map(({ name, kind, mime, size, caption, url, path }) => ({ name, kind, mime, size, caption, url, path }));
+    .map(({ name, kind, mime, size, caption, url, path, contentId }) => ({
+      name, kind, mime, size, caption, url, path,
+      // What a kept file holds (R-107), for a reply's comparison only: a seen mark keeps its fingerprints as before.
+      ...(content ? { contentId: contentId ?? null } : {}),
+    }));
   return hash(canonical({ type: element.type, props: element.props, files }));
 }
 
 /** The blocks the section shows: those reached from its root. One a body
  * holds but does not show was never seen, and counts as new once shown. */
-function fingerprints(section: Section): Record<string, string> | null {
+function fingerprints(section: Section, content = false): Record<string, string> | null {
   if (!isBriefSpec(section.body)) return null;
   const elements = section.body.elements;
   const shown: Record<string, string> = {};
   const walk = (id: string) => {
     const element = elements[id];
     if (!element || id in shown) return;
-    shown[id] = fingerprint(element, section);
+    shown[id] = fingerprint(element, section, content);
     (element.children ?? []).forEach(walk);
   };
   walk(section.body.root);
   return shown;
+}
+
+/** What a version of a section shows, for a reply begun on it (R-107): its blocks, each with what the files it names
+ * hold. */
+export type BlocksSeen = { version: number; blocks: Record<string, string> };
+
+export function blocksSeen(section: Section): BlocksSeen {
+  return { version: section.version, blocks: fingerprints(section, true) ?? {} };
+}
+
+/** The files a block names that Core kept no copy of (R-107): whether they changed can't be told. */
+function referencesIn(element: BriefElement, section: Section) {
+  const named = new Set<string>();
+  strings(element.props, named);
+  return (section.attachments ?? []).some((file) => named.has(file.name) && (!file.snapshot || !file.contentId));
+}
+
+/**
+ * The blocks that changed since a reply to the section was begun on `seen` (R-107), marked `since`; a block naming a
+ * file Core kept no copy of counts as changed, as whether it did can't be told. Null when the version is the same.
+ * `unconfirmed` says whether any block was marked only for such a file.
+ */
+export function changedSince(seen: BlocksSeen, section: Section): { changes: Map<string, BlockChange>; unconfirmed: boolean } | null {
+  if (seen.version === section.version || !isBriefSpec(section.body)) return null;
+  const now = fingerprints(section, true) ?? {};
+  const elements = section.body.elements;
+  const changes = new Map<string, BlockChange>();
+  let unconfirmed = false;
+  const visited = new Set<string>();
+  const walk = (id: string) => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    const element = elements[id];
+    if (!element) return;
+    if (!LAYOUT.has(element.type)) {
+      if (seen.blocks[id] !== now[id]) {
+        changes.set(id, "since");
+        return;
+      }
+      if (referencesIn(element, section)) {
+        changes.set(id, "since");
+        unconfirmed = true;
+        return;
+      }
+    }
+    (element.children ?? []).forEach(walk);
+  };
+  walk(section.body.root);
+  return { changes, unconfirmed };
+}
+
+/** Marks merged (R-107): a change since the reply was begun first, then what was read, then what a decision rests on. */
+export function mergedChanges(...all: (BlockChanges | null | undefined)[]): BlockChanges | null {
+  const rank: Record<BlockChange, number> = { since: 0, new: 1, updated: 2, evidence: 3 };
+  const merged = new Map<string, BlockChange>();
+  for (const changes of all)
+    for (const [id, change] of changes ?? [])
+      if (!merged.has(id) || rank[change] < rank[merged.get(id)!]) merged.set(id, change);
+  return merged.size || all.some((changes) => changes) ? merged : null;
 }
 
 function readBaseline(key: string): Baseline | null {

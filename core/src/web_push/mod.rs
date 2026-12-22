@@ -6,18 +6,24 @@
 //! Home's Asks and the requests waiting for the user to accept them (YN-241)
 //! with the next, as a page does (see `notices`), and sends
 //! each new notice to the devices that want its kind: no conversation text,
-//! no URL, at most one push per event. A push service that says the
-//! subscription is gone, or refuses it, stops sending to it; a send it does
-//! not answer is counted, never retried, and enough in a row stop it too.
+//! no URL, at most one push per event. The Asks and checks one publication
+//! asks in a request are one notice, narrowed to each device's kinds before a
+//! burst is merged (R-107). A push service that says the subscription is
+//! gone, or refuses it, stops sending to it; a send it does not answer is
+//! counted and sent again on the next reads, at most `RETRIES` times, and
+//! enough in a row stop it too.
 //!
 //! Routes, on both ports, under the browser's usual checks:
 //! - `GET /api/push` → `{publicKey}`: base64url (65 bytes), or null before
 //!   any device turned push on.
 //! - `POST /api/push/key` `{}` → `{publicKey}`: made once, on a device's
 //!   Turn on; the same key after.
-//! - `POST /api/push/subscriptions` `{endpoint, keys:{p256dh, auth}, kinds}`
-//!   (a `PushSubscription.toJSON()` and the kinds) → `{state:"active", kinds}`.
-//!   The same endpoint again replaces its keys and kinds and sends again.
+//! - `POST /api/push/subscriptions` `{endpoint, keys:{p256dh, auth}, kinds,
+//!   kindsFormat?}` (a `PushSubscription.toJSON()` and the kinds) →
+//!   `{state:"active", kinds}`. The same endpoint again replaces its keys and
+//!   kinds and sends again. `kindsFormat: 2` says the kinds name stageCheck
+//!   on their own (R-107); a subscription without it gets checks when it gets
+//!   needsYou.
 //! - `POST /api/push/subscriptions/state` `{endpoint}` → `{state, kinds?,
 //!   stoppedAt?, reason?, deliveredAt?, lastError?}`; state is active,
 //!   expired, failed or none.
@@ -76,6 +82,20 @@ const SETTLE: Duration = Duration::from_millis(800);
 const LOOK: Duration = Duration::from_secs(60);
 /// Look for a first subscription this often, besides being woken.
 const IDLE: Duration = Duration::from_secs(300);
+/// A send a push service did not answer is sent again on the next reads
+/// (one at least each `LOOK`) this many times at most (R-107).
+const RETRIES: u32 = 3;
+/// Sends waiting to be sent again, at most.
+const RETRIES_KEPT: usize = DEVICES * 8;
+
+/// A notice a device's push service did not answer, to send again.
+#[derive(Clone)]
+struct Retry {
+    device: String,
+    notice: Notice,
+    /// Sent again this many times so far.
+    tries: u32,
+}
 
 /// A stand-in push service (tests).
 #[cfg(test)]
@@ -89,6 +109,7 @@ pub(crate) struct State {
     /// A device subscribed: compare from now.
     wake: Arc<Notify>,
     recent: Mutex<Recent>,
+    retries: Mutex<Vec<Retry>>,
     client: Mutex<Option<send::Https>>,
     tokens: Mutex<HashMap<(String, String), (String, i64)>>,
     #[cfg(test)]
@@ -134,6 +155,10 @@ struct Subscription {
     p256dh: String,
     auth: String,
     kinds: Vec<Kind>,
+    /// 2 when the page named stageCheck on its own (R-107); before, a check
+    /// follows needsYou.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    kinds_format: u32,
     /// The page's origin when it subscribed: the VAPID `sub`.
     origin: String,
     /// Made again on each subscribe, so what a send recorded about an older
@@ -151,6 +176,23 @@ struct Subscription {
     last_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     delivered_at: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Subscription {
+    /// The kinds this device gets: as it chose them, and a stage check with
+    /// needsYou for a subscription from before stage checks (R-107), so a
+    /// device that turned requests off is not told of checks either.
+    fn wants(&self) -> Vec<Kind> {
+        let mut kinds = self.kinds.clone();
+        if self.kinds_format < 2 && kinds.contains(&Kind::NeedsYou) && !kinds.contains(&Kind::StageCheck) {
+            kinds.push(Kind::StageCheck);
+        }
+        kinds
+    }
 }
 
 // ---- saved state -------------------------------------------------------
@@ -260,13 +302,14 @@ async fn subscribe(AppState(ws): AppState<Arc<Workspace>>, headers: HeaderMap, J
     if auth.len() != 16 || !crypto::device_key_usable(&p256dh) {
         return refused("push_subscription_invalid", "The subscription's keys are not a P-256 key and a 16-byte secret.");
     }
-    let Some(asked) = input["kinds"].as_array() else { return refused("push_kind_unknown", "Say which kinds to send: needsYou, requestAccept, finished, failed.") };
+    let Some(asked) = input["kinds"].as_array() else { return refused("push_kind_unknown", "Say which kinds to send: needsYou, stageCheck, requestAccept, finished, failed.") };
+    let kinds_format = if input["kindsFormat"].as_u64() == Some(2) { 2 } else { 0 };
     let mut kinds = Vec::new();
     for kind in asked {
         match serde_json::from_value::<Kind>(kind.clone()) {
             Ok(kind) if !kinds.contains(&kind) => kinds.push(kind),
             Ok(_) => {}
-            Err(_) => return refused("push_kind_unknown", format!("{kind} is not a kind of notification: needsYou, requestAccept, finished or failed.")),
+            Err(_) => return refused("push_kind_unknown", format!("{kind} is not a kind of notification: needsYou, stageCheck, requestAccept, finished or failed.")),
         }
     }
     // Browsers send the page's origin with every POST.
@@ -289,7 +332,7 @@ async fn subscribe(AppState(ws): AppState<Arc<Workspace>>, headers: HeaderMap, J
             }
         }
         saved.subscriptions.push(Subscription {
-            endpoint, p256dh, auth, kinds: kinds.clone(), origin, id: uuid::Uuid::new_v4().to_string(), state: Standing::Active,
+            endpoint, p256dh, auth, kinds: kinds.clone(), kinds_format, origin, id: uuid::Uuid::new_v4().to_string(), state: Standing::Active,
             subscribed_at: now(), stopped_at: None, reason: None, unanswered: 0, last_error: None, delivered_at: None,
         });
         Ok(Ok(()))
@@ -297,7 +340,11 @@ async fn subscribe(AppState(ws): AppState<Arc<Workspace>>, headers: HeaderMap, J
     match saved {
         Ok(Ok(())) => {
             ws.web_push.wake.notify_one();
-            Json(json!({"state": Standing::Active, "kinds": kinds})).into_response()
+            let mut said = json!({"state": Standing::Active, "kinds": kinds});
+            if kinds_format == 2 {
+                said["kindsFormat"] = json!(2);
+            }
+            Json(said).into_response()
         }
         Ok(Err(refusal)) => refusal,
         Err(error) => failed(error),
@@ -309,8 +356,8 @@ async fn subscription_state(AppState(ws): AppState<Arc<Workspace>>, Json(input):
     match load(&ws) {
         Ok(saved) => Json(match saved.subscriptions.iter().find(|s| s.endpoint == endpoint) {
             None => json!({"state": "none"}),
-            Some(s) => json!({"state": s.state, "kinds": s.kinds, "stoppedAt": s.stopped_at, "reason": s.reason,
-                "deliveredAt": s.delivered_at, "lastError": s.last_error}),
+            Some(s) => json!({"state": s.state, "kinds": s.kinds, "kindsFormat": s.kinds_format.max(1), "stoppedAt": s.stopped_at,
+                "reason": s.reason, "deliveredAt": s.delivered_at, "lastError": s.last_error}),
         }).into_response(),
         Err(error) => failed(error),
     }
@@ -344,11 +391,19 @@ fn subscribed(ws: &Workspace) -> bool {
 fn read_now(store: &Store) -> Result<Read> {
     let agents = store.agents()?;
     let names: HashMap<&str, &str> = agents.iter().map(|a| (a.id.as_str(), a.name.as_str())).collect();
-    let asks = crate::project_brief::open_asks(store)?.into_iter().map(|ask| notices::AskState {
+    // Those deferred until later too, so one back from Later in the same round is no news (R-107).
+    let asks = crate::project_brief::waiting_asks(store)?.into_iter().map(|ask| notices::AskState {
         agent_name: names.get(ask.owner_id.as_str()).map_or(ask.owner_name.clone(), |n| (*n).to_owned()),
         project: ask.project,
+        project_name: ask.project_name,
         key: ask.key,
         since: ask.since,
+        mode: ask.mode.to_owned(),
+        about: ask.about,
+        version: ask.version,
+        round: ask.round,
+        request: ask.request,
+        later: ask.later,
     }).collect();
     let (requests, accepted) = requests_now(store)?;
     let accepted: std::collections::HashSet<&str> = accepted.iter().map(String::as_str).collect();
@@ -467,8 +522,9 @@ async fn watch(weak: Weak<Workspace>) {
                 Ok(now) => {
                     if let Some(before) = &last {
                         let found = ws.web_push.recent.lock().unwrap().fresh(notices::notices(before, &now));
-                        if !found.is_empty() {
-                            tokio::spawn(deliver(ws.clone(), found));
+                        let again = retries_due(&ws, &now);
+                        if !found.is_empty() || !again.is_empty() {
+                            tokio::spawn(deliver(ws.clone(), found, again));
                         }
                     }
                     last = Some(now);
@@ -550,7 +606,7 @@ async fn send_one(ws: &Workspace, key: &crypto::Vapid, to: &Subscription, notice
             endpoint: to.endpoint.clone(),
             authorization: authorization(ws, key, &aud, &to.origin)?,
             ttl: TTL,
-            urgency: if notice.kind == Kind::NeedsYou { "high" } else { "normal" },
+            urgency: if matches!(notice.kind, Kind::NeedsYou | Kind::StageCheck) { "high" } else { "normal" },
             topic: topic(&notice.tag),
             body,
         })
@@ -607,7 +663,17 @@ fn current(ws: &Workspace, id: &str) -> Option<Subscription> {
     }
 }
 
-async fn deliver(ws: Arc<Workspace>, found: Vec<Notice>) {
+/// The sends to try again on this read: an Ask notice only for what this
+/// read still asks in the same round (`notices::still_asked`).
+fn retries_due(ws: &Workspace, now: &Read) -> Vec<Retry> {
+    std::mem::take(&mut *ws.web_push.retries.lock().unwrap()).into_iter()
+        .filter_map(|retry| Some(Retry { notice: notices::still_asked(&retry.notice, now)?, ..retry }))
+        .collect()
+}
+
+/// Sends `found`, narrowed to each device's kinds and then merged (R-107),
+/// after the sends `again` that device's push service did not answer before.
+async fn deliver(ws: Arc<Workspace>, found: Vec<Notice>, again: Vec<Retry>) {
     let saved = match load(&ws) {
         Ok(saved) => saved,
         Err(error) => return eprintln!("Push notifications: {error:#}"),
@@ -627,15 +693,28 @@ async fn deliver(ws: Arc<Workspace>, found: Vec<Notice>) {
     let devices: Vec<String> = saved.subscriptions.iter().filter(|s| s.state == Standing::Active).map(|s| s.id.clone()).collect();
     for id in devices {
         let Some(to) = current(&ws, &id) else { continue };
-        let wanted = found.iter().filter(|n| to.kinds.contains(&n.kind)).cloned().collect();
-        for notice in notices::merged(wanted) {
+        let wanted = to.wants();
+        let mut sends: Vec<(Notice, u32)> = again.iter().filter(|retry| retry.device == id)
+            .map(|retry| (retry.notice.clone(), retry.tries)).collect();
+        let narrowed = found.iter().filter_map(|notice| notices::narrowed(notice, &wanted)).collect();
+        sends.extend(notices::merged(narrowed).into_iter().map(|notice| (notice, 0)));
+        for (notice, tries) in sends {
             // Read again before each send: a device turned off, choosing
             // otherwise or stopped while an earlier send waited is not sent to.
             let Some(to) = current(&ws, &id) else { break };
-            if !notice.covers.iter().all(|kind| to.kinds.contains(kind)) {
+            let wanted = to.wants();
+            if !notice.covers.iter().all(|kind| wanted.contains(kind)) {
                 continue;
             }
             let answer = send_one(&ws, &key, &to, &notice, &workspace).await;
+            // Not answered (429, 5xx, no answer): sent again on a later read,
+            // under the same Topic, so the device shows it once.
+            if matches!(answer, Answer::Unanswered(_)) && tries < RETRIES {
+                let mut retries = ws.web_push.retries.lock().unwrap();
+                if retries.len() < RETRIES_KEPT {
+                    retries.push(Retry { device: id.clone(), notice: notice.clone(), tries: tries + 1 });
+                }
+            }
             match record(&ws, &to, &answer) {
                 Ok(false) => {}
                 Ok(true) => break,

@@ -6,7 +6,9 @@
 
 // As deep-link.ts checks an ID in a link.
 const ID = /^[^\s\u0000-\u001f\u007f]{1,256}$/;
-const KINDS = new Set(["needsYou", "requestAccept", "finished", "failed", "summary"]);
+const KINDS = new Set(["needsYou", "stageCheck", "requestAccept", "finished", "failed", "summary"]);
+/** A section key, as Core's Brief takes one (R-107: where an Ask's push opens). */
+const KEY = /^[a-z0-9][a-z0-9-]{0,47}(\/[a-z0-9][a-z0-9-]{0,47})?$/;
 /** A request's number (YN-241). */
 const number = (value) => Number.isSafeInteger(value) && value > 0;
 const text = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
@@ -22,7 +24,10 @@ function notificationFor(data) {
       || (data.open === "request" && typeof data.projectId === "string" && ID.test(data.projectId) && number(data.n)))
     && text(data.title, 200);
   if (!fine) return { title: "Yuzuno", options: { body: "", data: {} } };
-  const request = data.open === "request" ? { projectId: data.projectId, n: data.n } : {};
+  const request = data.open === "request" ? { projectId: data.projectId, n: data.n }
+    // An Ask's first item on its Project's page (R-107); a push without it opens Home.
+    : data.open === "home" && typeof data.projectId === "string" && ID.test(data.projectId) && typeof data.key === "string" && KEY.test(data.key)
+      ? { projectId: data.projectId, key: data.key } : {};
   return {
     title: text(data.title, 200),
     options: {
@@ -44,6 +49,8 @@ function linkFor(scope, data) {
     return `${base}#/agent?${new URLSearchParams({ w: workspace, a: data.agentId })}`;
   if (data.open === "request" && typeof data.projectId === "string" && ID.test(data.projectId) && number(data.n))
     return `${base}#/home?${new URLSearchParams({ w: workspace, p: data.projectId, r: String(data.n) })}`;
+  if (data.open === "home" && typeof data.projectId === "string" && ID.test(data.projectId) && typeof data.key === "string" && KEY.test(data.key))
+    return `${base}#/home?${new URLSearchParams({ w: workspace, p: data.projectId, k: data.key })}`;
   if (data.open === "home") return `${base}#/home?${new URLSearchParams({ w: workspace })}`;
   return base;
 }

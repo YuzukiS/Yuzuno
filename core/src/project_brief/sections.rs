@@ -63,17 +63,79 @@ pub(super) struct Row {
 }
 
 impl Row {
-    /// An ask its owner has not resolved: it counts against the owner's
-    /// limit and leaves the Brief only by `resolve`.
-    pub fn unresolved_ask(&self) -> bool {
-        self.kind == "ask" && self.ask_state.as_deref() != Some("resolved")
+    /// A report that asks the user to check its version (R-107): its check
+    /// is the row's ask state, open, replied or resolved; the report stays
+    /// live when the check is resolved.
+    pub fn is_check(&self) -> bool {
+        self.kind == "report" && self.ask_state.is_some()
     }
-    /// An ask the user has answered and its owner has not resolved yet: it
-    /// is out of Needs you and waits for its owner to act on the answer.
+    /// A row that asks the user something (R-107): an ask, or a report's check.
+    pub fn carries_ask(&self) -> bool {
+        self.kind == "ask" || self.is_check()
+    }
+    /// An ask, or a report's check, its owner has not resolved: it counts
+    /// among the owner's open asks. An ask leaves the Brief only by
+    /// `resolve`; a report with an unresolved check is neither removed nor
+    /// put without it, and shows no Seen.
+    pub fn unresolved_ask(&self) -> bool {
+        self.carries_ask() && self.ask_state.as_deref() != Some("resolved")
+    }
+    /// An ask, or a report's check, the user has answered and its owner has
+    /// not resolved yet: it is out of Needs you and waits for its owner to
+    /// act on the answer.
     pub fn replied_ask(&self) -> bool {
-        self.kind == "ask" && self.ask_state.as_deref() == Some("replied")
+        self.carries_ask() && self.ask_state.as_deref() == Some("replied")
+    }
+    /// The report a decision is about (R-107): its key and the version the
+    /// decision was asked on. None for any other row.
+    pub fn about(&self) -> Option<(&str, i64)> {
+        let about = &self.data["ask"]["about"];
+        Some((about["key"].as_str()?, about["version"].as_i64()?)).filter(|_| self.kind == "ask")
+    }
+    /// What it asks (R-107): a check of its report, a decision on a report, or an ask.
+    pub fn mode(&self) -> &'static str {
+        if self.is_check() { "check" } else if self.about().is_some() { "decide" } else { "ask" }
     }
 }
+
+/// The rows that ask the user something (R-107), in SQL: asks, and reports
+/// with a check (`Row::carries_ask`).
+pub(super) const CARRIES_ASK: &str = "(kind='ask' OR (kind='report' AND ask_state IS NOT NULL))";
+
+/// What a report's check asks when its author wrote no question (R-107):
+/// what a Home that does not know checks shows. A newer Home says it in the
+/// user's language.
+pub(super) fn check_question(version: i64) -> String {
+    format!("Please check version {version} of this report.")
+}
+
+/// The ask a row carries as Home and replies read it (R-107): an ask's own,
+/// or a report's check as one, its replies fixed: "ok" (it looks fine) and
+/// the user's words. Null for any other row.
+pub(super) fn ask_of(row: &Row) -> Value {
+    if row.kind == "ask" {
+        return row.data["ask"].clone();
+    }
+    if !row.is_check() {
+        return Value::Null;
+    }
+    let question = row.data["check"]["question"].as_str().map(str::to_owned).unwrap_or_else(|| check_question(row.version));
+    json!({"question":question,"reply":{"options":[{"id":CHECK_OK,"label":"Looks fine"}],"freeText":true}})
+}
+
+/// A check's one option (R-107): the user looked and it is fine.
+pub(super) const CHECK_OK: &str = "ok";
+
+/// A report version kept past its history days (R-107): one a kept
+/// decision was asked on, or that a decision about a report still live (or
+/// recently left) names, so "open that version" stays possible as long as
+/// the decision does. `s` is the row; ?1 the history cutoff.
+pub(super) const KEPT_FOR_DECISIONS: &str = "(EXISTS(SELECT 1 FROM project_brief_sections a WHERE a.project_id=s.project_id AND a.kind='ask'
+    AND a.data->>'$.ask.about.key'=s.key AND a.data->>'$.ask.about.version'=s.version
+    AND (a.live=1 OR a.history_at>=?1 OR EXISTS(SELECT 1 FROM project_brief_sections r WHERE r.project_id=a.project_id
+      AND r.key=a.data->>'$.ask.about.key' AND (r.live=1 OR r.history_at>=?1))))
+  OR (s.kind='ask' AND s.data->>'$.ask.about.key' IS NOT NULL AND EXISTS(SELECT 1 FROM project_brief_sections r
+    WHERE r.project_id=s.project_id AND r.key=s.data->>'$.ask.about.key' AND (r.live=1 OR r.history_at>=?1))))";
 
 fn read(db: &Connection, condition: &str, values: impl rusqlite::Params) -> Result<Vec<Row>> {
     read_columns(db, COLUMNS, condition, values)
@@ -272,13 +334,15 @@ pub(super) fn shows_history_refresh(db: &Connection, row: &Row) -> Result<bool> 
         params![row.project_id, history_cutoff(), row.identity, row.seq], |r| r.get::<_, Option<bool>>(0))?.unwrap_or(false))
 }
 
-/// The live open asks, in the live Brief's order, with only their title,
-/// gate and proposal of their data (`{title, ask: {gate, proposal}}`): what
-/// Needs you shows of them, and what ties one to a request (YN-241).
+/// The live open asks and checks (R-107), in the live Brief's order, with
+/// only their title, gate, proposal, about and round of their data (`{title,
+/// ask: {gate, proposal, about}, check, askRound}`): what Needs you shows of
+/// them, and what ties one to a request (YN-241).
 pub(super) fn open_asks(db: &Connection, project: &str) -> Result<Vec<Row>> {
     let columns = COLUMNS.replacen(",data,",
-        ",json_object('title',data->'$.title','ask',json_object('gate',data->'$.ask.gate','proposal',data->'$.ask.proposal')),", 1);
-    read_columns(db, &columns, "project_id=?1 AND live=1 AND kind='ask' AND ask_state='open' ORDER BY seq", [project])
+        ",json_object('title',data->'$.title','ask',json_object('gate',data->'$.ask.gate','proposal',data->'$.ask.proposal',\
+         'about',data->'$.ask.about','question',data->'$.ask.question'),'check',data->'$.check','askRound',data->'$.askRound'),", 1);
+    read_columns(db, &columns, &format!("project_id=?1 AND live=1 AND {CARRIES_ASK} AND ask_state='open' ORDER BY seq"), [project])
 }
 
 /// The body of the section row `seq`.
@@ -377,7 +441,8 @@ pub(super) fn left_json(row: &Row) -> Value {
 /// A section as Home shows it: the live one with this key, else its latest
 /// history entry; or exactly `version` of it.
 pub(super) fn find(db: &Connection, project: &str, key: &str, version: Option<i64>) -> Result<Option<Row>> {
-    let kept = "(live=1 OR history_at>=?3)";
+    let kept = format!("(live=1 OR history_at>=?3 OR seq IN (SELECT s.seq FROM project_brief_sections s WHERE s.project_id=?1 AND s.key=?2
+        AND {}))", KEPT_FOR_DECISIONS.replace("?1", "?3"));
     Ok(match version {
         Some(version) => read(
             db,
@@ -523,18 +588,20 @@ pub(super) fn mark_opened(store: &Store, project: &str, opened: &Opened) -> Resu
     // Shown whole while live: the issue it is, if a published one, is read (YN-289 R2).
     let issue_read = super::issues::mark_read(&tx, project, &row, &now())?;
     // A report its task's end left for the user to read (YN-86 S2a): read
-    // now, it goes into history as that end archived the rest of its card.
+    // now, it goes into history as that end archived the rest of its card,
+    // unless its check or a decision on it still waits for the user (R-107).
     let ended = match super::cards::explicit(&tx, &row)? {
         Some(task) => super::cards::task_ended(&tx, &task)?,
         None => false,
     };
-    if ended {
+    let archived = ended && !waits_for_user(&tx, &row)?;
+    if archived {
         super::cards::archive(&tx, &row, &now())?;
     }
     tx.commit()?;
     let mut answer = json!({"projectId":project,"sectionId":row.identity,"key":row.key,"version":version,"at":at,"recorded":changed == 1,
         "issueRead":issue_read});
-    if ended {
+    if archived {
         answer["archived"] = json!(true);
     }
     Ok(answer)
@@ -614,7 +681,22 @@ fn public_attachment(stored: &Value) -> Value {
             shown[field] = value.clone();
         }
     }
+    // What a kept file holds (R-107): Home tells by it whether two versions name the same file, which a name and a
+    // size do not. Derived from the snapshot's hash, never that hash itself, which names Core's own copy. A
+    // reference has none.
+    if stored["snapshot"] == true {
+        if let Some(sha) = stored["sha256"].as_str() {
+            shown["contentId"] = json!(content_id(sha));
+        }
+    }
     shown
+}
+
+/// A kept file's content as Home compares it (R-107): the same for the same bytes, and not the name of Core's copy.
+fn content_id(sha: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("yuzuno-brief-attachment\0{sha}").as_bytes());
+    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(super) fn stale(status: &Value, now: DateTime<Utc>) -> bool {
@@ -630,8 +712,15 @@ pub(super) fn index_json(row: &Row, owner: &Owner, seen: Option<&(i64, String)>,
     let mut entry = json!({"key":row.key,"kind":row.kind,"title":row.data["title"],"version":row.version,
         "owner":{"agentId":row.owner_id,"name":owner.name,"state":owner.state},"updatedAt":row.updated_at,
         "seen":seen.map(|(version, at)| json!({"version":version,"at":at}))});
-    if row.kind == "ask" {
+    if row.carries_ask() {
         entry["ask"] = json!({"state":row.ask_state.as_deref().unwrap_or("open"),"repliedAt":row.replied_at});
+        // A report's check (R-107), and a decision's report.
+        if row.is_check() {
+            entry["ask"]["check"] = json!(true);
+        }
+        if let Some(about) = row.data["ask"]["about"].as_object() {
+            entry["ask"]["about"] = json!(about);
+        }
     }
     if row.kind == "status" {
         let status = &row.data["status"];
@@ -661,9 +750,27 @@ pub(super) fn section_json(row: &Row, owner: &Owner, seen: Option<&(i64, String)
         "seen":seen.map(|(version, at)| json!({"version":version,"at":at})),
         "history":!row.live,
     });
-    if row.kind == "ask" {
-        let mut ask = json!({"question":data["ask"]["question"],"reply":data["ask"]["reply"],
+    if row.carries_ask() {
+        // A report's check (R-107) reads as an ask of fixed replies, so a Home that predates checks still answers it;
+        // `check` says it is one, and the check as written stays beside it (without its question, Home asks in the
+        // user's language).
+        let asked = ask_of(row);
+        let mut ask = json!({"question":asked["question"],"reply":asked["reply"],
             "state":row.ask_state.as_deref().unwrap_or("open")});
+        if row.is_check() {
+            ask["check"] = json!(true);
+            section["check"] = data["check"].clone();
+        }
+        // A decision's report and evidence, the option recommended (R-107), and the round it was asked in: the
+        // Brief version that opened it, which Home and notices tell a new round by.
+        for field in ["about", "recommend"] {
+            if !data["ask"][field].is_null() {
+                ask[field] = data["ask"][field].clone();
+            }
+        }
+        if let Some(round) = data["askRound"]["brief"].as_i64() {
+            ask["round"] = json!(round);
+        }
         for (field, value) in [("repliedAt", &row.replied_at), ("replyText", &row.reply_text), ("deferredUntil", &row.deferred_until)] {
             if let Some(value) = value {
                 ask[field] = json!(value);
@@ -755,12 +862,11 @@ pub(super) fn ending_note(db: &Connection, project: &str, key: &str, owner: &str
 /// collection, see attachments::collect_garbage).
 pub(super) fn expire_history(db: &Connection) -> Result<()> {
     let cutoff = history_cutoff();
-    db.execute(
-        "DELETE FROM project_brief_snapshots WHERE section_seq IN
-         (SELECT seq FROM project_brief_sections WHERE live=0 AND history_at<?1)",
-        [&cutoff],
-    )?;
-    db.execute("DELETE FROM project_brief_sections WHERE live=0 AND history_at<?1", [&cutoff])?;
+    // A decision on a report and the report version it was asked on stay
+    // while that report is on Home, and their history days after (R-107).
+    let expired = format!("SELECT s.seq FROM project_brief_sections s WHERE s.live=0 AND s.history_at<?1 AND NOT {KEPT_FOR_DECISIONS}");
+    db.execute(&format!("DELETE FROM project_brief_snapshots WHERE section_seq IN ({expired})"), [&cutoff])?;
+    db.execute(&format!("DELETE FROM project_brief_sections WHERE seq IN ({expired})"), [&cutoff])?;
     // And the notes on asks that are no longer kept (YN-213).
     super::ask_notes::expire(db)?;
     Ok(())
@@ -796,6 +902,11 @@ pub(super) fn mark_seen(store: &Store, project: &str, items: &[(String, i64)]) -
         recorded.push(json!({"key":key,"version":version}));
         if row.kind == "report" && version == row.version {
             super::issues::mark_read(&tx, project, &row, &at)?;
+            // A report whose check or a decision about it waits for the
+            // user stays on Home (R-107): Seen records that it was read.
+            if waits_for_user(&tx, &row)? {
+                continue;
+            }
             tx.execute(
                 "UPDATE project_brief_sections SET live=0,history_reason='seen',history_at=?2 WHERE seq=?1",
                 params![row.seq, at],
@@ -808,6 +919,42 @@ pub(super) fn mark_seen(store: &Store, project: &str, items: &[(String, i64)]) -
     let unseen = unseen(&live(&tx, project)?, &seen(&tx, project)?, &opened(&tx, project)?);
     tx.commit()?;
     Ok(json!({"projectId":project,"seen":recorded,"archived":archived,"unseen":unseen}))
+}
+
+/// Whether a report waits for the user (R-107): its check, or a decision
+/// about it, is not resolved yet (open, deferred, or answered and not yet
+/// handled). Such a report shows no Seen and leaves Home only once they are.
+pub(super) fn waits_for_user(db: &Connection, row: &Row) -> Result<bool> {
+    if row.unresolved_ask() {
+        return Ok(row.kind == "report");
+    }
+    if row.kind != "report" {
+        return Ok(false);
+    }
+    Ok(db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM project_brief_sections WHERE project_id=?1 AND live=1 AND kind='ask'
+         AND data->>'$.ask.about.key'=?2 AND ask_state IN ('open','replied'))",
+    )?.query_row(params![row.project_id, row.key], |r| r.get(0))?)
+}
+
+/// A report the user answered about, at the version they saw (R-107): a
+/// reply to its check or to a decision on it reads it, as Seen records it
+/// read, and the issue it is, if a published one, is read too (YN-289). It
+/// leaves Home only by Seen.
+pub(super) fn read_by_reply(store: &Store, project: &str, key: &str, version: i64) -> Result<()> {
+    let mut writer = store.db.write()?;
+    let tx = writer.transaction()?;
+    let Some(row) = find(&tx, project, key, Some(version))? else { return Ok(()) };
+    tx.execute(
+        "INSERT INTO project_brief_seen(project_id,key,version,at) VALUES(?1,?2,?3,?4)
+         ON CONFLICT(project_id,key) DO UPDATE SET
+         at=CASE WHEN excluded.version>version THEN excluded.at ELSE at END,
+         version=max(version,excluded.version)",
+        params![project, key, version, now()],
+    )?;
+    super::issues::mark_read(&tx, project, &row, &now())?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// Defers an unresolved ask until `until` (None ends the deferral).
@@ -877,7 +1024,8 @@ pub(super) fn mark_replied_form(store: &Store, project: &str, key: &str, version
     type Shown = (i64, String, Option<String>, Option<String>);
     let row: Option<Shown> = tx.query_row(
         "SELECT seq,ask_state,reply_agent,reply_client FROM project_brief_sections
-         WHERE project_id=?1 AND key=?2 AND version=?3 AND live=1 AND kind='ask' AND ask_state IN ('open','replied')",
+         WHERE project_id=?1 AND key=?2 AND version=?3 AND live=1 AND (kind='ask' OR (kind='report' AND ask_state IS NOT NULL))
+         AND ask_state IN ('open','replied')",
         params![project, key, version], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     ).optional()?;
     let Some((seq, state, agent, client)) = row else { return Ok(false) };
@@ -952,7 +1100,7 @@ pub(super) enum KeptRows<'a> {
 pub(super) fn kept_replies(db: &Connection, project: &str, which: KeptRows) -> Result<HashMap<i64, KeptReply>> {
     const ANSWERED: &str = "SELECT s.seq,s.reply_snapshot,s.reply_form,r.agent_id,json_extract(r.data,'$.status') FROM project_brief_sections s
          LEFT JOIN agent_receipts r ON r.agent_id=s.reply_agent AND r.client_id=s.reply_client
-         WHERE s.project_id=?1 AND s.kind='ask' AND s.ask_state IN ('replied','resolved')
+         WHERE s.project_id=?1 AND (s.kind='ask' OR s.kind='report') AND s.ask_state IN ('replied','resolved')
          AND (s.reply_snapshot IS NOT NULL OR s.reply_form IS NOT NULL OR s.reply_agent IS NOT NULL)";
     type Kept = (i64, Option<String>, Option<String>, Option<(String, String)>);
     let row = |r: &rusqlite::Row| -> rusqlite::Result<Kept> {
