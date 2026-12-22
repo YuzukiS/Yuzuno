@@ -175,6 +175,10 @@ test("opening New agent checks the chosen machine once by itself; typing, Enter 
     assert.deepEqual(posts(page, "check"), [], "opening never makes the user's own check");
     assert.equal(status(page).dataset.status, "first");
     assert.match(lines(page), /Reaching Core host and reading Codex’s sign-in\. Keep filling in the form; Create doesn’t wait for it\./);
+    // One spinner, beside "Checking…"; the mark before the title is its still dot.
+    assert.equal(status(page).querySelectorAll(".spin").length, 1, "one spinner for the first check");
+    assert.ok(status(page).querySelector(".create-status-time.checking .spin"), "it turns beside Checking");
+    assert.ok(status(page).querySelector(".create-status-mark .create-status-dot"));
     assert.equal(recheck(page).disabled, true, "nothing to start beside the running check");
     assert.equal(signIn(page), null);
 

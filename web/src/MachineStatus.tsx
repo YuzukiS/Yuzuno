@@ -53,8 +53,9 @@ export function MachineStatus({
       aria-label={`${view.tool} · ${view.machine}`}
     >
       <div className="create-status-head">
+        {/* The check running turns beside its words ("Checking…"), the first one too: one spinner. */}
         <span className="create-status-mark" aria-hidden="true">
-          {view.first ? <LoaderCircle size={13} className="spin" /> : <span className="create-status-dot" />}
+          <span className="create-status-dot" />
         </span>
         <span className="create-status-title">
           {view.tool} <small>· {view.machine}</small>
