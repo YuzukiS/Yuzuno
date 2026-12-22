@@ -165,9 +165,13 @@ async fn a_note_answers_nothing_and_a_note_and_an_answer_are_different_messages(
     assert!(ws.store.receipt("b", "x7").unwrap().is_some());
     let error = home::reply(&ws, project.clone(), answer).await.unwrap_err();
     assert!(error.to_string().contains("already used for another message"), "{error}");
-    // A note to a version Home no longer has sends nothing, as a reply does.
+    // A note to a version Home no longer has sends nothing, as a reply does: a Home that knows rounds is told what
+    // changed, an older one to reload (R-107 §2.4).
     accept(&ws, "a", input("q2", version(&ws, &project), vec![put("decide", "ask")])).await;
-    refused(home::reply(&ws, project.clone(), note(&ws, "b", "Hm", "x8")).await.unwrap_err(), "ask_changed");
+    let mut shown = note(&ws, "b", "Hm", "x8");
+    shown.shown_version = Some(1);
+    refused(home::reply(&ws, project.clone(), shown).await.unwrap_err(), "ask_changed");
+    refused(home::reply(&ws, project.clone(), note(&ws, "b", "Hm", "x8")).await.unwrap_err(), "refresh_required");
     assert!(ws.store.receipt("b", "x8").unwrap().is_none());
 }
 
@@ -192,7 +196,11 @@ async fn a_forms_answers_go_with_the_users_note_and_images_as_one_reply() {
     assert!(message.contains(&format!("\n{text}\n\nWith these answers, the user wrote:\nDark, once the preview is fixed.\n\nResolve with brief_update")), "{message}");
     let _ = home::reply(&ws, project.clone(), answer("f0")).await;
     let receipt = ws.store.receipt("b", "f0").unwrap().expect("sent, not refused for its image");
-    assert_eq!((receipt.input.text.as_str(), &receipt.input.images), (message.as_str(), &images));
+    // Sent to b, not the ask's owner: after its head, who resolves it (R-107 §2.8).
+    let (head, rest) = message.split_once('\n').unwrap();
+    let sent = format!("{head}\nThis ask is Agent a's: act on the reply, put the outcome on your task, and tell Agent a \
+        (task_comment with notifyAgentId); Agent a resolves it.\n{rest}");
+    assert_eq!((receipt.input.text.as_str(), &receipt.input.images), (sent.as_str(), &images));
     let origin = receipt.origin.unwrap();
     assert!(origin.get("intent").is_none());
     assert_eq!(origin["home"]["text"], "Dark, once the preview is fixed.", "the snapshot's words are the note");

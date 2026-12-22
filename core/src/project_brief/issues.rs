@@ -163,8 +163,7 @@ pub(super) fn view(db: &Connection, project: &str, identity: i64) -> Result<Valu
         Some(row) => sections::waits_for_user(db, row)?,
         None => false,
     };
-    Ok(json!({
-        "pending":pending,
+    let mut view = json!({
         "id":latest.edition.id,
         "title":latest.edition.title,
         "version":latest.version,
@@ -174,5 +173,9 @@ pub(super) fn view(db: &Connection, project: &str, identity: i64) -> Result<Valu
         "cover":data.and_then(cover),
         "lead":data.and_then(|data| super::refresh_writes::lead(&data["body"])),
         "past":latest.past,
-    }))
+    });
+    if pending {
+        view["pending"] = json!(true);
+    }
+    Ok(view)
 }

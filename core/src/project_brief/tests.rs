@@ -1507,8 +1507,12 @@ async fn an_ask_reply_is_bound_to_the_version_on_screen_and_marks_only_that_vers
     assert!(other.to_string().contains("already used for another message"), "{other}");
     let newer = home::reply(&ws, project.clone(), reply(Some(2), Some("left"), "Go", "m1")).await.unwrap_err();
     assert!(newer.to_string().contains("already used for another message"), "{newer}");
-    // A new message to version 1, which Home no longer has: refused and kept.
-    refused(home::reply(&ws, project.clone(), reply(Some(1), None, "Go anyway", "m2")).await.unwrap_err(), "ask_changed");
+    // A new message to version 1, which Home no longer has: refused and kept. A Home that knows rounds is told what
+    // changed (R-107 §2.4); one older than Core, which would send again for version 2 on ask_changed, to reload.
+    let mut shown = reply(Some(1), None, "Go anyway", "m2");
+    shown.shown_version = Some(1);
+    refused(home::reply(&ws, project.clone(), shown).await.unwrap_err(), "ask_changed");
+    refused(home::reply(&ws, project.clone(), reply(Some(1), None, "Go anyway", "m2")).await.unwrap_err(), "refresh_required");
     assert!(receipt("m2").is_none());
     // Marking binds the version too: version 1's reply leaves version 2 as it is.
     assert!(!sections::mark_replied(&ws.store, &project, "decide", 1, "late").unwrap());
