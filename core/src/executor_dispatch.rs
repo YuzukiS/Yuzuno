@@ -67,8 +67,10 @@ impl Workspace {
                 plan.dispatch
             }
         };
+        // Its folder as it is dispatched, for its results' delivery check (R-112 M6).
+        let observed = crate::delivery_check::observe(self, actor, "task_dispatch", &dispatch.input).await;
         let answer = match self.admission.enter_completion() {
-            Ok(completion) => self.collaboration_stored(completion, actor, "task_dispatch", dispatch.input.clone()).await,
+            Ok(completion) => self.collaboration_stored(completion, actor, "task_dispatch", dispatch.input.clone(), observed).await,
             Err(error) => Err(error),
         };
         match answer {

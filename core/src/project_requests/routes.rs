@@ -899,8 +899,9 @@ async fn own_call(ws: &Arc<Workspace>, actor: &str, operation: &str, input: Valu
     if operation == "task_dispatch" && input.get("executor").is_some() {
         return ws.executor_dispatch(Some(actor), input).await;
     }
+    let observed = crate::delivery_check::observe(ws, Some(actor), operation, &input).await;
     let permit = ws.admission.enter_completion()?;
-    ws.collaboration_stored(permit, Some(actor), operation, input).await
+    ws.collaboration_stored(permit, Some(actor), operation, input, observed).await
 }
 
 /// A step's result on the route, as soon as it is done, so a retry goes on

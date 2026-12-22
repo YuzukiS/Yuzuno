@@ -341,6 +341,34 @@ records (see [An executor's session](#an-executors-session)).
   (descriptive: Core does not track them): materials → work: Write the memo
   → gate (user): Your choice`. A general
   executor's materials and mail have neither, as before.
+- **The delivery check** (R-112). When a result is handed in on a template
+  dispatch, Core compares the task with the delivery that dispatch froze and
+  says what differs in `deliveryCheck`: on the result (so the task's result
+  history keeps each one's), in its receipt and in the executor's Overview.
+  It never refuses the result, blocks anything or changes anything for it.
+  - `none`: a PR linked to the task since the dispatch, or tracked files
+    changed since then in the executor's folder, differ. The PRs the task had
+    and the tracked files its folder had changed when the dispatch was made
+    are kept with it (files by a digest of their path), so an earlier
+    stage's PRs and changes already there don't count; nor do untracked
+    files, or evidence under `results/` and `.tmp/` at the top of the
+    checkout ([where a task's files go](workspace-cleanup.md#where-a-tasks-files-go)).
+    Core reads only the folder it made the executor in, never a path a
+    caller gives, and only on this Core's host: for an executor on another
+    machine only the PRs are compared. The read runs before the result is
+    written, within Core's other Git reads' limits (8 s in all, 64 KiB per
+    answer), with no hooks, fsmonitor, filter drivers, external diff or
+    textconv, and the check names no file or folder.
+  - `pr`: a result that ends the work with no PR for the dispatch (none
+    linked since it, and none of the task's open) differs. A `doing` result
+    is an intermediate one, whose PR may come later.
+  - `direct-commit` is `not_checked`.
+
+  Its `state` is `matches`; `differs`, with a one-line `notice`;
+  `explained`, when the result's `deliveryNote` says why (`deferred_pr`: the
+  user deferred the PR; `exception`: another reason); `unknown`, for a part
+  Core could not read or a dispatch from before the check whose PRs it can't
+  tell from an earlier stage's; or `not_checked`. Unknown is never a match.
 - **After a newer Core.** A template whose delivery, step kind or step field
   this Core doesn't know is one this Core can't use: it isn't offered or
   listed, and a save here keeps it as it is. An older Core reading a

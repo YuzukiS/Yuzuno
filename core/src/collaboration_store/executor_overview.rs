@@ -438,7 +438,14 @@ pub(crate) fn overview(db: &Connection, agent: &str, waiting: bool) -> Result<Op
         "jobs": facts.jobs,
         "pullRequest": pull,
         "merge": merge,
-        "result": result.map(|r| json!({"id":r["id"],"summary":r["summary"],"reportedAt":r["reportedAt"],"status":r["status"],"links":r["links"]})),
+        // Its delivery against its template's (R-112 M6): absent for a result from before the check.
+        "result": result.map(|r| {
+            let mut shown = json!({"id":r["id"],"summary":r["summary"],"reportedAt":r["reportedAt"],"status":r["status"],"links":r["links"]});
+            if r["deliveryCheck"].is_object() {
+                shown["deliveryCheck"] = r["deliveryCheck"].clone();
+            }
+            shown
+        }),
     })))
 }
 

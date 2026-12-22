@@ -19,6 +19,7 @@ pub(crate) mod deliverables;
 pub(crate) mod suggested_follow_ups;
 pub(crate) use result_ack::skip_acknowledged;
 mod dispatch_materials;
+pub(crate) mod delivery_check;
 mod context_summary;
 pub(crate) mod executor_choice;
 pub(crate) mod executor_dispatch;
@@ -110,6 +111,7 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(result_ack::SCHEMA)?;
     db.execute_batch(mail_preferences::SCHEMA)?;
     db.execute_batch(research::SCHEMA)?;
+    db.execute_batch(delivery_check::SCHEMA)?;
     executor_dispatch::migrate(db)?;
     executor_start::migrate(db)?;
     crate::executor_slots::migrate(db)?;
@@ -142,6 +144,21 @@ impl Store {
         gui_source: Option<Value>,
         operation: &str,
         input: Value,
+    ) -> Result<Value> {
+        self.collaboration_call_observed(actor, gui_source, operation, input, &Value::Null)
+    }
+
+    /// As collaboration_call_from, with what the runtime read for the call
+    /// itself (crate::delivery_check: an executor's folder, R-112 M6): never
+    /// part of the input, so no caller gives it and a requestId's replay is
+    /// the same request.
+    pub(crate) fn collaboration_call_observed(
+        &self,
+        actor: Option<&str>,
+        gui_source: Option<Value>,
+        operation: &str,
+        input: Value,
+        observed: &Value,
     ) -> Result<Value> {
         ensure!(input.is_object(), "invalid_input: expected an object");
         // Listing and reading change nothing (only an Agent's own peer_read
@@ -227,10 +244,10 @@ impl Store {
             "task_update" => task_update(self, &tx, &author, &source, &input, &sha_check)?,
             "task_claim" => task_claim(&tx, &author, &source, &input)?,
             "task_comment" => task_comment(self, &tx, &author, &source, &input)?,
-            "task_submit_result" => task_submit_result(self, &tx, &author, &source, &input)?,
+            "task_submit_result" => task_submit_result(self, &tx, &author, &source, &input, observed)?,
             "task_result_ack" => result_ack::acknowledge(&tx, &author, &input)?,
             "mail_preferences" => mail_preferences::call(&tx, &author, &input)?,
-            "task_dispatch" => task_dispatch(self, &tx, &author, &source, &input, &sha_check)?,
+            "task_dispatch" => task_dispatch(self, &tx, &author, &source, &input, &sha_check, observed)?,
             "delivery_get" | "delivery_enable" | "delivery_continue" | "delivery_stop" => crate::delivery::store::call(self,&tx,&author,&source,operation,&input)?,
             _ => bail!("unknown_operation: {operation}"),
         };
@@ -1324,6 +1341,7 @@ fn task_submit_result(
     actor: &TaskActor,
     source: &Value,
     input: &Value,
+    observed: &Value,
 ) -> Result<Value> {
     allowed(
         input,
@@ -1339,6 +1357,7 @@ fn task_submit_result(
             "outcome",
             "deliverables",
             "suggestedFollowUps",
+            "deliveryNote",
         ],
     )?;
     let mut task = load_task(db, &required_text(input, "taskId", 128)?)?;
@@ -1397,6 +1416,8 @@ fn task_submit_result(
     let deliverables = deliverables::validate(db, &task, input.get("deliverables"))?;
     // What the user may follow up beside Confirm done (R-72), checked the same way.
     let suggested = suggested_follow_ups::validate(db, &task, input.get("suggestedFollowUps"))?;
+    // Why its delivery differs from its template's on purpose (R-112 M6).
+    let note = delivery_check::validate_note(input.get("deliveryNote"))?;
     let acceptance_context = result_outcome::acceptance_context(db, &task, dispatch.as_ref())?;
     let notification = result_dispatch::notification(store, db, dispatch.as_ref())?;
     // The version and status this submission leaves the task at, so a later
@@ -1415,6 +1436,15 @@ fn task_submit_result(
     // This result's own: left out, it suggests nothing, whatever an earlier one did.
     if let Some(suggested) = suggested {
         task.result.as_mut().unwrap()["suggestedFollowUps"] = suggested;
+    }
+    // Its delivery against its dispatch template's (R-112 M6): said, never
+    // refused. Kept with the result, so its history keeps each one's.
+    let check = delivery_check::check(db, &task, dispatch.as_ref(), &status, note.as_ref(), observed)?;
+    if let Some(note) = note {
+        task.result.as_mut().unwrap()["deliveryNote"] = note;
+    }
+    if let Some(check) = &check {
+        task.result.as_mut().unwrap()["deliveryCheck"] = check.clone();
     }
     task.status = status;
     crate::delivery::store::submitted(db, &task, actor, input)?;
@@ -1436,6 +1466,9 @@ fn task_submit_result(
     // What it did to the requests routed to its card, and whom it mailed, said apart (R-86 ②).
     requests_after(db, &task.id, requests, &mut output);
     output["notified"] = result_dispatch::notified(&task.result.as_ref().unwrap()["notification"]);
+    if let Some(check) = check {
+        output["deliveryCheck"] = check;
+    }
     if claims {
         output["claimNotice"] = json!({"code":"claimed","assigneeAgentId":actor.id,
             "message":format!("{} had no assignee, so this result claimed it: you are now its assignee.", task_number(db, &task.id)?)});
@@ -1459,6 +1492,7 @@ fn task_dispatch(
     source: &Value,
     input: &Value,
     sha_check: &Value,
+    observed: &Value,
 ) -> Result<Value> {
     allowed(
         input,
@@ -1519,6 +1553,8 @@ fn task_dispatch(
     task.status = "doing".into();
     save_task(db, &mut task, actor)?;
     let materials = dispatch_materials::snapshot(db, &task, input, sha_check, cold)?;
+    // What an executor's dispatch starts from, for its results' delivery check (R-112 M6).
+    delivery_check::record_baseline(db, &task, task.dispatch.as_ref().unwrap(), observed)?;
     let body = dispatch_materials::body(&materials);
     let message = create_message(
         store,
@@ -2018,7 +2054,7 @@ pub fn tool_definitions() -> Vec<Value> {
         definition("task_claim", "Atomically become the principal assignee of an unassigned task. A competing claim fails; collaborators may still read, comment, and submit review results. start optionally changes task state to doing; it does not spawn a process or acquire a lease.", json!({"requestId":request,"taskId":task_reference,"expectedVersion":version,"start":{"type":"boolean","default":false}}), &["requestId","taskId","expectedVersion"]),
         definition("task_comment", "Append useful discussion or a progress note to an existing task. Does not change its definition, current result, semantic version, or board order. Optional notifyAgentId mails the comment, with its seq, to that Agent in the same step, as peer_send would (priority as in peer_send); without it no one is told. Optional research makes the comment a fixed research record (a method, a claim or an observation, with its sources): it notifies no one and never replaces task_submit_result for a formal outcome. Job sources must match this task's retained checked Job attempt; task sources keep their producer; external sources stay as stated. task_research_get reads a record with its sources' current state.", json!({"requestId":request,"taskId":task_reference,"body":bytes_schema(16_384),"research":research::schema(),"notifyAgentId":string,"priority":priority}), &["requestId","taskId","body"]),
         definition("task_research_get", "Read one research record of a task by its activitySeq: the record as written, its version among the records with its id and the newest one, the method version it cites, and each source's identity as recorded beside its state now. Job sources compare retained Job records only, no file is read; task sources keep their original producer; external sources are as stated and never checked. A claim's status is its author's judgement, not a verdict or acceptance.", json!({"taskId":task_reference,"activitySeq":{"type":"integer","minimum":1}}), &["taskId","activitySeq"]),
-        definition("task_submit_result", "Publish a concise outcome on the existing task with optional http/https deliverable links and criterion reports with Job artifact references and this task's research records. Defaults to review. Use doing for an intermediate result of work that goes on (a plan awaiting approval, one slice of several): the task stays doing and its executor running, and review for the last. Choose done only when explicitly reporting completion. The author and execution source are recorded by Core, not independently verified by another model. outcome is the author's report; its artifact references must match this task's retained checked Job attempts. Suggested nextAgentId does not assign or notify. Each submission keeps its own result ID, task version and acceptance context; task_result_get reads it later. For dispatched work pass dispatchId from your original assignment message: Core automatically notifies the fixed dispatching Agent, so no extra peer_send is needed. Never substitute a newer dispatchId after reassignment. Old clients omitting it are rejected for tracked executors. GUI/unbound collaborators and legacy untracked work remain supported without automatic notification. On a task nobody holds (no assignee, no active dispatch) your result also claims it for you, as claimNotice in the receipt says; an archived or cancelled one then takes no result. An executor submits its own task's results with status doing or review: done is refused (executor_done_refused), and its dispatcher or the user decides. deliverables names what the user opens from the original request: the whole list, replacing an earlier result's; omit it to keep that list. suggestedFollowUps offers the user up to 2 follow-ups to pick beside Confirm done; picking one sends nothing, and a later result shows only its own.", json!({"requestId":request,"taskId":task_reference,"expectedVersion":version,"dispatchId":{"type":"string","description":"Identity from your original task_dispatch message, independent of expectedVersion. Required for tracked executors; stale or invalidated assignments are rejected without changing the task."},"delivery":crate::delivery::submission_schema(),"summary":bytes_schema(16_384),"outcome":result_outcome::schema(),"deliverables":deliverables::schema(),"suggestedFollowUps":suggested_follow_ups::schema(),"links":{"type":"array","maxItems":30,"items":{"type":"object","properties":{"label":string,"url":string},"required":["label","url"],"additionalProperties":false}},"status":{"type":"string","enum":["doing","review","done"],"default":"review"}}), &["requestId","taskId","expectedVersion","summary"]),
+        definition("task_submit_result", "Publish a concise outcome on the existing task with optional http/https deliverable links and criterion reports with Job artifact references and this task's research records. Defaults to review. Use doing for an intermediate result of work that goes on (a plan awaiting approval, one slice of several): the task stays doing and its executor running, and review for the last. Choose done only when explicitly reporting completion. The author and execution source are recorded by Core, not independently verified by another model. outcome is the author's report; its artifact references must match this task's retained checked Job attempts. Suggested nextAgentId does not assign or notify. Each submission keeps its own result ID, task version and acceptance context; task_result_get reads it later. For dispatched work pass dispatchId from your original assignment message: Core automatically notifies the fixed dispatching Agent, so no extra peer_send is needed. Never substitute a newer dispatchId after reassignment. Old clients omitting it are rejected for tracked executors. GUI/unbound collaborators and legacy untracked work remain supported without automatic notification. On a task nobody holds (no assignee, no active dispatch) your result also claims it for you, as claimNotice in the receipt says; an archived or cancelled one then takes no result. An executor submits its own task's results with status doing or review: done is refused (executor_done_refused), and its dispatcher or the user decides. deliverables names what the user opens from the original request: the whole list, replacing an earlier result's; omit it to keep that list. suggestedFollowUps offers the user up to 2 follow-ups to pick beside Confirm done; picking one sends nothing, and a later result shows only its own. Core compares a result on a template dispatch with its delivery (pr: a PR; none: no PR or tracked change since the dispatch) and says a difference in deliveryCheck, refusing nothing; deliveryNote says why one is meant.", json!({"requestId":request,"taskId":task_reference,"expectedVersion":version,"dispatchId":{"type":"string","description":"Identity from your original task_dispatch message, independent of expectedVersion. Required for tracked executors; stale or invalidated assignments are rejected without changing the task."},"delivery":crate::delivery::submission_schema(),"summary":bytes_schema(16_384),"outcome":result_outcome::schema(),"deliverables":deliverables::schema(),"suggestedFollowUps":suggested_follow_ups::schema(),"deliveryNote":delivery_check::note_schema(),"links":{"type":"array","maxItems":30,"items":{"type":"object","properties":{"label":string,"url":string},"required":["label","url"],"additionalProperties":false}},"status":{"type":"string","enum":["doing","review","done"],"default":"review"}}), &["requestId","taskId","expectedVersion","summary"]),
         definition("task_result_get", "Read one immutable task result and a page of its result history, newest first. Omit resultId for the current result; an explicit ID must belong to this task. Follow nextBefore as before while hasMore; result selection is independent of the history page. Legacy results without IDs remain readable by default and in history. Artifact states compare only retained Job records; no file or remote machine is read, current file availability stays unknown, and downloadable only names eligibility for the existing checked-download route. Reports, Job checks, independent verification and acceptance are separate; task status or acknowledgment never establishes acceptance.", json!({"taskId":task_reference,"resultId":string,"before":{"type":"integer","minimum":1},"limit":{"type":"integer","minimum":1,"maximum":20,"default":10}}), &["taskId"]),
         definition("task_result_ack", "Record that you have handled a task result Core notified you about, by its exact resultId and dispatchId from that result message. Only the Agent the result notified can acknowledge it; repeats are idempotent. If that notification's wake-up has not been sent yet, Core skips it; one already in flight or delivered is not withdrawn. The message stays in your mailbox and the task is not changed. Reading mail, task_get, setting done or commenting never acknowledges a result.", json!({"requestId":request,"taskId":task_reference,"resultId":{"type":"string","description":"resultId from the result message."},"dispatchId":{"type":"string","description":"dispatchId from the same result message."}}), &["requestId","taskId","resultId","dispatchId"]),
         mail_preferences::tool_definition(&task_reference),

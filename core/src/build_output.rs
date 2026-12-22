@@ -28,7 +28,7 @@ use std::{
 use tokio::{io::AsyncReadExt, process::Command};
 
 pub(crate) const GIT_SECONDS: u64 = 8;
-const GIT_BYTES: usize = 64 * 1024;
+pub(crate) const GIT_BYTES: usize = 64 * 1024;
 /// The discovery walk: how deep, how many directories, how long.
 const WALK_DEPTH: usize = 6;
 const WALK_DIRS: usize = 50_000;
@@ -58,7 +58,7 @@ pub(crate) fn inside(path: &Path, root: &Path) -> bool {
 
 /// At most limit bytes of reader, and whether there was more. The rest is
 /// read and dropped: a writer left blocked on a full pipe would never exit.
-async fn bounded(mut reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
+pub(crate) async fn bounded(mut reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> std::io::Result<(Vec<u8>, bool)> {
     let (mut kept, mut more) = (Vec::new(), false);
     let mut chunk = vec![0u8; 16 * 1024];
     loop {

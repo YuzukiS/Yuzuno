@@ -436,8 +436,9 @@ fn receipt(value: &Value) -> Value {
             out[key] = notice.clone();
         }
     }
-    // What it did to each request routed to its card, and whom it mailed, said apart (R-86 ②).
-    for key in ["requests", "notified"] {
+    // What it did to each request routed to its card, and whom it mailed,
+    // said apart (R-86 ②); how its delivery compares with its template's (R-112 M6).
+    for key in ["requests", "notified", "deliveryCheck"] {
         if let Some(said) = value.get(key) {
             out[key] = said.clone();
         }

@@ -127,10 +127,13 @@ impl Workspace {
             return tokio::spawn(async move { ws.executor_dispatch(actor.as_deref(), input).await })
                 .await.context("Dispatch from an executor template ended unexpectedly")?;
         }
+        // An executor's folder, for a result's delivery check (R-112 M6),
+        // read before the write and its permit.
+        let observed = crate::delivery_check::observe(self, actor, operation, &input).await;
         let permit = self.admission.enter_completion()?;
         let done = (operation == "task_update" && input["patch"]["status"] == "done")
             || (operation == "task_submit_result" && input["status"] == "done");
-        let answer = self.collaboration_stored(permit, actor, operation, input).await?;
+        let answer = self.collaboration_stored(permit, actor, operation, input, observed).await?;
         // Its dispatcher, a lead of its Project or the user set the task
         // done: its executor is released (T-36), after this answer.
         if let (true, Some(task)) = (done, answer["task"]["id"].as_str()) {
@@ -140,20 +143,22 @@ impl Workspace {
         Ok(answer)
     }
 
-    /// The store's part of a collaboration call, under `permit`.
+    /// The store's part of a collaboration call, under `permit`, with what
+    /// the runtime read for it (`observed`, crate::delivery_check; null for none).
     pub(crate) async fn collaboration_stored(
         self: &Arc<Self>,
         permit: crate::updates::admission::Permit,
         actor: Option<&str>,
         operation: &str,
         input: Value,
+        observed: Value,
     ) -> Result<Value> {
         // Called from MCP too, whose requests can be dropped: the change and
         // its announcement are one job, so neither happens without the other.
         let (ws, actor, call) = (self.clone(), actor.map(str::to_owned), operation.to_owned());
         crate::db::blocking(move || {
             let _permit = permit;
-            let mut value = ws.store.collaboration_call(actor.as_deref(), &call, input)?;
+            let mut value = ws.store.collaboration_call_observed(actor.as_deref(), None, &call, input, &observed)?;
             if call == "peer_read" { ws.project_update_notices(&mut value)?; }
             if !matches!(
                 call.as_str(),

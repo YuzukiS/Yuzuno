@@ -119,6 +119,13 @@ pub(super) fn current(db: &Connection, task: &SharedTask) -> Result<Value> {
                 "links": r["links"], "notification": r["notification"]["state"], "notificationNow": delivery,
                 "statusAtReport": r["status"], "taskVersionAtReport": r["taskVersion"],
                 "editsSinceReport": r["taskVersion"].as_i64().map(|v| task.version - v), "note": RESULT_NOTE}))
+                .map(|mut shown| {
+                    // How its delivery compared with its template's (R-112 M6), in short.
+                    if let Some(check) = r["deliveryCheck"].as_object() {
+                        shown["deliveryCheck"] = json!({"state": check.get("state"), "notice": check.get("notice")});
+                    }
+                    shown
+                })
         }
     };
     let project = crate::projects::task_projects(db, &[task.id.as_str()])?.remove(&task.id);

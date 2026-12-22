@@ -163,6 +163,7 @@ pub mod workspace_backup;
 mod web_push;
 
 pub mod delivery;
+mod delivery_check;
 pub mod disconnect;
 pub mod heap;
 pub mod history_composition;
