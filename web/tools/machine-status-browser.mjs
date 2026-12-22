@@ -201,6 +201,18 @@ return respond(200,{});};`;
         assert.deepEqual(layout.past, [], `${what}: nothing ends past the status area`);
         assert.deepEqual(layout.clipped, [], `${what}: no text cut sideways`);
         assert.ok(layout.area && layout.dialog && layout.page && layout.insideDialog, `${what}: no sideways overflow ${JSON.stringify(layout)}`);
+        // The dot before the title, on its first line, however long the name and large the text.
+        const mark = await status.evaluate((area) => {
+          const dot = area.querySelector(".create-status-dot").getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(area.querySelector(".create-status-title"));
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0);
+          const top = Math.min(...rects.map((r) => r.top));
+          const line = rects.filter((r) => r.top < top + 2);
+          return { dot: (dot.top + dot.bottom) / 2, dotRight: dot.right, top, bottom: Math.max(...line.map((r) => r.bottom)),
+            left: Math.min(...line.map((r) => r.left)), lines: new Set(rects.map((r) => Math.round(r.top))).size };
+        });
+        assert.ok(mark.dot >= mark.top && mark.dot <= mark.bottom && mark.dotRight <= mark.left, `${what}: the dot on the title's first line, before it ${JSON.stringify(mark)}`);
 
         // Details: where each label's text and its value's text actually are (a Range
         // over their words, not their boxes, which a long word can run out of).
