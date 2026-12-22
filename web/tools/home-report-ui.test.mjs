@@ -38,7 +38,7 @@ const links={href:()=>null,open:(link)=>window.actions.push(['open',link]),
 function Shell({report,revision,workspaceId,visit,arrival}){
   const [project,setProject]=React.useState(window.startProject===undefined?'p1':window.startProject);
   const [jump,setJump]=React.useState(null);
-  return <MessageLinks.Provider value={links}><Home workspaceId={workspaceId} revision={revision} jobsRevision={0} agents={[]} projects={[]} readOnly={false} onNavigate={()=>{}} onChanged={()=>{}} onBackToReply={(link)=>window.actions.push(['back',link])}
+  return <MessageLinks.Provider value={links}><Home workspaceId={workspaceId} revision={revision} jobsRevision={0} agents={window.agents??[]} projects={[]} readOnly={false} onNavigate={()=>{}} onChanged={()=>{}} onBackToReply={(link)=>window.actions.push(['back',link])}
     project={project} jumpTo={jump} onCloseProject={()=>setProject(null)}
     onOpenProject={(id,key)=>{window.actions.push(['project',id,key]);setProject(id);setJump((j)=>({projectId:id,sectionKey:key,n:(j?.n??0)+1}));}}
     onOpenRequest={(id,n,follow,words,reply)=>{window.actions.push(['request',id,n,!!follow,reply??null]);setProject(id);setJump((j)=>({projectId:id,request:n,follow,words,reply,n:(j?.n??0)+1}));}}
@@ -117,6 +117,10 @@ const linkTo = (version, extra = {}) => ({ workspaceId: "ws-1", projectId: "p1",
 const address = (version) => `#/report?w=ws-1&p=p1&k=eval&v=${version}&s=7`;
 const back = { workspaceId: "ws-1", agentId: "a", turnId: "t1", itemId: "i-2" };
 
+const REFUSED = Symbol("refused");
+/** Core refusing a reply before anything is sent (project_brief/home.rs `ask_reply`), as `answer` gives it. */
+const refusal = (error) => ({ [REFUSED]: 409, error, code: "message_not_submitted" });
+
 function mount(read, answer = () => undefined) {
   const errors = [];
   const requests = [];
@@ -140,10 +144,15 @@ function mount(read, answer = () => undefined) {
   window.fetch = async (url, init = {}) => {
     requests.push({ url: String(url), method: init.method || "GET", body: init.body ?? null, signal: init.signal });
     // Home's read may be held (a promise) or refused (an Error), as Core's can.
-    const body = String(url) === "/api/home" ? await read() : String(url) === "/api/machine-load" ? machine : answer(String(url)) ?? { repositories: [], links: [] };
+    const body = String(url) === "/api/home" ? await read() : String(url) === "/api/machine-load" ? machine : answer(String(url), init) ?? { repositories: [], links: [] };
     if (body instanceof Error) {
       const refused = { error: body.message };
       return { ok: false, status: 503, json: async () => refused, text: async () => JSON.stringify(refused) };
+    }
+    // Core's refusal as it sends one: an HTTP status with its body (`refusal` below).
+    if (body?.[REFUSED]) {
+      const { [REFUSED]: status, ...refused } = body;
+      return { ok: false, status, json: async () => refused, text: async () => JSON.stringify(refused) };
     }
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
   };
@@ -161,9 +170,11 @@ function mount(read, answer = () => undefined) {
   };
   return { window, document, errors, requests, copied, report, card, button, press, close: () => window.close() };
 }
-async function openHome(read, incoming = null, answer, project = "p1") {
+// agents: the Agents open in the Workspace, whom a reply may go to (none unless a test sends one).
+async function openHome(read, incoming = null, answer, project = "p1", agents = []) {
   const page = mount(read, answer);
   page.window.startProject = project;
+  page.window.agents = agents;
   page.window.renderHome(incoming);
   await until(() => page.document.querySelector(".project-home, .home-layout"), "Home read");
   // A Project's page draws its cards once its requests are read (YN-212): wait a moment for them, as a reader would.
@@ -1158,5 +1169,186 @@ test("R-107: a decision opens the report version it rests on, read by the report
   await until(() => !page.report(), "the report closed");
   await until(() => page.document.activeElement?.getAttribute?.("data-section-key") === "eval/pick", "focus on the decision");
   assert.deepEqual(page.requests.filter((r) => r.method !== "GET" && /reply|seen|defer/.test(r.url)).map((r) => r.url), [], "reading and Go answer send nothing");
+  assert.deepEqual(page.errors, []);
+});
+
+// R-107 (review aaffb82d): a decision drawn apart from the report it is on, which Home keeps among the Project's cards
+// (another card than its task's) or its team's, which the whole of Home draws nowhere (its Project's page draws it
+// among the team's cards, the decision in it). The reply carries the report's version as the
+// card says it: begun on version 3 and refused there once the report is edited to 4, the reply stays and nothing more
+// goes; the card says version 4 and whether what the decision rests on changed, opens it, and the reply goes to it only
+// as the user confirms it there, once. Synthetic data only.
+const planBody = (version) => ({ root: "body", elements: {
+  body: { type: "BriefBody", props: { summary: { lead: "lead" } }, children: ["lead", "gap"] },
+  lead: { type: "Markdown", props: { text: "Fifty rows fit one phone screen." } },
+  gap: { type: "Markdown", props: { text: version < 4 ? "Twenty rows draw 40 ms sooner." : "Twenty rows draw 25 ms sooner." } },
+} });
+const sizeAsk = (key, about, extra = {}) => section(key, 32, 1, { kind: "ask", title: "Fifty rows per page?",
+  body: { root: "b", elements: { b: { type: "BriefBody", props: {}, children: [] } } },
+  ask: { question: "Fifty rows per page?", state: "open", reply: { freeText: true, options: [
+    { id: "fifty", label: "Fifty", detail: "One page on a phone." }, { id: "twenty", label: "Twenty", detail: "A faster first draw." }] },
+  about: { key: about, version: 3, evidence: ["gap"] } }, ...extra });
+const rin = { agentId: "r", name: "Rin", state: "active" };
+/** Mori and Rin, open in p1: whom these decisions' replies go to. */
+const openAgents = [["a", "Mori"], ["r", "Rin"]].map(([id, name]) => ({ id, name, projectId: "p1", harness: "codex", status: "idle",
+  cwd: "/fixture", model: "", color: "sage", goal: "", createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0, lastSeq: 0, reviewedSeq: 0 }));
+const pagingTask = { task: { id: "YN-1", title: "Paging", status: "doing", archived: false },
+  responsible: { agentId: "a", name: "Mori", kind: "executor", state: "active" }, handoffs: { requests: [asked(1, "Paging")], events: [] } };
+const pagingStatus = { id: 31, key: "yn-1", kind: "status", title: "Paging", version: 2, owner, updatedAt: "2026-11-02T10:00:00Z", updatedTurnId: null,
+  body: { root: "s", elements: { s: { type: "BriefBody", props: {}, children: ["t"] }, t: { type: "Markdown", props: { text: "Asking the page size." } } } },
+  attachments: [], refs: {}, seen: null, history: false, card: pagingTask, status: { asOf: "2026-11-02T10:00:00Z", validFor: 3600, stale: false } };
+const pagingRow = () => ({ ...requestRow(1, "Paging"), cards: [{ sectionId: 31, key: "yn-1", title: "Paging", live: true, prs: { items: [] },
+  responsible: pagingTask.responsible, task: { id: "YN-1", status: "doing", archived: false, progress: "Waiting on the page size.", progressAt: null, blocker: null } }] });
+/** Core for these cases: the report at `version`, edited to 4 as the first reply is on its way when `edit`; a reply is
+ * taken only for the report's version now, refused before anything is sent otherwise (home.rs `ask_reply`). */
+function decidedCore({ version = 3, edit = true, answer = () => undefined } = {}) {
+  const core = { version, replies: [] };
+  core.answer = (url, init) => {
+    const path = new URL(url, "https://report.test/").pathname;
+    if (path === "/api/projects/p1/front-desk") return { version: 1, agentId: null, effectiveAgentId: "a" };
+    if (path !== "/api/projects/p1/brief/reply") return answer(path);
+    const body = JSON.parse(init.body);
+    core.replies.push(body);
+    if (edit && core.replies.length === 1) core.version = 4;
+    return body.aboutVersion === core.version
+      ? { input: { text: body.text, clientMessageId: body.clientMessageId }, status: "accepted", turnId: "t2", error: null }
+      : refusal(`report_changed: the report changed after you saw version ${body.aboutVersion}. Look at what changed and answer again. Nothing was sent, and your reply is kept.`);
+  };
+  return core;
+}
+const radio = (scope, id) => scope.querySelector(`.home-ask-decision input[type="radio"][value="${id}"]`);
+const decideOf = (scope) => scope.querySelector(".home-ask-decision .home-ask-actions .primary-button");
+const wordsOf = (scope) => scope.querySelector(".home-text-reply [data-composer-input]");
+const sent = ({ shownVersion, aboutVersion, choice, text }) => ({ shownVersion, aboutVersion, choice, text });
+
+test("R-107: a decision apart from its report, another card of its Project, refused on the version it was begun on keeps the reply and sends nothing more; it says version 4 and what changed, opens it, and goes there once as confirmed", async (t) => {
+  const core = decidedCore({ answer: (path) => (path === "/api/projects/p1/requests" ? { requests: [pagingRow()], hasMore: false } : undefined) });
+  const plan = () => section("plan", 30, core.version, { title: "Paging plan", body: planBody(core.version) });
+  const page = await openHome(() => homeData([pagingStatus, plan(), sizeAsk("yn-1/size", "plan", { card: pagingTask })]), null, core.answer, "p1", openAgents);
+  t.after(page.close);
+  const decision = () => page.card("yn-1/size");
+  await until(decision, "the decision in R-1's block");
+  assert.ok(decision().closest('[data-request-block="1"]'), "in its request's block");
+  assert.equal(decision().closest('[data-section-key="plan"]'), null, "apart from its report, which is not its task's card");
+  assert.ok(page.button(decision(), "Open version 3"), "the version it was asked on opens from its head");
+  assert.equal(decision().querySelector(".home-ask-apart"), null, "nothing moved yet");
+  // Begun on version 3: a pick and the user's words. Core refuses it: the report was edited to 4 as the reply went.
+  radio(decision(), "fifty").click();
+  await tick();
+  setComposerText(wordsOf(decision()), "Phones first.");
+  await tick();
+  decideOf(decision()).click();
+  await until(() => decision()?.querySelector(".home-ask-apart"), "version 4 said on the card, Home read again");
+  assert.equal(core.replies.length, 1);
+  assert.deepEqual(sent(core.replies[0]), { shownVersion: 1, aboutVersion: 3, choice: "fifty", text: "Phones first." });
+  assert.match(decision().textContent, /The report changed before your reply was sent, so nothing was sent\. Your reply is kept: open the new version, then send\./);
+  const said = decision().querySelector(".home-ask-apart").textContent;
+  assert.match(said, /Asked on version 3 of the report, which is now version 4\. Nothing goes until you send for version 4\./);
+  assert.match(said, /Since you began, the part it rests on changed\./);
+  // The reply stays as it was begun, and nothing more goes by itself.
+  assert.ok(radio(decision(), "fifty").checked, "the pick stays");
+  assert.equal(composerText(wordsOf(decision())), "Phones first.");
+  assert.equal(decideOf(decision()).textContent.trim(), "Send for report version 4");
+  await tick(200);
+  assert.equal(core.replies.length, 1, "nothing sent by itself");
+  // Version 4 opens from the card, the one it was asked on still from its head; Go answer comes back to the decision.
+  assert.ok(page.button(decision(), "Open version 3"), "the old version's link stays");
+  await page.press(decision().querySelector(".home-ask-apart"), "Open version 4");
+  const report = await until(page.report, "the report");
+  await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
+  await page.press(report, "Go answer");
+  await until(() => !page.report(), "the report closed");
+  assert.equal(core.replies.length, 1, "reading sends nothing");
+  // Sent for version 4, as the user confirms it there: once, a new message, the first never having been sent.
+  decideOf(decision()).click();
+  await until(() => core.replies.length === 2, "the reply for version 4");
+  assert.deepEqual(sent(core.replies[1]), { shownVersion: 1, aboutVersion: 4, choice: "fifty", text: "Phones first." });
+  assert.notEqual(core.replies[1].clientMessageId, core.replies[0].clientMessageId);
+  await tick(200);
+  assert.equal(core.replies.length, 2, "once");
+  assert.deepEqual(page.errors, []);
+});
+
+/** Home with decision notes/size on Rin's report notes, which Home keeps among the team's cards, and listed in Needs you. */
+const teamHome = (core) => () => {
+  const home = homeData([sizeAsk("notes/size", "notes", { id: 41, owner: rin })]);
+  home.projects[0].brief.teamSections = [section("notes", 40, core.version, { title: "Paging notes", owner: rin, body: planBody(core.version) })];
+  home.needsYou = [{ kind: "ask", projectId: "p1", agentId: "r", agentName: "Rin", sectionKey: "notes/size", title: "Fifty rows per page?",
+    since: "2026-11-02T10:10:00Z", mode: "decide", version: 1, about: { key: "notes", version: 3 }, request: null }];
+  return home;
+};
+
+test("R-107: in Needs you, a decision on its team's report, drawn nowhere on Home, stands apart; refused on version 3 it keeps the pick, says version 4 and what changed, never draws the report, and goes to version 4 once as confirmed", async (t) => {
+  const core = decidedCore();
+  const page = await openHome(teamHome(core), null, core.answer, null, openAgents);
+  t.after(page.close);
+  const needs = () => page.document.querySelector('.home-needs-you [data-section-key="notes/size"]');
+  await until(needs, "the decision in Needs you");
+  assert.equal(page.document.querySelector('.home-needs-you [data-section-key="notes"]'), null, "its report is not drawn");
+  assert.doesNotMatch(page.document.body.textContent, /rows draw/, "nothing of the team's report on Home");
+  radio(needs(), "twenty").click();
+  await tick();
+  decideOf(needs()).click();
+  await until(() => needs()?.querySelector(".home-ask-apart"), "version 4 said in Needs you");
+  assert.equal(core.replies.length, 1);
+  assert.deepEqual(sent(core.replies[0]), { shownVersion: 1, aboutVersion: 3, choice: "twenty", text: "" });
+  assert.match(needs().querySelector(".home-ask-apart").textContent, /which is now version 4\..*Since you began, the part it rests on changed\./);
+  assert.ok(radio(needs(), "twenty").checked, "the pick stays");
+  assert.equal(decideOf(needs()).textContent.trim(), "Send for report version 4");
+  await tick(200);
+  assert.equal(core.replies.length, 1, "nothing sent by itself");
+  assert.doesNotMatch(page.document.body.textContent, /rows draw/, "still nothing of it drawn");
+  decideOf(needs()).click();
+  await until(() => core.replies.length === 2, "the reply for version 4");
+  assert.deepEqual(sent(core.replies[1]), { shownVersion: 1, aboutVersion: 4, choice: "twenty", text: "" });
+  await tick(200);
+  assert.equal(core.replies.length, 2, "once");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-107: a decision apart from its report, which is already at version 4, says so before anything is begun, opens it, and sends for that version as confirmed, once", async (t) => {
+  const core = decidedCore({ version: 4, edit: false, answer: (path) => (path === "/api/projects/p1/requests" ? { requests: [pagingRow()], hasMore: false } : undefined) });
+  const plan = section("plan", 30, 4, { title: "Paging plan", body: planBody(4) });
+  const page = await openHome(() => homeData([pagingStatus, plan, sizeAsk("yn-1/size", "plan", { card: pagingTask })]), null, core.answer, "p1", openAgents);
+  t.after(page.close);
+  const decision = () => page.card("yn-1/size");
+  await until(decision, "the decision in R-1's block");
+  assert.equal(decision().closest('[data-section-key="plan"]'), null, "apart from its report");
+  const said = () => decision().querySelector(".home-ask-apart")?.textContent ?? "";
+  assert.match(said(), /Asked on version 3 of the report, which is now version 4\. Nothing goes until you send for version 4\. Open it to see what changed\./);
+  assert.ok(page.button(decision(), "Open version 3"), "the version it was asked on");
+  radio(decision(), "fifty").click();
+  await tick();
+  // Begun on version 4: nothing it rests on changed since, and the notice still says to look at version 4.
+  assert.match(said(), /Open it to see what changed\./);
+  assert.equal(decideOf(decision()).textContent.trim(), "Send for report version 4");
+  await page.press(decision().querySelector(".home-ask-apart"), "Open version 4");
+  const report = await until(page.report, "the report");
+  await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
+  report.querySelector(".report-back").click();
+  await until(() => !page.report(), "the report closed");
+  assert.equal(core.replies.length, 0, "reading sends nothing");
+  decideOf(decision()).click();
+  await until(() => core.replies.length === 1, "the reply");
+  assert.deepEqual(sent(core.replies[0]), { shownVersion: 1, aboutVersion: 4, choice: "fifty", text: "" });
+  await tick(200);
+  assert.equal(core.replies.length, 1, "once");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-107: on its Project's page, which draws its team's cards, a decision on the team's report is drawn in that report's card as before, and its reply carries the report's version", async (t) => {
+  const core = decidedCore({ version: 4, edit: false, answer: (path) => (path === "/api/projects/p1/requests" ? { requests: [], hasMore: false } : undefined) });
+  const page = await openHome(teamHome(core), null, core.answer, "p1", openAgents);
+  t.after(page.close);
+  const decision = await until(() => page.card("notes/size"), "the decision");
+  assert.ok(decision.closest('[data-section-key="notes"]'), "in its report's card, after what it rests on");
+  assert.equal(decision.querySelector(".home-ask-apart"), null, "not apart");
+  radio(decision, "twenty").click();
+  await tick();
+  decideOf(page.card("notes/size")).click();
+  await until(() => core.replies.length === 1, "the reply");
+  assert.deepEqual(sent(core.replies[0]), { shownVersion: 1, aboutVersion: 4, choice: "twenty", text: "" });
+  await tick(200);
+  assert.equal(core.replies.length, 1, "once");
   assert.deepEqual(page.errors, []);
 });

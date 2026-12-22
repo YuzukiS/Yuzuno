@@ -7,6 +7,9 @@
 //    recommended one above Send; the check is its own state, apart from a decision and from accepting;
 //  - a decision opens the version it rests on: the page says so, that reading is no reply, offers no Seen and Go answer
 //    lands on the decision; nothing is sent;
+//  - a decision of the task's on a lead's report under Other is drawn apart from it, in R-107's block: it says the
+//    report's version now (asked on version 2, now 3) and opens it, the one it was asked on from its head (review
+//    aaffb82d P3);
 //  - Home's Needs you is one entry for R-107, its marks counted, the first item whole and the rest folded;
 //  - nothing is wider than the page.
 import assert from "node:assert/strict";
@@ -22,6 +25,8 @@ const PICK = "yn-290/local-pick";
 const FOLD = "yn-290/local-fold";
 const RAIL = "yn-290/rail";
 const WEEKLY = "weekly-fold";
+const PLAN = "paging-plan";
+const SIZE = "yn-290/page-size";
 
 /** The executor answering for YN-290 (synthetic), added once to the fixture's Agents. */
 export function stageAgents(agents, base) {
@@ -69,7 +74,13 @@ export function addStageCases(data, { section, request, node, desk, bind, who, o
     lead: node("Markdown", { text: "Folded keeps Home short; open saves a tap each Monday." }),
     why: node("Markdown", { text: "Asked once; the choice applies to every issue." }),
   } };
-  data.sections.push(card, report, pick, fold, rail, weekly);
+  // A lead's report under Other, at version 3, and a decision of the task's on it asked on version 2: drawn apart from it.
+  const plan = section(PLAN, "report", "Paging plan", 12, ownerOf("l"), "Fifty rows fit one phone screen; twenty draw sooner.", { version: 3 });
+  const size = decision(SIZE, 7, "Fifty rows per page?", { key: PLAN, version: 2, evidence: [] }, [
+    { id: "fifty", label: "Fifty", detail: "One page on a phone." },
+    { id: "twenty", label: "Twenty", detail: "A faster first draw." },
+  ], null, "The plan's version 2 measured both.");
+  data.sections.push(card, report, pick, fold, rail, weekly, plan, size);
   const cardOf = { sectionId: card.id, key: card.key, title: card.title, live: true, responsible: who("e290"), prs: { items: [] },
     task: { id: "YN-290", status: "doing", archived: false, progress: "Report 5 up; waiting on two decisions and a check.", progressAt: at(3), progressBy: desk, blocker: null } };
   data.requests.requests.unshift(request(107, 90, "Stage checks and decisions", [cardOf], {
@@ -157,6 +168,27 @@ export async function checkStages({ run, page, block, tap, shot, result, pass, w
   await page.waitForFunction((key) => document.activeElement?.getAttribute("data-section-key") === key, PICK, { timeout: 10_000 });
   assert.deepEqual(written(), [], "reading a version and Go answer send nothing");
   pass("Open version 4 reads that version by the report's identity, says reading is no reply, and Go answer lands on the decision");
+
+  // ---- A decision apart from its report (review aaffb82d P3): the report's version now said, and opened from there ----
+  // In R-107's cards, which the block folds: unfolded as a reader would.
+  const unfold = r107.locator('.request-block-more[data-view="cards"][aria-expanded="false"]');
+  if (await unfold.count()) await tap(unfold.first());
+  const apart = page.locator(`[data-section-key="${SIZE}"]:visible`).first();
+  await apart.waitFor({ timeout: 10_000 });
+  assert.equal(await apart.locator(`xpath=ancestor::*[@data-section-key="${PLAN}"]`).count(), 0, "apart from its report");
+  await apart.evaluate((el) => el.scrollIntoView({ block: "center" }));
+  await page.waitForTimeout(200);
+  const now = apart.locator(".home-ask-apart");
+  const said = await text(now);
+  assert.match(said, zh ? /这个决定按报告第 2 版提出，报告现为第 3 版。按第 3 版发送之前不会发出任何内容。/
+    : /Asked on version 2 of the report, which is now version 3\. Nothing goes until you send for version 3\./, said);
+  assert.equal(await text(now.locator(".talk-link")), w("Open version 3", "打开第 3 版"));
+  assert.ok(await apart.locator("button").filter({ hasText: w("Open version 2", "打开第 2 版") }).count() >= 1, "the version it was asked on");
+  assert.deepEqual(await wider(apart), [], "nothing in the decision is wider than the page");
+  await shot("apart", apart);
+  result.facts.apart = said.slice(0, 160);
+  assert.deepEqual(written(), [], "nothing was sent");
+  pass("a decision apart from its report says it was asked on version 2, the report is now version 3, and opens either");
 
   // ---- The standalone Ask, as a report ----
   const weekly = page.locator(`[data-section-key="${WEEKLY}"]`).first();
