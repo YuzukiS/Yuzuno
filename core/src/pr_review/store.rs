@@ -291,6 +291,9 @@ impl Store {
             run["error"] = json!("Core restarted before review completion was confirmed");
             super::policy::execution_reason(&mut run, "execution_unconfirmed");
             run["finishedAt"] = json!(now());
+            // A review order's round: its last attempt ends with it, and
+            // nobody takes it after a restart (YN-291).
+            super::takeover::end(&mut run, "", false, Some("restart"));
             self.save_pr_review(&run, None)?;
         }
         Ok(())
@@ -306,11 +309,23 @@ impl Store {
         tx.commit()?;
         Ok(answer)
     }
+    #[cfg(test)]
     pub(crate) fn create_pr_review(
         &self,
         actor: Option<&str>,
         input: &super::Start,
         id: &str,
+    ) -> Result<(Value, bool)> {
+        self.create_pr_review_with(actor, input, id, None)
+    }
+    /// A new round, with its reviewer `choice` when a review order chose it
+    /// (route.rs); without one, the task's fixed reviewer, as before.
+    pub(crate) fn create_pr_review_with(
+        &self,
+        actor: Option<&str>,
+        input: &super::Start,
+        id: &str,
+        choice: Option<&super::route::Choice>,
     ) -> Result<(Value, bool)> {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
@@ -356,6 +371,9 @@ impl Store {
         // bounded by the same count (YN-12 S1): only the user or the task's
         // current active dispatcher, explicitly, may start one beyond it.
         let (started, uncounted) = started_rounds(&tx, &linked)?;
+        // This task's reviewer, fixed now: its fixed reviewer as before, or
+        // what its review order chose before this transaction (YN-291).
+        let (settings, config) = reviewer(&tx, &task, choice)?;
         let mut beyond = None;
         let incremental = match input.previous_review_id.as_deref() {
             None => {
@@ -401,8 +419,7 @@ impl Store {
                     .optional()?;
                 let previous: Value = serde_json::from_str(&stored.context("No review with this previousReviewId belongs to this task's PR")?)?;
                 let head = input.head_sha.as_deref().or(linked["snapshot"]["headSha"].as_str());
-                let config = serde_json::to_value(super::settings::for_task(&tx, &task)?)?;
-                super::incremental::admit(&previous, head, &config).map_err(|refusal| anyhow::anyhow!("{refusal} No review was started."))?;
+                super::incremental::admit(&previous, head, &serde_json::to_value(&settings)?).map_err(|refusal| anyhow::anyhow!("{refusal} No review was started."))?;
                 ensure!(
                     started < super::continuation::MAX_STARTED_ROUNDS,
                     "{} Report the result to whoever decides. No review was started.",
@@ -430,15 +447,21 @@ impl Store {
             .or(actor)
             .map(|id| crate::collaboration_store::agent_actor(self, &tx, id))
             .transpose()?;
-        // This task's reviewer (its project's, the Workspace's or the built-in), fixed now.
-        let settings = super::settings::for_task(&tx, &task)?;
-        crate::delivery::store::attach_review(&tx,&task,link,input.base_sha.as_deref(),input.head_sha.as_deref(),&serde_json::to_value(&settings)?,&input.request_id,id)?;
+        crate::delivery::store::attach_review(&tx,&task,link,input.base_sha.as_deref(),input.head_sha.as_deref(),&config,&input.request_id,id)?;
         let mut data = json!({"requestId":input.request_id,"notificationRecipient":recipient,"requestedHarness":settings.harness,"actualHarness":null,"reviewId":id,"round":round,"requestedBy":author,"source":source,"id":id,"taskId":task,"linkId":link,"repository":linked["repository"],"repositoryId":linked["repositoryId"],"number":linked["number"],"url":linked["url"],"status":"preparing","phase":"Fetching fixed PR revision","requestedModel":settings.model,"actualModel":null,"requestedBaseSha":input.base_sha,"requestedHeadSha":input.head_sha,"baseSha":null,"headSha":null,"mergeBaseSha":null,"createdAt":now(),"finishedAt":null,"conclusion":"unknown","findings":[],"error":null,"policyVersion":super::policy::VERSION,"coveragePolicyVersion":super::source::COVERAGE_VERSION,"reasonCodes":[],"acknowledgedUnreviewable":input.acknowledge_unreviewable == Some(true),"ledger":{"version":super::continuation::LEDGER_VERSION}});
         let mut body = format!("Requested code review round {round} · {id}.");
+        if let Some(choice) = choice {
+            chosen_by_order(&mut data, &mut body, choice);
+        }
         if let Some(previous) = &incremental {
             data["kind"] = json!("incremental");
             data["previousReviewId"] = previous["id"].clone();
             data["incremental"] = super::incremental::record(previous);
+            // Under a fixed reviewer it keeps the Codex account an order's
+            // round fixed, which its attempt confirms (YN-291).
+            if let Some(account) = choice.is_none().then(|| super::route::followed_account(previous)).flatten() {
+                data["parentAccount"] = account;
+            }
             body = format!("Requested code review round {round} · {id}: an incremental review of a new head after round {}, reading what changed since, with its own budget and cost.", previous["round"]);
         }
         if let Some(started_before) = beyond {
@@ -477,11 +500,21 @@ impl Store {
     /// stored record, in the same transaction that reserves the budget, so
     /// two requests can never both reserve it. Returns the child, the
     /// parent it continues, and whether it was created now.
+    #[cfg(test)]
     pub(crate) fn create_pr_review_continuation(
         &self,
         actor: Option<&str>,
         input: &super::continuation::Continue,
         id: &str,
+    ) -> Result<(Value, Option<Value>, bool)> {
+        self.create_pr_review_continuation_with(actor, input, id, None)
+    }
+    pub(crate) fn create_pr_review_continuation_with(
+        &self,
+        actor: Option<&str>,
+        input: &super::continuation::Continue,
+        id: &str,
+        choice: Option<&super::route::Choice>,
     ) -> Result<(Value, Option<Value>, bool)> {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
@@ -513,9 +546,8 @@ impl Store {
                 parent["round"], used["round"], used["id"].as_str().unwrap_or_default(), used["status"].as_str().unwrap_or("unknown")
             );
         }
-        let settings = super::settings::for_task(&tx, &task)?;
-        let config = serde_json::to_value(&settings)?;
-        let admitted = super::continuation::admit(&parent, input, &config).map_err(|refusal| anyhow::anyhow!("{refusal} No continuation was started."))?;
+        let (settings, config) = reviewer(&tx, &task, choice)?;
+        let admitted = super::continuation::admit(&parent, input, &serde_json::to_value(&settings)?).map_err(|refusal| anyhow::anyhow!("{refusal} No continuation was started."))?;
         // At most two started rounds of this PR, the continuation included,
         // whichever task they belong to. A round counts unless its record
         // shows it reached no verdict (round_limit.rs): it started nothing,
@@ -542,8 +574,14 @@ impl Store {
                 error
             }
         })?;
-        let data = json!({"requestId":input.request_id,"notificationRecipient":recipient,"requestedHarness":settings.harness,"actualHarness":null,"reviewId":id,"round":round,"requestedBy":author,"source":source,"id":id,"taskId":task,"linkId":link,"repository":linked["repository"],"repositoryId":linked["repositoryId"],"number":linked["number"],"url":linked["url"],"status":"preparing","phase":"Fetching fixed PR revision","requestedModel":settings.model,"actualModel":null,"requestedBaseSha":input.base_sha,"requestedHeadSha":input.head_sha,"baseSha":null,"headSha":null,"mergeBaseSha":null,"createdAt":now(),"finishedAt":null,"conclusion":"unknown","findings":[],"error":null,"policyVersion":super::policy::VERSION,"coveragePolicyVersion":super::source::COVERAGE_VERSION,"reasonCodes":[],"acknowledgedUnreviewable":input.acknowledge_unreviewable == Some(true),"ledger":{"version":super::continuation::LEDGER_VERSION},
+        let mut data = json!({"requestId":input.request_id,"notificationRecipient":recipient,"requestedHarness":settings.harness,"actualHarness":null,"reviewId":id,"round":round,"requestedBy":author,"source":source,"id":id,"taskId":task,"linkId":link,"repository":linked["repository"],"repositoryId":linked["repositoryId"],"number":linked["number"],"url":linked["url"],"status":"preparing","phase":"Fetching fixed PR revision","requestedModel":settings.model,"actualModel":null,"requestedBaseSha":input.base_sha,"requestedHeadSha":input.head_sha,"baseSha":null,"headSha":null,"mergeBaseSha":null,"createdAt":now(),"finishedAt":null,"conclusion":"unknown","findings":[],"error":null,"policyVersion":super::policy::VERSION,"coveragePolicyVersion":super::source::COVERAGE_VERSION,"reasonCodes":[],"acknowledgedUnreviewable":input.acknowledge_unreviewable == Some(true),"ledger":{"version":super::continuation::LEDGER_VERSION},
             "kind":"continuation","parentReviewId":parent["id"],"continuation":super::continuation::record(&parent, &admitted)});
+        let mut chosen = String::new();
+        if let Some(choice) = choice {
+            chosen_by_order(&mut data, &mut chosen, choice);
+        } else if let Some(account) = super::route::followed_account(&parent) {
+            data["parentAccount"] = account;
+        }
         tx.execute("INSERT INTO pr_reviews(id,task_id,link_id,status,data) VALUES(?1,?2,?3,'preparing',?4)", params![id, task, link, data.to_string()])?;
         let mut payload = serde_json::to_value(input)?;
         payload["taskId"] = json!(task);
@@ -555,10 +593,19 @@ impl Store {
             "comment",
             &author,
             &source,
-            json!({"body":format!("Requested code review round {round} · {id}: a continuation of round {} for {targets} unread path{}, within that round's remaining budget. It is a new reviewer run with its own cost. Review execution and task acceptance remain separate.", parent["round"], if targets == 1 { "" } else { "s" }),"reviewId":id}),
+            json!({"body":format!("Requested code review round {round} · {id}: a continuation of round {} for {targets} unread path{}, within that round's remaining budget. It is a new reviewer run with its own cost.{chosen} Review execution and task acceptance remain separate.", parent["round"], if targets == 1 { "" } else { "s" }),"reviewId":id}),
         )?;
         tx.commit()?;
         Ok((data, Some(parent), true))
+    }
+
+    /// A line of a round's task written by Core while the round runs: its
+    /// takeover (takeover.rs).
+    pub(crate) fn pr_review_note(&self, task: &str, review: &str, body: &str) -> Result<()> {
+        let db = self.db.write()?;
+        let actor = crate::collaboration_store::TaskActor { kind: "system".into(), id: "core".into(), name: "Yuzuno Core".into() };
+        crate::collaboration_store::activity(&db, task, "comment", &actor, &Value::Null, json!({"body": body, "reviewId": review}))?;
+        Ok(())
     }
 
     pub(crate) fn save_pr_review(&self, data: &Value, report: Option<&str>) -> Result<()> {
@@ -645,6 +692,13 @@ fn save_in(tx: &Connection, data: &Value, report: Option<&str>, only_queued: boo
                 }
                 if let Some(codes) = data["reasonCodes"].as_array().filter(|codes| !codes.is_empty()) {
                     body.push_str(&format!(" Review reasons: {}.", codes.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")));
+                }
+                if let Some(attempts) = data["attempts"].as_array().filter(|a| a.len() > 1) {
+                    let first = &attempts[0];
+                    body.push_str(&format!(" Attempt 1 by {} stopped before any source was read ({} {}); attempt {} by {} took the round.",
+                        first["label"].as_str().or(first["candidateId"].as_str()).unwrap_or("?"), first["failure"]["class"].as_str().unwrap_or("?"),
+                        first["failure"]["code"].as_str().unwrap_or("?"), attempts.len(),
+                        attempts[attempts.len() - 1]["label"].as_str().or(attempts[attempts.len() - 1]["candidateId"].as_str()).unwrap_or("?")));
                 }
                 body.push_str(&round_limit);
                 // Typed so the mailbox notice reads "PR #n · Code review: …"
@@ -750,8 +804,10 @@ impl Store {
         let has_more = records.len() > 20;
         records.truncate(20);
         // What a new review of this task would use, and where it comes from (T-190).
-        let (settings, source) = super::settings::resolve(&db, &task)?;
-        let settings = super::settings::sourced(settings, source)?;
+        let settings = match super::settings::resolve_spec(&db, &task)? {
+            super::settings::Spec::Fixed(settings, source) => super::settings::sourced(settings, source)?,
+            order => order.delivery_value()?,
+        };
         let mut page = json!({"settings":settings,"reviews":records,"hasMore":has_more,"nextBefore":records.last().map(|r|r["cursor"].clone())});
         if compact {
             page["more"] = json!(super::mcp::LIST_MORE);
@@ -857,6 +913,36 @@ impl Store {
         super::evidence::attach(&db, &task, &mut data)?;
         Ok(data)
     }
+}
+
+/// The reviewer a round being created gets, and what a delivery of it
+/// compares (YN-291): under a fixed reviewer, that reviewer as before;
+/// under a review order, the reviewer `choice` holds, chosen from this same
+/// order version before this transaction. A change between the two refuses
+/// the round before it exists.
+fn reviewer(tx: &Connection, task: &str, choice: Option<&super::route::Choice>) -> Result<(super::settings::Settings, Value)> {
+    use super::settings::Spec;
+    let spec = super::settings::resolve_spec(tx, task)?;
+    let changed = "This task's review settings changed while the round was being set up; start again with the same requestId. No review was started.";
+    match (&spec, choice) {
+        (Spec::Fixed(settings, _), None) => Ok((settings.clone(), serde_json::to_value(settings)?)),
+        (Spec::Order(order, source), Some(choice)) => {
+            ensure!(choice.route["orderVersion"] == order.version && choice.route["source"] == *source, changed);
+            let settings = super::settings::Settings { harness: choice.chosen.harness.clone(), model: choice.chosen.model.clone() };
+            Ok((settings, spec.delivery_value()?))
+        }
+        _ => anyhow::bail!(changed),
+    }
+}
+
+/// A round whose reviewer its review order chose keeps the route and its
+/// first attempt, and its task line names the reviewer.
+fn chosen_by_order(data: &mut Value, body: &mut String, choice: &super::route::Choice) {
+    data["reviewRoute"] = choice.route.clone();
+    data["attempts"] = json!([choice.chosen.attempt(1)]);
+    let name = choice.chosen.candidate["label"].as_str().or(choice.chosen.candidate["id"].as_str()).unwrap_or("?").to_owned();
+    body.push_str(&format!(" Reviewer: {name} ({}, {}), from the {} review order.", choice.chosen.harness, choice.chosen.model,
+        choice.route["source"].as_str().unwrap_or("workspace")));
 }
 
 /// Whether a round no longer reads the PR as its link last saw it: its fixed

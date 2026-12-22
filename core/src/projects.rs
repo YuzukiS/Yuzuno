@@ -310,6 +310,7 @@ impl Store {
         tx.execute("DELETE FROM workspace_meta WHERE key=?1", [crate::agent_defaults::project_key(id)])?;
         tx.execute("DELETE FROM workspace_meta WHERE key=?1", [crate::executor_templates::project_key(id)])?;
         tx.execute("DELETE FROM workspace_meta WHERE key=?1", [crate::pr_review::settings::project_key(id)])?;
+        tx.execute("DELETE FROM workspace_meta WHERE key=?1", [crate::pr_review::order::project_key(id)])?;
         tx.commit()?;
         Ok(())
     }

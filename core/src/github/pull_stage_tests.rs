@@ -149,3 +149,21 @@ fn a_change_seen_while_its_pr_is_read_or_cools_down_is_read_once_that_ends() {
     assert!(s.owe(key), "a change seen during it is owed anew");
     assert!(!s.claim(key), "while that read runs");
 }
+
+/// YN-291: a round a review order chose that stopped without a report says
+/// its last attempt's failure class and code, for what to do next; a fixed
+/// reviewer's round, and one that finished, say nothing new.
+#[test]
+fn a_review_order_round_that_stopped_says_why_and_others_are_unchanged() {
+    let lab = lab();
+    lab.pull(json!({"title":"#7","state":"open","headSha":OLD,"observedAt":"2026-12-08T05:26:47Z"}), 1, None);
+    lab.review("r1", OLD, "failed", Some("unknown"), json!([]));
+    assert!(lab.delivery()["review"].get("stopped").is_none(), "a fixed reviewer's round");
+    let attempts = json!([{"n":1,"failure":{"class":"auth_rejected","code":"oauth_not_allowed_for_organization"}}]);
+    lab.store.db.write().unwrap().execute("UPDATE pr_reviews SET data=json_set(data,'$.attempts',json(?1)) WHERE id='r1'",
+        [attempts.to_string()]).unwrap();
+    assert_eq!(lab.delivery()["review"]["stopped"], json!({"class":"auth_rejected","code":"oauth_not_allowed_for_organization"}));
+    lab.store.db.write().unwrap().execute("UPDATE pr_reviews SET status='completed',data=json_set(data,'$.status','completed') WHERE id='r1'", [])
+        .unwrap();
+    assert!(lab.delivery()["review"].get("stopped").is_none(), "a finished round");
+}

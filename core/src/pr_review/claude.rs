@@ -1,4 +1,7 @@
-use super::{persist, reviewer, source};
+use super::{persist, reviewer, source, takeover};
+
+/// What the bridge says failed when it queued no prompt (review.mjs).
+const START_CODES: &[&str] = &["cli_missing", "init_failed", "model_unavailable", "not_subscription"];
 use crate::{claude::Bridge, workspace::Workspace};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -32,13 +35,34 @@ pub(super) async fn review(
     context: &mut source::ContextStore,
 ) -> Result<()> {
     let (tx, mut events) = mpsc::channel(128);
+    takeover::step(run, "spawn_failed");
     let bridge = Bridge::spawn_review(tx, directory).await?;
     *owned = Some(bridge.clone());
     let model = run["requestedModel"]
         .as_str()
         .context("Missing frozen Claude model")?
         .to_owned();
-    let started = bridge.request(json!({"op":"review_start","cwd":directory,"model":model,"prompt":reviewer::prompt(evidence),"schema":reviewer::schema(evidence)})).await?;
+    let mut start = json!({"op":"review_start","cwd":directory,"model":model,"prompt":reviewer::prompt(evidence),"schema":reviewer::schema(evidence)});
+    // A reviewer from a review order runs on a subscription only (YN-291).
+    if run["reviewRoute"].is_object() {
+        start["requireSubscription"] = true.into();
+    }
+    // review_start queues the prompt once its checks pass: counted as sent
+    // from here, unless the bridge says it queued none.
+    takeover::prompt_sent(run);
+    let started = match bridge.request(start).await {
+        Ok(started) => started,
+        Err(error) => {
+            // The bridge says why before its answer (review.mjs `refuse`).
+            while let Ok(message) = events.try_recv() {
+                if message["type"] == "review_start_refused" && message["promptQueued"] == false {
+                    let code = message["code"].as_str().filter(|c| START_CODES.contains(c)).unwrap_or("start_refused");
+                    takeover::failed(run, "before_prompt", "before_prompt", code, json!({"promptQueued": false}));
+                }
+            }
+            return Err(error);
+        }
+    };
     run["resolvedModel"] = started["resolvedModel"].clone();
     // Which CLI and SDK ran this review, and where the CLI was found.
     if started["provenance"].is_object() {
@@ -49,6 +73,7 @@ pub(super) async fn review(
     persist(ws, run, None).await?;
     while let Some(message) = events.recv().await {
         match message["type"].as_str() {
+            Some("review_rate_limit") => takeover::rate_limit(run, &message["info"]),
             Some("review_init") => {
                 let init = &message["event"];
                 let expected: Vec<_> = source::TOOL_NAMES

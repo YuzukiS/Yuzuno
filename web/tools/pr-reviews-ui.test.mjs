@@ -703,6 +703,8 @@ test("a project's reviewer is set and cleared on its page as one pair, and inher
   const p = mount((url, body, init) => {
     if (url.includes("/models?"))
       return { models: [{ id: "workspace-choice", model: "workspace-choice", displayName: "Workspace choice" }, { id: "project-choice", model: "project-choice", displayName: "Project choice" }] };
+    // A Core before review orders (YN-291): its answer for the order is not a view, so the reviewer is chosen as before.
+    if (url.endsWith("/api/projects/p1/review-order")) return { error: "not on this Core" };
     assert.ok(url.endsWith("/api/projects/p1/review-settings"), url);
     if (init.method === "POST") {
       sent.push(body);

@@ -565,3 +565,45 @@ fn a_continuations_base_and_head_left_out_are_its_parents() {
     assert_eq!(given.head_sha, "c".repeat(40), "a given head is kept, and admission checks it");
     assert!(admit(&parent(), &given, &settings()).unwrap_err().contains("another base or head"));
 }
+
+/// Dev Lead #15299: under a fixed reviewer, a continuation of an order's
+/// round on the host's own Codex login keeps the identity that round fixed
+/// (`parentAccount`), which its attempt confirms before the prompt; of a
+/// fixed reviewer's round, or of one on a Codex home, it keeps none.
+#[test]
+fn a_fixed_continuation_keeps_the_codex_login_an_orders_round_fixed() {
+    let login = json!({"kind": "login", "identity": "0123456789abcdef"});
+    for (account, kept) in [(Some(login.clone()), login.clone()), (None, Value::Null), (Some(json!({"kind": "login"})), Value::Null)] {
+        let (_dir, store, task) = setup();
+        let (mut run, _) = store.create_pr_review(None, &start(&task, "r1"), "p1").unwrap();
+        if let Some(account) = &account {
+            run["reviewRoute"] = json!({"source": "workspace", "orderVersion": 1});
+            run["attempts"] = json!([{"n": 1, "candidateId": "c-codex", "account": account}]);
+        }
+        complete(&store, run);
+        let (child, _, created) = store.create_pr_review_continuation(None, &on(&task, "p1", "c1"), "child").unwrap();
+        assert!(created);
+        assert_eq!(child["parentAccount"], kept, "{account:?}");
+        assert_eq!(reviewer::confirms_account(&child), !kept.is_null());
+    }
+}
+
+/// Dev Lead #15303: an order's Codex round, then a fixed reviewer's
+/// incremental round that kept its account, then a fixed reviewer's
+/// continuation of that incremental round: the account is passed on again,
+/// so the continuation's attempt confirms it before the prompt.
+#[test]
+fn a_fixed_continuation_of_a_fixed_incremental_round_passes_its_account_on() {
+    let kept = json!({"kind": "login", "identity": "0123456789abcdef"});
+    let (_dir, store, task) = setup();
+    let (mut run, _) = store.create_pr_review(None, &start(&task, "r1"), "p1").unwrap();
+    run["kind"] = json!("incremental");
+    run["previousReviewId"] = json!("earlier");
+    run["parentAccount"] = kept.clone();
+    complete(&store, run);
+    let (child, _, created) = store.create_pr_review_continuation(None, &on(&task, "p1", "c1"), "child").unwrap();
+    assert!(created);
+    assert_eq!(child["parentAccount"], kept);
+    assert!(child["reviewRoute"].is_null() && child["attempts"].is_null(), "a fixed reviewer's round");
+    assert!(reviewer::confirms_account(&child));
+}

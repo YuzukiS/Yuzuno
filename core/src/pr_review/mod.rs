@@ -5,9 +5,12 @@ mod continuation;
 mod evidence;
 mod incremental;
 mod mcp;
+pub(crate) mod order;
 pub(crate) mod policy;
 mod round_limit;
 mod reviewer;
+pub(crate) mod route;
+mod takeover;
 pub(crate) mod settings;
 pub(crate) mod source;
 pub(crate) mod store;
@@ -281,13 +284,16 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
     // could only fail against GitHub's PR after the round was counted.
     fixed_sha_problem(input.base_sha.as_deref(), input.head_sha.as_deref(), true)
         .map_or(Ok(()), |problem| Err(anyhow::anyhow!("{problem} No review was started.")))?;
+    // A task in a review order gets its reviewer now, before the round
+    // exists (YN-291); none that can review refuses it, counting nothing.
+    let choice = choose_reviewer(&ws, &input.task_id, input.previous_review_id.as_deref()).await?;
     // Both slots taken: the round waits for one instead of being refused (YN-192).
     let slot = ws.pr_reviews.slots.clone().try_acquire_owned().ok();
     let id = uuid::Uuid::new_v4().to_string();
     let create_id = id.clone();
     let create = input.clone();
     let (run, created) = ws
-        .stored(move |s| s.create_pr_review(actor.as_deref(), &create, &create_id))
+        .stored(move |s| s.create_pr_review_with(actor.as_deref(), &create, &create_id, choice.as_ref()))
         .await?;
     if !created {
         return Ok(run);
@@ -303,6 +309,38 @@ async fn launch(ws: Arc<Workspace>, actor: Option<String>, mut input: Start) -> 
     };
     announce(&ws);
     Ok(spawn(ws, admission, slot, id, run, input.base_sha, input.head_sha, None, None))
+}
+
+/// The reviewer a new round of `task` gets from its review order, judged
+/// before the round exists (YN-291): for a full round, what the order
+/// chooses now; for a round that follows another (`previous`, or a
+/// continuation's parent), that round's own reviewer, judged alone, or a
+/// refusal. None under a fixed reviewer, which the round takes as before.
+async fn choose_reviewer(ws: &Arc<Workspace>, task: &str, previous: Option<&str>) -> Result<Option<route::Choice>> {
+    let key = task.to_owned();
+    let spec = ws.stored(move |s| {
+        let db = s.db.read()?;
+        let task = crate::collaboration_store::task_key(&db, &key)?.0;
+        settings::resolve_spec(&db, &task)
+    }).await?;
+    match previous {
+        None => match &spec {
+            settings::Spec::Order(order, source) => Ok(Some(route::choose(ws, order, source, &[]).await?)),
+            settings::Spec::Fixed(..) => Ok(None),
+        },
+        Some(previous) => {
+            let (task, previous) = (task.to_owned(), previous.to_owned());
+            let parent = match (ws.stored(move |s| s.pr_review_report(&task, &previous)).await, &spec) {
+                (Ok(parent), _) => parent,
+                // Under a fixed reviewer, one that isn't this task's is refused where the round is created, as before.
+                (Err(_), settings::Spec::Fixed(..)) => return Ok(None),
+                (Err(error), settings::Spec::Order(..)) => return Err(error),
+            };
+            let (_, choice) = route::follow(ws, &spec, &parent).await
+                .map_err(|refusal| anyhow::anyhow!("{refusal:#} No review was started."))?;
+            Ok(choice)
+        }
+    }
 }
 
 /// A round both review slots were taken for (YN-192) waits for one, then
@@ -422,6 +460,8 @@ async fn launch_continuation(ws: Arc<Workspace>, actor: Option<String>, input: c
     }
     fixed_sha_problem(Some(&input.base_sha), Some(&input.head_sha), false)
         .map_or(Ok(()), |problem| Err(anyhow::anyhow!("{problem} No continuation was started.")))?;
+    let choice = choose_reviewer(&ws, &input.task_id, Some(&input.review_id)).await
+        .map_err(|e| anyhow::anyhow!("{}", e.to_string().replace("No review was started.", "No continuation was started.")))?;
     let slot = ws
         .pr_reviews
         .slots
@@ -432,7 +472,7 @@ async fn launch_continuation(ws: Arc<Workspace>, actor: Option<String>, input: c
     let create_id = id.clone();
     let create = input.clone();
     let (run, parent, created) = ws
-        .stored(move |s| s.create_pr_review_continuation(actor.as_deref(), &create, &create_id))
+        .stored(move |s| s.create_pr_review_continuation_with(actor.as_deref(), &create, &create_id, choice.as_ref()))
         .await?;
     if !created {
         return Ok(run);
@@ -471,6 +511,9 @@ fn spawn(
         let mut claude = None;
         let mut raw = String::new();
         let mut reviewed_context = None;
+        // Whether a first attempt's process closed before a takeover was
+        // decided: Some(false) is a shutdown no one could confirm.
+        let mut closed_early: Option<bool> = None;
         // A continuation's operation gets exactly the milliseconds its parent
         // left of the 900 s; nothing is rounded up.
         let budget = parent
@@ -505,30 +548,24 @@ fn spawn(
             // Persisted before any native process exists: without it, no
             // model can have started for this run.
             run["nativeStartedAt"] = json!(now());
+            if let Some(first) = run.get_mut("attempts").and_then(Value::as_array_mut).and_then(|a| a.first_mut()) {
+                first["startedAt"] = json!(now());
+            }
             persist(&ws, &run, None).await?;
-            let reviewed = if run["requestedHarness"] == "claude" {
-                claude::review(
-                    &ws,
-                    &directory,
-                    &evidence,
-                    &mut run,
-                    &mut raw,
-                    &mut claude,
-                    &mut context,
-                )
-                .await
-            } else {
-                reviewer::review(
-                    &ws,
-                    &directory,
-                    &evidence,
-                    &mut run,
-                    &mut raw,
-                    &mut rpc,
-                    &mut context,
-                )
-                .await
-            };
+            let mut reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
+            // A review order's round whose first attempt failed before any
+            // report and read nothing (takeover.rs): its process is closed
+            // and confirmed down before anything else starts.
+            if run["status"] != "completed" && takeover::may_hand_over(&run, &raw) {
+                let closed = close(&mut rpc, &mut claude).await;
+                closed_early = Some(closed.is_ok());
+                if closed.is_ok() && takeover::hand_over(&ws, &mut run, &mut raw, true).await {
+                    closed_early = None;
+                    reviewed = run_attempt(&ws, &directory, &evidence, &mut run, &mut raw, &mut rpc, &mut claude, &mut context).await;
+                } else if closed.is_err() {
+                    run["attempts"][0]["takeover"] = json!({"allowed": false, "why": "notShutDown"});
+                }
+            }
             reviewed_context = Some(context);
             reviewed
         };
@@ -553,13 +590,10 @@ fn spawn(
             }
         }
         // Owned process only. No existing Agent or shared app-server is touched.
-        let cleanup = if let Some(bridge) = claude {
-            bridge.close_and_wait().await
-        } else if let Some(rpc) = rpc {
-            rpc.close_and_wait().await
-        } else {
-            Ok(())
-        };
+        let mut cleanup = close(&mut rpc, &mut claude).await;
+        if closed_early == Some(false) && cleanup.is_ok() {
+            cleanup = Err(anyhow::anyhow!("the first attempt's reviewer did not confirm it shut down"));
+        }
         let succeeded = outcome.is_ok();
         if let Err(error) = outcome {
             let cancelled = *cancellation.borrow();
@@ -593,6 +627,15 @@ fn spawn(
             run["conclusion"] = json!("unknown");
             run["error"] = json!(format!("Reviewer shutdown could not be confirmed: {error}"));
             policy::execution_reason(&mut run, "execution_unconfirmed");
+        }
+        // The round's last attempt ends with the round (takeover.rs).
+        if run["attempts"].is_array() {
+            let cancelled = *cancellation.borrow();
+            let why = (run["status"] != "completed").then(|| {
+                let failure = run["attempts"].as_array().and_then(|a| a.last()).map(|a| takeover::classify(a, &raw)).unwrap_or_default();
+                takeover::refusal(&run, &failure, cancelled || run["status"] == "cancelled", shut_down).unwrap_or("deadline")
+            });
+            takeover::end(&mut run, &raw, shut_down, why);
         }
         // A native run that completed and whose process shut down is durable
         // first: its report and usage are stored, marked as confirmed, before
@@ -642,6 +685,36 @@ fn spawn(
         // Retain fixed source evidence with the report, including context reads.
     });
     response
+}
+
+/// One attempt of a round: its reviewer, as the round asks for it now.
+#[allow(clippy::too_many_arguments)]
+async fn run_attempt(
+    ws: &Workspace,
+    directory: &std::path::Path,
+    evidence: &str,
+    run: &mut Value,
+    raw: &mut String,
+    rpc: &mut Option<Arc<crate::rpc::Rpc>>,
+    claude: &mut Option<Arc<crate::claude::Bridge>>,
+    context: &mut source::ContextStore,
+) -> Result<()> {
+    if run["requestedHarness"] == "claude" {
+        claude::review(ws, directory, evidence, run, raw, claude, context).await
+    } else {
+        reviewer::review(ws, directory, evidence, run, raw, rpc, context).await
+    }
+}
+
+/// Closes the round's own reviewer process, if one runs, and waits for it.
+async fn close(rpc: &mut Option<Arc<crate::rpc::Rpc>>, claude: &mut Option<Arc<crate::claude::Bridge>>) -> Result<()> {
+    if let Some(bridge) = claude.take() {
+        bridge.close_and_wait().await
+    } else if let Some(rpc) = rpc.take() {
+        rpc.close_and_wait().await
+    } else {
+        Ok(())
+    }
 }
 
 /// Everything a continuation relies on, checked before any model starts:
@@ -791,7 +864,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         tool
     };
     vec![
-      definition("review_start","Explicitly request an independent read-only review with the review Harness/model settings for its task (its project's, else the Workspace's, else built in) of a task-linked PR. Returns reviewId immediately; Core continues after your turn ends and sends a normal system mailbox notification to you at completion/failure/cancellation. Finish your turn after acceptance; do not poll or sleep waiting for the review. Reuse requestId only for an identical retry, including after a lost reply. A new requestId is a new paid review round. A PR gets at most two started rounds across tasks, full ones included, counted as round_limit does; beyond that a round is refused before it exists unless the active dispatcher passes beyondRoundLimit or the user starts it. When both review slots are in use it answers queued and starts in turn; review_cancel ends a queued round, which then doesn't count. Review findings, CI and task completion are separate; this does not merge, run source code or change task status.",json!({"requestId":text,"taskId":task,"linkId":text,
+      definition("review_start","Explicitly request an independent read-only review with the reviewer for its task (its project's, else the Workspace's, else built in: a fixed Harness/model, or one a review order chooses when the round is created) of a task-linked PR. Under an order with fallback on, a first attempt refused before any source was read may go to the next reviewer once, in the same round and budget. Returns reviewId immediately; Core continues after your turn ends and sends a normal system mailbox notification to you at completion/failure/cancellation. Finish your turn after acceptance; do not poll or sleep waiting for the review. Reuse requestId only for an identical retry, including after a lost reply. A new requestId is a new paid review round. A PR gets at most two started rounds across tasks, full ones included, counted as round_limit does; beyond that a round is refused before it exists unless the active dispatcher passes beyondRoundLimit or the user starts it. When both review slots are in use it answers queued and starts in turn; review_cancel ends a queued round, which then doesn't count. Review findings, CI and task completion are separate; this does not merge, run source code or change task status.",json!({"requestId":text,"taskId":task,"linkId":text,
         "baseSha":resolved("Optional: the PR's own base as github_links shows it (snapshot.baseSha), in lowercase; not the current tip of the target branch, which may have moved on. A malformed one is refused before any round starts; one that is no longer the PR's ends its round before a reviewer runs."),
         "headSha":resolved("Optional: the PR head as github_links shows it, in lowercase. A malformed one is refused before any round starts; one that is no longer the PR's ends its round before a reviewer runs."),
         "acknowledgeUnreviewable":{"type":"boolean","description":"Optional. When the latest completed round of this exact base and head found changed paths no round can cover (unsupported, too large, or excluded by the base's .yuzuno/review-scope.json), a new round is refused before it is created. true reviews the other paths anyway. It only acknowledges that those paths stay unreviewed: not an approval, not a lifted round limit, and the result is judged the same way."},

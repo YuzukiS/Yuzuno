@@ -127,6 +127,8 @@ export type PullReview = {
   conclusion?: string | null;
   findings: Record<string, number>;
   finishedAt?: string;
+  /** Why a round chosen by a review order stopped without a report (YN-291): its last attempt's failure class and code. */
+  stopped?: { class: string; code: string } | null;
 };
 
 /** One card a request went to (progress.rs): as Home shows it, and who answers for it now. */

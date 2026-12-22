@@ -52,8 +52,16 @@ fn review(r: &Value) -> Value {
         let count = findings.get(&key).and_then(Value::as_i64).unwrap_or(0) + 1;
         findings.insert(key, json!(count));
     }
+    // A round a review order chose that ended without a report (YN-291):
+    // the class and code of its last attempt's failure, for what to do next.
+    let last = r["attempts"].as_array().and_then(|a| a.last()).unwrap_or(&Value::Null);
+    let stopped = if matches!(r["status"].as_str(), Some("failed" | "unknown")) && last["failure"]["class"].is_string() {
+        json!({"class": last["failure"]["class"], "code": last["failure"]["code"]})
+    } else {
+        Value::Null
+    };
     present(json!({"reviewId": r["id"], "round": r["round"], "status": r["status"], "conclusion": r["conclusion"],
-        "findings": findings, "finishedAt": r["finishedAt"]}))
+        "findings": findings, "finishedAt": r["finishedAt"], "stopped": stopped}))
 }
 
 /// What Core knows of delivering the PR of `link` (a GitHub link of task `task`, its internal id, as

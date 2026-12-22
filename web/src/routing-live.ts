@@ -5,7 +5,8 @@
 import { api, HttpError } from "./api";
 import type { Policy, Tier } from "./executor-routing";
 
-export type CandidateState = "chosen" | "skipped" | "unknown" | "failed" | "notTried" | "off";
+/** `blocked`: a candidate that can never review (YN-291), only in a review order's trial. */
+export type CandidateState = "chosen" | "skipped" | "unknown" | "failed" | "notTried" | "off" | "blocked";
 /** Why, in both languages as Core words it; `params` carry ISO times. */
 export interface Reason { code: string; message: string; messageZh: string; params?: Record<string, unknown>; condition?: number }
 export interface Reading { what: string; account?: string; value: number | string; observedAt?: string; source?: string; machine?: string }
@@ -33,7 +34,7 @@ export interface Spend { day: string; utcOffset?: string; resetsAt?: string; tot
 export interface Readings { at?: string; staleAfterSeconds?: number; spend?: Spend }
 export type Assume = { accountsUsedUp?: string[]; codexUsedUp?: string[]; spendCapReached?: boolean; onePasswordDown?: boolean };
 
-const STATES: readonly CandidateState[] = ["chosen", "skipped", "unknown", "failed", "notTried", "off"];
+const STATES: readonly CandidateState[] = ["chosen", "skipped", "unknown", "failed", "notTried", "off", "blocked"];
 const text = (v: unknown): v is string => typeof v === "string";
 const reasonOf = (v: unknown): Reason | null => {
   const r = v as Partial<Reason> | null;

@@ -102,13 +102,24 @@ export async function reviewMain() {
     pending.set(callId, resolve);
     emit({ type: "source_tool", tool: name, callId, arguments: args });
   }));
+  // A start that queued no prompt says so, with what failed, before its
+  // error answer (YN-291): Core reads this, never the error's text.
+  const refuse = (code, error) => {
+    emit({ type: "review_start_refused", code, promptQueued: false });
+    return error;
+  };
   async function start(command) {
     if (started) throw new Error("A review process handles only one run");
     started = true;
     queue = new PromptQueue();
     // The same PATH search as Agents. Claude Code reports its version again
     // at init, which Core records as the review's cliVersion.
-    const cli = locateExecutable();
+    let cli;
+    try {
+      cli = locateExecutable();
+    } catch (error) {
+      throw refuse("cli_missing", error);
+    }
     const provenance = runtimeProvenance(cli, undefined, await cliVersion(cli.path));
     native = query({
       prompt: queue,
@@ -121,20 +132,47 @@ export async function reviewMain() {
           // source content is separately recorded by Core.
           if (event.type === "system" && event.subtype === "init")
             emit({ type: "review_init", event });
+          // Whether this run's subscription limit refused it (YN-291).
+          if (event.type === "rate_limit_event")
+            emit({ type: "review_rate_limit", info: event.rate_limit_info ?? null });
           if (event.type === "result") emit({ type: "review_result", event });
         }
       } catch (error) {
         emit({ type: "review_error", error: String(error?.message || error) });
       }
     })();
-    await native.initializationResult();
-    const catalog = await native.supportedModels();
+    let catalog;
+    try {
+      await native.initializationResult();
+      catalog = await native.supportedModels();
+    } catch (error) {
+      close();
+      throw refuse("init_failed", error);
+    }
     const selected = catalog.find((m) => m.value === command.model);
     if (!selected) {
       close();
-      throw new Error(
+      throw refuse("model_unavailable", new Error(
         "Requested Claude model is unavailable in the native catalog",
-      );
+      ));
+    }
+    // A reviewer from a review order runs on a subscription only: the
+    // account Claude Code signed in with, read before the prompt. Nothing of
+    // it is kept or sent on.
+    if (command.requireSubscription) {
+      let account;
+      try {
+        account = await native.accountInfo();
+      } catch (error) {
+        close();
+        throw refuse("init_failed", error);
+      }
+      if (!account?.subscriptionType || account.apiKeySource || (account.apiProvider && account.apiProvider !== "firstParty")) {
+        close();
+        throw refuse("not_subscription", new Error(
+          "Claude Code is not signed in with a subscription here, so this reviewer doesn't review",
+        ));
+      }
     }
     queue.push({
       type: "user",

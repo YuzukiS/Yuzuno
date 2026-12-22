@@ -486,3 +486,43 @@ fn only_a_round_whose_merge_base_changed_is_offered_fixed_by_base_and_every_othe
     assert!(prompt.contains("in the base now is not fixed by it"), "{prompt}");
     assert_eq!(actual, PINNED);
 }
+
+/// Dev Lead #15299: under a fixed reviewer, an incremental round after an
+/// order's round on the host's own Codex login keeps the identity that
+/// round fixed (`parentAccount`), which its attempt confirms before the
+/// prompt; after a fixed reviewer's round it keeps none, as before.
+#[test]
+fn a_fixed_incremental_round_keeps_the_codex_login_an_orders_round_fixed() {
+    for (from_order, kept) in [(true, json!({"kind": "login", "identity": "0123456789abcdef"})), (false, Value::Null)] {
+        let (_dir, store, task) = setup();
+        let (mut run, _) = store.create_pr_review(None, &start(&task, "r1", B, None), "earlier").unwrap();
+        if from_order {
+            run["reviewRoute"] = json!({"source": "workspace", "orderVersion": 1});
+            run["attempts"] = json!([{"n": 1, "candidateId": "c-codex", "account": {"kind": "login", "identity": "0123456789abcdef"}}]);
+        }
+        complete(&store, run);
+        let (run, created) = store.create_pr_review(None, &start(&task, "r2", D, Some("earlier")), "now").unwrap();
+        assert!(created);
+        assert_eq!(run["parentAccount"], kept, "from an order: {from_order}");
+        assert!(run["reviewRoute"].is_null() && run["attempts"].is_null(), "a fixed reviewer's round");
+        assert_eq!(reviewer::confirms_account(&run), from_order);
+        // Dev Lead #15303: a continuation of that incremental round would be
+        // the PR's third started round, so it is refused before it exists.
+        // Completed as the earlier round, with one of its paths left unread
+        // so that only the limit refuses it.
+        let mut now = run;
+        for (key, value) in previous().as_object().unwrap() {
+            if !matches!(key.as_str(), "id" | "round") {
+                now[key] = value.clone();
+            }
+        }
+        now["scope"]["paths"][1]["state"] = json!("not_read");
+        now["coverage"]["coveredFiles"].as_array_mut().unwrap().pop();
+        store.save_pr_review(&now, Some("its report")).unwrap();
+        let continuation: crate::pr_review::continuation::Continue =
+            serde_json::from_value(json!({"requestId":"c1","taskId":task,"reviewId":"now","baseSha":A,"headSha":B})).unwrap();
+        let refused = store.create_pr_review_continuation(None, &continuation, "child").unwrap_err().to_string();
+        assert!(refused.contains("round_limit") && refused.contains("already has 2 review rounds") && refused.contains("No continuation was started"), "{refused}");
+        assert_eq!(store.list_pr_reviews(&task, None).unwrap()["reviews"].as_array().unwrap().len(), 2, "nothing more was created");
+    }
+}

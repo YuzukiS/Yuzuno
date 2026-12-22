@@ -65,6 +65,8 @@ export type DeliveryItem = {
   earlierReview: boolean;
   /** Why its merge entry stopped, as the queue says it. */
   reason: string | null;
+  /** Why its unfinished review stopped (YN-291): the failure's class and code, when Core knows them. */
+  stopped: { class: string; code: string } | null;
   /** When Core last read it (an open PR), and whether that may be out of date or the last read failed. */
   at: string | null;
   stale: boolean;
@@ -129,6 +131,8 @@ function itemOf(pr: RequestPull, stage: DeliveryStage): DeliveryItem {
     blocking,
     earlierReview: !!d?.earlierReview,
     reason: d?.mergeQueue?.state === "stopped" ? d.mergeQueue.reason ?? d.mergeQueue.blocker?.code ?? null : null,
+    stopped: stage === "reviewUnfinished" && typeof d?.review?.stopped?.class === "string"
+      ? { class: d.review.stopped.class, code: typeof d.review.stopped.code === "string" ? d.review.stopped.code : "" } : null,
     at: open ? d?.observedAt ?? null : null,
     stale: open && !!d && (d.readFailed || (d.stale && MOVING.has(stage))),
     readFailed: open && !!d?.readFailed,

@@ -146,6 +146,19 @@ impl Rpc {
         Self::spawn_with(program, extra_args, events, cwd, &[]).await
     }
 
+    /// A review's own app-server in its folder, with a Codex home from its
+    /// review order in its environment only (YN-291); none is the host's
+    /// own login, as `spawn_in`.
+    pub(crate) async fn spawn_review(
+        program: &str,
+        extra_args: &[String],
+        events: impl Into<EventSender>,
+        cwd: &std::path::Path,
+        env: &[(String, crate::routing_keys::Secret)],
+    ) -> Result<Arc<Self>> {
+        Self::spawn_with(program, extra_args, events, Some(cwd), env).await
+    }
+
     /// One Agent's app-server with its routing account or key in its own
     /// environment only (routing_launch.rs, YN-34 S1c).
     pub(crate) async fn spawn_env(

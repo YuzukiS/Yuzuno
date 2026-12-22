@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleSlash, CircleX } from "lucide-react";
+import { Ban, ChevronDown, ChevronUp, CircleCheck, CircleDashed, CircleHelp, CircleMinus, CircleSlash, CircleX } from "lucide-react";
 import { errorText, HttpError } from "./api";
 import type { Candidate, Policy } from "./executor-routing";
 import { strings, useLanguage, type Language } from "./i18n";
@@ -21,7 +21,7 @@ const text = strings({
   liveFailed: "Couldn't ask Core which candidate it would choose:",
   liveHeld: "Whom Core would choose shows again once the marked block is corrected.",
   liveRefused: "Core can't judge this draft yet:",
-  states: { chosen: "Would choose", skipped: "Skipped", unknown: "Unknown", failed: "Start failed", notTried: "Not reached", off: "Off" } as Record<CandidateState, string>,
+  states: { chosen: "Would choose", skipped: "Skipped", unknown: "Unknown", failed: "Start failed", notTried: "Not reached", off: "Off", blocked: "Can't review" } as Record<CandidateState, string>,
   accountStates: { pick: "Would use", ok: "Enough", low: "Not enough", unknown: "No reading" } as Record<string, string>,
   machinesTitle: "Each machine's own login",
   thisHost: "This host",
@@ -57,7 +57,7 @@ const text = strings({
   liveFailed: "没能问到 Core 此刻会选哪一项：",
   liveHeld: "改好标出的那一块，这里会再显示此刻会选谁。",
   liveRefused: "Core 还判断不了这份草稿：",
-  states: { chosen: "会选这个", skipped: "跳过", unknown: "未知", failed: "启动失败", notTried: "没轮到", off: "已停用" },
+  states: { chosen: "会选这个", skipped: "跳过", unknown: "未知", failed: "启动失败", notTried: "没轮到", off: "已停用", blocked: "不能审查" },
   accountStates: { pick: "会用这个", ok: "够用", low: "不够", unknown: "读不到" },
   machinesTitle: "各台机器上自己的登录",
   thisHost: "这台主机",
@@ -84,7 +84,7 @@ type Text = ReturnType<typeof text>;
 const clock = timeFormatter({ weekday: "short", hour: "numeric", minute: "2-digit" });
 const reasonWords = (r: Reason, language: Language) => (language === "zh-Hans" ? r.messageZh : r.message);
 const stateIcon: Record<CandidateState, typeof CircleCheck> = {
-  chosen: CircleCheck, skipped: CircleMinus, unknown: CircleHelp, failed: CircleX, notTried: CircleDashed, off: CircleSlash,
+  chosen: CircleCheck, skipped: CircleMinus, unknown: CircleHelp, failed: CircleX, notTried: CircleDashed, off: CircleSlash, blocked: Ban,
 };
 
 function ago(ms: number, t: Text, now = Date.now()): string {

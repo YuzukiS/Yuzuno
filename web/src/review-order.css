@@ -1,0 +1,70 @@
+/* YN-291: Settings → Routing's two tabs, and the review order (its cards are Executor routing's). */
+.routing-tabs { justify-self: start; }
+.routing-tabs button { min-height: 32px; padding: 4px 18px; font-size: calc(10.5px + var(--font-adjust, 3px)); }
+.routing-tab { display: grid; gap: 12px; min-width: 0; }
+.routing-tab[hidden] { display: none; }
+.review-order-mode { flex-wrap: wrap; align-items: center; }
+.review-order-mode .routing-seg button { min-height: 32px; padding: 4px 14px; font-size: calc(10px + var(--font-adjust, 3px)); }
+.review-order-link { padding: 0 4px; min-height: 0; color: var(--accent-ink); font-size: inherit; }
+
+/* The editor is a fieldset only so an archived project's order is shown, not edited. */
+.review-order-editor { display: grid; gap: 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.review-order-editor:disabled .routing-grip { cursor: default; }
+.review-order-item.is-blocked .routing-cand-title > span:first-child { text-decoration: line-through; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
+.review-order-blocking { display: flex; align-items: baseline; gap: 6px; margin: 0; color: var(--warning-ink, var(--text-secondary)); }
+
+/* Whether a candidate can review, in Core's words: green when it can, the error ink when it never can. */
+.review-elig { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; font-size: calc(9.5px + var(--font-adjust, 3px)); overflow-wrap: anywhere; }
+.review-elig svg { flex: none; align-self: center; }
+.review-elig.is-usable { color: var(--accent-ink); }
+.review-elig.is-blocked { color: var(--error-ink, var(--danger, #9c3f25)); }
+.review-elig.is-skipped { color: var(--warning-ink, var(--text-secondary)); }
+:root[data-theme="dark"] .review-elig.is-blocked { color: var(--error-ink, #f2b9a1); }
+
+/* Adding: every candidate not in the order; one that can't review is greyed, with why. */
+.review-order-picker { display: grid; gap: 4px; padding: 10px 14px; }
+.review-order-picker > p { margin: 0; }
+.review-order-picker ul { display: grid; margin: 0; padding: 0; list-style: none; }
+.review-order-picker li { display: flex; align-items: center; justify-content: space-between; gap: 10px 14px; min-width: 0; padding: 8px 0; }
+.review-order-picker li + li { border-top: 1px dashed var(--line); }
+.review-order-picker li.is-blocked .review-order-pick-main > :is(b, small, .settings-tag) { opacity: .6; }
+.review-order-pick-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; color: var(--ink); font-size: calc(10.5px + var(--font-adjust, 3px)); }
+.review-order-pick-main b { font-weight: 600; overflow-wrap: anywhere; }
+.review-order-pick-main small { color: var(--text-secondary); font-size: calc(9.5px + var(--font-adjust, 3px)); overflow-wrap: anywhere; }
+.review-order-pick-main .review-elig { flex-basis: 100%; }
+
+/* The switch to try the next one, and when it does. */
+.review-order-when { margin-top: -8px; padding: 0 16px 14px; color: var(--text-secondary); font-size: calc(9.5px + var(--font-adjust, 3px)); line-height: 1.5; }
+.review-order-when summary { margin-top: 2px; color: var(--accent-ink); cursor: pointer; }
+.review-order-when ol { display: grid; gap: 4px; margin: 6px 0 0; padding-left: 1.4em; }
+
+/* The trial of the order: one row a candidate, its state's pill first. */
+.review-trial { display: grid; gap: 6px; min-width: 0; }
+.review-trial .settings-group-title, .review-trial .settings-block-help { margin: 0; }
+.review-trial-rows { display: grid; margin: 0; padding: 0; list-style: none; }
+.review-trial-rows li { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 9px 14px; color: var(--ink); font-size: calc(10px + var(--font-adjust, 3px)); }
+.review-trial-rows li + li { border-top: 1px solid var(--line); }
+.review-trial-rows li > .routing-state { flex: none; }
+.review-trial-rows b { font-weight: 600; }
+.review-trial-rows .routing-why { display: inline; color: var(--text-secondary); }
+.review-trial-none {
+  margin: 0; padding: 10px 14px; border-top: 1px solid var(--line);
+  color: var(--warning-ink, var(--ink)); font-size: calc(10px + var(--font-adjust, 3px));
+}
+.review-trial-rows:empty + .review-trial-none, .review-trial-box > .review-trial-none:first-child { border-top: 0; }
+.review-trial-draft { margin: 0; padding: 0 14px 10px; color: var(--accent-ink); }
+.routing-state.is-blocked { border-color: transparent; background: var(--error-wash, #fbefe9); color: var(--error-ink, #9c3f25); }
+:root[data-theme="dark"] .routing-state.is-blocked { background: var(--error-wash, #45302a); color: var(--error-ink, #f2b9a1); }
+
+/* A project's choice: inherit, a fixed reviewer, or an order of its own. */
+.review-settings .review-mode { margin: 0; }
+.review-settings .review-order-editor { margin-top: 12px; }
+
+/* A phone: the choice under its words; 40 px targets. */
+.settings-center.is-phone .review-order-mode .routing-seg { width: 100%; }
+.settings-center.is-phone .review-order-mode .routing-seg button { flex: 1; min-height: 40px; }
+.settings-center.is-phone .routing-tabs { justify-self: stretch; }
+.settings-center.is-phone .routing-tabs button { flex: 1; min-height: 40px; }
+.settings-center.is-phone .review-order-picker li { flex-wrap: wrap; }
+.settings-center.is-phone .review-order-picker .secondary-button { min-height: 40px; }
+.settings-center.is-phone .review-order-when summary { padding: 6px 0; }
