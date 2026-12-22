@@ -10,9 +10,11 @@
 // At 1360 px with the mouse and the keyboard, and on a 390 px phone by touch (a pinch in the viewer), in Chinese and in
 // English. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-conversation-check.mjs
-// Add --cards to exercise the R-105 progress popup and outputs on the same real page.
+// Add --cards to exercise the R-105 progress popup and outputs on the same real page, or --stage-checks for R-107's
+// checks and decisions on a report (stage-check-cases.mjs).
 import assert from "node:assert/strict";
 import { addCardCases, cardRuns, checkCards } from "./request-card-cases.mjs";
+import { addStageCases, checkStages, stageAgents, stageRoute, stageRuns } from "./stage-check-cases.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -26,7 +28,8 @@ assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
 const cards = process.argv.includes("--cards");
-const report = { task: cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], unexpected: [], errors: [] };
+const stages = process.argv.includes("--stage-checks");
+const report = { task: stages ? "YN-290" : cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], writes: [], unexpected: [], errors: [] };
 const HOST = "localhost:47399";
 let now = Date.now();
 const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
@@ -166,8 +169,8 @@ function request(n, minutes, title, cards, extra = {}) {
     messageId: `m${n}`, delivery: "accepted", replies: [], notes: [], routes: [], cards, state: "doing", confirmedAt: null,
     progress: { cards: cards.length, ended: 0 }, lines: [], from: null, proposals: [], ...extra };
 }
-const home = (sections) => ({
-  generatedAt: at(0), order: ["p-dev"], needsYou: [],
+const home = (sections, needsYou = []) => ({
+  generatedAt: at(0), order: ["p-dev"], needsYou,
   projects: [{
     project: { id: "p-dev", name: "atlas" }, agents: { working: 4, idle: 1, waiting: 0, error: 0, offline: 0, total: 5 },
     contentEditors: { version: 1, editorAgentIds: ["l"] }, errors: [], pending: [], jobs: [], unseen: 0, missing: [],
@@ -180,7 +183,7 @@ const near = (a, b, slack, what) => assert.ok(Math.abs(a - b) <= slack, `${what}
 const touch = (cdp, type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-const runs = cards ? cardRuns : [
+const runs = stages ? stageRuns : cards ? cardRuns : [
   { name: "zh-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "zh-Hans" },
   { name: "en-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "en" },
   { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
@@ -192,14 +195,14 @@ try {
     try {
       await check(run);
     } catch (error) {
-      if (!cards) throw error;
+      if (!cards && !stages) throw error;
       report.errors.push(`${run.name}: ${error.stack}`);
       console.error(run.name, error);
     }
   }
 } finally {
   await browser.close();
-  await writeFile(join(output, cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(output, stages ? "stage-checks.json" : cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
@@ -229,6 +232,10 @@ async function check(run) {
   }, run.language);
   const d = data();
   if (cards) addCardCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
+  if (stages) {
+    stageAgents(agents, base);
+    addStageCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
+  }
   await context.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
     if (url.host !== HOST) {
@@ -236,8 +243,9 @@ async function check(run) {
       return route.abort();
     }
     if (path === "/api/workspace") return route.fulfill({ json: { workspace: { id: "ws-273" }, agents, projects, runtime: { connected: true }, defaultCwd: "/w" } });
-    if (path === "/api/home") return route.fulfill({ json: home(d.sections) });
+    if (path === "/api/home") return route.fulfill({ json: home(d.sections, d.needsYou) });
     if (method !== "GET") {
+      report.writes.push({ run: run.name, method, path });
       if (/^\/api\/agents\/\w+\/review$/.test(path)) return route.fulfill({ json: { ok: true } });
       if (method === "PUT" && /^\/api\/agents\/\w+\/reading$/.test(path)) return route.fulfill({ json: { accepted: true } });
       if (/\/brief\/(seen|opened)$/.test(path)) return route.fulfill({ json: { ok: true, recorded: true } });
@@ -279,6 +287,8 @@ async function check(run) {
       "/api/executor-templates": { available: [] },
     }[path];
     if (json) return route.fulfill({ json });
+    const kept = stages ? stageRoute(path, d) : null;
+    if (kept) return route.fulfill({ json: kept });
     if (path.startsWith("/api/")) return route.fulfill({ json: {} });
     const file = resolve(dist, `.${path === "/" ? "/index.html" : path}`);
     assert.ok(file.startsWith(dist + "/"));
@@ -331,6 +341,11 @@ async function check(run) {
 
     if (cards) {
       await checkCards({ run, page, block, tap, shot, result, reads: report.reads, pass: (what) => pass(run, what) });
+      return;
+    }
+    if (stages) {
+      await checkStages({ run, page, block, tap, shot, result, pass: (what) => pass(run, what),
+        writes: () => report.writes.filter((x) => x.run === run.name) });
       return;
     }
 
