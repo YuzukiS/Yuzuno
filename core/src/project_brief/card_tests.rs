@@ -5,7 +5,7 @@ use super::*;
 use crate::executor_lifecycle::tests::role;
 
 /// A task of `project` (its public key) and its internal ID.
-fn task_in(ws: &Workspace, project: &str, title: &str) -> (String, String) {
+pub(super) fn task_in(ws: &Workspace, project: &str, title: &str) -> (String, String) {
     let created = ws.store.collaboration_call(None, "task_create",
         json!({"requestId":format!("create {title}"),"title":title,"projectId":project,"status":"doing"})).unwrap();
     let public = created["task"]["id"].as_str().unwrap().to_owned();
@@ -14,7 +14,7 @@ fn task_in(ws: &Workspace, project: &str, title: &str) -> (String, String) {
 }
 
 /// The user's change to a task, at the version it has now.
-fn task_set(ws: &Workspace, task: &str, patch: Value) -> Value {
+pub(super) fn task_set(ws: &Workspace, task: &str, patch: Value) -> Value {
     let version: i64 = {
         let db = ws.store.db.read().unwrap();
         let (internal, _) = crate::collaboration_store::task_key(&db, task).unwrap();
@@ -43,12 +43,12 @@ fn keys(panel: &Value, part: &str) -> Vec<String> {
 }
 
 /// Each key's row: live, and why it is history.
-fn row(ws: &Workspace, project: &str, key: &str) -> (bool, Option<String>) {
+pub(super) fn row(ws: &Workspace, project: &str, key: &str) -> (bool, Option<String>) {
     let row = sections::find(&ws.store.db.read().unwrap(), project, key, None).unwrap().expect("kept");
     (row.live, row.history_reason)
 }
 
-fn open(ws: &Workspace, project: &str, key: &str) -> Value {
+pub(super) fn open(ws: &Workspace, project: &str, key: &str) -> Value {
     let row = sections::live_key(&ws.store.db.read().unwrap(), project, key).unwrap().expect("a live section");
     let shown = sections::Opened { workspace_id: ws.store.workspace_id().unwrap(), section_id: row.identity, key: key.into(), version: row.version };
     sections::mark_opened(&ws.store, project, &shown).unwrap()

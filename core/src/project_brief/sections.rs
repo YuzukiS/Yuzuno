@@ -588,18 +588,20 @@ pub(super) fn mark_opened(store: &Store, project: &str, opened: &Opened) -> Resu
     // Shown whole while live: the issue it is, if a published one, is read (YN-289 R2).
     let issue_read = super::issues::mark_read(&tx, project, &row, &now())?;
     // A report its task's end left for the user to read (YN-86 S2a): read
-    // now, it goes into history as that end archived the rest of its card.
+    // now, it goes into history as that end archived the rest of its card,
+    // unless its check or a decision on it still waits for the user (R-107).
     let ended = match super::cards::explicit(&tx, &row)? {
         Some(task) => super::cards::task_ended(&tx, &task)?,
         None => false,
     };
-    if ended {
+    let archived = ended && !waits_for_user(&tx, &row)?;
+    if archived {
         super::cards::archive(&tx, &row, &now())?;
     }
     tx.commit()?;
     let mut answer = json!({"projectId":project,"sectionId":row.identity,"key":row.key,"version":version,"at":at,"recorded":changed == 1,
         "issueRead":issue_read});
-    if ended {
+    if archived {
         answer["archived"] = json!(true);
     }
     Ok(answer)

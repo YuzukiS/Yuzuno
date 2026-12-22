@@ -282,3 +282,62 @@ async fn decisions_and_the_versions_they_name_outlive_history_while_needed() {
     assert!(sections::find(&db, &project, "plan", Some(1)).unwrap().is_some(), "the version it decided on");
     drop(db);
 }
+
+/// A report a decision on it, or its own check, waits on stays live past its
+/// task's end, its lead's leaving and being opened whole, so a reply is still
+/// checked against the report as it is live (R-107, review aaffb82d): opened,
+/// marked Seen and answered, one decision after another. Answered decisions
+/// leave as R-84 has it; once nothing waits, the report leaves as before. An
+/// answered decision its task's end archives keeps no report, though the
+/// report comes first; a report's own answered check leaves with its task.
+#[tokio::test]
+async fn a_report_stays_live_while_a_decision_or_its_check_waits() {
+    use super::card_tests::{open, row, task_in, task_set};
+    let (_dir, ws, project) = lab();
+    set_leads(&ws, &project, &["a", "b"]);
+    let (task, _) = task_in(&ws, &project, "Paging");
+    let on = |mut change: Value| {
+        change["task"] = json!(&task);
+        change
+    };
+    accept(&ws, "a", input("t1", 0, vec![on(report("plan", "Two ways")), on(decision("plan/size", "plan")), on(decision("plan/fold", "plan")),
+        on(report("done", "One way")), on(decision("done/ok", "done")), on(checked("rail", "Rail ready")), on(report("notes", "Read me"))])).await;
+    answer(&ws, &project, reply(&ws, "done/ok", "a", 1, Some(1), Some(1), "left", "q1")).await;
+    answer(&ws, &project, reply(&ws, "rail", "a", 1, Some(1), Some(1), "ok", "q2")).await;
+
+    task_set(&ws, &task, json!({"status":"done"}));
+    assert_eq!(row(&ws, &project, "plan"), (true, None), "open decisions on it keep it");
+    assert_eq!((row(&ws, &project, "plan/size"), row(&ws, &project, "plan/fold")), ((true, None), (true, None)));
+    for key in ["done", "done/ok", "rail", "notes"] {
+        assert_eq!(row(&ws, &project, key), (false, Some("archived".into())), "{key} leaves with its task as before");
+    }
+    // Opened whole and marked Seen, it stays while they wait, and says it was not archived.
+    let opened = open(&ws, &project, "plan");
+    assert_eq!((opened["recorded"].clone(), opened["archived"].clone()), (json!(true), Value::Null), "{opened}");
+    assert_eq!(sections::mark_seen(&ws.store, &project, &[("plan".into(), 1)]).unwrap()["archived"], json!([]));
+    // Each decision is answered in turn against the report as it is live; an answered one leaves (R-84 ③).
+    answer(&ws, &project, reply(&ws, "plan/size", "a", 1, Some(1), Some(1), "left", "q3")).await;
+    assert_eq!(row(&ws, &project, "plan/size"), (false, Some("archived".into())));
+    assert_eq!(row(&ws, &project, "plan"), (true, None), "the other decision still waits on it");
+    answer(&ws, &project, reply(&ws, "plan/fold", "a", 1, Some(1), Some(1), "right", "q4")).await;
+    assert_eq!(row(&ws, &project, "plan/fold"), (false, Some("archived".into())));
+    // Nothing waits now: opened, it leaves as its task's end left it to.
+    assert_eq!(open(&ws, &project, "plan")["archived"], json!(true));
+    assert_eq!(row(&ws, &project, "plan"), (false, Some("archived".into())));
+
+    // A lead that stops leading leaves its reports to history (YN-195), but not one a decision or its check waits on.
+    accept(&ws, "b", input("t2", version(&ws, &project), vec![report("audit", "Audit"), decision("audit/pick", "audit"),
+        checked("lint", "Lint ready"), report("memo", "Memo")])).await;
+    set_leads(&ws, &project, &["a"]);
+    assert_eq!(row(&ws, &project, "memo"), (false, Some("lead-left".into())));
+    assert_eq!((row(&ws, &project, "audit"), row(&ws, &project, "lint")), ((true, None), (true, None)));
+    assert_eq!(open(&ws, &project, "audit")["archived"], Value::Null);
+    assert_eq!(sections::mark_seen(&ws.store, &project, &[("audit".into(), 1), ("lint".into(), 1)]).unwrap()["archived"], json!([]));
+    answer(&ws, &project, reply(&ws, "audit/pick", "b", 1, Some(1), Some(1), "left", "q5")).await;
+    answer(&ws, &project, reply(&ws, "lint", "b", 1, Some(1), Some(1), "ok", "q6")).await;
+    assert_eq!((row(&ws, &project, "audit"), row(&ws, &project, "lint")), ((true, None), (true, None)), "answered, not handled yet");
+    // Handled by their author, they leave by Seen as any report does.
+    accept(&ws, "b", input("t3", version(&ws, &project), vec![op("resolve", "audit/pick"), op("resolve", "lint")])).await;
+    assert_eq!(sections::mark_seen(&ws.store, &project, &[("audit".into(), 1), ("lint".into(), 1)]).unwrap()["archived"],
+        json!(["audit", "lint"]));
+}
