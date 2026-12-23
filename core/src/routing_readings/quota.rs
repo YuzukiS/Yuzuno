@@ -23,6 +23,17 @@
 //!   balance is read only for a page that opened the list of every account.
 //!   There is one reader for every page and window: the loop, one pass at a time.
 //!
+//! - **Home usage widgets** (YN-296 PR2, widgets/quota_source.rs): while one
+//!   is active, each timed pass also reads what its grant names (`Standing`):
+//!   claude-swap's accounts, and only the Codex homes and local DeepSeek keys
+//!   granted, whether or not a page shows them. A read a page or the policy
+//!   makes whole in the same pass is not made again, and a widget never has a
+//!   1Password key's balance read. A widget's trial wakes the loop for what
+//!   it finds missing or stale, as a page does, without counting as a page
+//!   that shows the allowances (`want`). A local Codex login's reading names
+//!   its account by a fingerprint of its email (`codex_fingerprint`), so a
+//!   widget shows only the account it was granted.
+//!
 //! Each reading is kept with its time, and the readings route answers from
 //! what is kept. Nothing here runs a model. Readings come back to Core without
 //! emails: an account is its number and fingerprint.
@@ -105,9 +116,49 @@ impl Wanted {
 /// How long a page's ask keeps the allowances read: as long as a reading stays fresh.
 const VIEWED_FOR: Duration = Duration::from_secs(STALE_AFTER_SECONDS as u64);
 
+/// What active Home usage widgets read on a timed pass (YN-296 PR2), as
+/// their grants name it (widgets/quota_source.rs `standing`): claude-swap's
+/// accounts, which one list reads together, and only the Codex homes and the
+/// local DeepSeek keys granted, a key as it was set when granted. Never a
+/// 1Password key's balance.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Standing {
+    pub(crate) cswap: bool,
+    /// Codex homes by id; `login` is the host's own login.
+    pub(crate) codex: BTreeSet<String>,
+    /// DeepSeek keys by (id, when it was set).
+    pub(crate) balances: BTreeSet<(String, String)>,
+}
+
+impl Standing {
+    fn any(&self) -> bool {
+        self.cswap || !self.codex.is_empty() || !self.balances.is_empty()
+    }
+
+    /// What of it a pass reading `whole` does not read already: `whole`
+    /// reads every account of each read it names.
+    fn beyond(mut self, whole: Wanted) -> Standing {
+        self.cswap &= !whole.cswap;
+        if whole.codex {
+            self.codex.clear();
+        }
+        if whole.balances {
+            self.balances.clear();
+        }
+        self
+    }
+}
+
 impl State {
     fn pages(&self) -> std::sync::MutexGuard<'_, Pages> {
         self.pages.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Keeps the loop from ever starting, for a test that drives the passes
+    /// itself (`quota_pass`) and builds a router, which would start it.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) {
+        let _ = self.started.set(());
     }
 
     /// A page asked for the allowances now, and found `due` missing or stale.
@@ -117,13 +168,27 @@ impl State {
     pub(crate) fn asked(&self, due: Wanted) -> (bool, Option<DateTime<Utc>>) {
         let mut pages = self.pages();
         pages.viewed = Some(Instant::now());
+        (self.queue(&mut pages, due), pages.next_at)
+    }
+
+    /// A Home usage widget's trial found `due` missing or stale (YN-296 PR2):
+    /// the loop is woken for it as for a page, but no page counts as showing
+    /// the allowances, so timed passes do not start reading every account,
+    /// and no 1Password key's balance is asked for. Answers whether a read of
+    /// what was due is under way or waiting.
+    pub(crate) fn want(&self, due: Wanted) -> bool {
+        let mut pages = self.pages();
+        self.queue(&mut pages, Wanted { op_balances: false, ..due })
+    }
+
+    fn queue(&self, pages: &mut Pages, due: Wanted) -> bool {
         let under_way = pages.reading.unwrap_or_default();
         let missing = due.without(under_way).without(pages.wanted);
         if missing.any() {
             pages.wanted = pages.wanted.with(missing);
             self.wake.notify_one();
         }
-        (due.meets(under_way) || due.meets(pages.wanted), pages.next_at)
+        due.meets(under_way) || due.meets(pages.wanted)
     }
 
     /// What this pass reads of the allowances: what pages found missing, and on
@@ -315,6 +380,9 @@ pub(crate) async fn codex_login(program: &str, env: &[(String, crate::routing_ke
         if let Some(plan) = codex_plan(&account["planType"]) {
             out["plan"] = plan.into();
         }
+        if let Some(email) = account["email"].as_str().filter(|email| !email.trim().is_empty()) {
+            out["fingerprint"] = codex_fingerprint(email).into();
+        }
         match limits {
             Some(Ok(limits)) => out["limits"] = json!({"rateLimits": limits["rateLimits"],
                 "rateLimitsByLimitId": {"codex": limits["rateLimitsByLimitId"]["codex"]}}),
@@ -322,6 +390,18 @@ pub(crate) async fn codex_login(program: &str, env: &[(String, crate::routing_ke
         }
     }
     out
+}
+
+/// A stable name for a Codex login's account (YN-296 PR2): its email, case
+/// folded, hashed under a tag of its own, so it never equals the claude-swap
+/// fingerprint of the same email (routing_accounts `fingerprint`). No email
+/// is kept.
+pub(crate) fn codex_fingerprint(email: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"yuzuno-codex-account\0");
+    hash.update(email.trim().to_lowercase().as_bytes());
+    hash.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 
 /// Why a Codex login's answer (`codex_login`, or a machine's helper) has no
@@ -336,13 +416,19 @@ fn codex_answer_code(answer: &Value) -> Option<&str> {
     }
 }
 
-/// Reads one Codex home's quota: `env` is its CODEX_HOME, empty for the host's own login.
+/// Reads one Codex home's quota: `env` is its CODEX_HOME, empty for the host's
+/// own login. The reading names the account it is of, when Codex said
+/// (YN-296 PR2): a usage widget shows only the account it was granted.
 async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
     let answer = codex_login(program, env).await;
-    match codex_answer_code(&answer) {
+    let mut reading = match codex_answer_code(&answer) {
         Some(code) => json!({"unknown": codex_unknown(code)}),
         None => codex_windows(&answer["limits"]),
+    };
+    if let Some(fingerprint) = answer["fingerprint"].as_str() {
+        reading["fingerprint"] = fingerprint.into();
     }
+    reading
 }
 
 /// Why a Codex login's quota is unknown, as a reading says it, on this Core
@@ -490,12 +576,17 @@ impl Store {
 
     /// Every kept reading: (source, reading, observedAt).
     pub(crate) fn quotas(&self) -> Result<Vec<(String, Value, String)>> {
-        let db = self.db.read()?;
-        let mut statement = db.prepare("SELECT source, reading, observed_at FROM routing_quotas ORDER BY source")?;
-        let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows.into_iter().filter_map(|(source, reading, at)| Some((source, serde_json::from_str(&reading).ok()?, at))).collect())
+        kept(&*self.db.read()?)
     }
+}
+
+/// Every reading `db` keeps: (source, reading, observedAt). A usage widget
+/// reads them in a transaction of its own (YN-296 PR2).
+pub(crate) fn kept(db: &Connection) -> Result<Vec<(String, Value, String)>> {
+    let mut statement = db.prepare("SELECT source, reading, observed_at FROM routing_quotas ORDER BY source")?;
+    let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().filter_map(|(source, reading, at)| Some((source, serde_json::from_str(&reading).ok()?, at))).collect())
 }
 
 /// claude-swap's accounts as a reading keeps them: each one's number,
@@ -577,8 +668,9 @@ impl Workspace {
         self.stored(move |store| store.put_quota("cswap", &reading, at)).await
     }
 
-    /// Reads the host's own Codex login and each listed home now.
-    async fn read_codex_quotas(self: &Arc<Self>) -> Result<()> {
+    /// Reads the host's own Codex login and each listed home now, or of them
+    /// only those `only` names. A home not read keeps its reading.
+    async fn read_codex_quotas(self: &Arc<Self>, only: Option<&BTreeSet<String>>) -> Result<()> {
         let homes = self.stored(|store| store.codex_homes()).await?;
         let mut targets: Vec<(String, Vec<(String, crate::routing_keys::Secret)>)> = vec![("login".into(), Vec::new())];
         // `login` is the host's own login, never a listed home's id (check_homes refuses it).
@@ -588,6 +680,9 @@ impl Workspace {
         let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
         self.stored(move |store| store.keep_quotas("codex:", &ids)).await?;
         for (id, env) in targets {
+            if only.is_some_and(|only| !only.contains(&id)) {
+                continue;
+            }
             let at = Utc::now();
             let reading = codex_quota(&self.program, &env).await;
             self.stored(move |store| store.put_quota(&format!("codex:{id}"), &reading, at)).await?;
@@ -596,9 +691,11 @@ impl Workspace {
     }
 
     /// Reads the balance of each DeepSeek key `wanted` names (YN-244): the
-    /// local ones, the 1Password ones, or both. A key no longer listed leaves
-    /// the readings. The key goes to DeepSeek's balance read and nowhere else.
-    async fn read_balances(self: &Arc<Self>, wanted: Wanted) -> Result<()> {
+    /// local ones, the 1Password ones, or both; and of each local key a
+    /// widget was granted, as it was set then (YN-296 PR2). A key no longer
+    /// listed leaves the readings. The key goes to DeepSeek's balance read
+    /// and nowhere else.
+    async fn read_balances(self: &Arc<Self>, wanted: Wanted, granted: &BTreeSet<(String, String)>) -> Result<()> {
         let dir = self.data_dir.clone();
         let keys = tokio::task::spawn_blocking(move || KeyStore::of(&dir).keys()).await??;
         let deepseek: Vec<_> = keys.into_iter().filter(|k| k.provider == Provider::Deepseek && k.set).collect();
@@ -606,7 +703,9 @@ impl Workspace {
         self.stored(move |store| store.keep_quotas("balance:", &ids)).await?;
         let reader = self.routing_quotas.balance_reader();
         for key in deepseek {
-            if !(if key.source == "1password" { wanted.op_balances } else { wanted.balances }) {
+            let asked = if key.source == "1password" { wanted.op_balances } else { wanted.balances };
+            let granted = key.source != "1password" && granted.contains(&(key.id.clone(), key.set_at.clone()));
+            if !(asked || granted) {
                 continue;
             }
             let at = Utc::now();
@@ -619,17 +718,18 @@ impl Workspace {
         Ok(())
     }
 
-    /// Reads the allowances `wanted` names now (YN-244), never another
-    /// machine's logins: their readings are the policy's to keep or drop.
-    pub(crate) async fn refresh_allowances(self: &Arc<Self>, wanted: Wanted) -> Result<()> {
-        if wanted.cswap {
+    /// Reads the allowances `wanted` names now (YN-244), and beside them
+    /// what Home widgets stand to read (YN-296 PR2), never another machine's
+    /// logins: their readings are the policy's to keep or drop.
+    pub(crate) async fn refresh_allowances(self: &Arc<Self>, wanted: Wanted, standing: &Standing) -> Result<()> {
+        if wanted.cswap || standing.cswap {
             self.read_cswap_quota().await?;
         }
-        if wanted.codex {
-            self.read_codex_quotas().await?;
+        if wanted.codex || !standing.codex.is_empty() {
+            self.read_codex_quotas((!wanted.codex).then_some(&standing.codex)).await?;
         }
-        if wanted.balances || wanted.op_balances {
-            self.read_balances(wanted).await?;
+        if wanted.balances || wanted.op_balances || !standing.balances.is_empty() {
+            self.read_balances(wanted, &standing.balances).await?;
         }
         Ok(())
     }
@@ -640,7 +740,7 @@ impl Workspace {
             self.read_cswap_quota().await?;
         }
         if needs.codex {
-            self.read_codex_quotas().await?;
+            self.read_codex_quotas(None).await?;
         }
         // YN-175: each machine's own logins, one machine after another, one request
         // each. Codex runs on no contained machine (routing_policy::dispatch
@@ -662,9 +762,44 @@ impl Workspace {
         Ok(())
     }
 
-    /// Reads what the policy needs every five minutes, while it needs any, and
-    /// the allowances while a page shows them (YN-244). A page that finds one
-    /// missing wakes the loop for it alone; the timed passes keep their times.
+    /// One pass of the reader: what the policy needs and, on a timed pass,
+    /// what active Home widgets were granted (YN-296 PR2, `Standing`), beside
+    /// what pages asked for. A read the policy or a page makes whole in this
+    /// pass is not made again for a widget.
+    pub(crate) async fn quota_pass(self: &Arc<Self>, timed: bool) {
+        let (needs, standing) = if timed {
+            let needs = self.stored(|store| store.routing_policy()).await.map(|p| needs(&p.policy)).unwrap_or_default();
+            let standing = self.stored(|store| crate::widgets::standing(&*store.db.read()?)).await.unwrap_or_else(|error| {
+                eprintln!("Workspace could not read what Home widgets read: {error:#}");
+                Standing::default()
+            });
+            (needs, standing)
+        } else {
+            (Needs::default(), Standing::default())
+        };
+        let wanted = self.routing_quotas.take(timed).without(Wanted::of(&needs));
+        let standing = standing.beyond(Wanted::of(&needs).with(wanted));
+        if needs == Needs::default() && !wanted.any() && !standing.any() {
+            return;
+        }
+        self.routing_quotas.reading(Some(Wanted::of(&needs).with(wanted)));
+        if needs != Needs::default() {
+            if let Err(error) = self.refresh_quotas(&needs).await {
+                eprintln!("Workspace could not read routing quotas: {error:#}");
+            }
+        }
+        if wanted.any() || standing.any() {
+            if let Err(error) = self.refresh_allowances(wanted, &standing).await {
+                eprintln!("Workspace could not read the account allowances: {error:#}");
+            }
+        }
+        self.routing_quotas.reading(None);
+    }
+
+    /// Reads what the policy needs every five minutes, while it needs any, the
+    /// allowances while a page shows them (YN-244), and what active Home
+    /// widgets read (YN-296 PR2). A page that finds one missing wakes the
+    /// loop for it alone; the timed passes keep their times.
     pub fn start_routing_quotas(self: &Arc<Self>) {
         if self.routing_quotas.started.set(()).is_err() {
             return;
@@ -675,28 +810,11 @@ impl Workspace {
             let mut next = tokio::time::Instant::now();
             loop {
                 let Some(ws) = weak.upgrade() else { break };
-                let needs = if timed {
+                if timed {
                     next = tokio::time::Instant::now() + EVERY;
                     ws.routing_quotas.pages().next_at = Some(Utc::now() + EVERY);
-                    ws.stored(|store| store.routing_policy()).await.map(|p| needs(&p.policy)).unwrap_or_default()
-                } else {
-                    Needs::default()
-                };
-                let wanted = ws.routing_quotas.take(timed).without(Wanted::of(&needs));
-                if needs != Needs::default() || wanted.any() {
-                    ws.routing_quotas.reading(Some(Wanted::of(&needs).with(wanted)));
-                    if needs != Needs::default() {
-                        if let Err(error) = ws.refresh_quotas(&needs).await {
-                            eprintln!("Workspace could not read routing quotas: {error:#}");
-                        }
-                    }
-                    if wanted.any() {
-                        if let Err(error) = ws.refresh_allowances(wanted).await {
-                            eprintln!("Workspace could not read the account allowances: {error:#}");
-                        }
-                    }
-                    ws.routing_quotas.reading(None);
                 }
+                ws.quota_pass(timed).await;
                 let wake = ws.routing_quotas.wake.clone();
                 drop(ws);
                 timed = tokio::select! {

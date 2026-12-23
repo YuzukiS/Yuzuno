@@ -13,7 +13,9 @@
 //! (authorize.rs). Slice 1c runs them: the scheduler and the user's actions
 //! (schedule.rs), what a read shows (map.rs), the limits the user sets
 //! (limits.rs) and the user's routes (routes.rs), each refusing an Agent's
-//! credential. No MCP tool reaches widgets yet (slice PR3).
+//! credential. PR2 adds usage widgets (quota_source.rs): the quota reader's
+//! readings of the exact accounts the user granted, read for them on the
+//! reader's own passes. No MCP tool reaches widgets yet (slice PR3).
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -45,6 +47,7 @@ mod authorize;
 mod fetch;
 mod limits;
 mod map;
+mod quota_source;
 pub(crate) mod routes;
 mod schedule;
 mod secrets;
@@ -58,11 +61,14 @@ mod fetch_tests;
 #[cfg(test)]
 mod map_tests;
 #[cfg(test)]
+mod quota_source_tests;
+#[cfg(test)]
 mod schedule_tests;
 #[cfg(test)]
 mod spec_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;
 pub(crate) use store::{interrupt_unfinished, migrate, pause_for_backup, restored};

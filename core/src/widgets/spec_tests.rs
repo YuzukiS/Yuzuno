@@ -163,3 +163,50 @@ fn a_definition_is_checked_whole_and_each_refusal_has_its_code() {
     spec::parse(&with(weather(), "/display/metrics/0/path", json!("/a~0b/c~1d"))).unwrap();
     spec::parse(&with(weather(), "/display/metrics/0/path", json!(""))).unwrap();
 }
+
+fn usage() -> Value {
+    json!({"spec":1,"title":"Subscription usage","intervalMinutes":5,"size":"wide",
+        "source":{"type":"quota","show":["claude","codex","deepseek"]},"display":{"quota":"weekLeft"}})
+}
+
+#[test]
+fn a_usage_widget_names_only_its_scopes_and_reads_no_more_often_than_the_quota_reader() {
+    let spec = spec::parse(&usage()).unwrap();
+    assert!(spec.is_quota() && !spec::parse(&weather()).unwrap().is_quota());
+    assert_eq!(spec.source.show, ["claude", "codex", "deepseek"]);
+    assert_eq!(spec::QUOTA_MINUTES, 5);
+    spec::parse(&with(usage(), "/source/show", json!(["deepseek", "claude"]))).unwrap();
+    spec::parse(&with(usage(), "/intervalMinutes", json!(60))).unwrap();
+    // Neither kind carries the other's fields once kept: an HTTP definition
+    // is written as before PR2, so its digest is the same.
+    let http = serde_json::to_value(spec::parse(&weather()).unwrap()).unwrap();
+    assert!(http["source"].get("show").is_none() && http["display"].get("quota").is_none(), "{http}");
+    let kept = serde_json::to_value(&spec).unwrap();
+    assert!(kept["source"].get("url").is_none(), "{kept}");
+
+    let cases: Vec<(Value, &str)> = vec![
+        (with(usage(), "/intervalMinutes", json!(4)), "interval"),
+        (with(usage(), "/intervalMinutes", json!(1)), "interval"),
+        (with(usage(), "/source/show", json!([])), "source"),
+        (with(usage(), "/source/show", json!(["gemini"])), "source"),
+        (with(usage(), "/source/show", json!(["Claude"])), "source"),
+        (with(usage(), "/source/show", json!(["claude", "codex", "claude"])), "source"),
+        (with(usage(), "/source/show", json!("claude")), "spec_invalid"),
+        (with(usage(), "/source/url", json!("https://weather.example.test/v1/now")), "source"),
+        (with(usage(), "/source/headers", json!({"accept":"application/json"})), "source"),
+        (with(usage(), "/source/secretHeaders", json!({"x-api-key":"weather-key"})), "source"),
+        // Its accounts are the user's grant, never the definition's.
+        (with(usage(), "/source/account", json!("claude:0123abcd")), "spec_invalid"),
+        (with(usage(), "/source/accounts", json!(["deepseek:ds-a"])), "spec_invalid"),
+        (with(usage(), "/display", json!({})), "display"),
+        (with(usage(), "/display/quota", json!("balance")), "display"),
+        (with(usage(), "/display/metrics", json!([{"label":"Left","path":"/a"}])), "display"),
+        (with(usage(), "/display/history", json!({"label":"Left","path":"/a"})), "display"),
+        (with(usage(), "/display/line", json!({"label":"Left","x":"/a","y":"/b"})), "display"),
+        (with(weather(), "/display/quota", json!("weekLeft")), "display"),
+        (with(weather(), "/source/show", json!(["claude"])), "source"),
+    ];
+    for (value, expected) in cases {
+        assert_eq!(code(&value), expected, "{value}");
+    }
+}

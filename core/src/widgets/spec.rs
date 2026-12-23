@@ -1,6 +1,13 @@
 //! A Home widget's definition, spec version 1 (YN-296 design §5, slice 1b):
 //! what it reads, how often, and which of the answer's values it shows.
 //!
+//! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
+//! reader (`quota`): a usage widget names the scopes it shows (`claude`,
+//! `codex`, `deepseek`) and nothing else, no address, header or key, and
+//! reads no more often than the reader does, every five minutes
+//! (`QUOTA_MINUTES`). Its accounts are what the user grants on enabling it
+//! (quota_source.rs), never part of the definition.
+//!
 //! A definition names its keys by slot, never by value: `secretHeaders` maps
 //! a request header to a slot whose key the user keeps in the widget key file
 //! (secrets.rs), and a key goes only in a header, never in the URL. Every
@@ -27,6 +34,12 @@ const MAX_UNIT: usize = 16;
 const MAX_DECIMALS: u8 = 6;
 const MAX_POINTER: usize = 256;
 const MAX_ATTRIBUTION: usize = 120;
+/// What a usage widget may show, in the order it shows them.
+pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
+/// The shortest interval of a usage widget: the quota reader's own (quota.rs `EVERY`).
+pub(crate) const QUOTA_MINUTES: u32 = (crate::routing_readings::quota::EVERY.as_secs() / 60) as u32;
+/// What a usage widget shows of each account: the share of its week left, or a key's balance.
+const QUOTA_DISPLAY: &str = "weekLeft";
 /// Headers a definition never sets: what the connection itself carries,
 /// credentials outside a key slot, and an encoding Core does not decode.
 const RESERVED: &[&str] = &["host", "authorization", "cookie", "connection", "keep-alive", "te", "trailer",
@@ -45,17 +58,21 @@ pub(crate) struct Spec {
     pub(crate) attribution: Option<Attribution>,
 }
 
-/// An HTTPS GET. `secretHeaders` maps a header to a key slot.
+/// An HTTPS GET (`http`): `secretHeaders` maps a header to a key slot. Or
+/// the quota reader (`quota`), with only the scopes it `show`s.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Source {
     #[serde(rename = "type")]
     pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(crate) url: String,
     #[serde(default)]
     pub(crate) headers: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) secret_headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) show: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -67,6 +84,9 @@ pub(crate) struct Display {
     pub(crate) line: Option<Line>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) history: Option<History>,
+    /// A usage widget's display, `weekLeft`, and only a usage widget's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) quota: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -123,8 +143,8 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
         _ => bail!("spec_version: this Core reads widget definitions of spec {SPEC}"),
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
-        Some("http") => {}
-        Some(other) => bail!("source: this Core reads only \"http\" sources, not {other:?}"),
+        Some("http" | "quota") => {}
+        Some(other) => bail!("source: this Core reads only \"http\" and \"quota\" sources, not {other:?}"),
         None => bail!("source: a definition's source has a type"),
     }
     // serde names the field it stopped at; a definition holds no key, so its
@@ -142,8 +162,10 @@ impl Spec {
             "title: a title is 1 to {MAX_TITLE} characters, with no control characters or spaces at its ends");
         ensure!((1..=MAX_INTERVAL).contains(&self.interval_minutes), "interval: intervalMinutes is 1 to {MAX_INTERVAL}");
         ensure!(["small", "wide", "large"].contains(&self.size.as_str()), "size: size is small, wide or large");
+        ensure!(!self.is_quota() || self.interval_minutes >= QUOTA_MINUTES,
+            "interval: a usage widget reads every {QUOTA_MINUTES} minutes or more, as often as the quota reader reads at most");
         self.source.check()?;
-        self.display.check()?;
+        self.display.check(self.is_quota())?;
         if let Some(attribution) = &self.attribution {
             let length = attribution.text.chars().count();
             ensure!((1..=MAX_ATTRIBUTION).contains(&length) && !attribution.text.chars().any(char::is_control),
@@ -154,6 +176,11 @@ impl Spec {
             }
         }
         Ok(())
+    }
+
+    /// Whether it is a usage widget: it reads the quota reader, never a request.
+    pub(crate) fn is_quota(&self) -> bool {
+        self.source.kind == "quota"
     }
 
     /// What enabling this version lets it reach.
@@ -171,7 +198,19 @@ impl Source {
     /// The source's own rules, checked when it is drafted and again before
     /// each read (fetch.rs `plan`).
     pub(crate) fn check(&self) -> Result<()> {
-        ensure!(self.kind == "http", "source: this Core reads only \"http\" sources");
+        if self.kind == "quota" {
+            ensure!(self.url.is_empty() && self.headers.is_empty() && self.secret_headers.is_empty(),
+                "source: a quota source reads Core's own quota readings: it has no url, headers or keys");
+            ensure!(!self.show.is_empty(), "source: a quota source shows one or more of {}", SCOPES.join(", "));
+            let mut seen = BTreeSet::new();
+            for scope in &self.show {
+                ensure!(SCOPES.contains(&scope.as_str()) && seen.insert(scope.as_str()),
+                    "source: a quota source shows each of {} at most once", SCOPES.join(", "));
+            }
+            return Ok(());
+        }
+        ensure!(self.kind == "http", "source: this Core reads only \"http\" and \"quota\" sources");
+        ensure!(self.show.is_empty(), "source: only a quota source shows quota scopes");
         address::url(&self.url)?;
         ensure!(self.headers.len() <= MAX_HEADERS, "header: at most {MAX_HEADERS} headers");
         ensure!(self.secret_headers.len() <= MAX_SECRET_HEADERS, "header: at most {MAX_SECRET_HEADERS} secret headers");
@@ -211,7 +250,14 @@ pub(crate) fn slot_name(slot: &str) -> Result<()> {
 }
 
 impl Display {
-    fn check(&self) -> Result<()> {
+    fn check(&self, quota: bool) -> Result<()> {
+        if quota {
+            ensure!(self.metrics.is_empty() && self.line.is_none() && self.history.is_none()
+                && self.quota.as_deref() == Some(QUOTA_DISPLAY),
+                "display: a quota source shows {{\"quota\": \"{QUOTA_DISPLAY}\"}} and nothing else");
+            return Ok(());
+        }
+        ensure!(self.quota.is_none(), "display: only a quota source shows quota");
         ensure!((1..=MAX_METRICS).contains(&self.metrics.len()), "display: 1 to {MAX_METRICS} metrics");
         for metric in &self.metrics {
             label(&metric.label)?;
