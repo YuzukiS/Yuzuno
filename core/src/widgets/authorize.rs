@@ -18,11 +18,17 @@
 //!   the grant) all plan their read through fetch.rs `plan`; `refresh` also
 //!   refuses a key other than the grant's (`secret_changed`).
 //!
+//! - **A usage widget's account is its accounts** (quota_source.rs, PR2):
+//!   its offer names every account in the scopes it shows, and resuming
+//!   checks that each account granted is still that account; one added since
+//!   is not part of the grant and does not stop a resume.
+//!
 //! Trial, enable, resume and refresh are the user's and Core's alone: the
 //! routes that reach them refuse an Agent's credential (routes.rs), the
 //! scheduler is Core's (schedule.rs), and no MCP tool calls them.
 use super::{
     fetch::{self, Failure, Plan},
+    quota_source::{self, AccountView},
     secrets::{Keys, SlotView},
     spec::{self, Spec},
     store::{self, Authorization, Grant, State, Version, Widget},
@@ -39,10 +45,15 @@ pub(crate) struct Offer {
     pub(crate) version: i64,
     pub(crate) hash: String,
     pub(crate) targets: Vec<String>,
-    /// `slot@keyVersion` for each slot it sends, joined by commas.
+    /// `slot@keyVersion` for each slot it sends, joined by commas; for a
+    /// usage widget, each account it shows (quota_source.rs `Granted`).
     pub(crate) account: String,
     /// The slots it sends, as the key listing shows them: never a key.
     pub(crate) slots: Vec<SlotView>,
+    /// A usage widget's accounts, as the user is shown them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) accounts: Vec<AccountView>,
+    /// For a usage widget, the reader's reads of each account a day while it is on.
     pub(crate) requests_per_day: u32,
 }
 
@@ -69,6 +80,18 @@ pub(crate) fn redraft(db: &rusqlite::Connection, widget_id: &str, author: &str, 
 /// bound to another host (`secret_host_mismatch`).
 pub(crate) fn offer(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64) -> Result<Offer> {
     let (version, spec) = checked(db, widget_id, version)?;
+    if spec.is_quota() {
+        let offered = quota_source::offer(db, &keys.routing(), &spec)?;
+        return Ok(Offer {
+            version: version.version,
+            hash: version.hash,
+            targets: offered.targets,
+            account: offered.account,
+            slots: Vec::new(),
+            accounts: offered.accounts,
+            requests_per_day: quota_source::READS_PER_DAY,
+        });
+    }
     let plan = planned(keys, &spec)?;
     let needs = spec.needs()?;
     let slots = keys.list()?.into_iter().filter(|slot| needs.slots.contains(&slot.slot)).collect();
@@ -78,6 +101,7 @@ pub(crate) fn offer(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, ver
         targets: plan.targets(),
         account: plan.account,
         slots,
+        accounts: Vec::new(),
         requests_per_day: needs.requests_per_day,
     })
 }
@@ -103,6 +127,15 @@ pub(crate) fn resume(db: &rusqlite::Connection, keys: &Keys, widget_id: &str) ->
     };
     if widget.state == State::Active {
         return Ok(false);
+    }
+    let (_, spec) = checked(db, widget_id, grant.version)?;
+    if spec.is_quota() {
+        if let Err(Failure::AccountChanged) = quota_source::show(db, &keys.routing(), &grant.account)? {
+            return Err(refusal(Failure::AccountChanged, format!(
+                "an account widget {widget_id} was enabled for is gone or another account now; the user enables it again")));
+        }
+        let granted = Authorization { version: grant.version, hash: &grant.hash, targets: &grant.targets, account: &grant.account };
+        return store::resume(db, widget_id, &granted);
     }
     let now = offer(db, keys, widget_id, grant.version)?;
     if now.account != grant.account {
@@ -146,6 +179,9 @@ fn checked(db: &rusqlite::Connection, widget_id: &str, version: i64) -> Result<(
 /// The read of a definition with the keys as they are now; a refusal names
 /// the slots, never a key.
 fn planned(keys: &Keys, spec: &Spec) -> Result<Plan> {
+    if spec.is_quota() {
+        return Err(refusal(Failure::SourceRefused, "a usage widget sends no request: it shows the quota reader's readings"));
+    }
     let needs = spec.needs()?;
     let found = keys.get(&needs.slots)?;
     let missing: Vec<&str> = needs.slots.iter().filter(|slot| !found.contains_key(*slot)).map(String::as_str).collect();

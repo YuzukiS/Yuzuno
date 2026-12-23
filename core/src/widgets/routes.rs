@@ -80,7 +80,8 @@ impl IntoResponse for Refused {
             "not_found" => StatusCode::NOT_FOUND,
             "rate_limited" | "cooldown" => StatusCode::TOO_MANY_REQUESTS,
             "hash_mismatch" | "offer_changed" | "grant_changed" | "not_enabled" | "not_active" | "limit" | "version_conflict"
-            | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused" => StatusCode::CONFLICT,
+            | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused"
+            | "account_changed" | "quota_unread" | "quota_accounts" => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
         (status, Json(json!({"error": code, "message": message}))).into_response()
@@ -115,8 +116,14 @@ fn view(db: &rusqlite::Connection, widget: &Widget, running: bool, now: DateTime
     let shown = widget.grant.as_ref().map_or(widget.latest_version, |grant| grant.version);
     let spec = store::version(db, &widget.id, shown)?.map(|version| version.spec).unwrap_or(Value::Null);
     let minutes = spec["intervalMinutes"].as_i64().unwrap_or(0);
+    let usage = spec["source"]["type"] == "quota";
     let snapshot = store::snapshot(db, &widget.id)?.map(|snapshot| {
-        let stale = parse_time(&snapshot.observed_at).is_some_and(|at| now - at > chrono::Duration::minutes(2 * minutes));
+        // A usage widget's time is its readings': stale when they are, as the reader says.
+        let stale = if usage {
+            crate::routing_readings::quota::stale(&snapshot.observed_at, now)
+        } else {
+            parse_time(&snapshot.observed_at).is_some_and(|at| now - at > chrono::Duration::minutes(2 * minutes))
+        };
         json!({"observedAt": snapshot.observed_at, "stale": stale, "body": snapshot.body, "runId": snapshot.run_id})
     });
     let history: Vec<Value> = store::history(db, &widget.id)?.into_iter()

@@ -85,6 +85,11 @@ pub(crate) enum Failure {
     SecretHostMismatch,
     /// A slot's key is not the one the widget was enabled with.
     SecretChanged,
+    /// An account a usage widget was granted is gone, or is another account
+    /// now (quota_source.rs).
+    AccountChanged,
+    /// No account a usage widget was granted has a reading yet.
+    QuotaUnread,
 }
 
 /// What a failure asks of a widget's schedule (design §6.4).
@@ -117,14 +122,16 @@ impl Failure {
             Failure::SecretMissing => "secret_missing".into(),
             Failure::SecretHostMismatch => "secret_host_mismatch".into(),
             Failure::SecretChanged => "secret_changed".into(),
+            Failure::AccountChanged => "account_changed".into(),
+            Failure::QuotaUnread => "quota_unread".into(),
         }
     }
 
     pub(crate) fn class(&self) -> Class {
         match self {
-            Failure::Auth(_) | Failure::SecretMissing | Failure::SecretChanged => Class::Auth,
+            Failure::Auth(_) | Failure::SecretMissing | Failure::SecretChanged | Failure::AccountChanged => Class::Auth,
             Failure::RateLimited { .. } => Class::RateLimited,
-            Failure::Connect | Failure::Timeout | Failure::BodyCut => Class::Temporary,
+            Failure::Connect | Failure::Timeout | Failure::BodyCut | Failure::QuotaUnread => Class::Temporary,
             Failure::Http(status) if *status >= 500 => Class::Temporary,
             _ => Class::Permanent,
         }
@@ -172,6 +179,10 @@ impl Plan {
 /// read: refused, before anything connects, when the source is not one a
 /// widget may read, a slot has no key, or a key is bound to another host.
 pub(crate) fn plan(source: &Source, keys: &BTreeMap<String, Key>) -> Result<Plan, Failure> {
+    // A usage widget sends no request (quota_source.rs).
+    if source.kind != "http" {
+        return Err(Failure::SourceRefused);
+    }
     let (uri, host) = address::url(&source.url).map_err(|_| Failure::DestinationRefused)?;
     source.check().map_err(|_| Failure::SourceRefused)?;
     let mut headers = HeaderMap::new();

@@ -6,7 +6,9 @@
 //!   the share of its 7-day window left, or why it is unknown.
 //! - **Codex:** the host's own login (`login`) and each listed Codex home, by
 //!   its id and label, never its folder.
-//! - **DeepSeek:** each key's account balance, by key id, never added up.
+//! - **DeepSeek:** each key's account balance, by key id, never added up. A
+//!   balance read with the key before it was set again (its `keyVersion`
+//!   another write's, YN-296 PR2) is not this key's: not read yet.
 //! - **Other keys** (Anthropic, OpenAI): listed as having no allowance to read.
 //!
 //! No email, alias, folder or key value is in it.
@@ -96,7 +98,9 @@ pub fn view(kept: &[(String, Value, String)], homes: &[CodexHome], keys: Option<
         }
         let op = key.source == "1password";
         let mut row = json!({"keyId": key.id, "source": key.source});
-        let old = match find(&format!("balance:{}", key.id)) {
+        let reading = find(&format!("balance:{}", key.id))
+            .filter(|(reading, _)| reading["keyVersion"].as_str().is_none_or(|read| key.version.as_deref() == Some(read)));
+        let old = match reading {
             None => true,
             Some((reading, at)) => {
                 let old = stale(at, now);

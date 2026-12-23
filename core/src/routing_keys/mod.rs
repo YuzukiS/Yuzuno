@@ -24,6 +24,13 @@
 //! nothing reads one back. It goes into no backup (workspace_backup::EXCLUDED),
 //! journal row, task, Brief, log or error text: errors name the key's id,
 //! never its value (`Secret` prints as `[redacted]`).
+//!
+//! Each write of a key gives it a version of its own (YN-296 PR2): a random
+//! id, which says nothing of the value, kept beside the keys (`keyVersions`)
+//! so that an older Core still reads the file. A Home usage widget's grant
+//! names a key by it: a key set again, within the same second or after it
+//! was removed, is another version. A key an older Core kept, or wrote last,
+//! is given one when it is first offered to a widget (`versioned_keys`).
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -123,6 +130,11 @@ struct Contents {
     keys: BTreeMap<String, Stored>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     one_password_token: Option<Token>,
+    /// Each key's version, by id: outside `Stored`, whose fields an older
+    /// Core refuses any more of. An older Core that writes the file drops
+    /// them, and its keys are other versions then.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    key_versions: BTreeMap<String, String>,
 }
 
 /// What a read shows of a key: never its value. A reference names a
@@ -137,6 +149,10 @@ pub struct KeyView {
     pub set_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
+    /// Which write of the key this is (YN-296 PR2): None for a key an older
+    /// Core kept or wrote last. Not in what a route answers.
+    #[serde(skip)]
+    pub version: Option<String>,
 }
 
 /// What a read shows of the service account's token: whether it is set.
@@ -152,6 +168,15 @@ pub struct TokenView {
 pub enum Source {
     Local(Secret),
     OnePassword { reference: String },
+}
+
+/// A key as one read of the file has it: whose it is, where its value comes
+/// from and which write of it this is, together, for a read that must be of
+/// the key it was asked for (quota.rs `read_balances`).
+pub struct Entry {
+    pub provider: Provider,
+    pub source: Source,
+    pub version: Option<String>,
 }
 
 /// The key file of one Workspace folder.
@@ -170,7 +195,22 @@ impl Store {
 
     /// Every key, without values.
     pub fn keys(&self) -> Result<Vec<KeyView>> {
-        Ok(self.read()?.keys.iter().map(|(id, stored)| view(id, stored)).collect())
+        Ok(listed(&self.read()?))
+    }
+
+    /// Every key, as `keys`, each with a version: a key without one (an
+    /// older Core's) is given one now, as if set again.
+    pub fn versioned_keys(&self) -> Result<Vec<KeyView>> {
+        let contents = self.read()?;
+        if contents.keys.keys().all(|id| contents.key_versions.contains_key(id)) {
+            return Ok(listed(&contents));
+        }
+        self.change(|contents| {
+            for id in contents.keys.keys() {
+                contents.key_versions.entry(id.clone()).or_insert_with(new_version);
+            }
+            Ok(listed(contents))
+        })
     }
 
     /// Whether the service account's token is set.
@@ -185,7 +225,8 @@ impl Store {
         let value = checked_value(value, "The key")?;
         self.change(|contents| {
             contents.keys.insert(id.into(), Stored::Local { provider, value, set_at: now() });
-            Ok(view(id, &contents.keys[id]))
+            contents.key_versions.insert(id.into(), new_version());
+            Ok(view(id, &contents.keys[id], contents.key_versions.get(id)))
         })
     }
 
@@ -195,7 +236,8 @@ impl Store {
         let reference = op::check_reference(reference)?;
         self.change(|contents| {
             contents.keys.insert(id.into(), Stored::OnePassword { provider, reference, set_at: now() });
-            Ok(view(id, &contents.keys[id]))
+            contents.key_versions.insert(id.into(), new_version());
+            Ok(view(id, &contents.keys[id], contents.key_versions.get(id)))
         })
     }
 
@@ -223,10 +265,19 @@ impl Store {
     /// Where key `id` comes from: its value, or its reference. None when
     /// there is no such key.
     pub fn source(&self, id: &str) -> Result<Option<(Provider, Source)>> {
+        Ok(self.entry(id)?.map(|entry| (entry.provider, entry.source)))
+    }
+
+    /// Key `id` as one read of the file has it. None when there is no such key.
+    pub fn entry(&self, id: &str) -> Result<Option<Entry>> {
         let mut contents = self.read()?;
-        Ok(contents.keys.remove(id).map(|stored| match stored {
-            Stored::Local { provider, value, .. } => (provider, Source::Local(Secret(value))),
-            Stored::OnePassword { provider, reference, .. } => (provider, Source::OnePassword { reference }),
+        let version = contents.key_versions.remove(id);
+        Ok(contents.keys.remove(id).map(|stored| {
+            let (provider, source) = match stored {
+                Stored::Local { provider, value, .. } => (provider, Source::Local(Secret(value))),
+                Stored::OnePassword { provider, reference, .. } => (provider, Source::OnePassword { reference }),
+            };
+            Entry { provider, source, version }
         }))
     }
 
@@ -239,6 +290,9 @@ impl Store {
         let _held = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut contents = self.read()?;
         let answer = apply(&mut contents)?;
+        // A key removed takes its version with it.
+        let Contents { keys, key_versions, .. } = &mut contents;
+        key_versions.retain(|id, _| keys.contains_key(id));
         contents.version = VERSION;
         self.write(&contents)?;
         Ok(answer)
@@ -336,15 +390,26 @@ fn trusted(path: &Path, meta: &fs::Metadata) -> Result<()> {
     Ok(())
 }
 
-fn view(id: &str, stored: &Stored) -> KeyView {
+fn view(id: &str, stored: &Stored, version: Option<&String>) -> KeyView {
+    let version = version.cloned();
     match stored {
         Stored::Local { provider, set_at, .. } => KeyView {
-            id: id.into(), provider: *provider, source: "local", set: true, set_at: set_at.clone(), reference: None,
+            id: id.into(), provider: *provider, source: "local", set: true, set_at: set_at.clone(), reference: None, version,
         },
         Stored::OnePassword { provider, reference, set_at } => KeyView {
             id: id.into(), provider: *provider, source: "1password", set: true, set_at: set_at.clone(), reference: Some(reference.clone()),
+            version,
         },
     }
+}
+
+fn listed(contents: &Contents) -> Vec<KeyView> {
+    contents.keys.iter().map(|(id, stored)| view(id, stored, contents.key_versions.get(id))).collect()
+}
+
+/// A key's new version: random, never anything of its value.
+fn new_version() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 /// A key's id: a-z, 0-9 and -, at most 48 characters, as Brief keys.

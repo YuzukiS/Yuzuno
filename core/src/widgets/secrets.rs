@@ -87,11 +87,19 @@ impl std::fmt::Debug for Key {
 /// The widget key file of one Workspace folder.
 pub(crate) struct Keys {
     dir: PathBuf,
+    data_dir: PathBuf,
 }
 
 impl Keys {
     pub(crate) fn of(data_dir: &Path) -> Self {
-        Self { dir: data_dir.join(crate::routing_keys::DIR) }
+        Self { dir: data_dir.join(crate::routing_keys::DIR), data_dir: data_dir.to_path_buf() }
+    }
+
+    /// The routing key file beside it (routing_keys.rs): the DeepSeek keys a
+    /// usage widget shows the balance of, by id and when each was set. A
+    /// usage widget reads no key's value.
+    pub(crate) fn routing(&self) -> crate::routing_keys::Store {
+        crate::routing_keys::Store::of(&self.data_dir)
     }
 
     fn path(&self) -> PathBuf {
