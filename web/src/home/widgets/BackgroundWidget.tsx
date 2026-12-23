@@ -16,7 +16,8 @@
  * - A widget Core paused because the version it runs is of a later definition
  *   format than it reads (`spec_unsupported`, design r2 §6.5) keeps its last
  *   data and says so. Core refuses to resume it (`spec_version`), so the card
- *   offers no Resume; the user updates Core, or enables a version it reads.
+ *   offers no Resume; the user updates Core, or has the Agent write a version
+ *   this Core reads.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -206,8 +207,8 @@ export function BackgroundWidgetCard({
             enableAgain: true, key };
         }
         case "failing":
-          // Of a later format than this Core reads: resuming is refused until the user enables a version it reads.
-          if (laterFormat) return { text: t.pausedLater, tone: "is-error" };
+          // Of a later format than this Core reads: Core refuses to resume it; its last data stays.
+          if (laterFormat) return { text: t.pausedLater(!!widget.snapshot), tone: "is-error" };
           return { text: t.pausedFailing(widget.failures, t.reason(authError)), tone: "is-error", resume: true };
         case "restored":
           return { text: t.pausedRestored, tone: "is-attention", resume: true };

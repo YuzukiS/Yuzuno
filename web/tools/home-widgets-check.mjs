@@ -84,16 +84,24 @@ const words = {
     usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause",
     reviewV2: "Review version 2", enableV2: "Enable version 2",
     recheck: "The accounts changed after you confirmed them. Check them again to enable this widget.",
-    pausedLater: "Paused: the version it runs is in a later definition format than this Core reads, so Core sends nothing for it.",
-    coreBehind: "This Core can't read this version's definition (format 2).", pageBehind: "which this page doesn't know yet. Refresh the page",
+    pausedLater: "Paused: this Core can't read the version it runs, so it has stopped updating; its last data stays below. Update Core, or ask the Agent for a version this Core reads.",
+    coreBehind: "This Core can't read this version's definition (format 2). Update Core, or ask the Agent for a version this Core reads.",
+    pageBehind: "This version's definition is in format 2, which this page doesn't know yet. Refresh the page.", updateCore: "Update Core",
+    intro: "Check what it reads, where it sends it and how often. Try it once; then enable this exact version.",
+    introCore: "This version can't be tried or enabled with this Core; only its definition can be read here.",
+    introPage: "This page can't review this version yet, so it can't be tried or enabled here.",
     resume: "Resume" },
   zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
     authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
     section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
     usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停",
     reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。",
-    pausedLater: "已暂停：它运行的版本使用的定义格式比这个 Core 能读的新，Core 不为它发任何请求。",
-    coreBehind: "这个 Core 读不了这个版本的定义（格式 2）。", pageBehind: "这个页面还不认识。请刷新页面后再审阅", resume: "恢复" },
+    pausedLater: "已暂停：这个 Core 读不了它运行的版本，已停止更新，下面保留上次的数据。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
+    coreBehind: "这个 Core 读不了这个版本的定义（格式 2）。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
+    pageBehind: "这个版本的定义是格式 2，这个页面还不认识。请刷新页面。", updateCore: "升级 Core",
+    intro: "看清它读什么、发往哪里、多久一次。先试读一次，再启用这个确切的版本。",
+    introCore: "这个版本在当前 Core 上不能试读或启用，这里只能查看它的定义原文。",
+    introPage: "这个页面还不能审阅这个版本，所以这里不能试读或启用它。", resume: "恢复" },
 };
 
 async function run({ width, height, theme, lang, old = false }) {
@@ -163,6 +171,39 @@ async function run({ width, height, theme, lang, old = false }) {
   };
   const card = (id) => page.locator(`.home-view [data-bg-widget="${id}"]`);
   const dialog = page.locator(".home-bg-review");
+  // The line under the review's title, as assistive technology reads it (`aria-describedby`).
+  const described = () => dialog.evaluate((el) => (document.getElementById(el.getAttribute("aria-describedby") ?? "")?.textContent ?? "").trim());
+  /** Desktop: Tab through the whole review, which never reaches Try once or Enable; Enter and Space on both; then
+   * Escape, which gives focus back to the Review on the card that opened it. Returns what Tab reached. */
+  const keysGoNowhere = async (tryButton, enableButton, opener, id) => {
+    const seen = [];
+    for (let i = 0; i < 14; i++) {
+      await page.keyboard.press("Tab");
+      seen.push(await page.evaluate(() => {
+        const el = document.activeElement;
+        return { inside: !!el?.closest(".home-bg-review"), name: (el?.getAttribute("aria-label") || el?.textContent || "").trim().slice(0, 40) };
+      }));
+    }
+    assert.ok(seen.every((f) => f.inside), `${tag}: focus stays in the review`);
+    const reached = [...new Set(seen.map((f) => f.name))];
+    assert.ok(!reached.includes(w.tryOnce) && !reached.includes(w.enable), `${tag}: Tab never reaches Try once or Enable`);
+    for (const key of ["Enter", " "]) {
+      await tryButton.dispatchEvent("keydown", { key });
+      await enableButton.dispatchEvent("keydown", { key });
+    }
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    // Radix gives focus back in a task after the dialog has gone, not as it goes.
+    const back = await page
+      .waitForFunction((cardId) => !!document.activeElement?.closest(`.home-view [data-bg-widget="${cardId}"]`), id, { timeout: 3000 })
+      .then(() => true, () => false);
+    const focused = await page.evaluate(() => {
+      const el = document.activeElement;
+      return el ? `${el.tagName.toLowerCase()} ${(el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 40)}` : "none";
+    });
+    assert.ok(back && (await opener.evaluate((el) => document.activeElement === el)), `${tag}: Escape gives focus back to Review (focus on: ${focused})`);
+    return reached;
+  };
   /** Nothing in `selector` wider than its box. */
   const fits = (selector) => page.evaluate((selector) => [...document.querySelectorAll(selector)].flatMap((el) => [el, ...el.querySelectorAll("*")])
     .filter((el) => el.offsetParent && getComputedStyle(el).overflowX !== "auto" && el.scrollWidth > el.clientWidth + 1 && !["CODE", "PRE", "svg"].includes(el.tagName)
@@ -255,6 +296,7 @@ async function run({ width, height, theme, lang, old = false }) {
     await card("commute").scrollIntoViewIfNeeded();
     await press(card("commute").getByRole("button", { name: w.review, exact: true }));
     await dialog.locator(".home-bg-facts").waitFor();
+    assert.equal(await described(), w.intro, `${tag}: a version both read: the usual steps under the title`);
     assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the review fits`);
     if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: the review's buttons are 40 px`);
     assert.equal(await dialog.getByRole("button", { name: w.enable }).isDisabled(), true, `${tag}: no enable before a trial`);
@@ -381,6 +423,7 @@ async function run({ width, height, theme, lang, old = false }) {
     await formatNotice.waitFor();
     assert.equal(await formatNotice.getAttribute("data-side"), "core");
     assert.ok((await formatNotice.innerText()).includes(w.coreBehind), `${tag}: Core said to be behind`);
+    assert.equal(await described(), w.introCore, `${tag}: under the title, only what can be done here`);
     const tryCity = dialog.getByRole("button", { name: w.tryOnce });
     const enableCity = dialog.getByRole("button", { name: w.enable });
     assert.equal(await tryCity.isDisabled(), true);
@@ -394,34 +437,8 @@ async function run({ width, height, theme, lang, old = false }) {
       if (phone) await button.tap({ force: true }); else await button.click({ force: true });
     }
     let reached = [];
-    if (!phone) {
-      const seen = [];
-      for (let i = 0; i < 14; i++) {
-        await page.keyboard.press("Tab");
-        seen.push(await page.evaluate(() => {
-          const el = document.activeElement;
-          return { inside: !!el?.closest(".home-bg-review"), name: (el?.getAttribute("aria-label") || el?.textContent || "").trim().slice(0, 40) };
-        }));
-      }
-      assert.ok(seen.every((f) => f.inside), `${tag}: focus stays in the review`);
-      reached = [...new Set(seen.map((f) => f.name))];
-      assert.ok(!reached.includes(w.tryOnce) && !reached.includes(w.enable), `${tag}: Tab never reaches Try once or Enable`);
-      for (const key of ["Enter", " "]) {
-        await tryCity.dispatchEvent("keydown", { key });
-        await enableCity.dispatchEvent("keydown", { key });
-      }
-      await page.keyboard.press("Escape");
-      await dialog.waitFor({ state: "detached" });
-      // Radix gives focus back in a task after the dialog has gone, not as it goes.
-      const back = await page
-        .waitForFunction(() => !!document.activeElement?.closest('.home-view [data-bg-widget="city"]'), null, { timeout: 3000 })
-        .then(() => true, () => false);
-      const focused = await page.evaluate(() => {
-        const el = document.activeElement;
-        return el ? `${el.tagName.toLowerCase()} ${(el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 40)}` : "none";
-      });
-      assert.ok(back && (await reviewCity.evaluate((el) => document.activeElement === el)), `${tag}: Escape gives focus back to Review (focus on: ${focused})`);
-    } else {
+    if (!phone) reached = await keysGoNowhere(tryCity, enableCity, reviewCity, "city");
+    else {
       await page.waitForTimeout(200);
       await press(dialog.locator(".modal-actions").getByRole("button", { name: lang === "zh" ? "关闭" : "Close", exact: true }));
       await dialog.waitFor({ state: "detached" });
@@ -438,19 +455,27 @@ async function run({ width, height, theme, lang, old = false }) {
     await page.locator(".toolbar-nav .catchup-nav").first().click();
     await card("city").waitFor({ timeout: 20_000 });
     await card("city").scrollIntoViewIfNeeded();
-    await press(card("city").getByRole("button", { name: w.review, exact: true }));
+    const reviewNewer = card("city").getByRole("button", { name: w.review, exact: true });
+    if (phone) await reviewNewer.tap();
+    else { await reviewNewer.focus(); await page.keyboard.press("Enter"); }
     await dialog.locator('.home-bg-format[data-side="page"]').waitFor();
-    assert.ok((await dialog.locator(".home-bg-format").innerText()).includes(w.pageBehind), `${tag}: the page said to be behind`);
-    assert.equal(await dialog.getByRole("button", { name: w.tryOnce }).isDisabled(), true);
-    assert.equal(await dialog.getByRole("button", { name: w.enable }).isDisabled(), true);
+    const pageNotice = await dialog.locator(".home-bg-format").innerText();
+    assert.ok(pageNotice.includes(w.pageBehind), `${tag}: the page said to be behind`);
+    assert.ok(!pageNotice.includes(w.updateCore) && !pageNotice.includes("Agent"), `${tag}: only a refresh asked for`);
+    assert.equal(await described(), w.introPage, `${tag}: under the title, only what can be done here`);
+    const tryNewer = dialog.getByRole("button", { name: w.tryOnce });
+    const enableNewer = dialog.getByRole("button", { name: w.enable });
+    assert.equal(await tryNewer.isDisabled(), true);
+    assert.equal(await enableNewer.isDisabled(), true);
     assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: that review fits`);
     await shot("format-page");
-    for (const button of [dialog.getByRole("button", { name: w.tryOnce }), dialog.getByRole("button", { name: w.enable })]) {
+    for (const button of [tryNewer, enableNewer]) {
       if (phone) await button.tap({ force: true }); else await button.click({ force: true });
     }
+    if (!phone) await keysGoNowhere(tryNewer, enableNewer, reviewNewer, "city");
     await page.waitForTimeout(200);
     assert.deepEqual(triedOrEnabled(), [], `${tag}: no trial or enable on a newer Core either`);
-    check(`${tag}: a later format on a newer Core: the page said to be behind, nothing tried or enabled`);
+    check(`${tag}: a later format on a newer Core: the page said to be behind, nothing tried or enabled by click, tap or key`);
   } catch (error) {
     report.errors.push(`${tag}: ${error.stack ?? error}`);
     await shot("failure").catch(() => {});

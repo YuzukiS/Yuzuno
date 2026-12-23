@@ -217,7 +217,7 @@ export const PAGE_SPEC = 1;
  * - `page`: Core reads it, this page doesn't (Core is newer, the page was opened or cached before): refresh the page.
  *   Core says so of a trial or an enable too (`needs_newer_page`).
  * - `core`: Core itself refused it as a definition it doesn't read (`spec_version`, as its offer says): update Core,
- *   or enable a version it reads.
+ *   or have the Agent write a version this Core reads.
  * Either way the page tries and enables nothing of it, and reads nothing of it but its text.
  */
 export type SpecSupport = "ok" | "page" | "core";

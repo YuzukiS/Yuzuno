@@ -23,7 +23,8 @@
  *   only changes what the offer names, which the user then tries and enables.
  * - A version of a definition format this page doesn't read (design r2 §6.6,
  *   2-0w) is shown as its text only, with which side is behind: the page
- *   (refresh it) or Core (update it, or enable a version it reads). Nothing of
+ *   (refresh it) or Core (update it, or have the Agent write a version it reads),
+ *   and the line under the title says what can be done with it here. Nothing of
  *   it is tried or enabled from here, by a button or a call made before the
  *   page drew it, and a trial of another version counts nothing for it.
  */
@@ -335,7 +336,7 @@ export function WidgetReview({
       open
       onOpenChange={(open) => !open && onClose()}
       title={shown ? t.reviewTitle(shown.version, title) : t.reviewVersion(version)}
-      description={t.reviewIntro}
+      description={support === "core" ? t.reviewIntroCore : support === "page" ? t.reviewIntroPage : t.reviewIntro}
       wide
       confirm
       className="home-bg-review"

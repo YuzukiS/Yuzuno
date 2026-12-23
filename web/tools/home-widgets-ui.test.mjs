@@ -851,8 +851,14 @@ async function pressEveryWay(page, button) {
   if (disabled) button.setAttribute("disabled", "");
   await tick(40);
 }
-const CORE_BEHIND = /This Core can't read this version's definition \(format 2\)\. Update Core to try or enable it, or enable a version this Core reads\./;
-const PAGE_BEHIND = /This version's definition is in format 2, which this page doesn't know yet\. Refresh the page to review it; until then it can't be tried or enabled here\./;
+const CORE_BEHIND = /This Core can't read this version's definition \(format 2\)\. Update Core, or ask the Agent for a version this Core reads\./;
+const PAGE_BEHIND = /This version's definition is in format 2, which this page doesn't know yet\. Refresh the page\./;
+// The line under the review's title: what can be done with the version here.
+const INTRO = /^Check what it reads, where it sends it and how often\. Try it once; then enable this exact version\.$/;
+const INTRO_CORE = /^This version can't be tried or enabled with this Core; only its definition can be read here\.$/;
+const INTRO_PAGE = /^This page can't review this version yet, so it can't be tried or enabled here\.$/;
+/** The review's own description, as assistive technology reads it (`aria-describedby`). */
+const described = (page, dialog) => words(page.document.getElementById(dialog.getAttribute("aria-describedby")));
 
 test("W0 · a later format on this Core: the review says Core can't read it, and no press of Try once or Enable sends anything", async (t) => {
   const core = widgetCore();
@@ -870,6 +876,8 @@ test("W0 · a later format on this Core: the review says Core can't read it, and
   assert.match(words(notice), CORE_BEHIND);
   assert.match(words(notice), /Its definition is shown below as Core keeps it, without reading what it reaches or sends\./);
   assert.doesNotMatch(words(dialog), /Refresh the page/, "Core is behind here, not the page");
+  assert.match(described(page, dialog), INTRO_CORE);
+  assert.doesNotMatch(words(dialog), /Try it once|enable a version this Core reads|choose a version/, "no step this review can't take");
   // Nothing read from it as if this page knew its format: no hosts, headers, keys or trial.
   assert.equal(dialog.querySelector(".home-bg-facts"), null);
   assert.equal(dialog.querySelector(".home-bg-trial"), null);
@@ -925,7 +933,9 @@ test("W0 · a later format a newer Core reads: the review asks to refresh the pa
   const notice = dialog.querySelector(".home-bg-format");
   assert.equal(notice.dataset.side, "page");
   assert.match(words(notice), PAGE_BEHIND);
-  assert.doesNotMatch(words(notice), /Update Core/, "the page is behind here, not Core");
+  assert.doesNotMatch(words(notice), /Update Core|Agent/, "the page is behind here, not Core: refreshing is all there is to do");
+  assert.match(described(page, dialog), INTRO_PAGE);
+  assert.doesNotMatch(words(dialog), /Try it once|Update Core/);
   await pressEveryWay(page, page.button("Try once", dialog));
   await pressEveryWay(page, page.button("Enable version 1", page.dialog()));
   page.button("Close", page.dialog().querySelector(".modal-actions")).click();
@@ -939,7 +949,8 @@ test("W0 · a later format a newer Core reads: the review asks to refresh the pa
   assert.match(words(odd.querySelector(".home-bg-data")), /4\.4/, "its snapshot, as Core made it");
   await menu(page, odd, "View definition");
   const strange = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), "its review", page);
-  assert.match(words(strange.querySelector(".home-bg-format")), /This version's definition is in format 7, which this page doesn't know yet\./);
+  assert.match(words(strange.querySelector(".home-bg-format")), /This version's definition is in format 7, which this page doesn't know yet\. Refresh the page\./);
+  assert.match(described(page, strange), INTRO_PAGE);
   assert.match(strange.querySelector(".home-bg-definition pre").textContent, /"transform": \{/);
   assert.match(words(strange), /Version 1 · odd/);
   await pressEveryWay(page, page.button("Try once", strange));
@@ -962,6 +973,7 @@ test("W0 · a later version beside a running one: compared as text, while the ru
   page.button("Review version 2", card).click();
   const dialog = await until(() => page.dialog()?.querySelector(".home-bg-diff") && page.dialog(), "the comparison", page);
   assert.match(words(dialog.querySelector(".home-bg-format")), CORE_BEHIND);
+  assert.match(described(page, dialog), INTRO_CORE);
   assert.match(words(dialog), /Changes from version 1, which runs now/);
   const added = [...dialog.querySelectorAll(".home-bg-diff .is-add")].map(words).join("\n");
   assert.match(added, /"before": \[/);
@@ -976,6 +988,7 @@ test("W0 · a later version beside a running one: compared as text, while the ru
   await menu(page, page.card("weather"), "View definition");
   const running = await until(() => page.dialog()?.querySelector(".home-bg-facts") && page.dialog(), "the running version", page);
   assert.equal(running.querySelector(".home-bg-format"), null);
+  assert.match(described(page, running), INTRO, "a version this page and Core read: the usual steps");
   page.button("Try once", running).click();
   await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
   const enable = await until(() => { const b = page.button("Enable version 1", page.dialog()); return b && !b.disabled && b; }, "enable", page);
@@ -1055,13 +1068,15 @@ test("W0 · Core paused a widget of a later format: its last data stays, no Resu
   core.draft("held", chainSpec({ title: "Held" }));
   core.enabledByNewer("held", 2);
   core.handle("POST", "/widgets/held/pause", {});
+  core.draft("bare", chainSpec({ title: "Bare" }));
+  core.run(core.enabledByNewer("bare", 1));
   const reads = core.state.reads.length;
   const page = await openHome(core);
   t.after(page.close);
 
   const later = await until(() => page.card("later"), "the paused card", page);
   assert.equal(later.getAttribute("data-state"), "paused");
-  assert.match(words(later), /Paused: the version it runs is in a later definition format than this Core reads, so Core sends nothing for it\. Update Core, or enable a version this Core reads\./);
+  assert.match(words(later), /Paused: this Core can't read the version it runs, so it has stopped updating; its last data stays below\. Update Core, or ask the Agent for a version this Core reads\./);
   assert.doesNotMatch(words(later), /Refresh the page|failed read/);
   assert.match(words(later.querySelector(".home-bg-data")), /6\.5/, "its last data stays");
   assert.equal(page.button("Resume", later), undefined, "Core refuses to resume it");
@@ -1083,7 +1098,14 @@ test("W0 · Core paused a widget of a later format: its last data stays, no Resu
   // Paused by the user under a version Core doesn't read: Resume is Core's to refuse, and the card says why.
   const held = page.card("held");
   page.button("Resume", held).click();
-  await until(() => /Not done: this Core doesn't read this version's definition format \(update Core, or enable a version it reads\)/.test(words(page.card("held"))), "the refusal said", page);
+  await until(() => /Not done: this Core doesn't read this version's definition format \(update Core, or ask the Agent for a version this Core reads\)/.test(words(page.card("held"))), "the refusal said", page);
+
+  // Paused at its first run, before it read anything: no last data to speak of.
+  const bare = page.card("bare");
+  assert.equal(bare.getAttribute("data-state"), "paused");
+  assert.equal(bare.querySelector(".home-bg-data"), null);
+  assert.match(words(bare), /Paused: this Core can't read the version it runs, so it has stopped updating\. Update Core, or ask the Agent for a version this Core reads\./);
+  assert.doesNotMatch(words(bare), /last data/);
   assert.equal(page.sent("POST", "/api/widgets/held/resume").length, 1);
   assert.equal(core.state.reads.length, reads, "no source read");
   assert.deepEqual(triesAndEnables(page), []);
@@ -1100,10 +1122,13 @@ test("W0 · Core says of a trial or an enable that the page or Core is behind: t
   t.after(page.close);
   page.button("Review", await until(() => page.card("weather"), "the draft", page)).click();
   await until(() => page.dialog()?.querySelector(".home-bg-facts"), "the review", page);
+  assert.match(described(page, page.dialog()), INTRO);
   page.button("Try once", page.dialog()).click();
   const notice = await until(() => page.dialog().querySelector(".home-bg-format"), "the page said to be behind", page);
   assert.equal(notice.dataset.side, "page");
-  assert.match(words(notice), /Core says this page is older than it for this version\. Refresh the page to review it; until then it can't be tried or enabled here\./);
+  assert.match(words(notice), /Core says this page is older than it\. Refresh the page\./);
+  assert.doesNotMatch(words(notice), /Update Core|Agent/);
+  assert.match(described(page, page.dialog()), INTRO_PAGE);
   assert.equal(page.dialog().querySelector(".inline-error"), null, "said once, not as a failed trial too");
   await pressEveryWay(page, page.button("Try once", page.dialog()));
   await pressEveryWay(page, page.button("Enable version 1", page.dialog()));
@@ -1122,7 +1147,8 @@ test("W0 · Core says of a trial or an enable that the page or Core is behind: t
   enable.click();
   const said = await until(() => page.dialog().querySelector(".home-bg-format"), "Core said to be behind", page);
   assert.equal(said.dataset.side, "core");
-  assert.match(words(said), /This Core can't read this version's definition \(format 1\)\./);
+  assert.match(words(said), /This Core can't read this version's definition \(format 1\)\. Update Core, or ask the Agent for a version this Core reads\./);
+  assert.match(described(page, page.dialog()), INTRO_CORE);
   await pressEveryWay(page, page.button("Enable version 1", page.dialog()));
   await pressEveryWay(page, page.button("Try once", page.dialog()));
   assert.equal(page.sent("POST", "/api/widgets/second/enable").length, 1, "the one enable Core refused");
@@ -1134,6 +1160,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   const core = widgetCore();
   sources(core);
   core.draft("city", chainSpec({ title: "按城市查天气" }));
+  core.draft("plain", weatherSpec({ title: "普通" }));
   core.draft("later", weatherSpec({ title: "稍后" }));
   core.run(enableNow(core, "later"));
   core.draft("later", chainSpec({ title: "稍后" }));
@@ -1141,10 +1168,17 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   const page = await openHome(core, { language: "zh-Hans" });
   t.after(page.close);
   const later = await until(() => page.card("later"), "the paused card", page);
-  assert.match(words(later), /已暂停：它运行的版本使用的定义格式比这个 Core 能读的新，Core 不为它发任何请求。请升级 Core，或启用这个 Core 能读的版本。/);
+  assert.match(words(later), /已暂停：这个 Core 读不了它运行的版本，已停止更新，下面保留上次的数据。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。/);
+  page.button("审阅", page.card("plain")).click();
+  const plain = await until(() => page.dialog()?.querySelector(".home-bg-facts") && page.dialog(), "a version both read", page);
+  assert.match(described(page, plain), /^看清它读什么、发往哪里、多久一次。先试读一次，再启用这个确切的版本。$/);
+  page.button("关闭", plain.querySelector(".modal-actions")).click();
+  await until(() => !page.dialog(), "closed", page);
   page.button("审阅", page.card("city")).click();
   const dialog = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), "the review", page);
-  assert.match(words(dialog.querySelector(".home-bg-format")), /这个 Core 读不了这个版本的定义（格式 2）。升级 Core 后才能试读或启用它；也可以启用这个 Core 能读的版本。/);
+  assert.match(words(dialog.querySelector(".home-bg-format")), /这个 Core 读不了这个版本的定义（格式 2）。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。/);
+  assert.match(described(page, dialog), /^这个版本在当前 Core 上不能试读或启用，这里只能查看它的定义原文。$/);
+  assert.doesNotMatch(words(dialog), /先试读一次|刷新页面/);
   assert.match(words(dialog.querySelector(".home-bg-format")), /下面是 Core 保存的定义原文/);
   assert.ok(page.button("试读一次", dialog).disabled && page.button("启用版本 1", dialog).disabled);
   page.button("关闭", dialog.querySelector(".modal-actions")).click();
@@ -1154,7 +1188,9 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   await tick(80);
   page.button("审阅", page.card("city")).click();
   const newer = await until(() => page.dialog()?.querySelector('.home-bg-format[data-side="page"]') && page.dialog(), "the review on a newer Core", page);
-  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 2，这个页面还不认识。请刷新页面后再审阅；在此之前，这里不能试读或启用它。/);
+  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 2，这个页面还不认识。请刷新页面。/);
+  assert.match(described(page, newer), /^这个页面还不能审阅这个版本，所以这里不能试读或启用它。$/);
+  assert.doesNotMatch(words(newer), /先试读一次|升级 Core|Agent 生成/);
   assert.deepEqual(triesAndEnables(page), []);
   assert.deepEqual(page.errors, []);
 });
