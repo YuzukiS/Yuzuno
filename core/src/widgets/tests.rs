@@ -39,6 +39,15 @@ fn enable(db: &Connection, id: &str, version: i64, account: &str) -> store::Gran
     store::enable(db, id, &Authorization { version, hash: &hash, targets: &hosts("weather.example.test"), account }).unwrap()
 }
 
+/// Resumes as the user does when nothing changed since the widget was
+/// enabled: the authorization is its grant as it stands.
+fn resume(db: &Connection, id: &str) -> anyhow::Result<bool> {
+    match store::widget(db, id).unwrap().unwrap().grant {
+        Some(g) => store::resume(db, id, &Authorization { version: g.version, hash: &g.hash, targets: &g.targets, account: &g.account }),
+        None => store::resume(db, id, &Authorization { version: 1, hash: "", targets: &[], account: "" }),
+    }
+}
+
 fn good(value: f64) -> Outcome {
     Outcome::Ok { observed_at: crate::model::now(), body: json!({"root":"m","elements":{"m":{"type":"Metrics",
         "props":{"items":[{"label":"Now","value":value}]}}}}), point: Some(value) }
@@ -171,7 +180,7 @@ fn reading_and_writing_widgets_touches_no_other_table() {
     let run = store::start_run(&db, &id, "2026-12-22T10:30:00Z", Trigger::Schedule, 0).unwrap().unwrap();
     store::finish_run(&db, &run.id, Outcome::Failed { reason: "http_500".into() }, 288).unwrap();
     store::pause(&db, &id, Paused::Agent, Some("agent-a")).unwrap();
-    store::resume(&db, &id).unwrap();
+    resume(&db, &id).unwrap();
     store::list(&db).unwrap();
     store::delete(&db, &id).unwrap();
     // No journal, message, Agent, Brief version or unread: the same rows everywhere else.
@@ -211,7 +220,7 @@ fn a_draft_is_never_active_and_resuming_keeps_the_version_the_user_enabled() {
     let store_ = open(&root.path().join("ws"));
     let db = store_.db.write().unwrap();
     let (id, _) = store::create(&db, "agent-a", &weather("Weather")).unwrap();
-    for refused in [store::resume(&db, &id).unwrap_err(), store::pause(&db, &id, Paused::User, None).unwrap_err()] {
+    for refused in [resume(&db, &id).unwrap_err(), store::pause(&db, &id, Paused::User, None).unwrap_err()] {
         assert!(refused.to_string().starts_with("not_enabled:"), "{refused}");
     }
     assert!(store::start_run(&db, &id, "2026-12-22T10:00:00Z", Trigger::Manual, 0).unwrap().is_none(), "a draft never runs");
@@ -226,11 +235,11 @@ fn a_draft_is_never_active_and_resuming_keeps_the_version_the_user_enabled() {
     assert!(!store::pause(&db, &id, Paused::Auth, None).unwrap(), "paused already: the first reason stays");
     let w = store::widget(&db, &id).unwrap().unwrap();
     assert_eq!((w.state, w.paused, w.paused_by.as_deref(), w.next_due), (State::Paused, Some(Paused::Agent), Some("agent-a"), None));
-    assert!(store::resume(&db, &id).unwrap());
+    assert!(resume(&db, &id).unwrap());
     let w = store::widget(&db, &id).unwrap().unwrap();
     assert_eq!((w.state, w.grant.as_ref(), w.latest_version), (State::Active, Some(&grant), 2), "version 1 runs; version 2 is a draft");
     assert!(w.next_due.is_some());
-    assert!(!store::resume(&db, &id).unwrap());
+    assert!(!resume(&db, &id).unwrap());
 }
 
 #[test]
@@ -270,7 +279,7 @@ fn reads_under_one_version_or_account_never_show_under_another() {
     // A run from before a pause and resume is not written after them.
     let before = store::start_run(&db, &id, "2026-12-22T10:30:00Z", Trigger::Schedule, 0).unwrap().unwrap();
     store::pause(&db, &id, Paused::User, None).unwrap();
-    store::resume(&db, &id).unwrap();
+    resume(&db, &id).unwrap();
     assert_eq!(store::finish_run(&db, &before.id, good(1.0), 288).unwrap(), RunStatus::Cancelled);
     // Nor one whose epoch has passed though its row was still running.
     let stale = store::start_run(&db, &id, "2026-12-22T10:45:00Z", Trigger::Schedule, 0).unwrap().unwrap();
@@ -412,10 +421,9 @@ fn a_backup_holds_every_enabled_widget_paused_drafts_as_drafts_and_no_key() {
     workspace_with_other_data(&data);
     let store_ = std::sync::Arc::new(open(&data));
     let (draft, on, paused, going) = widgets_of_each_kind(&store_.db.write().unwrap());
-    // Where slice 1b keeps widget keys: the secrets folder no backup copies.
-    let secrets = data.join(crate::routing_keys::DIR);
-    fs::create_dir_all(&secrets).unwrap();
-    fs::write(secrets.join("widget-keys.json"), format!(r#"{{"prices-demo":{{"value":"{CANARY}"}}}}"#)).unwrap();
+    // The widget key file, in the secrets folder no backup copies.
+    super::secrets::Keys::of(&data).put("prices-demo", "prices.example.test", crate::routing_keys::Secret::new(CANARY.into())).unwrap();
+    assert!(data.join(crate::routing_keys::DIR).join(super::secrets::FILE).is_file());
 
     // A running Core backs up: only the copy changes.
     let out = root.path().join("backup");
@@ -429,7 +437,8 @@ fn a_backup_holds_every_enabled_widget_paused_drafts_as_drafts_and_no_key() {
     drop(source);
 
     let manifest = workspace_backup::verify(&out).unwrap();
-    assert!(manifest.excluded.iter().any(|e| e.path == crate::routing_keys::DIR));
+    assert!(manifest.excluded.iter().any(|e| e.path == crate::routing_keys::DIR && e.reason.contains("Home widget keys")),
+        "{:?}", manifest.excluded);
     let mut files = Vec::new();
     files_under(&out, &mut files);
     for file in &files {
@@ -456,9 +465,16 @@ fn a_backup_holds_every_enabled_widget_paused_drafts_as_drafts_and_no_key() {
     assert_eq!(store::finish_run(&db, &going, good(1.0), 288).unwrap(), RunStatus::Interrupted);
     assert_eq!(store::snapshot(&db, &on).unwrap().unwrap().body["elements"]["m"]["props"]["items"][0]["value"], 100.0,
         "the last good read is kept");
+    // The restored Workspace has no key: a widget that sends one is not
+    // resumed (slice 1b checks its read first); one that sends none is.
+    let keys = super::secrets::Keys::of(&target);
+    let refused = super::authorize::resume(&db, &keys, &on).unwrap_err();
+    assert!(refused.to_string().starts_with("secret_missing:"), "{refused}");
+    assert_eq!(store::widget(&db, &on).unwrap().unwrap().state, State::Paused);
+    assert!(super::authorize::resume(&db, &keys, &paused).unwrap());
     // Nothing in the restored Workspace turns a draft on.
-    assert!(store::resume(&db, &draft).unwrap_err().to_string().starts_with("not_enabled:"));
-    assert!(store::resume(&db, &on).unwrap());
+    assert!(resume(&db, &draft).unwrap_err().to_string().starts_with("not_enabled:"));
+    assert!(resume(&db, &on).unwrap());
     let w = store::widget(&db, &on).unwrap().unwrap();
     assert_eq!((w.state, w.grant.unwrap().version, w.latest_version), (State::Active, 1, 2), "the enabled version, not the draft");
     // The Brief's own refresh is paused there as before.
@@ -491,6 +507,31 @@ fn a_backup_from_before_widgets_restores_and_gains_the_tables() {
     assert_eq!(count(&db, "collaboration_tasks"), 1);
     // A database made before widgets has none to pause.
     assert_eq!(super::pause_for_backup(&Connection::open_in_memory().unwrap()).unwrap(), 0);
+}
+
+#[test]
+fn a_backup_of_drafts_only_says_nothing_of_paused_widgets() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("source");
+    workspace_with_other_data(&data);
+    {
+        let store_ = open(&data);
+        let db = store_.db.write().unwrap();
+        store::create(&db, "agent-a", &weather("Draft")).unwrap();
+        store::create(&db, "agent-a", &price()).unwrap();
+    }
+    let out = root.path().join("backup");
+    workspace_backup::backup(&data, &out).unwrap();
+    let target = root.path().join("restored");
+    let restored = workspace_backup::restore(&out, &target).unwrap();
+    assert!(!restored.notes.iter().any(|n| n.contains("Home widgets")), "nothing was paused: {:?}", restored.notes);
+    assert!(restored.notes.iter().any(|n| n.contains("refresh themselves are paused")), "the Brief's note stays");
+    let copy = open(&target);
+    let db = copy.db.read().unwrap();
+    let widgets = store::list(&db).unwrap();
+    assert_eq!(widgets.len(), 2);
+    assert!(widgets.iter().all(|w| (w.state, w.paused) == (State::Draft, None)), "{widgets:?}");
+    assert_eq!(super::restored(&db).unwrap(), 0);
 }
 
 #[test]

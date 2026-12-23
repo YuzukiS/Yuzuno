@@ -1,6 +1,6 @@
 //! The widget tables and every write to them (what they hold: mod.rs).
-// Slice 1a: the scheduler, routes and tools that call these arrive in slices
-// 1b and 1c; until then only Store::open, the backup copy and the tests do.
+// The scheduler, routes and tools that call these arrive in slice 1c; until
+// then only Store::open, the backup copy, authorize.rs and the tests do.
 #![cfg_attr(not(test), allow(dead_code))]
 
 use crate::model::now;
@@ -371,21 +371,31 @@ pub(crate) fn pause(db: &Connection, widget_id: &str, why: Paused, by: Option<&s
 }
 
 /// Resumes a paused widget under the grant it has: never a newer draft, and
-/// never a widget that was not enabled. It is due at once. False when it is
-/// active already.
-pub(crate) fn resume(db: &Connection, widget_id: &str) -> Result<bool> {
+/// never a widget that was not enabled. `now` is what that version would be
+/// authorized for today (authorize.rs, from the keys as they are): unless it
+/// is the grant exactly (version, digest, hosts, and each slot's key
+/// version), nothing changes and the user enables the widget again instead.
+/// It is due at once. False when it is active already.
+pub(crate) fn resume(db: &Connection, widget_id: &str, now: &Authorization) -> Result<bool> {
     let tx = db.unchecked_transaction()?;
     match state(&tx, widget_id)? {
         State::Draft => bail!("not_enabled: widget {widget_id} was never enabled; only the user enables a version"),
         State::Active => return Ok(false),
         State::Paused => {}
     }
+    let grant = granted(&tx, widget_id)?;
+    ensure!(grant.version == now.version && grant.hash == now.hash && grant.targets == now.targets && grant.account == now.account,
+        "grant_changed: widget {widget_id} was enabled for other hosts or keys than it would reach now; the user enables it again");
     tx.execute(
         "UPDATE widgets SET state='active',paused_reason=NULL,paused_by=NULL,epoch=epoch+1,next_due=?2,retry_at=NULL,failures=0,
          updated_at=?2 WHERE id=?1",
-        params![widget_id, now()])?;
+        params![widget_id, crate::model::now()])?;
     tx.commit()?;
     Ok(true)
+}
+
+fn granted(db: &Connection, widget_id: &str) -> Result<Grant> {
+    widget(db, widget_id)?.and_then(|widget| widget.grant).with_context(|| format!("not_enabled: widget {widget_id} has no grant"))
 }
 
 /// Deletes a widget with everything kept of it. False when there is none.
@@ -503,9 +513,7 @@ pub(crate) fn interrupt_unfinished(db: &Connection) -> Result<usize> {
 /// user resumes each widget there. The Workspace backed up is not touched.
 /// Answers how many widgets it paused; a database made before widgets has none.
 pub(crate) fn pause_for_backup(db: &Connection) -> Result<usize> {
-    let exists: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='widgets')", [], |row| row.get(0))?;
-    if !exists {
+    if !has_widgets(db)? {
         return Ok(0);
     }
     let (tx, at) = (db.unchecked_transaction()?, now());
@@ -516,6 +524,20 @@ pub(crate) fn pause_for_backup(db: &Connection) -> Result<usize> {
         [&at])?;
     tx.commit()?;
     Ok(paused)
+}
+
+/// How many widgets a database holds paused because it is a backup's copy;
+/// none in a database made before widgets. A restore says it paused widgets
+/// only when there are some (workspace_backup.rs `restore_with`).
+pub(crate) fn restored(db: &Connection) -> Result<i64> {
+    if !has_widgets(db)? {
+        return Ok(0);
+    }
+    Ok(db.query_row("SELECT COUNT(*) FROM widgets WHERE paused_reason='restored'", [], |row| row.get(0))?)
+}
+
+fn has_widgets(db: &Connection) -> Result<bool> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='widgets')", [], |row| row.get(0))?)
 }
 
 /// Ends the run of a widget still going, as `status` with `reason`.

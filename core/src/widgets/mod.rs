@@ -6,9 +6,12 @@
 //! own schedule and keeps what it read as a snapshot of its own, apart from
 //! the Project Brief: no message, Turn, Brief version or unread is written.
 //!
-//! This slice (1a) is the data only: the tables, their writes and reads, and
-//! the backup copy. Nothing here reads the network, schedules, or is reached
-//! by a route or an MCP tool; those are slices 1b and 1c.
+//! Slice 1a is the data: the tables, their writes and reads, and the backup
+//! copy. Slice 1b is the controlled read and its bounds: the definition
+//! format (spec.rs), where a widget may connect (address.rs), the widget key
+//! file (secrets.rs), the read itself (fetch.rs) and what the user authorizes
+//! (authorize.rs). Nothing yet schedules a read or is reached by a route or
+//! an MCP tool; that is slice 1c.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -28,14 +31,25 @@
 //! - `widget_snapshots`, `widget_history`: what the last good read shows, and
 //!   its short history of values.
 //!
-//! No table holds a secret: a definition names secret slots only, and the
-//! values live in the Workspace's `secrets` folder, which a backup never
+//! No table holds a secret: a definition names key slots only, and the keys
+//! live in the Workspace's `secrets` folder (secrets.rs), which a backup never
 //! copies (workspace_backup.rs). The copy a backup holds has every enabled
 //! widget paused, saying it was restored, and drafts left drafts
 //! (`pause_for_backup`): a restored Workspace never reads beside this one.
+mod address;
+mod authorize;
+mod fetch;
+mod secrets;
+mod spec;
 pub(crate) mod store;
 
 #[cfg(test)]
+mod authorize_tests;
+#[cfg(test)]
+mod fetch_tests;
+#[cfg(test)]
+mod spec_tests;
+#[cfg(test)]
 mod tests;
 
-pub(crate) use store::{interrupt_unfinished, migrate, pause_for_backup};
+pub(crate) use store::{interrupt_unfinished, migrate, pause_for_backup, restored};

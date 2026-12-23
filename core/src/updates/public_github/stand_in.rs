@@ -74,7 +74,13 @@ impl Server {
 /// Serves each request with `answer(path, its own port)`, one request per
 /// connection.
 pub(crate) fn serve(answer: impl Fn(&str, u16) -> Answer + Send + Sync + 'static) -> Server {
-    let (root, key) = certificate();
+    serve_as(&[], answer)
+}
+
+/// `serve`, with a certificate that also covers the host `names` (a Home
+/// widget's synthetic hosts, YN-296).
+pub(crate) fn serve_as(names: &[&str], answer: impl Fn(&str, u16) -> Answer + Send + Sync + 'static) -> Server {
+    let (root, key) = certificate(names);
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -184,9 +190,9 @@ fn der(tag: u8, content: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A self-signed P-256 certificate for 127.0.0.1 and localhost, valid
-/// 2000–2049, and its key; the reader trusts it as its one extra root.
-fn certificate() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+/// A self-signed P-256 certificate for 127.0.0.1, localhost and `names`,
+/// valid 2000–2049, and its key; the reader trusts it as its one extra root.
+fn certificate(names: &[&str]) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     use ring::{
         rand::SystemRandom,
         signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING},
@@ -203,7 +209,9 @@ fn certificate() -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
     let name = der(0x30, &der(0x31, &der(0x30, &[COMMON_NAME, &der(0x0c, b"yuzuno stand-in")].concat())));
     let validity = der(0x30, &[der(0x17, b"000101000000Z"), der(0x17, b"491231235959Z")].concat());
     let public = der(0x30, &[der(0x30, &[EC_PUBLIC_KEY, PRIME256V1].concat()), der(0x03, &[&[0], pair.public_key().as_ref()].concat())].concat());
-    let names = der(0x30, &[der(0x87, &[127, 0, 0, 1]), der(0x82, b"localhost")].concat());
+    let mut alt = vec![der(0x87, &[127, 0, 0, 1]), der(0x82, b"localhost")];
+    alt.extend(names.iter().map(|name| der(0x82, name.as_bytes())));
+    let names = der(0x30, &alt.concat());
     let extensions = der(0xa3, &der(0x30, &der(0x30, &[SUBJECT_ALT_NAME, &der(0x04, &names)].concat())));
     let version_and_serial: &[u8] = &[0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01];
     let signed = der(0x30, &[version_and_serial, &algorithm, &name, &validity, &name, &public, &extensions].concat());
