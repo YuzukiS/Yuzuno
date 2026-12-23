@@ -13,6 +13,10 @@
  *   reads with it. Nothing here resumes a widget because a key changed.
  * - Refresh now asks Core, which joins a read going on or shows one within
  *   its cooldown; it never reads before a wait the source asked for.
+ * - A widget Core paused because the version it runs is of a later definition
+ *   format than it reads (`spec_unsupported`, design r2 §6.5) keeps its last
+ *   data and says so. Core refuses to resume it (`spec_version`), so the card
+ *   offers no Resume; the user updates Core, or enables a version it reads.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -48,13 +52,23 @@ export const backgroundWidgetId = (id: string) => `bg:${id}`;
 type Shown = { attribution: WidgetSpec["attribution"] | null; history: { label: string; unit?: string } | null };
 /** Each version read, by widget, version and digest: a version never changes, so it is read once a page. In memory only. */
 const versions = new Map<string, Promise<Shown | null>>();
-const shownOf = (spec: WidgetSpec): Shown => {
-  const display = spec.display as { history?: { path?: string; label?: string }; metrics?: { path?: string; unit?: string }[] };
-  const history = display.history?.label
-    ? { label: display.history.label, unit: display.metrics?.find((metric) => metric.path === display.history?.path)?.unit }
-    : null;
-  return { attribution: spec.attribution ?? null, history };
-};
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+const text = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+/** Only the parts of these kinds, as spec 1 has them: a definition of another format may lack any of them or differ. */
+function shownOf(spec: unknown): Shown {
+  const display = record(record(spec)?.display);
+  const history = record(display?.history);
+  const metrics = Array.isArray(display?.metrics) ? display.metrics.map(record) : [];
+  const label = text(history?.label);
+  const unit = label ? text(metrics.find((metric) => metric && metric.path === history?.path)?.unit) : undefined;
+  const credit = record(record(spec)?.attribution);
+  const credited = text(credit?.text);
+  return {
+    attribution: credited ? { text: credited, url: text(credit?.url) } : null,
+    history: label ? { label, ...(unit ? { unit } : {}) } : null,
+  };
+}
 /** The version a widget runs: its attribution, which its source asks to be shown beside its data (design §14), and
  * what its history is of. */
 function useRunningVersion(widget: Widget): Shown | null {
@@ -176,6 +190,8 @@ export function BackgroundWidgetCard({
 
   const enableAgain = () => widget.enabled && setReview(widget.enabled.version);
   const authError = widget.lastError ?? "";
+  // Paused as of a later definition format than this Core reads: Core refuses to resume it (spec_version).
+  const laterFormat = widget.state === "paused" && widget.pausedReason === "failing" && authError === "spec_unsupported";
   const stateLine = (() => {
     if (draftOnly) return { text: t.draftLead(authorName(widget.draft?.author ?? widget.createdBy)), tone: "" };
     if (widget.state === "paused") {
@@ -190,6 +206,8 @@ export function BackgroundWidgetCard({
             enableAgain: true, key };
         }
         case "failing":
+          // Of a later format than this Core reads: resuming is refused until the user enables a version it reads.
+          if (laterFormat) return { text: t.pausedLater, tone: "is-error" };
           return { text: t.pausedFailing(widget.failures, t.reason(authError)), tone: "is-error", resume: true };
         case "restored":
           return { text: t.pausedRestored, tone: "is-attention", resume: true };
@@ -241,7 +259,7 @@ export function BackgroundWidgetCard({
             title={title}
             items={[
               ...(widget.state === "active" ? [{ label: t.pause, run: () => void act("pause") }] : []),
-              ...(widget.state === "paused" && widget.pausedReason !== "auth" ? [{ label: t.resume, run: () => void act("resume") }] : []),
+              ...(widget.state === "paused" && widget.pausedReason !== "auth" && !laterFormat ? [{ label: t.resume, run: () => void act("resume") }] : []),
               { label: draftOnly ? t.review : t.viewDefinition, run: () => setReview(widget.enabled?.version ?? widget.latestVersion) },
               { label: draftOnly ? t.removeDraft : t.remove, run: () => setRemoving(true), danger: true },
             ]}

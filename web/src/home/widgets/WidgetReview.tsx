@@ -21,8 +21,13 @@
  * - A key is typed into its own write only (`PUT /api/widget-keys/{slot}`),
  *   bound to the version's host. Setting one resumes and enables nothing: it
  *   only changes what the offer names, which the user then tries and enables.
+ * - A version of a definition format this page doesn't read (design r2 §6.6,
+ *   2-0w) is shown as its text only, with which side is behind: the page
+ *   (refresh it) or Core (update it, or enable a version it reads). Nothing of
+ *   it is tried or enabled from here, by a button or a call made before the
+ *   page drew it, and a trial of another version counts nothing for it.
  */
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { Modal } from "../../components";
 import { useStrings } from "../../i18n";
@@ -38,13 +43,17 @@ import {
   readLimits,
   readVersion,
   shortHash,
+  SIDE_OF,
+  specFormat,
   specHost,
   specSlots,
+  specSupport,
   specText,
   tryVersion,
   WidgetRefused,
   type BackgroundWidget,
   type KeySlot,
+  type SpecSupport,
   type WidgetLimits,
   type WidgetOffer,
   type WidgetTrial,
@@ -132,7 +141,13 @@ export function WidgetReview({
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // Core said of a trial or an enable of this version which side is behind (`needs_newer_page`, `spec_version`).
+  const [refusedSide, setRefusedSide] = useState<{ of: string; side: Exclude<SpecSupport, "ok"> } | null>(null);
+  const formatId = useId();
   const enableButton = useRef<HTMLButtonElement>(null);
+  // What had focus as it opened (Review on the card): closed, focus goes back there. A dialog with no trigger of its
+  // own would otherwise leave it on the page itself.
+  const returnTo = useRef<HTMLElement | null>(null);
   // One trial or enable at a time, also for clicks made before the page has drawn the first one under way.
   const busy = useRef<"trial" | "enable" | null>(null);
   const reread = useCallback(() => setReads((n) => n + 1), []);
@@ -141,6 +156,16 @@ export function WidgetReview({
   const running = widget.enabled && widget.enabled.version !== version ? widget.enabled.version : null;
   // The read the page wants now: until the read made for it is in, Enable and Try once wait.
   const readKey = JSON.stringify([widget.id, version, running, reads]);
+  // The version under review. What was said of another one is not said of it.
+  const versionKey = JSON.stringify([widget.id, version]);
+  const [said, setSaid] = useState(versionKey);
+  if (said !== versionKey) {
+    setSaid(versionKey);
+    setTrialError("");
+    setTrialStale(false);
+    setNotice("");
+    setError("");
+  }
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -175,12 +200,16 @@ export function WidgetReview({
   const settled = !!ready && ready.key === readKey;
   const shown = ready?.version;
   const spec = shown?.spec;
-  const offer = shown?.offer;
-  const usage = isUsage(spec);
-  const host = specHost(spec);
-  const title = spec?.title || widget.title || widget.id;
+  // Whether this page reads the version shown (design r2 §6.6): as its read says, or Core said of it since.
+  const refused = refusedSide?.of === versionKey ? refusedSide.side : null;
+  const support: SpecSupport = !shown ? "ok" : specSupport(shown) !== "ok" ? specSupport(shown) : refused ?? "ok";
+  const readable = support === "ok";
+  const offer = readable ? shown?.offer : undefined;
+  const usage = readable && isUsage(spec);
+  const host = readable ? specHost(spec) : null;
+  const title = (typeof spec?.title === "string" && spec.title) || widget.title || widget.id;
   const wait = Math.max(0, Math.ceil((waitUntil - Date.now()) / 1000));
-  const belowMin = !!ready?.limits && !!spec && spec.intervalMinutes < ready.limits.minIntervalMinutes;
+  const belowMin = readable && !!ready?.limits && !!spec && spec.intervalMinutes < ready.limits.minIntervalMinutes;
   const scope = scopeOf(widget.id, version, offer);
   const groupOk = !usage || (!!scope && confirmed === scope);
   // A trial of this version that still fits what is offered now. One that read nothing enables nothing and stands as
@@ -189,7 +218,8 @@ export function WidgetReview({
     && (!offer || !tried.result.ok || under(tried, widget.id, version, offer));
   const trialOk = !!tried?.result.ok && !!tried.result.snapshot && !tried.result.error && under(tried, widget.id, version, offer);
   const accounts = offer?.accounts ?? [];
-  const canEnable = !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin;
+  const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin;
+  const canTry = readable && settled && !trying && !enabling && wait === 0 && (!!offer || usage);
 
   // Once the version is read as it is now, a confirmation or a trial of another scope counts no more: it is
   // cleared, not kept for when that scope comes back, and the page says what to do again.
@@ -201,8 +231,10 @@ export function WidgetReview({
   useEffect(() => {
     if (!tried || fits || !settled) return;
     setTried(null);
-    setTrialStale(true);
-  }, [tried, fits, settled]);
+    // A trial of this version under another offer: what it reads changed after it. One of another version (the
+    // review moved on while it was under way) says nothing of this one.
+    setTrialStale(tried.widgetId === widget.id && tried.version === version);
+  }, [tried, fits, settled, widget.id, version]);
 
   const focusEnable = useRef(false);
   useEffect(() => {
@@ -213,7 +245,8 @@ export function WidgetReview({
   }, [tried, trying, settled, canEnable]);
 
   async function tryOnce() {
-    if (busy.current || !settled || (!offer && !usage)) return;
+    // As the button is drawn: a version this page doesn't read is never tried, whatever reached here.
+    if (busy.current || !canTry) return;
     busy.current = "trial";
     setTrying(true);
     setTrialError("");
@@ -235,7 +268,10 @@ export function WidgetReview({
       // A wait refused this trial, not the one before it: that one stands for the same offer.
       const waiting = failure instanceof WidgetRefused && (failure.code === "cooldown" || failure.code === "rate_limited");
       if (!waiting) setTried(null);
-      if (failure instanceof WidgetRefused) {
+      if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
+        // A side is behind for this version: said instead of a failed trial, and nothing more is tried or enabled.
+        setRefusedSide({ of: JSON.stringify([asked.widgetId, asked.version]), side: SIDE_OF[failure.code] });
+      } else if (failure instanceof WidgetRefused) {
         const seconds = failure.message.match(/in (\d+) s/);
         if (failure.code === "cooldown" && seconds) setWaitUntil(Date.now() + Number(seconds[1]) * 1000);
         const until = failure.message.match(/before (\S+)$/);
@@ -267,7 +303,10 @@ export function WidgetReview({
       onEnabled();
       onClose();
     } catch (failure) {
-      if (failure instanceof WidgetRefused && REREAD.has(failure.code)) {
+      if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
+        setTried(null);
+        setRefusedSide({ of: versionKey, side: SIDE_OF[failure.code] });
+      } else if (failure instanceof WidgetRefused && REREAD.has(failure.code)) {
         // What the user saw no longer stands: read it again, and try and confirm it again under what it is now.
         setTried(null);
         setConfirmed(null);
@@ -283,7 +322,9 @@ export function WidgetReview({
 
   const author = shown ? authorName(shown.author) : "";
   const runningSpec = ready?.running?.spec;
-  const diff = runningSpec && spec ? lineDiff(specText(runningSpec), specText(spec)) : null;
+  const diff = runningSpec !== undefined && spec !== undefined ? lineDiff(specText(runningSpec), specText(spec)) : null;
+  // Reads a day before and after, when both versions are ones this page reads.
+  const runningMinutes = ready?.running && specSupport(ready.running) === "ok" ? runningSpec?.intervalMinutes : undefined;
   const perDay = (minutes: number) => Math.ceil(1440 / minutes);
   const slots = specSlots(spec);
   const keyOf = (slot: string) => offer?.slots.find((s) => s.slot === slot) ?? ready?.keys.find((s) => s.slot === slot) ?? null;
@@ -299,6 +340,13 @@ export function WidgetReview({
       confirm
       className="home-bg-review"
       closeLabel={t.close}
+      onOpenAutoFocus={() => {
+        returnTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      }}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        if (returnTo.current?.isConnected) returnTo.current.focus();
+      }}
     >
       {read.status === "reading" && (
         <p className="home-note" role="status">
@@ -306,125 +354,137 @@ export function WidgetReview({
         </p>
       )}
       {read.status === "failed" && <p className="inline-error" role="alert">{read.code ? t.reason(read.code) : read.message}</p>}
-      {shown && spec && (
+      {shown && (
         <>
           <p className="home-bg-review-sub">{t.reviewSub(author, shown.version, shortHash(shown.hash), absolute(shown.createdAt, time))}</p>
-          <dl className="home-bg-facts">
-            <dt>{t.reads}</dt>
-            <dd>
-              {usage ? (
-                t.readsUsage((spec.source.show ?? []).join(", "))
-              ) : (
-                <code className="home-bg-url">{t.readsHttp(spec.source.url ?? "")}</code>
-              )}
-            </dd>
-            {!usage && (
-              <>
-                <dt>{t.sendsTo}</dt>
-                <dd>{(offer?.targets ?? (host ? [host] : [])).join(", ")}</dd>
-                {Object.keys({ ...spec.source.headers, ...spec.source.secretHeaders }).length > 0 && (
-                  <>
-                    <dt>{t.headers}</dt>
-                    <dd>{Object.keys({ ...spec.source.headers, ...spec.source.secretHeaders }).sort().join(", ")}</dd>
-                  </>
+          {!readable && (
+            <div className="home-bg-format" id={formatId} role="status" data-side={support}>
+              <p>
+                {support === "core" ? t.formatCore(specFormat(spec)) : specSupport(shown) === "ok" ? t.formatPageRefused : t.formatPage(specFormat(spec))}
+              </p>
+              <p className="home-note">{t.formatAsKept}</p>
+            </div>
+          )}
+          {readable && spec && (
+            <>
+            <dl className="home-bg-facts">
+              <dt>{t.reads}</dt>
+              <dd>
+                {usage ? (
+                  t.readsUsage((spec.source?.show ?? []).join(", "))
+                ) : (
+                  <code className="home-bg-url">{t.readsHttp(spec.source?.url ?? "")}</code>
                 )}
-              </>
-            )}
-            <dt>{t.howOften}</dt>
-            <dd>
-              {usage ? t.usageReads(spec.intervalMinutes) : t.howOftenValue(spec.intervalMinutes, offer?.requestsPerDay ?? perDay(spec.intervalMinutes))}
-              {belowMin && ready?.limits && <span className="home-bg-warn"> {t.belowMin(ready.limits.minIntervalMinutes)}</span>}
-            </dd>
-            {!usage && (
-              <>
-                <dt>{t.keys}</dt>
-                <dd>
-                  {slots.length === 0 ? (
-                    t.noKeys
-                  ) : (
-                    <ul className="home-bg-keys">
-                      {slots.map((slot) => {
-                        const key = keyOf(slot);
-                        const elsewhere = key && host && key.host !== host;
-                        return (
-                          <li key={slot} data-slot={slot}>
-                            <span>
-                              {key && !elsewhere
-                                ? t.keyLine(slot, key.host, absolute(key.setAt, time), key.keyVersion.slice(0, 8))
-                                : elsewhere
-                                  ? t.keyElsewhere(slot, key.host)
-                                  : t.keyMissing(slot, host ?? "")}
-                            </span>
-                            {host && (
-                              <KeyField
-                                slot={slot}
-                                host={host}
-                                set={!!key && !elsewhere}
-                                onSaved={() => {
-                                  setTried(null);
-                                  reread();
-                                  onChanged();
-                                }}
-                              />
-                            )}
-                          </li>
-                        );
-                      })}
+              </dd>
+              {!usage && (
+                <>
+                  <dt>{t.sendsTo}</dt>
+                  <dd>{(offer?.targets ?? (host ? [host] : [])).join(", ")}</dd>
+                  {Object.keys({ ...spec.source?.headers, ...spec.source?.secretHeaders }).length > 0 && (
+                    <>
+                      <dt>{t.headers}</dt>
+                      <dd>{Object.keys({ ...spec.source?.headers, ...spec.source?.secretHeaders }).sort().join(", ")}</dd>
+                    </>
+                  )}
+                </>
+              )}
+              <dt>{t.howOften}</dt>
+              <dd>
+                {usage ? t.usageReads(spec.intervalMinutes) : t.howOftenValue(spec.intervalMinutes, offer?.requestsPerDay ?? perDay(spec.intervalMinutes))}
+                {belowMin && ready?.limits && <span className="home-bg-warn"> {t.belowMin(ready.limits.minIntervalMinutes)}</span>}
+              </dd>
+              {!usage && (
+                <>
+                  <dt>{t.keys}</dt>
+                  <dd>
+                    {slots.length === 0 ? (
+                      t.noKeys
+                    ) : (
+                      <ul className="home-bg-keys">
+                        {slots.map((slot) => {
+                          const key = keyOf(slot);
+                          const elsewhere = key && host && key.host !== host;
+                          return (
+                            <li key={slot} data-slot={slot}>
+                              <span>
+                                {key && !elsewhere
+                                  ? t.keyLine(slot, key.host, absolute(key.setAt, time), key.keyVersion.slice(0, 8))
+                                  : elsewhere
+                                    ? t.keyElsewhere(slot, key.host)
+                                    : t.keyMissing(slot, host ?? "")}
+                              </span>
+                              {host && (
+                                <KeyField
+                                  slot={slot}
+                                  host={host}
+                                  set={!!key && !elsewhere}
+                                  onSaved={() => {
+                                    setTried(null);
+                                    reread();
+                                    onChanged();
+                                  }}
+                                />
+                              )}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </dd>
+                </>
+              )}
+              {usage && accounts.length > 0 && (
+                <>
+                  <dt>{t.accounts}</dt>
+                  <dd>
+                    <p className="home-bg-accounts-note">{t.accountsAll(accounts.length)}</p>
+                    <ul className="home-bg-accounts">
+                      {accounts.map((account) => (
+                        <li key={account.account}>
+                          <span className="home-bg-scope">{account.scope}</span> {account.label}
+                        </li>
+                      ))}
                     </ul>
-                  )}
-                </dd>
-              </>
-            )}
-            {usage && accounts.length > 0 && (
-              <>
-                <dt>{t.accounts}</dt>
-                <dd>
-                  <p className="home-bg-accounts-note">{t.accountsAll(accounts.length)}</p>
-                  <ul className="home-bg-accounts">
-                    {accounts.map((account) => (
-                      <li key={account.account}>
-                        <span className="home-bg-scope">{account.scope}</span> {account.label}
-                      </li>
-                    ))}
-                  </ul>
-                  <label className="home-bg-group">
-                    <input
-                      type="checkbox"
-                      checked={groupOk}
-                      disabled={!scope || enabling}
-                      onChange={(event) => {
-                        // For this scope only: what is listed now, as Core names it.
-                        setConfirmed(event.target.checked ? scope : null);
-                        if (event.target.checked) setRecheck(false);
-                      }}
-                    />
-                    {t.accountsConfirm(accounts.length)}
-                  </label>
-                  {recheck && !groupOk && <p className="home-bg-warn" role="status">{t.accountsRecheck}</p>}
-                </dd>
-              </>
-            )}
-            {spec.attribution && (
-              <>
-                <dt>{t.attributionFact}</dt>
-                <dd>
-                  {spec.attribution.url ? (
-                    <a href={spec.attribution.url} target="_blank" rel="noreferrer">
-                      {spec.attribution.text}
-                    </a>
-                  ) : (
-                    spec.attribution.text
-                  )}
-                </dd>
-              </>
-            )}
-          </dl>
-          {shown.offerError && <p className="home-bg-warn" role="status">{t.offerRefused(t.reason(shown.offerError.error))}</p>}
+                    <label className="home-bg-group">
+                      <input
+                        type="checkbox"
+                        checked={groupOk}
+                        disabled={!scope || enabling}
+                        onChange={(event) => {
+                          // For this scope only: what is listed now, as Core names it.
+                          setConfirmed(event.target.checked ? scope : null);
+                          if (event.target.checked) setRecheck(false);
+                        }}
+                      />
+                      {t.accountsConfirm(accounts.length)}
+                    </label>
+                    {recheck && !groupOk && <p className="home-bg-warn" role="status">{t.accountsRecheck}</p>}
+                  </dd>
+                </>
+              )}
+              {spec.attribution && (
+                <>
+                  <dt>{t.attributionFact}</dt>
+                  <dd>
+                    {spec.attribution.url ? (
+                      <a href={spec.attribution.url} target="_blank" rel="noreferrer">
+                        {spec.attribution.text}
+                      </a>
+                    ) : (
+                      spec.attribution.text
+                    )}
+                  </dd>
+                </>
+              )}
+            </dl>
+            {shown.offerError && <p className="home-bg-warn" role="status">{t.offerRefused(t.reason(shown.offerError.error))}</p>}
+            </>
+          )}
           {diff && ready?.running && (
             <section className="home-bg-diff" aria-label={t.changes(ready.running.version)}>
               <h4>{t.changes(ready.running.version)}</h4>
-              {runningSpec && runningSpec.intervalMinutes !== spec.intervalMinutes && !usage && (
-                <p className="home-bg-warn">{t.perDayChange(perDay(runningSpec.intervalMinutes), perDay(spec.intervalMinutes))}</p>
+              {readable && spec && !usage && typeof runningMinutes === "number" && runningMinutes > 0 && runningMinutes !== spec.intervalMinutes && (
+                <p className="home-bg-warn">{t.perDayChange(perDay(runningMinutes), perDay(spec.intervalMinutes))}</p>
               )}
               {diff.some((line) => line.kind !== "same") ? (
                 <pre>
@@ -441,50 +501,52 @@ export function WidgetReview({
               )}
             </section>
           )}
-          <details className="home-bg-definition">
+          <details className="home-bg-definition" open={!readable || undefined}>
             <summary>{t.definition}</summary>
             <pre>{specText(spec)}</pre>
           </details>
-          <section className="home-bg-trial" aria-live="polite">
-            {trying ? (
-              <p className="home-note">
-                <LoaderCircle size={13} className="spin" />{" "}
-                {usage ? t.tryingUsage : t.trying(host ?? "", ready?.limits?.requestTimeoutSeconds ?? 15)}
-              </p>
-            ) : tried && fits ? (
-              tried.result.ok && trialBody && !tried.result.error ? (
-                <>
-                  <div className="home-bg-trial-view">
-                    <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
-                  </div>
-                  <p className="home-note">
-                    {tried.result.observedAt && (usage ? t.trialUsageAt(absolute(tried.result.observedAt, time)) : t.trialAt(host ?? "", absolute(tried.result.observedAt, time)))}{" "}
-                    {t.trialNote}
-                  </p>
-                  {tried.result.answer !== undefined && !usage && (
-                    <details className="home-bg-answer">
-                      <summary>{t.trialAnswer}</summary>
-                      <pre>{JSON.stringify(tried.result.answer, null, 2).slice(0, ANSWER_SHOWN)}</pre>
-                    </details>
-                  )}
-                </>
-              ) : tried.result.ok && tried.result.error ? (
-                <p className="home-bg-warn">{t.trialMapping(t.reason(tried.result.error))}</p>
-              ) : tried.result.reading ? (
-                <p className="home-bg-warn">{t.trialReading}</p>
-              ) : (
-                <p className="home-bg-warn">
-                  {t.trialFailed(t.reason(tried.result.error))}
-                  {tried.result.retryAt ? ` ${t.trialWait(absolute(tried.result.retryAt, time))}` : ""}
+          {readable && (
+            <section className="home-bg-trial" aria-live="polite">
+              {trying ? (
+                <p className="home-note">
+                  <LoaderCircle size={13} className="spin" />{" "}
+                  {usage ? t.tryingUsage : t.trying(host ?? "", ready?.limits?.requestTimeoutSeconds ?? 15)}
                 </p>
-              )
-            ) : trialStale ? (
-              <p className="home-bg-warn">{t.trialStale}</p>
-            ) : (
-              <p className="home-note">{t.needTrial}</p>
-            )}
-            {trialError && <p className="inline-error" role="alert">{trialError}</p>}
-          </section>
+              ) : tried && fits ? (
+                tried.result.ok && trialBody && !tried.result.error ? (
+                  <>
+                    <div className="home-bg-trial-view">
+                      <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
+                    </div>
+                    <p className="home-note">
+                      {tried.result.observedAt && (usage ? t.trialUsageAt(absolute(tried.result.observedAt, time)) : t.trialAt(host ?? "", absolute(tried.result.observedAt, time)))}{" "}
+                      {t.trialNote}
+                    </p>
+                    {tried.result.answer !== undefined && !usage && (
+                      <details className="home-bg-answer">
+                        <summary>{t.trialAnswer}</summary>
+                        <pre>{JSON.stringify(tried.result.answer, null, 2).slice(0, ANSWER_SHOWN)}</pre>
+                      </details>
+                    )}
+                  </>
+                ) : tried.result.ok && tried.result.error ? (
+                  <p className="home-bg-warn">{t.trialMapping(t.reason(tried.result.error))}</p>
+                ) : tried.result.reading ? (
+                  <p className="home-bg-warn">{t.trialReading}</p>
+                ) : (
+                  <p className="home-bg-warn">
+                    {t.trialFailed(t.reason(tried.result.error))}
+                    {tried.result.retryAt ? ` ${t.trialWait(absolute(tried.result.retryAt, time))}` : ""}
+                  </p>
+                )
+              ) : trialStale ? (
+                <p className="home-bg-warn">{t.trialStale}</p>
+              ) : (
+                <p className="home-note">{t.needTrial}</p>
+              )}
+              {trialError && <p className="inline-error" role="alert">{trialError}</p>}
+            </section>
+          )}
           {notice && <p className="home-bg-warn" role="status">{notice}</p>}
           {error && <p className="inline-error" role="alert">{error}</p>}
           <div className="modal-actions">
@@ -494,12 +556,20 @@ export function WidgetReview({
             <button
               type="button"
               className="secondary-button"
-              disabled={trying || enabling || !settled || wait > 0 || (!offer && !usage)}
+              disabled={!canTry}
+              aria-describedby={readable ? undefined : formatId}
               onClick={() => void tryOnce()}
             >
               {trying && <LoaderCircle size={13} className="spin" />} {wait > 0 ? `${t.tryOnce} · ${wait} s` : t.tryOnce}
             </button>
-            <button ref={enableButton} type="button" className="primary-button" disabled={!canEnable} onClick={() => void enable()}>
+            <button
+              ref={enableButton}
+              type="button"
+              className="primary-button"
+              disabled={!canEnable}
+              aria-describedby={readable ? undefined : formatId}
+              onClick={() => void enable()}
+            >
               {enabling && <LoaderCircle size={13} className="spin" />} {enabling ? t.enabling : t.enable(shown.version)}
             </button>
           </div>

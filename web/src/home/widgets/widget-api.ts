@@ -74,14 +74,18 @@ export type WidgetOffer = {
   accounts?: WidgetAccount[];
   requestsPerDay: number;
 };
-/** The spec of a version, as Core keeps it (spec.rs). Only what the page shows is typed. */
+/**
+ * The spec of a version, as Core keeps it (spec.rs). Only what the page shows is typed. A version of a format this
+ * page doesn't read (`spec` other than `PAGE_SPEC`, design r2 §6.6) may lack any part of it or hold others: it is
+ * only shown as text (`specText`), never read for what it reaches or sends.
+ */
 export type WidgetSpec = {
   spec: number;
   title: string;
   intervalMinutes: number;
   size: WidgetSize;
-  source: { type: "http" | "quota"; url?: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; show?: string[] };
-  display: Record<string, unknown>;
+  source?: { type: "http" | "quota"; url?: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; show?: string[] };
+  display?: Record<string, unknown>;
   attribution?: { text: string; url?: string };
 };
 export type WidgetVersion = {
@@ -187,11 +191,48 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
   throw new WidgetRefused(message, code || "refused", response.status);
 }
 
+const SIZES = new Set<unknown>(["small", "wide", "large"]);
+/** A widget as listed, its title, size and interval only as this page reads them: Core lists them from the version's
+ * definition as it is (routes.rs `view`), which in a format this page doesn't read may be anything, or missing. */
+function listed(widget: BackgroundWidget): BackgroundWidget {
+  const minutes = widget.intervalMinutes;
+  return {
+    ...widget,
+    title: typeof widget.title === "string" ? widget.title : null,
+    size: SIZES.has(widget.size) ? widget.size : null,
+    intervalMinutes: typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 ? minutes : null,
+  };
+}
+
 export async function readWidgets(signal?: AbortSignal): Promise<BackgroundWidget[]> {
   const answer = await call<{ widgets?: unknown }>("/widgets", { signal });
   if (!Array.isArray(answer.widgets)) throw new WidgetsUnsupported();
-  return answer.widgets as BackgroundWidget[];
+  return (answer.widgets as BackgroundWidget[]).map(listed);
 }
+
+/** The widget definition format this page reads, as core/src/widgets/spec.rs `SPEC` of its release. */
+export const PAGE_SPEC = 1;
+/**
+ * Whether this page can review, try and enable a version (design r2 §6.6, 2-0w), and if not, which side is behind:
+ * - `page`: Core reads it, this page doesn't (Core is newer, the page was opened or cached before): refresh the page.
+ *   Core says so of a trial or an enable too (`needs_newer_page`).
+ * - `core`: Core itself refused it as a definition it doesn't read (`spec_version`, as its offer says): update Core,
+ *   or enable a version it reads.
+ * Either way the page tries and enables nothing of it, and reads nothing of it but its text.
+ */
+export type SpecSupport = "ok" | "page" | "core";
+export function specSupport(version: Pick<WidgetVersion, "spec" | "offerError">): SpecSupport {
+  if (version.offerError?.error === "spec_version") return "core";
+  const spec: unknown = version.spec;
+  return spec && typeof spec === "object" && !Array.isArray(spec) && (spec as { spec?: unknown }).spec === PAGE_SPEC ? "ok" : "page";
+}
+/** The format a version's definition names, when it names a whole number; null otherwise. */
+export function specFormat(spec: unknown): number | null {
+  const named = spec && typeof spec === "object" ? (spec as { spec?: unknown }).spec : undefined;
+  return typeof named === "number" && Number.isSafeInteger(named) && named >= 0 ? named : null;
+}
+/** Refusals that say which side is behind for a version: as `specSupport` reads them. */
+export const SIDE_OF: Record<string, Exclude<SpecSupport, "ok">> = { needs_newer_page: "page", spec_version: "core" };
 
 const id = encodeURIComponent;
 export const readVersion = (widgetId: string, version: number, signal?: AbortSignal) =>
@@ -261,17 +302,22 @@ export const isUsageGrant = (grant: WidgetGrant | null | undefined) => !!grant?.
 
 /** The host a spec reads from, as a key is bound to it; null for a usage widget or an address it can't read. */
 export function specHost(spec: WidgetSpec | null | undefined): string | null {
-  if (!spec || isUsage(spec) || !spec.source.url) return null;
+  const url = spec?.source?.url;
+  if (!spec || isUsage(spec) || typeof url !== "string" || !url) return null;
   try {
-    const url = new URL(spec.source.url);
-    return url.port ? `${url.hostname}:${url.port}` : url.hostname;
+    const parsed = new URL(url);
+    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
   } catch {
     return null;
   }
 }
 /** The slots a spec sends a key from, by header. */
-export const specSlots = (spec: WidgetSpec | null | undefined): string[] =>
-  [...new Set(Object.values(spec?.source.secretHeaders ?? {}))].sort();
+export const specSlots = (spec: WidgetSpec | null | undefined): string[] => {
+  const headers = spec?.source?.secretHeaders;
+  return headers && typeof headers === "object"
+    ? [...new Set(Object.values(headers).filter((slot): slot is string => typeof slot === "string"))].sort()
+    : [];
+};
 
 /** A digest as people compare it: its start and its end. */
 export const shortHash = (hash: string) => (hash.length > 16 ? `${hash.slice(0, 12)}…${hash.slice(-4)}` : hash);

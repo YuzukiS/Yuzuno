@@ -170,6 +170,22 @@
   margin: 6px 0;
   color: var(--home-attention-ink);
 }
+/* A version of a definition format this page doesn't read (design r2 §6.6): which side is behind, above its text.
+   The review opens outside Home's element, so the theme's own waiting colour, not Home's. */
+.home-bg-format {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--state-waiting, #b08a2e) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--state-waiting, #b08a2e) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.home-bg-format p {
+  margin: 0;
+}
+.home-bg-format p + p {
+  margin-top: 6px;
+}
 .home-bg-diff h4 {
   margin: 0 0 6px;
 }

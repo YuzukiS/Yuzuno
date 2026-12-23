@@ -3,6 +3,8 @@ import { strings } from "../../i18n";
 
 const every = (minutes: number) => (minutes % 60 === 0 && minutes >= 60 ? `Every ${minutes / 60} h` : `Every ${minutes} min`);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const formatEn = (format: number | null) => (format === null ? "a format it doesn't know" : `format ${format}`);
+const formatZh = (format: number | null) => (format === null ? "未知格式" : `格式 ${format}`);
 
 /** What a failed read or a refusal's code says (fetch.rs, map.rs, routes.rs); an unknown one is shown as its code. */
 const reasonsEn: Record<string, string> = {
@@ -36,6 +38,11 @@ const reasonsEn: Record<string, string> = {
   rate_limited: "its source asked to wait",
   version_conflict: "the limits changed meanwhile",
   invalid_input: "Core didn't accept it",
+  // A definition format one side doesn't read (design r2 §6.5–6.6): which side is behind, and what to do.
+  spec_version: "this Core doesn't read this version's definition format (update Core, or enable a version it reads)",
+  spec_unsupported: "its definition is in a later format than this Core reads, so it sends nothing (update Core, or enable a version it reads)",
+  needs_newer_page: "this page is older than Core (refresh the page)",
+  core_error: "Core had a problem of its own before reading",
 };
 const reasonsZh: Record<string, string> = {
   timeout: "数据源没有及时回答",
@@ -68,6 +75,10 @@ const reasonsZh: Record<string, string> = {
   rate_limited: "数据源要求稍后再读",
   version_conflict: "上限在这期间被改过",
   invalid_input: "Core 没有接受",
+  spec_version: "这个 Core 读不了这个版本的定义格式（请升级 Core，或启用它能读的版本）",
+  spec_unsupported: "它的定义格式比这个 Core 能读的新，所以不发任何请求（请升级 Core，或启用它能读的版本）",
+  needs_newer_page: "这个页面比 Core 旧（请刷新页面）",
+  core_error: "读取前 Core 自身出了错",
 };
 const statusReason = (code: string, zh: boolean): string | null => {
   const http = code.match(/^(http|auth|rate_limited)_(\d{3})$/);
@@ -120,6 +131,7 @@ export const widgetText = strings(
     pausedEnableAgain: "Enable it again to read as things are now.",
     pausedFailing: (count: number, why: string) => `Paused after ${plural(count, "failed read")}: ${why}. Resume reads it again.`,
     pausedRestored: "Restored from a backup, so paused: two Cores never read at once. A backup holds no keys.",
+    pausedLater: "Paused: the version it runs is in a later definition format than this Core reads, so Core sends nothing for it. Update Core, or enable a version this Core reads.",
     setKey: "Set key",
     enableAgain: "Review and enable again",
     joined: "A read was already under way: this refresh is that read.",
@@ -159,6 +171,12 @@ export const widgetText = strings(
     perDayChange: (before: number, after: number) => `About ${before.toLocaleString()} → ${after.toLocaleString()} reads a day.`,
     noChanges: "Same definition as the running version.",
     offerRefused: (why: string) => `Can't be enabled now: ${why}.`,
+    formatPage: (format: number | null) =>
+      `This version's definition is in ${formatEn(format)}, which this page doesn't know yet. Refresh the page to review it; until then it can't be tried or enabled here.`,
+    formatPageRefused: "Core says this page is older than it for this version. Refresh the page to review it; until then it can't be tried or enabled here.",
+    formatCore: (format: number | null) =>
+      `This Core can't read this version's definition (${formatEn(format)}). Update Core to try or enable it, or enable a version this Core reads.`,
+    formatAsKept: "Its definition is shown below as Core keeps it, without reading what it reaches or sends.",
     tryOnce: "Try once",
     trying: (host: string, seconds: number) => `Reading once from ${host}… up to ${seconds} s.`,
     tryingUsage: "Reading what the quota reader has…",
@@ -233,6 +251,7 @@ export const widgetText = strings(
     pausedEnableAgain: "重新启用，按现在的情况授权后再读。",
     pausedFailing: (count, why) => `连续 ${count} 次失败后暂停：${why}。恢复后会再读。`,
     pausedRestored: "从备份恢复，所以已暂停：两个 Core 不会同时读取。备份里没有密钥。",
+    pausedLater: "已暂停：它运行的版本使用的定义格式比这个 Core 能读的新，Core 不为它发任何请求。请升级 Core，或启用这个 Core 能读的版本。",
     setKey: "设置密钥",
     enableAgain: "审阅并重新启用",
     joined: "已有一次读取在进行，这次刷新就是那一次。",
@@ -271,6 +290,10 @@ export const widgetText = strings(
     perDayChange: (before, after) => `约 ${before.toLocaleString()} → ${after.toLocaleString()} 次/天。`,
     noChanges: "与正在运行的版本定义相同。",
     offerRefused: (why) => `现在不能启用：${why}。`,
+    formatPage: (format) => `这个版本的定义是${formatZh(format)}，这个页面还不认识。请刷新页面后再审阅；在此之前，这里不能试读或启用它。`,
+    formatPageRefused: "Core 表示，对这个版本而言这个页面比它旧。请刷新页面后再审阅；在此之前，这里不能试读或启用它。",
+    formatCore: (format) => `这个 Core 读不了这个版本的定义（${formatZh(format)}）。升级 Core 后才能试读或启用它；也可以启用这个 Core 能读的版本。`,
+    formatAsKept: "下面是 Core 保存的定义原文，页面没有据此解读它会访问或发送什么。",
     tryOnce: "试读一次",
     trying: (host, seconds) => `正在从 ${host} 试读一次… 最多 ${seconds} 秒。`,
     tryingUsage: "正在读取额度读取器已有的读数…",
