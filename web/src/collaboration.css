@@ -1320,3 +1320,85 @@
     background-color var(--motion-micro) var(--ease-standard),
     color var(--motion-micro) var(--ease-standard);
 }
+
+/* R-112 M7: what the chosen template holds its executor to, under the template's choice: one line of facts, then
+   when to choose it and what is only told. */
+.collab-template-facts {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.collab-template-facts p {
+  margin: 0;
+}
+.collab-template-facts-line {
+  color: var(--ink);
+  font-size: 0.82rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.collab-template-words,
+.collab-designation-warning {
+  color: var(--coral);
+}
+/* R-112 M9: this dispatch's own model, and with one chosen what each mode leads to. */
+.collab-designation {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.collab-designation > p {
+  margin: 0;
+}
+.collab-designation-modes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 0.82rem;
+}
+.collab-designation-modes legend {
+  margin-bottom: 2px;
+  padding: 0;
+  color: var(--muted);
+}
+.collab-designation-mode {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.collab-designation-mode:has(input:checked) {
+  border-color: color-mix(in srgb, var(--green) 55%, var(--line));
+  background: var(--surface-soft);
+}
+.collab-designation-mode input {
+  margin: 3px 0 0;
+  flex: 0 0 auto;
+  accent-color: var(--green);
+}
+.collab-designation-mode span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.collab-designation-mode small {
+  color: var(--text-secondary);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.collab-designation-outcome {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.collab-designation-outcome[data-outcome="fellBack"],
+.collab-designation-outcome[data-outcome="stopped"] {
+  color: var(--coral);
+}

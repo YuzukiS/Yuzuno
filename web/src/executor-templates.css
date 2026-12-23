@@ -91,3 +91,43 @@
 .executor-templates-settings .executor-slots-actions { padding: 0 16px 12px; }
 .executor-templates-settings .executor-slots > .inline-error,
 .executor-templates-settings .executor-slots > .quiet-button { margin: 0 16px 12px; }
+/* R-112 M7: what a template holds its executors to, first on its page: what Core enforces, what applies only when
+   routing does, and what is only told. */
+.executor-templates-settings .executor-template-holds {
+  display: grid;
+  gap: 8px;
+  padding: 14px 16px;
+}
+.executor-template-holds-title {
+  margin: 0;
+  font-size: 0.86rem;
+}
+.executor-template-holds > .inline-error {
+  margin: 0;
+}
+.executor-template-holds-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+.executor-template-holds-list > div {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+.executor-template-holds-list dt {
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.executor-template-holds-list dd {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.executor-templates-settings .executor-steps-gate {
+  margin-top: 0;
+}

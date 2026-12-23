@@ -23,6 +23,7 @@ import { DataAsOf } from "./DataAsOf";
 import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
+import { DesignationProposal } from "./DesignationProposal";
 import type { Section } from "./types";
 import { isBriefSpec } from "./brief/brief-catalog";
 import { pinnable, PinsContext } from "./widget-layout";
@@ -865,6 +866,8 @@ export const SectionCard = memo(function SectionCard({
           {check ? section.check?.question ?? t.checkAsk(section.version) : section.ask.question}
         </p>
       )}
+      {/* A lead's proposal of one dispatch's model, whole, before its answer (R-112 M9). */}
+      {!replied && section.ask?.designation && <DesignationProposal section={section} />}
       {(!replied || updatedSinceReply) && (
         <div className="home-section-body">
           <SectionBody section={section} projectId={projectId} changes={blocks} />
@@ -940,6 +943,7 @@ export const SectionCard = memo(function SectionCard({
         <details className="home-replied-details">
           <summary>{updatedSinceReply ? t.question : t.questionAndDetails}</summary>
           <p className="home-question">{check ? section.check?.question ?? t.checkAsk(section.version) : section.ask!.question}</p>
+          {section.ask?.designation && <DesignationProposal section={section} />}
           {!updatedSinceReply && (
             <div className="home-section-body">
               <SectionBody section={section} projectId={projectId} changes={blocks} />

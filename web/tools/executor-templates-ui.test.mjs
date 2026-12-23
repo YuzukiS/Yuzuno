@@ -880,3 +880,85 @@ test("each template has a page of its own (YN-8 S5b): opened from its row, an ed
   await until(() => /Saved\./.test(section().textContent), "saved");
   assert.deepEqual(page.errors, []);
 });
+
+// R-112 M7: a template's page says what Core holds its executors to, what applies only while routing does, and what is
+// only told to them; words that say read only without the Read only level are said to hold nothing.
+const readOnlyLevels = [
+  { level: "read-only", label: "Read only", labelZh: "只读", codex: { permissionPreset: "read-only" }, claude: { permissionMode: "plan" }, opencode: null },
+  { level: "ask", label: "Ask you first", labelZh: "先问你", codex: { permissionPreset: "ask" }, claude: { permissionMode: "default" }, opencode: null },
+  { level: "auto", label: "Auto-approve", labelZh: "自动审批", codex: { permissionPreset: "auto" }, claude: { permissionMode: "auto" }, opencode: null },
+];
+const holdsOf = (page) => Object.fromEntries([...page.document.querySelectorAll(".executor-template-holds [data-holds]")]
+  .map((group) => [group.dataset.holds, [...group.querySelectorAll("dd")].map((dd) => dd.textContent)]));
+/** Templates answered with Core's levels, and routing `on` (a policy) or off. */
+const holdsMount = (templates, on = true) => mount((url) => {
+  if (url.includes("/routing/policy")) return [200, { version: 3, policy: { enabled: on, candidates: [], whenNone: "wait" }, limits: { candidates: 8 } }];
+  return [200, { ...view({ version: 1, templates }), levels: readOnlyLevels }];
+});
+
+test("R-112 M7: a template's page sorts what Core holds, what applies with routing, and what is only told", async () => {
+  const page = holdsMount([
+    { id: "survey", label: "只读调查", whenToChoose: "Read-only survey of the code.", permissionLevel: "auto", tier: "strong", deliveryMode: "none",
+      steps: [{ kind: "materials" }, { kind: "work" }, { kind: "gate", approver: "user" }, { kind: "result" }] },
+    { id: "reader", label: "Reader", permissionLevel: "read-only", deliveryMode: "none" },
+    { id: "fixed", label: "Fixed", harness: "claude", routing: "fixed", tier: "fast" },
+  ]);
+  page.window.renderTemplates();
+  await until(() => rows(page).length === 3, "the list");
+  assert.equal(row(page, "只读调查").querySelector(".settings-list-sub").textContent,
+    "Follows routing · Strong work · Auto-approve · No repository change · This Core host", "a row names its kind of work");
+  await openTemplate(page, "只读调查");
+  await until(() => holdsOf(page).conditional?.[0]?.includes("(it is now)"), "routing read");
+  assert.deepEqual(holdsOf(page), {
+    held: ["Permissions: Auto-approve, which Core gives each tool as its own setting.", "Runs on: This Core host."],
+    conditional: ["Tool, model and account: routing's order, while routing is on (it is now).",
+      "Kind of work (Strong work): routing gives only a candidate that takes it, while routing is on."],
+    told: ["When to choose it: for a lead choosing a template, and in its executors' dispatch materials.",
+      "Delivery (No repository change) and steps: in its executors' materials. Core doesn't track or check them.",
+      "Instructions: given to its executors with their task's materials.",
+      "A gate step: Core checks only that its approval Ask is from this task's executor and names a gate step. It doesn't stop the executor going past it."],
+  });
+  assert.equal(page.document.querySelector(".executor-template-holds-title").textContent, "What its executors are held to");
+  assert.match(page.document.querySelector(".executor-template-words").textContent,
+    /^Its words say read only, but its permission isn't Read only: that is only a request, and nothing holds its executors to it\. For Core to hold it, choose Read only under Permissions/);
+  assert.match(page.document.querySelector(".executor-steps-gate").textContent, /^A gate step: Core checks only that its approval Ask/, "said at its steps too");
+  assert.match(page.document.querySelector(".executor-template").textContent,
+    /One line a lead reads to choose this template\. Its executors find it in their dispatch materials too, not in their assignment mail\. Nothing checks it\./);
+  assert.doesNotMatch(page.document.querySelector(".executor-template").textContent, /Not sent to the executor/);
+
+  await back(page);
+  await openTemplate(page, "Reader");
+  assert.match(holdsOf(page).held[0], /^Permissions: Read only\. Core lists it only a fixed set of Yuzuno tools \(its task, Home, mail, reading Jobs\) and refuses any other call/);
+  assert.match(holdsOf(page).held[0], /it writes no file, results\/ included, starts no Job and has no network\.$/);
+  assert.equal(page.document.querySelector(".executor-template-words"), null, "Read only is held");
+  assert.equal(page.document.querySelector(".executor-steps-gate"), null, "no gate in its default steps");
+
+  await back(page);
+  await openTemplate(page, "Fixed");
+  assert.deepEqual(holdsOf(page), {
+    held: ["Permissions: each tool's own default for new Agents.", "Runs with: always Claude Code, on this host's login.", "Runs on: This Core host."],
+    told: ["When to choose it: for a lead choosing a template, and in its executors' dispatch materials.",
+      "Delivery (Pull request) and steps: in its executors' materials. Core doesn't track or check them.",
+      "Instructions: given to its executors with their task's materials.",
+      "Kind of work (Fast work): told only, as a fixed template isn't routed."],
+  }, "a fixed template has nothing conditional");
+  assert.deepEqual(puts(page), [], "reading the pages saves nothing");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-112 M7 in Chinese: routing off, and words that say 只读", async () => {
+  const page = holdsMount([{ id: "survey", label: "只读调查", permissionLevel: "auto", tier: "strong", deliveryMode: "none" }], false);
+  page.window.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
+  page.window.renderTemplates();
+  await until(() => rows(page).length === 1, "the list");
+  assert.match(row(page, "只读调查").querySelector(".settings-list-sub").textContent, /^跟随路由 · 强活 · 自动审批 · /);
+  await openTemplate(page, "只读调查");
+  await until(() => holdsOf(page).conditional?.[0]?.includes("现在关着"), "routing read");
+  const titles = [...page.document.querySelectorAll(".executor-template-holds dt")].map((dt) => dt.textContent);
+  assert.deepEqual(titles, ["系统执行", "按条件生效", "文字约定，不检查"]);
+  assert.equal(holdsOf(page).conditional[0], "运行环境、模型和账号：路由开着时按路由顺序选（现在关着：用新 Agent 的默认）。");
+  assert.equal(holdsOf(page).conditional[1], "活的种类（强活）：路由开着时，只给接这类活的候选。");
+  assert.match(page.document.querySelector(".executor-template-words").textContent, /^它的文字写着「只读」，但权限不是「只读」：这只是请求，没有任何机制约束执行者。/);
+  assert.match(page.document.querySelector(".executor-template").textContent, /一行字，负责人据此选模板。执行者的派发材料里也有它，派发邮件正文里没有。Core 不据此检查什么。/);
+  assert.deepEqual(page.errors, []);
+});

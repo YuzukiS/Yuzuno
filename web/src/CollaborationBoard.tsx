@@ -43,7 +43,11 @@ import { relative } from "./home/format";
 import { settleWhenLanded } from "./settle";
 import { useLanguage, useStrings } from "./i18n";
 import { boardText } from "./collaboration-text";
-import { readExecutorTemplates, type ExecutorTemplatesView } from "./executor-templates";
+import { DEFAULT_LEVELS, readExecutorTemplates, type ExecutorTemplatesView, type LevelInfo } from "./executor-templates";
+import { readPolicy, type Policy } from "./executor-routing";
+import { executorInput, notDesignatable, type DesignationInput } from "./designation";
+import { DesignationField, DesignationOutcome } from "./DispatchDesignation";
+import { TemplateFactsLine } from "./TemplateFacts";
 import { harnessNames } from "./storage-overview";
 import { executorChoiceText, type ExecutorChoice } from "./executor-choice";
 import { lifecycleText, stateDetail, stateLabel, type ExecutorLifecycle } from "./executor-lifecycle";
@@ -80,6 +84,8 @@ export type ExecutorSlot = {
   urgent?: boolean;
   /** How `auto` chose its machine, when it did (T-35 S3b). */
   choice?: ExecutorChoice | null;
+  /** Why routing chose its candidate (YN-34 S3b2), with a designated one's outcome (R-112 M9); absent from older Cores. */
+  route?: unknown;
 };
 export interface SharedTask {
   github?: GitHubLink[];
@@ -1478,6 +1484,13 @@ function TaskPane({
   const [templates, setTemplates] = useState<ExecutorTemplatesView["available"] | null>(null);
   const [general, setGeneral] = useState<ExecutorTemplatesView["general"]>(undefined);
   const [templatesError, setTemplatesError] = useState("");
+  // What each permission level is, as the templates' view says (for the chosen template's line, R-112 M7).
+  const [levels, setLevels] = useState<LevelInfo[]>(DEFAULT_LEVELS);
+  // The routing policy, for whether this dispatch can designate a model and which (R-112 M9); null while unread.
+  const [policy, setPolicy] = useState<Policy | null>(null);
+  const [policyError, setPolicyError] = useState("");
+  // The user's own designation for this dispatch: none (routing's order) by default.
+  const [designation, setDesignation] = useState<DesignationInput | null>(null);
   const [instruction, setInstruction] = useState("");
   const [urgent, setUrgent] = useState(false);
   const [comment, setComment] = useState("");
@@ -1577,14 +1590,27 @@ function TaskPane({
       .then((view) => {
         setTemplates(view.available);
         setGeneral(view.general);
+        setLevels(view.levels);
       })
       .catch((error) => {
         if (read.signal.aborted) return;
         setTemplates([]);
         setTemplatesError(errorText(error));
       });
+    setPolicy(null);
+    setPolicyError("");
+    readPolicy(read.signal)
+      .then((view) => setPolicy(view.policy))
+      .catch((error) => {
+        if (!read.signal.aborted) setPolicyError(errorText(error));
+      });
     return () => read.abort();
   }, [templatesFor]);
+  // The template chosen (none: a general executor, which follows routing), and the designation this dispatch carries:
+  // only where it can take one, and only a candidate the policy has enabled now.
+  const chosenTemplate = templateId ? templates?.find(({ template }) => template.id === templateId)?.template ?? null : null;
+  const designated = designation && !notDesignatable(policy, chosenTemplate)
+    && policy?.candidates.some((c) => c.enabled === true && c.id === designation.candidateId) ? designation : null;
   const changed = (next: SharedTask) => {
     if (!alive.current) return;
     setDetail((previous) =>
@@ -1632,7 +1658,7 @@ function TaskPane({
       {
         taskId: id,
         expectedVersion: version,
-        ...(from === "agent" ? { toAgentId } : { executor: templateId ? { templateId } : {} }),
+        ...(from === "agent" ? { toAgentId } : { executor: executorInput(templateId, designated) }),
         priority: urgent ? "urgent" : "normal",
         ...(instruction.trim() ? { body: instruction.trim() } : {}),
       },
@@ -1641,6 +1667,7 @@ function TaskPane({
       setDispatching(false);
       setInstruction("");
       setUrgent(false);
+      setDesignation(null);
       setNotice("sent");
       changed(answer.task);
     }
@@ -1925,6 +1952,8 @@ function TaskPane({
                 <span>{task.assignee?.name || t.notAssigned}</span>
               )}
             </div>
+            {/* A designated model and what became of it: given, fell back and where, or stopped, with why (R-112 M9). */}
+            <DesignationOutcome route={task.executorSlot?.route} />
             <div className="collab-task-actions">
               <button className="secondary-button" onClick={() => openJobs({taskId:task.id})}>{t.relatedJobs}</button>
               {/* A reference in an Agent's draft (T-152), unlike Give to agent below. */}
@@ -1937,6 +1966,7 @@ function TaskPane({
                   setToAgentId(task.assigneeAgentId || "");
                   setFrom("agent");
                   setTemplateId("");
+                  setDesignation(null);
                   setShortName(task.shortName || "");
                   setUrgent(false);
                   mutation.clearError();
@@ -2010,6 +2040,22 @@ function TaskPane({
                   {templatesError ? <ErrorNote text={t.templatesUnread(templatesError)} />
                     : templates?.length === 0 ? <p className="collab-hint">{t.noTemplates}</p>
                     : <p className="collab-hint">{t.templateHint}</p>}
+                  {/* What the chosen one holds its executor to, and what it only tells it (R-112 M7). */}
+                  {templates && (templateId === "" || chosenTemplate) && (
+                    <TemplateFactsLine template={chosenTemplate} routingOn={policy ? policy.enabled : null} levels={levels} />
+                  )}
+                  {/* This dispatch's own model, through routing only (R-112 M9). */}
+                  {templates && (templateId === "" || chosenTemplate) && (
+                    <DesignationField
+                      policy={policy}
+                      error={policyError}
+                      template={chosenTemplate}
+                      generalLabel={general?.label ?? t.general}
+                      value={designated}
+                      onChange={setDesignation}
+                      disabled={mutation.pending}
+                    />
+                  )}
                   <ShortNameField t={t} value={shortName} onChange={setShortName} />
                 </>
               )}

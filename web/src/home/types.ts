@@ -129,6 +129,9 @@ export type Section = {
     /** A lead's proposal of a new request (YN-237 ④), made under request R-`request`: what the new request would say.
      * Its options are new, merge and later; on "new" Core opens it. Absent from older Cores and for every other ask. */
     proposal?: AskProposal;
+    /** A lead's proposal to designate one routing candidate, one model, for one dispatch of a task (R-112 M9): only the
+     * user's "approve" on this version lets that dispatch use it, once. Absent from older Cores and for every other ask. */
+    designation?: import("../designation").DesignationProposal;
     /** The user's notes on this ask (YN-213, "Wait, what?"), newest first, at most 5: words and what they
      * attached, sent to an Agent without answering. Kept apart from the reply; absent without any, and from
      * older Cores. */
