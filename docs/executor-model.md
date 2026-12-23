@@ -223,11 +223,14 @@ not a template's or a Project's.
   saved. Saving (the page's save bar, or **Save templates** where the
   editor stands alone) saves the new templates like any other edit. A
   preset is never stored as one. No Agent saves presets; a lead changes
-  templates as below. The presets set no permission level, so "read-only"
-  in the investigation, decision memo and design says what their executors
-  do, and nothing enforces it. A template given **Read only** has Core and
-  its harness enforce it, which also keeps its executors from writing any
-  file, such as a memo under `results/`.
+  templates as below. The investigation, decision memo and design presets
+  set no permission level (only the runbook does, as above): what they say
+  of not changing the repository ("read-only" in the investigation) is an
+  instruction, which nothing enforces. A template given **Read only**
+  (`read-only`) has Core and its harness enforce it, and takes away more
+  than those instructions do: its executors start no Job (the investigation
+  allows Jobs that only measure) and write no file, such as a memo under
+  `results/`.
 - **The editor.** Each template is a card: its label, harness and when to
   choose it; its delivery, chosen from three cards; its steps, shown as its
   delivery's default until you choose **Change the steps**, then one row

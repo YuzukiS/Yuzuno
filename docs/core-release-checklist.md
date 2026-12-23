@@ -76,7 +76,7 @@ Run `baseline`. It downloads the previous release's signed descriptor and checks
    - changes by feature, one line per task;
    - known limits.
    
-   Keep to the Lead's must-include items. `init` refuses notes over 32,768 bytes, counted in UTF-8: a Chinese character takes 3.
+   Keep to the Lead's must-include items. `init` refuses notes over 32,768 bytes of UTF-8, in which a common Chinese character takes 3.
 5. **Review string.** Complete `review-string-draft.txt`:
    - fill `{{QUEUE: …}}` from each PR's merge-queue entry (`merge_list`: policy, gate, review merges, binaries);
    - give each `{{WHY #n}}` its reason.

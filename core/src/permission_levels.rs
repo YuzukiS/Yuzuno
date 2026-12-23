@@ -430,11 +430,14 @@ fn check_rules<'p>(id: &str, ours: &[(&str, &str, &str)], probes: impl Iterator<
     Ok(())
 }
 
-/// Whether an executor of `harness` keeps level `id` as a level, in
-/// `agent_permission_levels`, for each start to read: OpenCode's and dsh's
-/// starts apply the level itself (`opencode_config`, `dsh_agent::level_of`), and
-/// read-only is kept on every harness, whose start applies more than a mode. Codex
-/// and Claude Code take any other level as their own permission instead.
+/// Whether an executor of `harness` at level `id` has the level stored as a
+/// level, in `agent_permission_levels`, for each start to read: OpenCode's and
+/// dsh's starts apply the level itself (`opencode_config`,
+/// `dsh_agent::level_of`), and a read-only start applies more than a mode,
+/// whatever the harness. Codex and Claude Code store any other level as their
+/// own permission instead. This is how a level is stored, not whether the
+/// harness keeps it: `keeps` (by `native`) says that, and dsh doesn't keep
+/// read-only.
 pub(crate) fn kept_as_level(harness: &str, id: &str) -> bool {
     matches!(harness, "opencode" | "dsh") || id == READ_ONLY
 }
