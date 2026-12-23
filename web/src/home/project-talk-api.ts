@@ -203,7 +203,31 @@ export type SplitLink = { n: number; followUp: number; at: string };
  * R-45), as its author named them; null, or none from an older Core, when it named none. `answerOnly`: the front desk
  * declared it answers them as questions alone (R-86 ③), so they took back nothing delivered; absent otherwise.
  */
-export type RequestNote = { n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; answerOnly?: boolean };
+export type RequestNote = {
+  n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; answerOnly?: boolean;
+  /** Its whole answer under it (R-118), as only the request's page reads it; none for a note alone, or from an older Core. */
+  detail?: ReplyDetail | null;
+};
+
+/** A point of a whole answer (R-118): its number as the user answers by it, its title, its verdict when it has one. */
+export type ReplyPoint = { n: number; title: string; verdict?: "yes" | "later" | "no"; text: string };
+
+/**
+ * The Ask a whole answer links (R-118, detail.rs `shown`): its key and identity on Home, the round it was linked in
+ * (`since`, which that Ask's line on the request's page carries as `at`), its title in that round and where that round
+ * stands now. `reasked`: a newer round asks something else; `gone`: no longer kept on Home.
+ */
+export type ReplyAskLink = {
+  key: string; sectionId: number; since: string; title: string;
+  state: "open" | "replied" | "resolved" | "reasked" | "gone";
+};
+
+/**
+ * A front desk note's whole answer (R-118, design v3 §2), as Core kept it: Markdown text (as written, cleaned when drawn),
+ * numbered points by number, one display-only yuzuno-ui block (checked again when drawn, so typed as read) and the Ask
+ * where the decision is made. Any part may be missing.
+ */
+export type ReplyDetail = { text?: string; points?: ReplyPoint[]; ui?: unknown; ask?: ReplyAskLink };
 
 /** A request as the Project's page reads it (project_requests.rs `view`). */
 export type ProjectRequest = {

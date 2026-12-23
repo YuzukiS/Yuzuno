@@ -26,9 +26,10 @@ import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  askTitle, askUnits, authorOf, deckUnits, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
-  type ProjectBlock, type RequestBlock, type TaskRow, type Who,
+  askTitle, askUnits, authorOf, deckUnits, followMarks, followUpNote, hasDetail, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact,
+  type BlockFollowUp, type BlockGroup, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
+import { ReplyDetail } from "./ReplyDetail";
 import { SectionCard } from "./SectionCard";
 import { withoutFormIds } from "./AskReply";
 import { HistoryBodyState } from "./HistoryBodyState";
@@ -380,7 +381,11 @@ export function When({ at, stale = false }: { at: string | null | undefined; sta
  * The fact's line and the line under it (§3.2). A settled request's line under it says so first (R-30): waiting for
  * the user's confirmation, or confirmed by them, then when they confirmed it.
  */
-function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null }) {
+function FactLines({ fact, own, settle, confirmedAt, reply }: {
+  fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null;
+  /** Where the front desk's answer's whole answer is drawn under it (R-118): its request, the Asks shown under it, and a step to one. */
+  reply?: { request: ProjectRequest; asks: readonly Section[]; onDecide: (key: string) => void };
+}) {
   const language = useLanguage();
   const t = blockText(language);
   const agents = useContext(CardAgents);
@@ -449,11 +454,20 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
     const mark = <span className="request-block-settle" data-confirmation={settle}>{t.fact.settle[settle]}</span>;
     meta = settle === "confirmed" && confirmedAt ? <>{mark} · <When at={confirmedAt} /></> : meta ? <>{mark} · {meta}</> : mark;
   }
-  return (
+  const line = (
     <p className="request-block-fact-text">
       <span className="request-block-fact-line">{text}</span>
       {meta && <span className="request-block-fact-meta">{meta}</span>}
     </p>
+  );
+  // The front desk's answer with its whole answer (R-118, design v3 §6.2): drawn under its words, in place.
+  const note = fact.kind === "answered" ? fact.note : null;
+  if (!reply || !note || !hasDetail(note.detail)) return line;
+  return (
+    <>
+      {line}
+      <ReplyDetail key={`${reply.request.id}:${note.n}`} request={reply.request} note={note} place="fact" asks={reply.asks} onDecide={reply.onDecide} />
+    </>
   );
 }
 
@@ -719,9 +733,12 @@ export function RequestBlockView({
   const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.delivery);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.delivery && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
-  const factLine = factSaid || settleSaid ? <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
+  const factLine = factSaid || settleSaid ? (
+    <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt}
+      reply={{ request, asks: block.asks, onDecide: decide }} />
+  ) : null;
   const openResult = (item: Deliverable, from: HTMLElement) => {
     if (item.kind === "report") {
       // The version the line says, as its line under Details opens it (reportOpens): one in History is that one, never
@@ -979,7 +996,8 @@ export function RequestBlockView({
               </div>
             </>
           ) : (
-            <RequestThread request={request} follow={block.follow} now={look.now} stamp={block.last} focus={focus} landed={landed} common={common} />
+            <RequestThread request={request} follow={block.follow} now={look.now} stamp={block.last} focus={focus} landed={landed} common={common}
+              asks={block.asks} onDecide={decide} />
           )}
         </div>
       )}
@@ -1131,9 +1149,11 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
  * ones it names stay marked, and flash once as it lands (not under reduced motion). A follow-up it does not have lands
  * on the conversation itself.
  */
-function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
+function RequestThread({ request, follow, now, stamp, focus, landed, common, asks, onDecide }: {
   request: ProjectRequest; follow: BlockFollowUp | null; now: RequestBlock["look"]["now"]; stamp: number; focus: ThreadFocus | null;
   landed: MutableRefObject<number>; common: BlockCommon;
+  /** The Asks shown under the request, and a step to one: where a note's whole answer leads (R-118). */
+  asks: readonly Section[]; onDecide: (key: string) => void;
 }) {
   const language = useLanguage();
   const t = blockText(language);
@@ -1356,6 +1376,11 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
                 <span><NoteText text={item.note.note} own={request.n} /></span>
                 <When at={at} />
                 <Tags tags={noteTags(item.note)} />
+                {/* Its whole answer, once, in place (R-118, design v3 §6.5). */}
+                {hasDetail(item.note.detail) && (
+                  <ReplyDetail key={`${request.id}:${request.notes.indexOf(item.note) + 1}`} request={request} note={followUpNote(request, item.note)}
+                    place="thread" asks={asks} onDecide={onDecide} />
+                )}
               </li>
             );
           case "line":

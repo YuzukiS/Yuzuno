@@ -1,0 +1,172 @@
+/* A front desk's whole answer under its note (R-118, design v3 §6.6): the index and its tools line under the note, then,
+   opened, an embedded box in the same column. A thin edge all round on the card's own ground, never a side bar (R-38
+   §2.7); the deliverables beside it on a wide card stay where they are. */
+.reply-detail {
+  display: grid;
+  gap: 3px;
+  flex: 1 0 100%;
+  min-width: 0;
+  margin-top: 2px;
+}
+.request-thread > li > .reply-detail {
+  grid-column: 2 / -1;
+}
+@media (max-width: 640px) {
+  .request-thread > li > .reply-detail {
+    grid-column: 1 / -1;
+  }
+}
+.reply-index {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  color: var(--ink);
+}
+.reply-index-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+.reply-index-name {
+  color: var(--home-ink-2);
+  font-size: .9em;
+  white-space: nowrap;
+}
+.reply-index-group[data-verdict="yes"] > .reply-index-name {
+  color: var(--home-new);
+  font-weight: 600;
+}
+.reply-index-item {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.reply-index-item > [aria-hidden] {
+  margin-right: 2px;
+}
+.reply-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 12px;
+  min-width: 0;
+}
+.reply-tools > .talk-link,
+.reply-tools > .reply-ask {
+  padding-left: 0;
+  padding-right: 0;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.reply-toggle .chev {
+  flex: none;
+  transition: transform var(--motion-micro) var(--ease-standard);
+}
+.reply-toggle[aria-expanded="true"] .chev {
+  transform: rotate(90deg);
+}
+.reply-ask {
+  color: var(--home-ink-2);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+/* A decision to make: the attention colour, the one solid mark of a to-do (R-38 §2.7). */
+.reply-ask[data-ask="decide"] {
+  color: var(--home-attention-ink);
+  font-weight: 600;
+}
+.reply-ask:is([data-ask="stale"], [data-ask="gone"]) {
+  color: var(--home-attention-ink);
+}
+.reply-body {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--home-surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.reply-body:focus {
+  outline: none;
+}
+.reply-body:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 1px;
+}
+.reply-body .prose {
+  min-width: 0;
+}
+.reply-body .prose pre {
+  max-height: 220px;
+  overflow: auto;
+}
+.reply-body .prose table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.reply-ui {
+  min-width: 0;
+  overflow-x: auto;
+}
+.reply-points {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reply-point {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.reply-point-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.reply-point-n {
+  font-weight: 400;
+}
+.reply-verdict {
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--home-ink-2);
+  font-size: .85em;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.reply-verdict[data-verdict="yes"] {
+  border-color: color-mix(in srgb, var(--state-done, var(--green)) 60%, var(--line));
+  color: var(--ink);
+}
+.reply-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+  color: var(--home-ink-2);
+  font-size: .9em;
+}
+.reply-foot > .talk-link {
+  padding-left: 0;
+  padding-right: 0;
+}

@@ -850,7 +850,8 @@ test("R-43 with no progress yet, the front desk's newest reply is in the first l
   const r42 = request(42, 6, "doing", [withTask(routed(null, "YN-230", "doing", lead))], { notes });
   const b = block(pageBlocks([r42], []).blocks, 42);
   assert.equal(b.fact.kind, "working");
-  assert.deepEqual([b.now, b.reply], [null, { text: said, by: desk, at: at(3) }], "its newest note, trimmed");
+  assert.deepEqual([b.now, b.reply], [null, { text: said, by: desk, at: at(3),
+    note: { n: 2, note: ` ${said} `, by: desk, at: at(3), replyTo: null, detail: null } }], "its newest note, trimmed; the note itself, second, with no whole answer (R-118)");
   // A card written after the reply: the card's line stands, and the reply is in the conversation.
   const later = section("yn-230", "status", "规则已写好", 2, 1, lead, { status: status(1), card: binding("YN-230", "doing", lead) });
   const r42b = request(42, 6, "doing", [withTask(routed(later, "YN-230", "doing", lead))], { notes });
@@ -963,7 +964,7 @@ test("R-45 a note answers only the follow-ups its replyTo names, the newest such
   const answer1 = { note: "对，就是这个意思：本机还没看过这一轮，侧栏就先显示 Between turns。", by: desk, at: at(11), replyTo: [1] };
   const one = r44({ notes: [answer1] }).b;
   assert.deepEqual(one.follow.items.map((i) => i.state), ["answered", "waiting"]);
-  assert.deepEqual(one.follow.items[0].note, { n: 2, note: answer1.note, by: desk, at: answer1.at });
+  assert.deepEqual(one.follow.items[0].note, { n: 2, note: answer1.note, by: desk, at: answer1.at, replyTo: [1], detail: null });
   assert.equal(one.state, "followUp", "its newest still waits");
   const both = r44({ notes: [answer1, { note: "可以继续追问；漏了回来答你。", by: desk, at: at(3), replyTo: [2] }] }).b;
   assert.deepEqual(both.follow.items.map((i) => i.state), ["answered", "answered"]);

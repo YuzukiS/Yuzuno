@@ -17,6 +17,8 @@ import {
   type StaleFact,
 } from "./request-blocks";
 import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
+import { hasDetail } from "./request-blocks";
+import { ReplyDetail, replyDetailText } from "./ReplyDetail";
 
 /**
  * A request's first look (YN-237 ②; R-55, design A "正文直出"; R-87 §3.2), in English and Simplified Chinese: its newest
@@ -186,25 +188,25 @@ function laterText(facts: readonly StaleFact[], p: ReturnType<typeof progressTex
  * Words as the first look says them, cut to their lines (three, or `lines`); `expand`: once they are longer, More opens
  * them in place and Less cuts them again (R-87 §3.2 rule 2). Whether they are longer is measured where they are drawn.
  */
-function Said({ children, lines, expand = false }: { children: ReactNode; lines?: 1 | 2; expand?: boolean }) {
+function Said({ children, lines, expand = false, whole = false }: { children: ReactNode; lines?: 1 | 2; expand?: boolean; whole?: boolean }) {
   const t = lookText(useLanguage());
   const ref = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [over, setOver] = useState(false);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!expand || !el || open) return;
+    if (!expand || whole || !el || open) return;
     const measure = () => setOver(el.scrollHeight > el.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [expand, open, children]);
+  }, [expand, whole, open, children]);
   return (
     <>
-      <span ref={ref} className="request-look-said" data-lines={lines} data-open={open ? "" : undefined}>{children}</span>
-      {expand && (over || open) && (
+      <span ref={ref} className="request-look-said" data-lines={lines} data-open={open || whole ? "" : undefined}>{children}</span>
+      {expand && !whole && (over || open) && (
         <button type="button" className="talk-link request-look-more" aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? t.showLess : t.showMore}
         </button>
@@ -214,16 +216,21 @@ function Said({ children, lines, expand = false }: { children: ReactNode; lines?
 }
 
 /** One line of the first look: its label, what it says, its facts and its one step; `sub`, a quiet row under them. */
-function Line({ kind, label, children, meta, action, dim, sub, expand }: {
+function Line({ kind, label, children, meta, action, dim, sub, expand, whole, below }: {
   kind: string; label: ReactNode; children: ReactNode; meta?: ReactNode; action?: ReactNode; dim?: boolean; sub?: ReactNode; expand?: boolean;
+  /** Its words whole, never cut (a note with its whole answer under it, R-118). */
+  whole?: boolean;
+  /** Under its words at their whole width: a note's whole answer (R-118). */
+  below?: ReactNode;
 }) {
   return (
     <div className="request-look-line" data-look={kind} data-dim={dim ? "" : undefined}>
       <span className="request-look-label">{label}</span>
       <div className="request-look-text">
-        <Said expand={expand}>{children}</Said>
+        <Said expand={expand} whole={whole}>{children}</Said>
         {meta && <span className="request-look-meta">{meta}</span>}
         {sub && <div className="request-look-sub">{sub}</div>}
+        {below}
       </div>
       {action}
     </div>
@@ -412,9 +419,14 @@ export function LookLines({
             <FollowLine key={follow.latest.n} follow={follow} block={block} onResend={onResend} resending={resending} readOnly={readOnly}
               onShowFollowUp={onShowFollowUp} />
           )}
-          {follow && answer && <ReplyLine note={answer} m={follow.latest.n} block={block} />}
+          {follow && answer && <ReplyLine note={answer} m={follow.latest.n} block={block} onDecide={onDecide} />}
           {reply && block.reply && (
-            <Line kind="reply" label={<ProjectWord tip={p.follow.deskTip(nameOf(block.reply.by))}>{t.project1}</ProjectWord>} meta={<Ago at={block.reply.at} />}>
+            <Line kind="reply" label={<ProjectWord tip={p.follow.deskTip(nameOf(block.reply.by))}>{t.project1}</ProjectWord>} meta={<Ago at={block.reply.at} />}
+              whole={hasDetail(block.reply.note.detail)}
+              below={hasDetail(block.reply.note.detail) && (
+                <ReplyDetail key={`${block.request.id}:${block.reply.note.n}`} request={block.request} note={block.reply.note} place="look"
+                  asks={block.asks} onDecide={onDecide} />
+              )}>
               {block.reply.text}
             </Line>
           )}
@@ -435,11 +447,16 @@ export function LookLines({
  * "the project". While the work goes on, Core's "not delivered yet"; replied with nothing delivered since (R-61), that
  * nothing new is delivered yet.
  */
-function ReplyLine({ note, m, block }: { note: FollowUpNote; m: number; block: RequestBlock }) {
+function ReplyLine({ note, m, block, onDecide }: { note: FollowUpNote; m: number; block: RequestBlock; onDecide: (key: string) => void }) {
   const language = useLanguage();
   const t = lookText(language);
   const p = progressText(language);
+  const d = replyDetailText(language);
   const nameOf = useFollowUpName();
+  // With its whole answer (R-118, design v3 §6.4): its words whole, the answer under them, and the other follow-ups it
+  // replies to said beside it. Without one, as before (R-87 §3.2 rule 2).
+  const detail = hasDetail(note.detail);
+  const others = detail ? (note.replyTo ?? []).filter((one) => one !== m) : [];
   // Followed up and replied, nothing delivered since (R-61): said as such, not as settled.
   const redo = block.state === "followUp";
   const settled = block.group === "done" || block.request.state === "done" || block.state === "accept";
@@ -450,10 +467,13 @@ function ReplyLine({ note, m, block }: { note: FollowUpNote; m: number; block: R
       meta={
         <>
           <Ago at={note.at} />
+          {others.length > 0 && <span className="request-look-also">{d.alsoReplies(others)}</span>}
           {!settled && <span className="request-look-tag" data-state={redo ? "redo" : "undelivered"}>{redo ? t.redo : t.undelivered}</span>}
         </>
       }
       expand
+      whole={detail}
+      below={detail && <ReplyDetail key={`${block.request.id}:${note.n}`} request={block.request} note={note} place="look" asks={block.asks} onDecide={onDecide} />}
     >
       <NoteText text={note.note} own={block.request.n} />
     </Line>
