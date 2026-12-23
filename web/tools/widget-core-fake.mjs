@@ -21,6 +21,26 @@ export const priceSpec = (extra = {}) => ({
   display: { metrics: [{ label: "Coin", path: "/coin/usd", unit: "USD" }], history: { path: "/coin/usd", label: "Coin" } },
   ...extra,
 });
+/** A definition of a later format (design r2 §2.1, synthetic hosts): two reads on one host, the city's coordinates
+ * first. Its `source` and `display` are where spec 1 has them. */
+export const chainSpec = (extra = {}) => ({
+  spec: 2, title: "Weather by city", intervalMinutes: 30, size: "small",
+  inputs: { city: { type: "text", value: "Berlin", maxLength: 64 } },
+  before: [{ id: "geo", source: { type: "http", url: `https://${WEATHER}/v1/geocode?name={city}&count=1`, headers: { accept: "application/json" } },
+    keep: { lat: { path: "/results/0/latitude", type: "number", min: -90, max: 90 }, lon: { path: "/results/0/longitude", type: "number", min: -180, max: 180 } },
+    cacheMinutes: 1440 }],
+  source: { type: "http", url: `https://${WEATHER}/v1/now?lat={geo.lat}&lon={geo.lon}`, headers: { accept: "application/json" } },
+  display: { metrics: [{ label: "Now", path: "/current/temp", unit: "°C", decimals: 1 }], history: { path: "/current/temp", label: "Now" } },
+  attribution: { text: "Weather data: Example Weather (synthetic)", url: `https://${WEATHER}/` },
+  ...extra,
+});
+/** A definition of a format no Core has yet: no `source`, no `display`, parts this page has never seen. */
+export const unknownSpec = (extra = {}) => ({
+  spec: 7, title: { en: "Coin range" }, intervalMinutes: "15", size: "huge",
+  steps: [{ get: `https://${PRICES}/v9/chart?days=7`, keep: ["/prices"] }],
+  transform: { lang: "js", code: "function transform(input) { return { metrics: [] }; }" },
+  ...extra,
+});
 export const usageSpec = (extra = {}) => ({
   spec: 1, title: "Usage left", intervalMinutes: 5, size: "wide",
   source: { type: "quota", show: ["claude", "codex"] }, display: { quota: "weekLeft" },
@@ -80,10 +100,15 @@ function mapped(spec, answer, previous = null) {
  * The Core's state: `widgets` (each with its versions), `keys`, `limits`,
  * `sources` (host → {json} | {fail: code, retryAfter?}) and `usage`
  * ({accounts: [{scope, label, account}], read: bool, left: {scope: percent}}).
- * `clock()` gives now in ms.
+ * `clock()` gives now in ms. `specs`: the definition formats this Core reads; one of another is refused as
+ * spec.rs does (`spec_version`), and a run of it pauses as the 2-0 Core does (`spec_unsupported`). A format above 1
+ * that it reads asks for a newer page than one that sends a trial or enable of spec 1's shape (`needs_newer_page`,
+ * design r2 §5.2–5.3). `refuse` (trial | enable | resume → code) makes that route refuse with the code.
  */
-export function widgetCore({ clock = () => Date.now() } = {}) {
+export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
   const state = {
+    specs,
+    refuse: new Map(),
     widgets: new Map(),
     keys: new Map(),
     limits: { version: 1, minIntervalMinutes: 5, maxActive: 10, concurrency: 4, perHostConcurrency: 1, requestTimeoutSeconds: 15,
@@ -97,6 +122,13 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
     runs: 0,
   };
   const now = () => clock();
+  const reads = (spec) => state.specs.includes(spec?.spec);
+  const later = (spec) => Number.isSafeInteger(spec?.spec) && spec.spec > 1;
+  const specRefused = (spec) => refused(400, "spec_version", `this Core reads widget definitions of spec 1${later(spec) ? `, not spec ${spec.spec}` : ""}`);
+  const refusal = (route) => {
+    const code = state.refuse.get(route);
+    return code ? refused(code === "spec_version" ? 400 : 409, code, `refused by this stand-in for ${route}`) : null;
+  };
 
   function draft(id, spec, { author = "agent-1", createdAt = now() } = {}) {
     let widget = state.widgets.get(id);
@@ -116,6 +148,11 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
   function offer(widget, version) {
     const stored = widget.versions.find((v) => v.version === version);
     const spec = stored.spec;
+    if (!reads(spec)) return { error: "spec_version", message: specRefused(spec).body.message };
+    // A later format this Core reads without a source of spec 1's shape: what it reaches, as it would say.
+    if (typeof spec.source?.url !== "string" && spec.source?.type !== "quota") {
+      return { version, hash: stored.hash, targets: [PRICES], account: "", slots: [], requestsPerDay: 0 };
+    }
     if (spec.source.type === "quota") {
       if (!state.usage.read) return { error: "quota_unread", message: "quota_unread: claude-swap's accounts have not been read yet; try the widget first" };
       const accounts = state.usage.accounts.filter((a) => spec.source.show.includes(a.scope));
@@ -138,7 +175,7 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
   const view = ({ slot, host, keyVersion, setAt }) => ({ slot, host, keyVersion, setAt });
 
   // routes.rs `view`: a usage widget's time is its readings' (stale after 600 s), an HTTPS one's after twice its interval.
-  const stale = (spec, observedAt) => now() - Date.parse(observedAt) > (spec.source.type === "quota" ? 600_000 : 2 * spec.intervalMinutes * 60_000);
+  const stale = (spec, observedAt) => now() - Date.parse(observedAt) > (spec.source?.type === "quota" ? 600_000 : 2 * spec.intervalMinutes * 60_000);
   function list() {
     return [...state.widgets.values()].map((widget) => {
       const latest = widget.versions[widget.versions.length - 1];
@@ -172,6 +209,19 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
     const stored = widget.versions.find((v) => v.version === widget.enabled.version);
     const spec = stored.spec;
     const runId = `run-${++state.runs}`;
+    if (!reads(spec)) {
+      // schedule.rs `execute`: a later spec pauses at once, sending nothing, keeping the last snapshot; any other
+      // definition it can't read is core_error, tried again after a minute.
+      const observedAt = at(now());
+      const reason = later(spec) ? "spec_unsupported" : "core_error";
+      Object.assign(widget, { failures: widget.failures + 1, lastError: reason, lastErrorAt: observedAt });
+      if (reason === "spec_unsupported") Object.assign(widget, { state: "paused", pausedReason: "failing", pausedBy: null, nextDue: null, retryAt: null });
+      else widget.retryAt = at(now() + 60_000);
+      widget.runs = [{ id: runId, slot: runId, trigger, missed: 0, status: "failed", reason, startedAt: observedAt, finishedAt: observedAt },
+        ...widget.runs].slice(0, 5);
+      state.announced++;
+      return runId;
+    }
     const answer = read(spec);
     const observedAt = at(now());
     let body = answer.usage;
@@ -235,10 +285,15 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
       const made = offer(widget, stored.version);
       return { body: { ...stored, ...(made.error ? { offerError: made } : { offer: made }) } };
     }],
-    ["POST", /^\/widgets\/([^/]+)\/versions\/(\d+)\/trial$/, ([id, v]) => {
+    ["POST", /^\/widgets\/([^/]+)\/versions\/(\d+)\/trial$/, ([id, v], body) => {
       const widget = state.widgets.get(id);
       const stored = widget?.versions.find((x) => x.version === Number(v));
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${v}`);
+      // schedule.rs `trial`: the definition is read before the cooldown; a later one asks for its scope (§5.2).
+      if (!reads(stored.spec)) return specRefused(stored.spec);
+      if (later(stored.spec) && !body?.hash) return refused(409, "needs_newer_page", `version ${v} of widget ${id} is tried with the scope a newer page shows`);
+      const forced = refusal("trial");
+      if (forced) return forced;
       const key = `${id}#${v}`;
       const last = state.trials.get(key);
       const cooldown = state.limits.refreshCooldownSeconds * 1000;
@@ -281,6 +336,10 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
       const widget = state.widgets.get(id);
       const stored = widget?.versions.find((x) => x.version === body.version);
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${body.version}`);
+      if (!reads(stored.spec)) return specRefused(stored.spec);
+      if (later(stored.spec)) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
+      const forced = refusal("enable");
+      if (forced) return forced;
       if (stored.spec.intervalMinutes < state.limits.minIntervalMinutes) {
         return refused(400, "interval", `version ${body.version} reads every ${stored.spec.intervalMinutes} minutes; the shortest the limits allow is ${state.limits.minIntervalMinutes}`);
       }
@@ -311,6 +370,11 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
       if (!widget) return refused(404, "not_found", `no widget ${id}`);
       if (!widget.enabled) return refused(409, "not_enabled", `widget ${id} was never enabled; only the user enables a version`);
       if (widget.state === "active") return { body: { resumed: false } };
+      const forced = refusal("resume");
+      if (forced) return forced;
+      // authorize.rs `resume`: the version it runs is read first.
+      const running = widget.versions.find((v) => v.version === widget.enabled.version);
+      if (!reads(running.spec)) return specRefused(running.spec);
       const made = offer(widget, widget.enabled.version);
       if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
       if (made.account !== widget.enabled.account) {
@@ -352,5 +416,16 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
     return null;
   }
 
-  return { state, draft, run, handle, list, digest };
+  /** What a newer Core left before a rollback: `version` enabled as it offered it then, whatever this Core reads. */
+  function enabledByNewer(id, version) {
+    const widget = state.widgets.get(id);
+    const stored = widget.versions.find((v) => v.version === version);
+    widget.enabled = { version, hash: stored.hash, targets: [WEATHER], account: "", grantedAt: at(now()) };
+    Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, lastError: null, retryAt: null,
+      nextDue: at(now() + 30 * 60_000) });
+    state.announced++;
+    return widget;
+  }
+
+  return { state, draft, run, handle, list, digest, enabledByNewer };
 }

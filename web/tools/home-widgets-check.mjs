@@ -7,7 +7,9 @@
 // light English, 1440 dark Chinese, 390 light Chinese and 390 dark English:
 // nothing wider than its box, a phone's targets 40 px, no key in the page or
 // its storage, no request to a source and none to Core but the widget reads
-// and the user's own actions; an older Core leaves Home as it was.
+// and the user's own actions; an older Core leaves Home as it was. A version of a later definition format (design
+// r2 §6.5–6.6, 2-0w), on this Core and on a newer one: the review says which side is behind, and no click, tap or
+// key sends a trial or an enable; a widget Core paused for one keeps its last data and offers no Resume.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-widgets-check.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -15,7 +17,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
-import { PRICES, WEATHER, priceSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
+import { PRICES, WEATHER, chainSpec, priceSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -81,12 +83,17 @@ const words = {
     section: "Home widgets", replace: "Replace", saved: "Key saved in prices-demo. Nothing resumed or enabled with it.", settingsHome: "Home",
     usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause",
     reviewV2: "Review version 2", enableV2: "Enable version 2",
-    recheck: "The accounts changed after you confirmed them. Check them again to enable this widget." },
+    recheck: "The accounts changed after you confirmed them. Check them again to enable this widget.",
+    pausedLater: "Paused: the version it runs is in a later definition format than this Core reads, so Core sends nothing for it.",
+    coreBehind: "This Core can't read this version's definition (format 2).", pageBehind: "which this page doesn't know yet. Refresh the page",
+    resume: "Resume" },
   zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
     authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
     section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
     usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停",
-    reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。" },
+    reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。",
+    pausedLater: "已暂停：它运行的版本使用的定义格式比这个 Core 能读的新，Core 不为它发任何请求。",
+    coreBehind: "这个 Core 读不了这个版本的定义（格式 2）。", pageBehind: "这个页面还不认识。请刷新页面后再审阅", resume: "恢复" },
 };
 
 async function run({ width, height, theme, lang, old = false }) {
@@ -342,6 +349,100 @@ async function run({ width, height, theme, lang, old = false }) {
     const granted = core.state.usage.accounts.map((a) => a.account).sort().join(",");
     assert.deepEqual(usageEnables().map((x) => [x.body.version, x.body.account]), [[2, granted]], `${tag}: one enable, of the group confirmed`);
     check(`${tag}: a usage group confirmed for other accounts is confirmed again, then enabled once as shown`, { enable: usageEnables()[0].body });
+
+    // W0 (design r2 §6.5–6.6, 2-0w): a draft of a later format, and a widget a newer Core enabled with one before a
+    // rollback, which this Core paused at its first run.
+    core.draft("city", chainSpec({ title: "Weather by city" }), { author: "agent-1" });
+    core.draft("tide", weatherSpec({ title: "Tide" }), { author: "agent-1", createdAt: Date.now() - 86_400_000 });
+    const tideOffer = core.handle("GET", "/widgets/tide/versions/1").body.offer;
+    core.handle("POST", "/widgets/tide/enable", { version: 1, hash: tideOffer.hash, targets: tideOffer.targets, account: tideOffer.account });
+    core.run(core.state.widgets.get("tide"));
+    core.draft("tide", chainSpec({ title: "Tide" }), { author: "agent-1" });
+    core.run(core.enabledByNewer("tide", 2));
+    const sourceReads = core.state.reads.length;
+    const triedOrEnabled = () => report.writes.filter((x) => x.tag === tag && /\/(trial|enable)$/.test(x.path) && /\/(city|tide)\//.test(x.path));
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    await card("city").waitFor({ timeout: 20_000 });
+    await card("tide").waitFor();
+    const tide = card("tide");
+    assert.equal(await tide.getAttribute("data-state"), "paused");
+    assert.ok((await tide.innerText()).includes(w.pausedLater), `${tag}: the pause of a later format, said`);
+    assert.equal(await tide.locator(".home-bg-data").count(), 1, `${tag}: its last data stays`);
+    assert.equal(await tide.getByRole("button", { name: w.resume, exact: true }).count(), 0, `${tag}: no Resume Core would refuse`);
+    assert.deepEqual(await fits(".home-widget-column"), [], `${tag}: nothing in My widgets wider than its box, with them`);
+    await tide.scrollIntoViewIfNeeded();
+    await shot("later-card", tide);
+    const reviewCity = card("city").getByRole("button", { name: w.review, exact: true });
+    await reviewCity.scrollIntoViewIfNeeded();
+    if (phone) await reviewCity.tap();
+    else { await reviewCity.focus(); await page.keyboard.press("Enter"); }
+    const formatNotice = dialog.locator(".home-bg-format");
+    await formatNotice.waitFor();
+    assert.equal(await formatNotice.getAttribute("data-side"), "core");
+    assert.ok((await formatNotice.innerText()).includes(w.coreBehind), `${tag}: Core said to be behind`);
+    const tryCity = dialog.getByRole("button", { name: w.tryOnce });
+    const enableCity = dialog.getByRole("button", { name: w.enable });
+    assert.equal(await tryCity.isDisabled(), true);
+    assert.equal(await enableCity.isDisabled(), true);
+    assert.equal(await dialog.locator(".home-bg-facts").count(), 0, `${tag}: nothing read from it as if known`);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the later-format review fits`);
+    if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: its buttons are 40 px`);
+    await shot("format-core");
+    // Pressed every way a user can: a forced click or tap on each, and the keyboard through the whole dialog.
+    for (const button of [tryCity, enableCity]) {
+      if (phone) await button.tap({ force: true }); else await button.click({ force: true });
+    }
+    let reached = [];
+    if (!phone) {
+      const seen = [];
+      for (let i = 0; i < 14; i++) {
+        await page.keyboard.press("Tab");
+        seen.push(await page.evaluate(() => {
+          const el = document.activeElement;
+          return { inside: !!el?.closest(".home-bg-review"), name: (el?.getAttribute("aria-label") || el?.textContent || "").trim().slice(0, 40) };
+        }));
+      }
+      assert.ok(seen.every((f) => f.inside), `${tag}: focus stays in the review`);
+      reached = [...new Set(seen.map((f) => f.name))];
+      assert.ok(!reached.includes(w.tryOnce) && !reached.includes(w.enable), `${tag}: Tab never reaches Try once or Enable`);
+      for (const key of ["Enter", " "]) {
+        await tryCity.dispatchEvent("keydown", { key });
+        await enableCity.dispatchEvent("keydown", { key });
+      }
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await reviewCity.evaluate((el) => document.activeElement === el), true, `${tag}: Escape gives focus back to Review`);
+    } else {
+      await page.waitForTimeout(200);
+      await press(dialog.locator(".modal-actions").getByRole("button", { name: lang === "zh" ? "关闭" : "Close", exact: true }));
+      await dialog.waitFor({ state: "detached" });
+    }
+    await page.waitForTimeout(200);
+    assert.deepEqual(triedOrEnabled(), [], `${tag}: no trial or enable of a later format`);
+    assert.equal(core.state.reads.length, sourceReads, `${tag}: no source read`);
+    check(`${tag}: a later format on this Core: Core said to be behind, nothing tried or enabled by click, tap or key; its paused card keeps its data`,
+      { tabbed: reached });
+
+    // The same draft on a newer Core, as a page opened before it was updated sees it: refresh the page.
+    core.state.specs = [1, 2];
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    await card("city").waitFor({ timeout: 20_000 });
+    await card("city").scrollIntoViewIfNeeded();
+    await press(card("city").getByRole("button", { name: w.review, exact: true }));
+    await dialog.locator('.home-bg-format[data-side="page"]').waitFor();
+    assert.ok((await dialog.locator(".home-bg-format").innerText()).includes(w.pageBehind), `${tag}: the page said to be behind`);
+    assert.equal(await dialog.getByRole("button", { name: w.tryOnce }).isDisabled(), true);
+    assert.equal(await dialog.getByRole("button", { name: w.enable }).isDisabled(), true);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: that review fits`);
+    await shot("format-page");
+    for (const button of [dialog.getByRole("button", { name: w.tryOnce }), dialog.getByRole("button", { name: w.enable })]) {
+      if (phone) await button.tap({ force: true }); else await button.click({ force: true });
+    }
+    await page.waitForTimeout(200);
+    assert.deepEqual(triedOrEnabled(), [], `${tag}: no trial or enable on a newer Core either`);
+    check(`${tag}: a later format on a newer Core: the page said to be behind, nothing tried or enabled`);
   } catch (error) {
     report.errors.push(`${tag}: ${error.stack ?? error}`);
     await shot("failure").catch(() => {});
