@@ -22,7 +22,12 @@
 //!   for; any other failure backs off, interval × 2^(n−1) up to
 //!   `maxBackoffMinutes`, and one that would fail again pauses the widget as
 //!   failing after `pauseAfterFailures` in a row. A failure keeps the last
-//!   good snapshot.
+//!   good snapshot. A definition of a later spec than this Core reads (one a
+//!   newer Core enabled before a rollback; spec.rs `Unsupported`) pauses its
+//!   widget as failing at its first run (`spec_unsupported`), sending
+//!   nothing, and resuming it is refused (`spec_version`) until the user
+//!   enables a version this Core reads. Any other failure Core has before
+//!   reading is tried again after a minute (`core_error`).
 //! - **The user's actions.** Enable (at least `minIntervalMinutes`, at most
 //!   `maxActive` active), resume, pause, delete, refresh now and trial are
 //!   the user's alone (routes.rs refuses an Agent's credential). A refresh
@@ -63,6 +68,8 @@ use tokio::{sync::Semaphore, task::AbortHandle};
 pub(crate) const LOOK: Duration = Duration::from_secs(30);
 /// A failure Core itself had before reading, tried again after this.
 const AFTER_CORE_ERROR: Duration = Duration::from_secs(60);
+/// Why a run of a definition of a later spec than this Core reads failed.
+const SPEC_UNSUPPORTED: &str = "spec_unsupported";
 
 /// How a read ended, the same for every read that shared it: what it got,
 /// and when the answer came, which a source's wait and a backoff count from.
@@ -400,10 +407,15 @@ fn launch(ws: &Arc<Workspace>, run: Run, delay: Duration) {
     }
 }
 
-/// What a run is read and shown with; `current` is false once the widget
-/// left the grant and epoch the run started under.
+/// What a run found before reading: what to read it with, or a definition
+/// of a later spec than this Core reads.
+enum Ready {
+    Run(Box<Prepared>),
+    Unsupported,
+}
+
+/// What a run is read and shown with.
 struct Prepared {
-    current: bool,
     spec: Spec,
     failures: i64,
     previous: Option<Value>,
@@ -424,26 +436,30 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
     }
     let (id, keys) = (run.widget_id.clone(), Keys::of(&ws.data_dir));
     let (run_grant, run_epoch) = (run.grant_id.clone(), run.epoch);
+    // `current` is false once the widget left the grant and epoch the run started under.
     let prepared = ws.stored(move |store| {
         let db = store.db.read()?;
         let widget = store::widget(&db, &id)?.with_context(|| format!("not_found: no widget {id}"))?;
         let grant = widget.grant.clone().with_context(|| format!("not_enabled: widget {id} has no grant"))?;
         let version = store::version(&db, &id, grant.version)?.with_context(|| format!("not_found: no version {}", grant.version))?;
         let current = widget.state == State::Active && grant.id == run_grant && widget.epoch == run_epoch;
-        let spec = spec::parse(&version.spec)?;
+        let spec = match spec::parse(&version.spec) {
+            Ok(spec) => spec,
+            Err(error) if error.is::<spec::Unsupported>() => return Ok((current, Ready::Unsupported)),
+            Err(error) => return Err(error),
+        };
         let reads = if spec.is_quota() {
             Reads::Usage(quota_source::show(&db, &keys.routing(), &grant.account)?)
         } else {
             Reads::Request(authorize::refresh(&db, &keys, &widget).map(Box::new))
         };
-        Ok(Prepared {
-            current,
+        Ok((current, Ready::Run(Box::new(Prepared {
             spec,
             failures: widget.failures,
             previous: store::snapshot(&db, &id)?.map(|snapshot| snapshot.body),
             limits: limits::get(&db)?,
             reads,
-        })
+        }))))
     })
     .await;
     let (outcome, then, points) = match prepared {
@@ -453,20 +469,28 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
             (Outcome::Failed { reason: "core_error".into() }, Then { next_due: None, failure: Some(OnFailure::Retry { at: at.to_rfc3339() }) }, 0)
         }
         // Paused, enabled again or restored since it started: nothing is sent.
-        Ok(prepared) if !prepared.current => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0),
-        Ok(prepared) => {
+        Ok((false, _)) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0),
+        // No later run could read it either: it pauses now, sending nothing,
+        // and keeps its last good snapshot. The pause is written only while
+        // the widget is still under this run's grant and epoch (store.rs `commit`).
+        Ok((true, Ready::Unsupported)) => {
+            eprintln!("Home widget {}: its definition is of a later spec than this Core reads; paused", run.widget_id);
+            (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) }, 0)
+        }
+        Ok((true, Ready::Run(prepared))) => {
             let points = prepared.limits.history_points as usize;
-            let (outcome, then) = read_and_map(ws, run, prepared).await;
+            let (outcome, then) = read_and_map(ws, run, *prepared).await;
             (outcome, then, points)
         }
     };
+    ws.widgets.gap("commit").await;
     let run_id = run.id.clone();
     ws.stored(move |store| store::commit(&*store.db.write()?, &run_id, outcome, points, &then)).await?;
     Ok(())
 }
 
 async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Outcome, Then) {
-    let Prepared { spec, failures, previous, limits, reads, .. } = prepared;
+    let Prepared { spec, failures, previous, limits, reads } = prepared;
     let minutes = interval(&spec, &limits);
     // After a good read of a slot, the next slot; a refresh keeps the slot due.
     let next_due = || (run.trigger != Trigger::Manual).then(|| parse(&run.slot))
