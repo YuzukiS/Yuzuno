@@ -514,3 +514,6 @@ fn the_tool_definition_offers_detail_with_the_limits_core_checks() {
     assert_eq!(listed("FENCE_COMPONENTS"), crate::project_requests::detail::DISPLAY, "the display components, as the contract lists them");
     assert_eq!(listed("ACT_COMPONENTS"), crate::project_requests::detail::ACT, "the parts that act, as the contract lists them");
 }
+
+#[path = "route_detail_round_tests.rs"]
+mod route_detail_round_tests;

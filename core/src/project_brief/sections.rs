@@ -86,6 +86,15 @@ impl Row {
     pub fn replied_ask(&self) -> bool {
         self.carries_ask() && self.ask_state.as_deref() == Some("replied")
     }
+    /// When the round its ask is in began: the time its asking put recorded
+    /// (`ask_since`, kept through edits, replies and a put that asks the
+    /// same), or for a row from before Core recorded it, when the row last
+    /// changed. A request's Ask line (`cards::asks_of` `at`), Home's
+    /// section (`ask.since`, R-118), Needs you and push all read this one
+    /// value, so two reads of the same round agree.
+    pub fn asked_since(&self) -> String {
+        self.ask_since.clone().unwrap_or_else(|| self.updated_at.clone())
+    }
     /// The report a decision is about (R-107): its key and the version the
     /// decision was asked on. None for any other row.
     pub fn about(&self) -> Option<(&str, i64)> {

@@ -745,7 +745,7 @@ pub(crate) fn waiting_asks(store: &Store) -> Result<Vec<OpenAsk>> {
             asks.push(OpenAsk {
                 project: project.id.clone(),
                 project_name: project.name.clone(),
-                since: row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone()),
+                since: row.asked_since(),
                 mode: row.mode(),
                 about,
                 version: row.is_check().then_some(row.version),

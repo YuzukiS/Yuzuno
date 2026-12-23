@@ -598,7 +598,7 @@ pub(crate) fn asks_of(db: &Connection, project: &str, task: &str) -> Result<Vec<
             _ => "resolved".into(),
         };
         let mut ask = json!({"sectionId":row.identity,"key":row.key,"title":row.data["title"],"state":state,
-            "at":row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone())});
+            "at":row.asked_since()});
         // A report's check, and a decision's report (R-107).
         if row.is_check() {
             ask["check"] = json!(true);
