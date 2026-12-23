@@ -7,15 +7,18 @@
 //!   So before each step sends its request (after any wait for its turn) or
 //!   takes a cached value, the run checks in one read that the widget is
 //!   still active under the grant and epoch it started with, that the
-//!   step's host is one the grant names, and that each key the step sends
-//!   is the version the grant names. Otherwise the run stops there: no
-//!   later request is sent and nothing is written. A request a run shares
-//!   sends nothing for it; its next step, or its write (store.rs `commit`),
-//!   checks again.
+//!   step's host is one the grant names, and that every key of the chain
+//!   is still the version the grant names: a step goes on only under the
+//!   whole scope the user enabled (design r2 §5.2), though it sends only its
+//!   own keys. A key an earlier step sent, set again while that step was
+//!   under way, so stops a later step that sends another key or none.
+//!   Otherwise the run stops there: no later request is sent and nothing is
+//!   written. A request a run shares sends nothing for it; its next step,
+//!   or its write (store.rs `commit`), checks again.
 //! - **The trial guard** (`trial`). A trial reads with the keys Core
 //!   checked before its first request (authorize.rs `trial`): each step
-//!   checks that the version is still there (not deleted) and that its keys
-//!   are still those versions.
+//!   checks that the version is still there (not deleted) and that every key
+//!   of the chain is still that version.
 //! - **Trial IDs** (`TrialBook`). A trial that read every step, showed what
 //!   Home would, and whose scope held to its end gives a trial ID. Enabling a
 //!   spec 2 version takes one, once, for the same scope, within
@@ -45,16 +48,16 @@ pub(crate) enum Stop {
     /// enabled again, deleted, restored), or the version a trial reads is
     /// gone.
     Superseded,
-    /// A key the step sends is gone or not the version granted (or tried),
-    /// or the step's host is not one granted.
+    /// A key of the chain is gone or not the version granted (or tried), or
+    /// the step's host is not one granted.
     Key(Failure),
     /// Core could not read what it checks.
     Core,
 }
 
 /// The run guard: widget `widget_id` is still active under `grant_id` at
-/// `epoch`, `host` is one of the grant's targets, and the keys of `slots`
-/// are the versions the grant names.
+/// `epoch`, `host` is one of the grant's targets, and every key the grant
+/// names, and each of `slots`, the step's, is the version it names.
 pub(crate) fn run(db: &Connection, keys: &Keys, widget_id: &str, grant_id: &str, epoch: i64, slots: &BTreeSet<String>, host: &str)
     -> Result<(), Stop> {
     let widget = store::widget(db, widget_id).map_err(|_| Stop::Core)?.ok_or(Stop::Superseded)?;
@@ -67,23 +70,26 @@ pub(crate) fn run(db: &Connection, keys: &Keys, widget_id: &str, grant_id: &str,
 }
 
 /// The trial guard: version `version` of widget `widget_id` is still there,
-/// and the keys of `slots` are the versions `account` names, as the trial
-/// found them before its first request.
+/// and every key `account` names, and each of `slots`, the step's, is the
+/// version `account` names, as the trial found them before its first
+/// request.
 pub(crate) fn trial(db: &Connection, keys: &Keys, widget_id: &str, version: i64, account: &str, slots: &BTreeSet<String>)
     -> Result<(), Stop> {
     store::version(db, widget_id, version).map_err(|_| Stop::Core)?.ok_or(Stop::Superseded)?;
     keys_as(keys, slots, account)
 }
 
-/// Whether each key of `slots` is the version `account` names
-/// (`slot@version`, joined by commas).
+/// Whether every key `account` names (`slot@version`, joined by commas:
+/// the whole chain's), and each key of `slots`, is the version `account`
+/// names. A slot of `slots` that `account` does not name is a key changed.
 fn keys_as(keys: &Keys, slots: &BTreeSet<String>, account: &str) -> Result<(), Stop> {
-    if slots.is_empty() {
+    let named: BTreeMap<&str, &str> = account.split(',').filter_map(|part| part.split_once('@')).collect();
+    let all: BTreeSet<String> = named.keys().map(|slot| (*slot).to_owned()).chain(slots.iter().cloned()).collect();
+    if all.is_empty() {
         return Ok(());
     }
-    let named: BTreeMap<&str, &str> = account.split(',').filter_map(|part| part.split_once('@')).collect();
-    let found = keys.get(slots).map_err(|_| Stop::Core)?;
-    for slot in slots {
+    let found = keys.get(&all).map_err(|_| Stop::Core)?;
+    for slot in &all {
         let key = found.get(slot).ok_or(Stop::Key(Failure::SecretMissing))?;
         if named.get(slot.as_str()) != Some(&key.key_version.as_str()) {
             return Err(Stop::Key(Failure::SecretChanged));

@@ -22,11 +22,12 @@
 //!   for; any other failure backs off, interval × 2^(n−1) up to
 //!   `maxBackoffMinutes`, and one that would fail again pauses the widget as
 //!   failing after `pauseAfterFailures` in a row. A failure keeps the last
-//!   good snapshot. A definition of a later spec than this Core reads (one a
-//!   newer Core enabled before a rollback; spec.rs `Unsupported`) pauses its
-//!   widget as failing at its first run (`spec_unsupported`), sending
-//!   nothing, and resuming it is refused (`spec_version`) until the user
-//!   enables a version this Core reads. Any other failure Core has before
+//!   good snapshot. A definition a later Core reads and this one cannot (one
+//!   a newer Core enabled before a rollback: a later spec, or a spec 2 one
+//!   with a transform; spec.rs `Unsupported`) pauses its widget as failing
+//!   at its first run (`spec_unsupported`), sending nothing and running
+//!   nothing, and resuming it is refused (`spec_version`, `transform`) until
+//!   the user enables a version this Core reads. Any other failure Core has before
 //!   reading is tried again after a minute (`core_error`).
 //! - **The user's actions.** Enable (at least `minIntervalMinutes`, at most
 //!   `maxActive` active), resume, pause, delete, refresh now and trial are
@@ -630,7 +631,7 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         // and keeps its last good snapshot. The pause is written only while
         // the widget is still under this run's grant and epoch (store.rs `commit`).
         Ok((true, Ready::Unsupported)) => {
-            eprintln!("Home widget {}: its definition is of a later spec than this Core reads; paused", run.widget_id);
+            eprintln!("Home widget {}: its definition is one a later Core reads, not this one; paused", run.widget_id);
             (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) }, 0)
         }
         Ok((true, Ready::Run(prepared))) => {

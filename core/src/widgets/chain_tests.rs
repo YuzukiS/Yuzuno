@@ -803,6 +803,168 @@ async fn c12_a_run_checks_its_widget_grant_and_keys_before_each_request_and_each
     assert_eq!((lab.server.requests().len(), lab.ws.widgets.cache_hits.load(Ordering::SeqCst)), (sent, hits), "(e)");
 }
 
+/// `chain`, its first step sending the key in slot `weather-key`, and its
+/// source the key in `source_key` or none.
+fn keyed_first(source_key: Option<&str>) -> Value {
+    let mut spec = chain();
+    spec["before"][0]["source"]["secretHeaders"] = json!({"x-api-key": "weather-key"});
+    if let Some(slot) = source_key {
+        spec["source"]["secretHeaders"] = json!({"x-api-key": slot});
+    }
+    spec
+}
+
+/// The lead's review of #1227 ① (design r2 §5.2, T5): a trial goes on only
+/// while every key of its chain is the version tried, though each step sends
+/// only its own. Here only the first step sends a key, and the source sends
+/// none or another one: the first step's key set again while it is under
+/// way stops the source before it is sent, and the trial is stale, with no
+/// ID.
+#[tokio::test(flavor = "multi_thread")]
+async fn t5_an_earlier_steps_key_set_again_stops_a_trials_later_step_that_sends_another_key_or_none() {
+    let lab = lab().await;
+    lab.keys().put("forecast-key", WEATHER, Secret::new("forecast-demo-key".into())).unwrap();
+    for source_key in [None, Some("forecast-key")] {
+        lab.set_key("weather-demo-key-one");
+        lab.reply(GEO, Reply::Slow(geo(), 600));
+        let id = lab.draft(keyed_first(source_key)).await;
+        let offer = lab.offer(&id, 1).await.unwrap();
+        let (forecasts, geos) = (lab.count(FORECAST), lab.count(GEO));
+        let (ws, wid, body) = (lab.ws.clone(), id.clone(), scope(&offer));
+        let trying = tokio::spawn(async move { schedule::trial(&ws, &wid, 1, Some(body)).await });
+        lab.seen(GEO, geos + 1).await;
+        lab.set_key("weather-demo-key-two");
+        let tried = trying.await.unwrap().unwrap();
+        assert_eq!(lab.count(FORECAST), forecasts, "{source_key:?}: the trial's source was never sent");
+        assert_eq!((tried.ok, tried.stale, tried.trial_id.as_ref(), tried.error.as_deref()), (false, true, None, Some("offer_changed")),
+            "{source_key:?}: {tried:?}");
+        schedule::delete(&lab.ws, &id).await.unwrap();
+    }
+}
+
+/// The same for a run (C12 (c), the lead's review of #1227 ①): the source
+/// is never sent, nothing is written, and the widget pauses for its key.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_an_earlier_steps_key_set_again_stops_a_runs_later_step_that_sends_another_key_or_none() {
+    let lab = lab().await;
+    lab.keys().put("forecast-key", WEATHER, Secret::new("forecast-demo-key".into())).unwrap();
+    for source_key in [None, Some("forecast-key")] {
+        lab.set_key("weather-demo-key-one");
+        lab.reply(GEO, Reply::Ok(geo()));
+        let id = lab.draft(keyed_first(source_key)).await;
+        lab.enable(&id, 1).await.unwrap();
+        let forecasts = lab.count(FORECAST);
+        lab.reply(GEO, Reply::Slow(geo(), 600));
+        let geos = lab.count(GEO);
+        lab.tick(Utc::now()).await;
+        lab.seen(GEO, geos + 1).await;
+        lab.set_key("weather-demo-key-two");
+        lab.settle(&id).await;
+        let widget = lab.widget(&id).await;
+        assert_eq!(lab.count(FORECAST), forecasts, "{source_key:?}: the run's source was never sent");
+        assert!(lab.snapshot(&id).await.is_none(), "{source_key:?}: nothing written");
+        assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Auth), Some("secret_changed")),
+            "{source_key:?}");
+        schedule::delete(&lab.ws, &id).await.unwrap();
+    }
+}
+
+// ---- A later Core's definition with a transform (design r2 §8, 2-4's way back).
+
+impl Lab {
+    /// `definition` kept as widget `id`'s next version and enabled as a
+    /// later Core would have, before a rollback to this one: never checked
+    /// by this Core, granted the host it names, and due at once. Its version.
+    async fn kept_and_enabled(&self, id: &str, definition: Value) -> i64 {
+        let id = id.to_owned();
+        self.ws.stored(move |store| {
+            let db = store.db.write()?;
+            let version = store::add_version(&db, &id, "user", &definition)?;
+            let targets = vec![WEATHER.to_owned()];
+            store::enable(&db, &id, &store::Authorization { version: version.version, hash: &version.hash, targets: &targets, account: "" })?;
+            Ok(version.version)
+        })
+        .await
+        .unwrap()
+    }
+
+    /// What that later Core showed of it: a good read of its own, by hand,
+    /// so that the slot due now is still to read.
+    async fn shown_by_a_later_core(&self, id: &str) -> store::Snapshot {
+        let wid = id.to_owned();
+        self.ws.stored(move |store| {
+            let db = store.db.write()?;
+            let run = store::start_run(&db, &wid, "manual-later", store::Trigger::Manual, 0)?.unwrap();
+            let outcome = store::Outcome::Ok { observed_at: crate::model::now(), body: json!({"root": "m", "elements": {}}), point: Some(4.5) };
+            store::commit(&db, &run.id, outcome, 288, &store::Then::default())?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        self.snapshot(id).await.unwrap()
+    }
+}
+
+/// The lead's review of #1227 ②: a spec 2 definition with a transform is
+/// one a later Core reads, not a bad one. Drafting still refuses it. Enabled
+/// by a later Core before a rollback to this one, it pauses as failing at
+/// its first run (`spec_unsupported`), sending nothing and keeping its last
+/// good read; no later look starts it, and resuming or trying it is refused.
+/// A transform that no Core keeps (on spec 1, not an object, or with the
+/// rest of its definition refused) is a definition refused as it is: tried
+/// again after a minute (`core_error`), never taken for a later one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transform_a_later_core_enabled_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
+    let lab = lab().await;
+    let transform = json!({"lang": "js", "fields": {"temp": {"path": "/current/temperature_2m"}}, "code": "return {now: fields.temp}"});
+    let later = with(chain(), "/transform", transform.clone());
+    let refused = [
+        with(spec_one(), "/transform", transform.clone()),
+        with(chain(), "/transform", json!("return 1")),
+        with(later.clone(), "/title", json!("")),
+        with(later.clone(), "/source/url", json!("https://geocode.example.test/v1/forecast?latitude={geo.lat}&longitude={geo.lon}")),
+    ];
+
+    let id = lab.draft(chain()).await;
+    let version = lab.kept_and_enabled(&id, later.clone()).await;
+    let shown = lab.shown_by_a_later_core(&id).await;
+    let sent = lab.server.requests().len();
+    let now = Utc::now();
+    assert_eq!(lab.run(now).await.len(), 1, "due at once");
+    let widget = lab.widget(&id).await;
+    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Failing), Some("spec_unsupported")));
+    assert_eq!(widget.grant.as_ref().map(|grant| grant.version), Some(version));
+    assert_eq!(lab.server.requests().len(), sent, "nothing sent");
+    assert_eq!(lab.snapshot(&id).await.as_ref(), Some(&shown), "its last good read stays");
+    assert!(lab.tick(now + Span::days(1)).await.is_empty(), "no later look starts it");
+    assert_eq!(code(&schedule::resume(&lab.ws, &id).await.unwrap_err()), "transform");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, version, Some(json!({}))).await.unwrap_err()), "transform");
+    assert_eq!(lab.server.requests().len(), sent, "nothing sent");
+    // The user's way back: enabling the version this Core reads.
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    assert_eq!((lab.widget(&id).await.state, lab.widget(&id).await.last_error), (State::Active, None));
+
+    for value in &refused {
+        let id = lab.draft(chain()).await;
+        lab.kept_and_enabled(&id, value.clone()).await;
+        let sent = lab.server.requests().len();
+        lab.run(Utc::now()).await;
+        let widget = lab.widget(&id).await;
+        assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Active, None, Some("core_error")), "{value}");
+        assert_eq!(lab.server.requests().len(), sent, "{value}");
+        schedule::delete(&lab.ws, &id).await.unwrap();
+    }
+
+    // As parsing knows them; drafting refuses each.
+    let is_later = |value: &Value| spec::parse(value).unwrap_err().is::<spec::Unsupported>();
+    assert!(is_later(&later));
+    assert_eq!(refusal(&later), "transform");
+    for value in &refused {
+        assert!(!is_later(value), "{value}");
+    }
+}
+
 // ---- C13: the canary key.
 
 async fn agent(ws: &Workspace, id: &str) {

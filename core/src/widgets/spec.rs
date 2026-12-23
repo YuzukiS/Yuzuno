@@ -5,8 +5,10 @@
 //! Spec 2 is spec 1 with `inputs` (values the definition holds) and steps
 //! read `before` the source, whose kept values a later step's query takes on
 //! the same host (chain.rs). It runs no code: a `transform` is refused. A
-//! spec 1 definition names none of these, and its text and digest are as
-//! they always were.
+//! spec 2 definition with one that is right otherwise is a later Core's
+//! (design r2 §4), which this Core cannot read, as a later spec
+//! (`Unsupported`). A spec 1 definition names none of these, and its text
+//! and digest are as they always were.
 //!
 //! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
 //! reader (`quota`): a usage widget names the scopes it shows (`claude`,
@@ -206,32 +208,55 @@ pub(crate) struct Needs {
     pub(crate) requests_per_day: u32,
 }
 
-/// A definition of a later spec than this Core reads, as a newer Core may
-/// have kept and enabled before a rollback (design r2 §6.5). Only a whole
-/// number above `LATEST` is one: any other `spec` is refused as it is, also
-/// `spec_version`, but is not a newer definition. Readable as the error of
-/// `parse` (`anyhow::Error::is`); its text is a `spec_version` refusal.
+/// A definition a later Core reads and this one cannot, as a later Core may
+/// have kept and enabled before a rollback (design r2 §6.5, §8): readable as
+/// the error of `parse` (`anyhow::Error::is`), whose text is the refusal
+/// drafting gives. Nothing else is one: a definition refused as it is, also
+/// with these codes, is not a later definition.
 #[derive(Debug)]
-pub(crate) struct Unsupported(pub(crate) u64);
+pub(crate) enum Unsupported {
+    /// A later spec: a whole number above `LATEST` (`spec_version`).
+    Spec(u64),
+    /// A spec 2 definition, right otherwise, with a `transform`, the code a
+    /// later Core may run on what its source answers (design r2 §4;
+    /// `transform`). This Core runs none.
+    Transform,
+}
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "spec_version: this Core reads widget definitions of spec {}, not spec {}", specs(), self.0)
+        match self {
+            Self::Spec(version) => write!(f, "spec_version: this Core reads widget definitions of spec {}, not spec {version}", specs()),
+            Self::Transform => f.write_str(TRANSFORM),
+        }
     }
 }
 
 impl std::error::Error for Unsupported {}
+
+const TRANSFORM: &str = "transform: this Core runs no code for a widget; a definition shows what its source answers through display";
 
 /// A definition, checked whole. The first refusal found is answered.
 pub(crate) fn parse(value: &Value) -> Result<Spec> {
     ensure!(value.is_object(), "spec_invalid: a widget definition is a JSON object");
     let version = match value.get("spec").and_then(Value::as_u64) {
         Some(version) if SPECS.iter().any(|spec| u64::from(*spec) == version) => version,
-        Some(version) if version > u64::from(LATEST) => return Err(Unsupported(version).into()),
+        Some(version) if version > u64::from(LATEST) => return Err(Unsupported::Spec(version).into()),
         _ => bail!("spec_version: this Core reads widget definitions of spec {}", specs()),
     };
-    ensure!(value.get("transform").is_none(),
-        "transform: this Core runs no code for a widget; a definition shows what its source answers through display");
+    match value.get("transform") {
+        None => {}
+        // Refused as this Core refuses the rest; right otherwise, it is a later Core's.
+        Some(Value::Object(_)) if version == 2 => {
+            let mut rest = value.clone();
+            if let Some(rest) = rest.as_object_mut() {
+                rest.remove("transform");
+            }
+            parse(&rest)?;
+            return Err(Unsupported::Transform.into());
+        }
+        Some(_) => bail!(TRANSFORM),
+    }
     if version == 1 {
         for field in ["inputs", "before"] {
             ensure!(value.get(field).is_none(), "spec_invalid: a spec 1 definition has no {field}; reads chained on one host are spec 2");
