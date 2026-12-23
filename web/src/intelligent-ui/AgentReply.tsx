@@ -32,6 +32,9 @@ type ResultProps = {
   streamed?: boolean;
   /** Rows and bars can be marked (the default); false where the block is only shown, such as a reply's whole answer (R-118). */
   selectable?: boolean;
+  /** Escape in it that none of its controls took: what closes around it (a reply's whole answer, R-118). Without it,
+   * Escape stays in the result. */
+  onEscape?: () => void;
 };
 
 /** The renderer chunk could not be loaded (offline, or replaced by an update). */

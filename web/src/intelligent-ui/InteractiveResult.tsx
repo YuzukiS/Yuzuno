@@ -179,6 +179,7 @@ export default function InteractiveResult({
   live = false,
   streamed = false,
   selectable = true,
+  onEscape,
 }: {
   spec: ResultSpec;
   raw: RawText;
@@ -194,6 +195,9 @@ export default function InteractiveResult({
   streamed?: boolean;
   /** Rows and bars can be marked; false where it is only shown (a reply's whole answer, R-118). */
   selectable?: boolean;
+  /** Escape in it that no control in it took for itself: what it closes around it (a reply's whole answer, R-118).
+   * Without it Escape stays in the result, as it does in a conversation and on Home. */
+  onEscape?: () => void;
 }) {
   const t = useStrings(resultText);
   // Taking the place of a placeholder, it fades in over small, opacity only,
@@ -216,8 +220,11 @@ export default function InteractiveResult({
       onPointerDownCapture={onInteract}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
+          // A control in it that uses Escape (a menu, a field) has taken it already: it stays that control's.
+          const taken = event.defaultPrevented;
           event.preventDefault();
           event.stopPropagation();
+          if (!taken) onEscape?.();
         }
       }}
     >

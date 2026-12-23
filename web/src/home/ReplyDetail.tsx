@@ -37,6 +37,7 @@ export const replyDetailText = strings(
     handled: "Question handled",
     info: "For information; nothing to decide",
     stale: "The question it points to has changed; see the current one",
+    unsure: "Which question it points to can't be checked yet",
     gone: "The question it points to is no longer on Home",
     repliesTo: (ms: number[]) => `Replies to ${ms.map((m) => `#${m}`).join(", ")}`,
     alsoReplies: (ms: number[]) => `Also replies to ${ms.map((m) => `#${m}`).join(", ")}`,
@@ -58,6 +59,7 @@ export const replyDetailText = strings(
     handled: "提问已处理",
     info: "仅说明，无需你决定",
     stale: "所指提问已更新，请看当前提问",
+    unsure: "暂时无法核对所指提问",
     gone: "所指提问已不在 Home",
     repliesTo: (ms) => `回复 ${ms.map((m) => `#${m}`).join("、")}`,
     alsoReplies: (ms) => `同时回复 ${ms.map((m) => `#${m}`).join("、")}`,
@@ -171,6 +173,8 @@ function AskEntry({ ask, onDecide }: { ask: DetailAsk; onDecide?: (key: string) 
       return <span className="reply-ask" data-ask="handled">{t.handled}</span>;
     case "stale":
       return <span className="reply-ask" data-ask="stale">{t.stale}</span>;
+    case "unsure":
+      return <span className="reply-ask" data-ask="unsure">{t.unsure}</span>;
     case "gone":
       return <span className="reply-ask" data-ask="gone">{t.gone}</span>;
   }
@@ -264,7 +268,7 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
           {typeof detail.text === "string" && detail.text.trim() && <BriefMarkdown text={detail.text} />}
           {ui && ("spec" in ui ? (
             <div className="reply-ui">
-              <ShownResult spec={ui.spec} raw={ui.raw} identity={`${base}-ui`} selectable={false} />
+              <ShownResult spec={ui.spec} raw={ui.raw} identity={`${base}-ui`} selectable={false} onEscape={() => hide(true)} />
             </div>
           ) : (
             <div className="reply-ui">
@@ -279,8 +283,10 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
                   <li key={point.n} id={`${base}-${point.n}`} className="reply-point" data-verdict={verdict ?? "none"}>
                     <h4 className="reply-point-title">
                       <PointNumber n={point.n} className="reply-point-n" />
-                      {point.title}
-                      {verdict && <span className="reply-verdict" data-verdict={verdict}>{t.groups[verdict]}</span>}
+                      <span className="reply-point-words">
+                        {point.title}
+                        {verdict && <span className="reply-verdict" data-verdict={verdict}>{t.groups[verdict]}</span>}
+                      </span>
                     </h4>
                     {typeof point.text === "string" && <BriefMarkdown text={point.text} />}
                   </li>

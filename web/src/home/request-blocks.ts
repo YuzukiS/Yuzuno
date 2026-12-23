@@ -1424,14 +1424,17 @@ export function detailIndex(points: readonly ReplyPoint[] | undefined): DetailGr
 }
 
 /**
- * Where the Ask a whole answer links stands as this request shows it (R-118; review of part 1, comment 15936). A link
- * leads to an Ask only in the round it was linked in: its identity and round (`sectionId`, `since`) are the request's
- * own Ask line's (`sectionId`, `at`), the line and the link say the same state, and the Ask Home shows under that key is
- * that same section, as the line says it. Then it is to decide (open), decided (replied, with the user's reply where
- * Home has it) or handled (resolved). A newer round, a line the request no longer shows, reads that disagree, or an Ask
- * Home does not show (yet): `stale`, which leads nowhere; no longer kept on Home: `gone`. Neither is ever said as
- * needing no decision. A reply with no link is said for information (`none`) only while the request shows no open Ask
- * at all; while one is open, a missing link says nothing of what to decide (`unlinked`), never that nothing is.
+ * Where the Ask a whole answer links stands (R-118; comments 15936 and 16019). A link leads to an Ask, or says its
+ * reply, only in the round it was linked in, as three reads agree: the link's (`sectionId`, `since`), the request's own
+ * Ask line's (`sectionId`, `at`) and the Ask Home shows under its key (`id`, `ask.since`), each the same values from the
+ * same record, compared as they are, never by a title or a time of writing; with the same key, and the same state and
+ * title on the line and on Home. Then it is to decide (open), decided (replied, with the user's reply as Home has it)
+ * or handled (resolved, from the request's line alone). Asked again (`reasked`), or shown in another round or as
+ * another section by the request or by Home: `stale`. Anything missing (no id or round on Home's Ask, as from Cores
+ * before Home said its round; no line for it; a link that is not whole) or reads that disagree: `unsure`. Gone from
+ * Home: `gone`. None of these leads anywhere, says an answer, or says there is nothing to decide. A reply with no link
+ * is said for information (`none`) only while neither the request's lines nor the Asks Home shows under it have one
+ * open; while one is open, nothing is said of deciding (`unlinked`).
  */
 export type DetailAsk =
   | { kind: "none" }
@@ -1441,28 +1444,39 @@ export type DetailAsk =
   | { kind: "decided"; key: string; title: string; section: Section; jump: boolean }
   | { kind: "handled"; title: string }
   | { kind: "stale"; title: string }
+  | { kind: "unsure"; title: string }
   | { kind: "gone"; title: string };
 
+type AskLine = Extract<RequestLine, { kind: "ask" }>;
+
 export function detailAsk(request: ProjectRequest, link: ReplyAskLink | null | undefined, sections: readonly Section[]): DetailAsk {
+  const lines = request.lines.filter((one): one is AskLine => one.kind === "ask");
   if (link === undefined || link === null)
-    return request.lines.some((one) => one.kind === "ask" && one.state === "open") ? { kind: "unlinked" } : { kind: "none" };
+    return lines.some((one) => one.state === "open") || sections.some((one) => !one.history && one.ask?.state === "open")
+      ? { kind: "unlinked" } : { kind: "none" };
   const title = typeof link.title === "string" ? link.title : "";
-  if (typeof link.key !== "string" || typeof link.sectionId !== "number" || typeof link.since !== "string") return { kind: "stale", title };
+  if (typeof link.key !== "string" || typeof link.sectionId !== "number" || typeof link.since !== "string" || !link.since)
+    return { kind: "unsure", title };
   if (link.state === "gone") return { kind: "gone", title };
-  if (link.state !== "open" && link.state !== "replied" && link.state !== "resolved") return { kind: "stale", title };
-  const line = request.lines.find((one): one is Extract<RequestLine, { kind: "ask" }> =>
-    one.kind === "ask" && one.sectionId === link.sectionId && one.at === link.since);
-  if (!line || line.state !== link.state || line.key !== link.key) return { kind: "stale", title };
+  if (link.state === "reasked") return { kind: "stale", title };
+  if (link.state !== "open" && link.state !== "replied" && link.state !== "resolved") return { kind: "unsure", title };
+  // The request's own line for it: of that section in that round. The section or its key in another round, or another
+  // section under its key, is a round the reply was not written for.
+  const line = lines.find((one) => one.sectionId === link.sectionId && one.at === link.since);
+  if (!line)
+    return lines.some((one) => one.sectionId === link.sectionId || one.key === link.key) ? { kind: "stale", title } : { kind: "unsure", title };
+  if (line.key !== link.key || line.state !== link.state) return { kind: "unsure", title: line.title };
   if (line.state === "resolved") return { kind: "handled", title: line.title };
-  // The Ask Home draws under that key, as this request's read says it: another section, a later state or title is a
-  // round the request's read has not caught up with, never one to send this reply's reader to.
+  // The Ask Home shows under its key, as Home read it, maybe later than the request: the same section in the same round,
+  // by its id and its round, or it is not this reply's to lead to or to say the answer of.
+  const under = sections.filter((one) => one.key === link.key && !!one.ask);
+  const section = under.find((one) => one.id === link.sectionId) ?? under[0];
+  if (!section || section.id === undefined || typeof section.ask?.since !== "string") return { kind: "unsure", title: line.title };
+  if (section.id !== link.sectionId || section.ask.since !== link.since) return { kind: "stale", title: line.title };
+  if (section.ask.state !== line.state || section.title !== line.title) return { kind: "unsure", title: line.title };
   // An open one is decided only live; a replied one may be one its task's end archived (R-84 ③), its reply still said.
-  const section = sections.find((one) => one.key === link.key && !!one.ask && (line.state === "replied" || !one.history));
-  if (!section || (section.id !== undefined && section.id !== link.sectionId) || section.ask?.state !== line.state || section.title !== line.title)
-    return { kind: "stale", title: line.title };
-  return line.state === "open"
-    ? { kind: "decide", key: link.key, title: line.title }
-    : { kind: "decided", key: link.key, title: line.title, section, jump: !section.history };
+  if (line.state === "open") return section.history ? { kind: "unsure", title: line.title } : { kind: "decide", key: link.key, title: line.title };
+  return { kind: "decided", key: link.key, title: line.title, section, jump: !section.history };
 }
 
 /** The display kinds a whole answer's ui block holds that its tools line names (R-118): metrics, a chart, a table. */

@@ -119,13 +119,13 @@ const points = () => [
  * R-21: a short answer, no whole answer. R-22: answered by the front desk alone, a whole answer for information.
  * R-23: routed, no word of its task yet (R-43), the project's reply with points only, its Ask answered.
  */
-function fixtures({ askState = "open", line = {}, sectionAsk = {}, linkState, detail20 = {} } = {}) {
+function fixtures({ askState = "open", line = {}, sectionAsk = {}, linkState, detail20 = {}, sectionsOnly = false } = {}) {
   id = 300;
   const card20 = section("yn-120", "status", "Two options drawn", 40, { status: { asOf: ago(40), validFor: 3600, stale: false }, card: bind("YN-120") });
   const ask20 = section("yn-120/pick", "ask", "Which to keep", 25, {
     owner: { agentId: "x", name: "YN-120 · Build", state: "active" }, card: bind("YN-120"),
     ask: { question: "Keep which?", state: askState, reply: { options: [1, 2, 3, 4].map((n) => ({ id: `o${n}`, label: `Option ${n}` })), freeText: true },
-      ...(askState !== "open" ? { repliedAt: ago(5), replyText: "Keep ①⑥, and do ② after the theme work is merged." } : {}), ...sectionAsk },
+      since: SINCE, ...(askState !== "open" ? { repliedAt: ago(5), replyText: "Keep ①⑥, and do ② after the theme work is merged." } : {}), ...sectionAsk },
   });
   const ask23 = section("yn-123/q", "ask", "Go ahead?", 20, {
     card: bind("YN-123"), ask: { question: "Go ahead?", state: "resolved", reply: { freeText: true }, repliedAt: ago(15), replyText: "Yes" },
@@ -152,7 +152,7 @@ function fixtures({ askState = "open", line = {}, sectionAsk = {}, linkState, de
     }),
   ];
   // R-23's Ask was resolved, so Home no longer shows it (a resolved Ask leaves the Brief); its request's line still says it.
-  return { requests, sections: [card20, ask20] };
+  return sectionsOnly ? [card20, ask20] : { requests, sections: [card20, ask20] };
 }
 
 function mount({ lang = "en", readOnly = false, opened = [], views = [], data = fixtures() } = {}) {
@@ -263,6 +263,10 @@ test("opened in place: cleaned text, a display-only ui block, numbered points; h
     ["2-look-1", "11. Theme toggleRecommended", "yes"], ["2-look-2", "22. Bigger typeLater", "later"], ["2-look-3", "33. Shorter titles", "none"],
     ["2-look-5", "55. Animated barNot recommended", "no"], ["2-look-6", "66. Folded detailsRecommended", "yes"]]);
   assert.equal(items[0].querySelector(".reply-point-n").getAttribute("aria-hidden"), "true");
+  // The number beside the title's first line, the title and its verdict wrapping in their own column (comment 16019 ③).
+  assert.deepEqual([...items[4].querySelector("h4").children].map((el) => el.className),
+    ["reply-n reply-point-n", "sr-only", "reply-point-words"]);
+  assert.equal(page.text(items[4].querySelector(".reply-point-words")), "Folded detailsRecommended");
   assert.match(page.text(body.querySelector(".reply-foot")), /^Replies to #1, #2 · Dev Lead · .+Hide full answer$/);
   // Escape inside it hides it, the focus back on the toggle.
   items[0].querySelector("h4").setAttribute("tabindex", "-1");
@@ -271,9 +275,35 @@ test("opened in place: cleaned text, a display-only ui block, numbered points; h
   await tick();
   assert.equal(detail.querySelector(".reply-body"), null, "Escape hid it");
   assert.equal(page.document.activeElement, toggle, "the focus is back on its toggle");
-  // Opened again and hidden from its foot: the same.
+  // Escape with the focus in its ui block (a table's filter, comment 16019 ②): the result keeps it from the page, and
+  // hands it to the whole answer, which hides, the focus back on the toggle.
   toggle.click();
   await tick(80);
+  for (let i = 0; i < 100 && !detail.querySelector(".reply-ui .interactive-result"); i += 1) await tick(30);
+  const filter = detail.querySelector(".reply-ui .result-filter input");
+  assert.ok(filter, "the table's filter");
+  filter.focus();
+  let reached = 0;
+  const outside = () => { reached += 1; };
+  page.document.addEventListener("keydown", outside);
+  filter.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await tick();
+  assert.equal(detail.querySelector(".reply-body"), null, "Escape in its ui block hid it");
+  assert.equal(page.document.activeElement, toggle, "the focus is back on its toggle");
+  assert.equal(reached, 0, "nothing past it saw that Escape");
+  // A control in it that takes Escape for itself keeps it: the answer stays open.
+  toggle.click();
+  await tick(80);
+  for (let i = 0; i < 100 && !detail.querySelector(".reply-ui .interactive-result"); i += 1) await tick(30);
+  const own = detail.querySelector(".reply-ui .result-filter input");
+  own.addEventListener("keydown", (event) => event.preventDefault());
+  own.focus();
+  own.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  await tick();
+  assert.ok(detail.querySelector(".reply-body"), "a control's own Escape stays its own");
+  assert.equal(page.document.activeElement, own);
+  page.document.removeEventListener("keydown", outside);
+  // Hidden from its foot: the same.
   detail.querySelector(".reply-hide").click();
   await tick();
   assert.equal(detail.querySelector(".reply-body"), null);
@@ -359,7 +389,10 @@ test("the Ask past its round, out of step or gone leads nowhere and never says t
   assert.deepEqual(say({ linkState: "reasked" }), stale, "asked again since");
   assert.deepEqual(say({ line: { at: ago(3) } }), stale, "the page's line is a newer round");
   assert.deepEqual(say({ line: { sectionId: 1 } }), stale, "another section under its key");
-  assert.deepEqual(say({ sectionAsk: { state: "replied" } }), stale, "Home's Ask moved on since the request was read");
+  const unsure = ["unsure", "SPAN", "Which question it points to can't be checked yet"];
+  assert.deepEqual(say({ sectionAsk: { state: "replied" } }), unsure, "Home's Ask moved on in its round since the request was read");
+  assert.deepEqual(say({ sectionAsk: { since: undefined } }), unsure, "Home says no round (a Core before it did)");
+  assert.deepEqual(say({ sectionAsk: { since: ago(3) } }), stale, "Home's Ask is a later round");
   assert.deepEqual(say({ linkState: "gone" }), ["gone", "SPAN", "The question it points to is no longer on Home"]);
   // Replied in its round: what the user decided, cut, one step to their answer.
   const page = mount({ data: fixtures({ askState: "replied" }) });
@@ -367,14 +400,42 @@ test("the Ask past its round, out of step or gone leads nowhere and never says t
   assert.deepEqual([ask.dataset.ask, ask.tagName, page.text(ask)], ["decided", "BUTTON", "Decided: Keep ①⑥, and do ② after… ↑"]);
   ask.click();
   assert.deepEqual(page.calls(), [{ decide: "yn-120/pick" }]);
-  for (const options of [{ linkState: "reasked" }, { linkState: "gone" }, { line: { at: ago(3) } }])
+  for (const options of [{ linkState: "reasked" }, { linkState: "gone" }, { line: { at: ago(3) } }, { sectionAsk: { since: undefined } }])
     assert.notEqual(say(options)[0], "none");
   // No link while the request's Ask is open (comment 15936): nothing said of deciding, its toggle still there.
   const unlinked = mount({ data: fixtures({ detail20: { ask: undefined } }) });
   const tools = detailOf(unlinked, 20).querySelector(".reply-tools");
   assert.equal(tools.querySelector(".reply-ask"), null, "a missing link is not read as nothing to decide");
   assert.equal(unlinked.text(tools), "Full answer · 5 points · with metrics, a table");
-  assert.deepEqual(unlinked.errors, []);
+  // Nor while only Home shows it open (its request's line read before it was asked again).
+  const homeOnly = mount({ data: fixtures({ detail20: { ask: undefined }, line: { state: "replied" } }) });
+  assert.equal(detailOf(homeOnly, 20).querySelector(".reply-ask"), null);
+  assert.deepEqual([...unlinked.errors, ...homeOnly.errors], []);
+});
+
+test("read at two moments: Home read again in a new round of the same Ask, the old reply leads nowhere and says no new answer", async () => {
+  const newer = ago(3);
+  for (const askState of ["open", "replied"]) {
+    // T1: the request and Home in the round linked; one step to it.
+    const atT1 = fixtures({ askState });
+    const page = mount({ data: atT1 });
+    const tools = () => detailOf(page, 20).querySelector(".reply-tools");
+    assert.equal(tools().querySelector(".reply-ask").tagName, "BUTTON", `${askState} at T1`);
+    toggleOf(detailOf(page, 20)).click();
+    await tick(80);
+    // T2: Home alone read again, the Ask asked afresh: the same section, key, title and state, a new round, a new answer.
+    const sections = fixtures({ askState, sectionsOnly: true, sectionAsk: { since: newer,
+      ...(askState === "replied" ? { replyText: "Keep ③ in the new round." } : {}) } });
+    page.window.renderPage({ requests: atT1.requests, sections });
+    await tick(80);
+    const ask = tools().querySelector(".reply-ask");
+    assert.deepEqual([ask.dataset.ask, ask.tagName], ["stale", "SPAN"], `${askState} at T2`);
+    assert.doesNotMatch(page.text(detailOf(page, 20)), /new round/, "the new round's answer is not said here");
+    assert.ok(detailOf(page, 20).querySelector(".reply-body"), "still open through the read");
+    ask.click();
+    assert.deepEqual(page.calls(), [], "nothing to go to");
+    assert.deepEqual(page.errors, []);
+  }
 });
 
 test("a ui block that does not check is said so, the words still read; one with a part that acts is refused", async () => {
@@ -418,5 +479,7 @@ test("in Chinese, and read only: the same lines in the user's words, still opene
   assert.equal(page.text(detailOf(stale, 20).querySelector(".reply-ask")), "所指提问已更新，请看当前提问");
   const gone = mount({ lang: "zh", data: fixtures({ linkState: "gone" }) });
   assert.equal(page.text(detailOf(gone, 20).querySelector(".reply-ask")), "所指提问已不在 Home");
-  assert.deepEqual([...page.errors, ...stale.errors, ...gone.errors], []);
+  const unsure = mount({ lang: "zh", data: fixtures({ sectionAsk: { since: undefined } }) });
+  assert.equal(page.text(detailOf(unsure, 20).querySelector(".reply-ask")), "暂时无法核对所指提问");
+  assert.deepEqual([...page.errors, ...stale.errors, ...gone.errors, ...unsure.errors], []);
 });

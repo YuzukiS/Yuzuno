@@ -154,6 +154,10 @@ export type Section = {
     recommend?: string;
     /** The round it was asked in (R-107): the Brief version that opened it. A new round asks it afresh. */
     round?: number;
+    /** When this round of it was asked (R-118): the same value, from the same record, as its request's Ask line's `at`
+     * for that round. A reply's whole answer leads to it, or says its reply, only while the two agree with the link.
+     * Absent from Cores before it: then no reply leads to it. */
+    since?: string;
   };
   /** A report's check as written (R-107), beside `ask.check`. */
   check?: SectionCheck;

@@ -9,10 +9,29 @@ import {
 } from "recharts";
 import type { ChartProps } from "./spec";
 import { chartTip } from "../Tip";
+import { strings, useStrings } from "../i18n";
 import { ResultTable } from "./ResultTable";
 import { emptyView, useResult } from "./ResultContext";
 
+// The chart's own words, in the user's language like the table's; its title, labels and unit as written. Where its
+// rows cannot be marked (a reply's whole answer, R-118), it says only that its values are below.
+const text = strings({
+  plot: (title: string, selectable: boolean) =>
+    `${title}; exact values${selectable ? " and selection controls" : ""} in the data table below`,
+  data: (selectable: boolean): string => (selectable ? "Data & selection" : "Data"),
+  dataTitle: (title: string) => `${title} data`,
+  item: "Item",
+  value: "Value",
+}, {
+  plot: (title, selectable) => `${title}；确切数值${selectable ? "和选择" : ""}在下方数据表中`,
+  data: (selectable) => (selectable ? "数据与选择" : "数据"),
+  dataTitle: (title) => `${title}数据`,
+  item: "项",
+  value: "数值",
+});
+
 export function ResultChart(props: ChartProps) {
+  const t = useStrings(text);
   const { views, update, selectable } = useResult();
   const selected = (views[props.id] || emptyView).selected;
   const data = props.data.map((row) => ({
@@ -28,7 +47,7 @@ export function ResultChart(props: ChartProps) {
       </h4>
       <div
         className="result-chart-plot"
-        aria-label={`${props.title}; exact values${selectable ? " and selection controls" : ""} in the data table below`}
+        aria-label={t.plot(props.title, selectable)}
       >
         <ResponsiveContainer
           width="100%"
@@ -58,7 +77,7 @@ export function ResultChart(props: ChartProps) {
             <Tooltip
               {...chartTip}
               cursor={{ fill: "var(--cream)" }}
-              formatter={(value) => [`${value} ${props.unit}`, "Value"]}
+              formatter={(value) => [`${value} ${props.unit}`, t.value]}
             />
             <Bar
               dataKey="value"
@@ -79,13 +98,13 @@ export function ResultChart(props: ChartProps) {
         </ResponsiveContainer>
       </div>
       <details className="result-chart-data" open>
-        <summary>{selectable ? "Data & selection" : "Data"}</summary>
+        <summary>{t.data(selectable)}</summary>
         <ResultTable
           id={props.id}
-          title={`${props.title} data`}
+          title={t.dataTitle(props.title)}
           columns={[
-            { key: "label", label: "Item" },
-            { key: "value", label: props.unit || "Value" },
+            { key: "label", label: t.item },
+            { key: "value", label: props.unit || t.value },
           ]}
           rows={props.data.map((row) => ({
             id: row.id,

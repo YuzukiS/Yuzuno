@@ -54,10 +54,11 @@ export function addReplyCases(data, { section, request, node, follow, desk, bind
   // R-118: its card, the Ask the reply links in its round, a delivery beside the reply on a wide card.
   const card = section("yn-298", "status", "完整答复的网页部分", 6, ownerOf("e271"), "索引、展开和收起已接上。", {
     status: { asOf: at(6), validFor: 3600, stale: false }, card: bind("YN-298", "完整答复", "e271") });
+  // Its round: the same value on Home's Ask, on the request's line and in the reply's link (comment 16019 ①).
+  const since = at(5);
   const ask = section("yn-298/pick", "ask", "保留哪几项", 5, ownerOf("l"), "按编号选。", {
     card: bind("YN-298", "完整答复", "e271"),
-    ask: { question: "六项里保留哪几项？", state: "open", reply: { options: POINTS.map((p) => ({ id: `p${p.n}`, label: `${p.n}` })), freeText: true } } });
-  const since = at(5);
+    ask: { question: "六项里保留哪几项？", state: "open", reply: { options: POINTS.map((p) => ({ id: `p${p.n}`, label: `${p.n}` })), freeText: true }, since } });
   const pull = { kind: "pr", title: "Index and whole answer on the request card", number: 1301, repository: "example/atlas",
     url: "https://example.test/pull/1301", note: null, since: at(2), state: "open" };
   const routed = { sectionId: card.id, key: card.key, title: card.title, live: true, responsible: who("e271"), prs: { items: [] },
@@ -184,6 +185,22 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
     const box = n.getBoundingClientRect(), style = getComputedStyle(n);
     return [n.textContent, n.nextElementSibling?.textContent, style.borderTopStyle, box.width > 6 && box.height > 6 && box.width < 2 * box.height];
   })), POINTS.map((point) => [String(point.n), `${point.n}. `, "solid", true]));
+  // Each number beside its title's first line, the title wrapping in its own column, its verdict after it: the long
+  // sixth one too, at every width, nothing past the heading (comment 16019 ③).
+  const heads = await body.locator("ol.reply-points > li h4").evaluateAll((all) => all.map((h4) => {
+    const ring = h4.querySelector(".reply-n").getBoundingClientRect(), words = h4.querySelector(".reply-point-words");
+    const range = document.createRange();
+    range.setStart(words.firstChild, 0);
+    range.setEnd(words.firstChild, 1);
+    const first = range.getClientRects()[0], box = h4.getBoundingClientRect(), wordsBox = words.getBoundingClientRect();
+    const pill = h4.querySelector(".reply-verdict")?.getBoundingClientRect() ?? null;
+    const middle = (ring.top + ring.bottom) / 2;
+    return { beside: middle > first.top && middle < first.bottom && ring.right <= first.left + 1,
+      lines: (() => { range.selectNodeContents(words); return new Set([...range.getClientRects()].map((r) => Math.round(r.bottom))).size; })(),
+      inside: wordsBox.right <= box.right + 1 && (!pill || (pill.right <= box.right + 1 && pill.left >= wordsBox.left - 1)) };
+  }));
+  result.facts.heads = heads;
+  assert.ok(heads.every((head) => head.beside && head.inside), `each number beside its title's first line: ${JSON.stringify(heads)}`);
   result.facts.opened = { before, after, contrast: Number(ratio.toFixed(2)), pre: inside.pre };
   await shot("r118-open", r118);
   pass("Opened in place: the delivery beside it unmoved, code and table inside the box, its points numbered", result.facts.opened);
@@ -315,6 +332,7 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   await tap(d119.locator(".reply-toggle"));
   await d119.locator(".reply-ui .interactive-result").waitFor();
   await settle();
+  const opened119 = await top(d119.locator(".reply-toggle"));
   result.facts.r119Open = await chain();
   result.facts.r119Acts = await d119.evaluate((el) => [...el.querySelectorAll(".reply-ui :is(.result-continue, .result-primary, form, input[type=checkbox])")]
     .map((node) => `${node.tagName.toLowerCase()}.${[...node.classList].join(".")} ${node.textContent.trim().slice(0, 30)}`));
@@ -328,7 +346,41 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   assert.ok(shown.inside && shown.values, JSON.stringify(shown));
   if (run.viewport.width <= 390) assert.ok(shown.scrolls, "the wide table scrolls inside its box");
   assert.deepEqual(await over(119), []);
+  // Its chart in the user's words (comment 16019 ③): the data under it, the name of that table and what a screen reader
+  // is told of the plot.
+  const words = await d119.evaluate((el) => ({ data: el.querySelector(".result-chart-data > summary")?.textContent.trim(),
+    table: el.querySelector(".result-chart-data .result-table-section")?.getAttribute("aria-label"),
+    plot: el.querySelector(".result-chart-plot")?.getAttribute("aria-label"),
+    columns: [...el.querySelectorAll(".result-chart-data th")].map((th) => th.textContent.trim()) }));
+  result.facts.chartWords = words;
+  assert.deepEqual(words, zh
+    ? { data: "数据", table: "平均大小数据", plot: "平均大小；确切数值在下方数据表中", columns: ["项", "KB"] }
+    : { data: "Data", table: "平均大小 data", plot: "平均大小; exact values in the data table below", columns: ["Item", "KB"] });
   result.facts.ui = shown;
   await shot("r119-open", r119);
   pass("A display-only block draws inside the answer, its values as text, the wide table scrolling in its box", shown);
+  pass("Its chart says its data, table and plot in the user's language", words);
+
+  // ---- Escape with the focus in its chart's data (comment 16019 ②): hidden, the toggle back in place with the focus ----
+  if (!run.phone) {
+    const summary = d119.locator(".result-chart-data > summary");
+    await summary.focus();
+    await summary.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await settle();
+    const inChart = await page.evaluate(() => !!document.activeElement?.closest(".reply-ui .result-chart"));
+    await page.keyboard.press("Escape");
+    await d119.locator(".reply-body").waitFor({ state: "detached" });
+    await settle();
+    const escaped = { inChart, opened: opened119, back: await top(d119.locator(".reply-toggle")), focused: await focused(d119.locator(".reply-toggle")) };
+    result.facts.escapeFromChart = escaped;
+    assert.ok(escaped.inChart && escaped.focused && Math.abs(escaped.back - escaped.opened) <= 2, `Escape from its chart: ${JSON.stringify(escaped)}`);
+    // A table's own region inside it: the same.
+    await tap(d119.locator(".reply-toggle"));
+    await d119.locator(".reply-ui .interactive-result").waitFor();
+    await d119.locator('.reply-ui .result-table-scroll').last().focus();
+    await page.keyboard.press("Escape");
+    await d119.locator(".reply-body").waitFor({ state: "detached" });
+    assert.ok(await focused(d119.locator(".reply-toggle")), "Escape from its table: the focus on the toggle");
+    pass("Escape from inside its chart or table hides it, the toggle back in place with the focus", escaped);
+  }
 }

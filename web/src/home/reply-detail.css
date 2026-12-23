@@ -146,11 +146,13 @@
   gap: 2px;
   min-width: 0;
 }
+/* The number beside the title's first line; a long title wraps in its own column, its verdict after it, on the next
+   line when it no longer fits there. */
 .reply-point-title {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: baseline;
-  gap: 0 6px;
+  column-gap: 6px;
   margin: 0;
   font-size: 1em;
   font-weight: 600;
@@ -158,14 +160,22 @@
 .reply-point-n {
   font-weight: 500;
 }
+.reply-point-words {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
 .reply-verdict {
+  display: inline-block;
+  max-inline-size: 100%;
+  box-sizing: border-box;
+  margin-inline-start: 6px;
   padding: 0 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--home-ink-2);
   font-size: .85em;
   font-weight: 400;
-  white-space: nowrap;
+  vertical-align: baseline;
 }
 .reply-verdict[data-verdict="yes"] {
   border-color: color-mix(in srgb, var(--state-done, var(--green)) 60%, var(--line));
