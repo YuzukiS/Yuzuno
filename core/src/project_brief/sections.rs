@@ -790,6 +790,10 @@ pub(super) fn section_json(row: &Row, owner: &Owner, seen: Option<&(i64, String)
         if data["ask"]["proposal"].is_object() {
             ask["proposal"] = data["ask"]["proposal"].clone();
         }
+        // A lead's proposal to designate a routing candidate for one dispatch (R-112 M9), only when it is one.
+        if data["ask"]["designation"].is_object() {
+            ask["designation"] = data["ask"]["designation"].clone();
+        }
         section["ask"] = ask;
     }
     if row.kind == "status" {

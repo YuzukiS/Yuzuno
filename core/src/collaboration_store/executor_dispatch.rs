@@ -322,8 +322,10 @@ impl Store {
             params![key, request_id], |r| r.get(0))?;
         ensure!(!used, "idempotency_conflict: requestId already has a different payload");
         let executor = &request["executor"];
-        ensure!(executor.is_object(), "invalid_input: executor is {{}} for a general executor, or {{templateId, machineId?, tier?}}");
-        allowed(executor, &["templateId", "machineId", "tier"])?;
+        ensure!(executor.is_object(), "invalid_input: executor is {{}} for a general executor, or {{templateId, machineId?, tier?, designation?}}");
+        allowed(executor, &["templateId", "machineId", "tier", "designation"])?;
+        // One routing candidate this dispatch designates (R-112 M9), checked below.
+        let named = crate::routing_policy::designation::named(executor)?;
         // The tier this dispatch names for its executor (YN-70), over its template's.
         let named_tier = match executor.get("tier") {
             None | Some(Value::Null) => None,
@@ -365,12 +367,27 @@ impl Store {
             Some(tier) => Some((tier, if author.kind == "user" { "user" } else { "lead" })),
             None => template.tier.clone().map(|tier| (tier, "template")),
         };
+        // A designated candidate (R-112 M9): only through routing, the user's own or a
+        // lead's as the user approved it, checked and (a lead's) used in this transaction.
+        let designation = match &named {
+            Some(named) => {
+                ensure!(!template.fixed(), "designation_needs_routing: the template {} is fixed: its own harness and model, so \
+                    routing gives its executor no candidate to designate. Use a template that follows routing", template.label);
+                ensure!(routing.is_some(), "designation_needs_routing: routing is off, or what it reads could not be gathered now, \
+                    so no candidate can be designated. With routing on, retry");
+                let stored = crate::routing_policy::stored_in(&tx)?;
+                ensure!(stored.policy["enabled"] == true, "designation_needs_routing: routing is off, so no candidate can be designated");
+                Some(crate::routing_policy::designation::take(&tx, &author, &key, &request_id, &task.id, project.as_deref(), named, &stored)?)
+            }
+            None => None,
+        };
         // YN-34 S3b2: the Workspace's routing gives it its harness, model and
         // account or key, unless its template is fixed; why is kept with it.
-        let routed = match routing {
+        let (routed, designated) = match routing {
             Some(gathered) => crate::routing_policy::dispatch::route(&tx, gathered, &template, &request_id,
-                given_machine.as_deref().or(template.machine_id.as_deref()), tier.as_ref().map(|(tier, from)| (tier.as_str(), *from)))?,
-            None => None,
+                given_machine.as_deref().or(template.machine_id.as_deref()), tier.as_ref().map(|(tier, from)| (tier.as_str(), *from)),
+                designation.as_ref())?,
+            None => (None, None),
         };
         let (template, route_json, profile) = match routed {
             Some(routed) => {
@@ -458,6 +475,10 @@ impl Store {
         if let Some((tier, from)) = &tier {
             given["tier"] = json!(tier);
             given["tierSource"] = json!(from);
+        }
+        // Its designated candidate and what became of it (R-112 M9), for its materials.
+        if let Some(designated) = designated {
+            given["designation"] = designated;
         }
         tx.execute(
             "INSERT INTO executor_dispatches(actor,request_id,input_json,task_id,template_id,project_id,machine_id,template_json,agent_id,state,created_at,updated_at,choice_json,route_json)

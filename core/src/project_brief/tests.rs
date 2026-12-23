@@ -2218,6 +2218,8 @@ mod ask_hint_tests;
 mod as_of_tests;
 #[path = "proposal_tests.rs"]
 mod proposal_tests;
+#[path = "designation_tests.rs"]
+mod designation_tests;
 #[path = "revision_tests.rs"]
 mod revision_tests;
 #[path = "report_ask_tests.rs"]

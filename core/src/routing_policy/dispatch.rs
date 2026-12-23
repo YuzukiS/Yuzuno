@@ -21,9 +21,10 @@
 //!   as for one that waited from its dispatch; none it could ever be given
 //!   releases it onto the host's own login.
 use super::evaluate::{evaluate, has_machine_condition, has_quota_condition, machine_allows, serves, Assume, Gathered};
+use super::designation::{self, Designation};
 use super::left::{left, Left};
 use crate::{executor_templates::Template, routing_launch::RuntimeProfile};
-use anyhow::Result;
+use anyhow::{ensure, Result};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -108,14 +109,25 @@ pub(crate) type Tier<'a> = Option<(&'a str, &'a str)>;
 /// Routing for a dispatch, in its transaction: None while routing is off, for
 /// a `fixed` template, or with no candidate at all. Only candidates that serve
 /// `tier` are chosen, or stand in while it waits.
-pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, request_id: &str, machine: Option<&str>, tier: Tier)
-    -> Result<Option<Routed>> {
+///
+/// With a `designation` (R-112 M9, designation.rs), its candidate is evaluated
+/// first, alone, with every check routing makes of any: given, it is the
+/// executor's. Else a required one refuses the dispatch with why, and a
+/// preferred one falls back to routing as it is without one. The second value is
+/// what became of the designation (`outcome`: designated or fellBack, with where
+/// the executor went and why), also kept on the route when there is one; a
+/// designation with routing off or a fixed template is refused.
+pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, request_id: &str, machine: Option<&str>, tier: Tier,
+    designation: Option<&Designation>) -> Result<(Option<Routed>, Option<Value>)> {
     if template.fixed() {
-        return Ok(None);
+        ensure!(designation.is_none(), "designation_needs_routing: the template {} is fixed: its own harness and model, so routing \
+            gives its executor no candidate to designate. Use a template that follows routing", template.label);
+        return Ok((None, None));
     }
     let stored = super::stored_in(tx)?;
     if stored.policy["enabled"] != true {
-        return Ok(None);
+        ensure!(designation.is_none(), "designation_needs_routing: routing is off, so no candidate can be designated");
+        return Ok((None, None));
     }
     let exclude = failed_before(tx, request_id)?;
     let level = template.permission_level.as_deref();
@@ -130,13 +142,44 @@ pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, r
     let mut inputs = gathered.inputs(Utc::now(), machine, &exclude, None, level, &assume);
     inputs.unavailable = &unavailable;
     (inputs.tier, inputs.tier_source) = (tier.map(|(tier, _)| tier), tier.map(|(_, source)| source));
+    let mut said = None;
+    if let Some(designated) = designation {
+        let alone = evaluate(stored.version, &designation::only(&stored.policy, &designated.candidate), "dispatch", &inputs);
+        let mut note = designated.record();
+        if let Some(candidate) = alone.chosen {
+            note["outcome"] = json!("designated");
+            let mut record = alone.record;
+            record["excluded"] = json!(exclude);
+            record["designation"] = note.clone();
+            let machine = here(&candidate, machine).then(|| "local".to_owned());
+            say_quota_here(&mut record, &candidate, auto);
+            return Ok((Some(Routed { template: apply(template, &candidate), route: record, profile: alone.profile, machine }), Some(note)));
+        }
+        let why = designation::why_not(&alone.record);
+        ensure!(!designated.required(), "designation_unavailable: the required candidate {} can't be given to this executor now: {why}. \
+            Nothing was dispatched, and its approval was not used: a required designation takes no other candidate. \
+            必须指定的候选此刻不能给这个执行者，没有派发，批准也未使用", designated.candidate);
+        note["outcome"] = json!("fellBack");
+        note["reason"] = json!(why);
+        note["designated"] = alone.record["candidates"][0].clone();
+        said = Some(note);
+    }
     let route = evaluate(stored.version, &stored.policy, "dispatch", &inputs);
     let mut record = route.record;
     record["excluded"] = json!(exclude);
+    // Where a preferred designation's executor went instead: the candidate routing chose, or a wait for one.
+    let fell = |record: &mut Value, said: &mut Option<Value>, waiting: bool| {
+        if let Some(note) = said.as_mut() {
+            note["chosen"] = record["chosen"].clone();
+            note["waiting"] = json!(waiting);
+            record["designation"] = note.clone();
+        }
+    };
     if let Some(candidate) = route.chosen {
         let machine = here(&candidate, machine).then(|| "local".to_owned());
         say_quota_here(&mut record, &candidate, auto);
-        return Ok(Some(Routed { template: apply(template, &candidate), route: record, profile: route.profile, machine }));
+        fell(&mut record, &mut said, false);
+        return Ok((Some(Routed { template: apply(template, &candidate), route: record, profile: route.profile, machine }), said));
     }
     // None now: the first enabled candidate that could run there, is given the
     // template's permission level (YN-277: `routes`) and serves its tier, stands in for its
@@ -152,15 +195,22 @@ pub(crate) fn route(tx: &Connection, gathered: &Gathered, template: &Template, r
             && !unavailable.contains(&c["harness"].as_str().unwrap_or_default())
             && serves(c, tier.map(|(tier, _)| tier)));
     let Some(first) = first else {
-        return Ok(None);
+        // Not routed at all: it is made as without routing, and a preferred designation's record says so.
+        if let Some(note) = said.as_mut() {
+            note["chosen"] = Value::Null;
+            note["waiting"] = json!(false);
+            note["unrouted"] = json!(true);
+        }
+        return Ok((None, said));
     };
     record["waiting"] = json!(true);
     say_quota_here(&mut record, first, auto);
+    fell(&mut record, &mut said, true);
     let mut waiting = apply(template, first);
     waiting.model = None;
     waiting.reasoning_effort = None;
     let machine = here(first, machine).then(|| "local".to_owned());
-    Ok(Some(Routed { template: waiting, route: record, profile: None, machine }))
+    Ok((Some(Routed { template: waiting, route: record, profile: None, machine }), said))
 }
 
 /// Whether `agent`'s dispatch waits for a candidate: the slot pass leaves it queued.
@@ -360,15 +410,46 @@ pub(crate) fn release_reason(policy: &Value, waiting: &WaitingExecutor) -> Optio
 }
 
 /// Releases `waiting` when `release_reason` names why: it starts in turn on the host's
-/// own login, as its template says, and its route says why. Whether it did.
+/// own login, as its template says, and its route says why. Whether it did. One with a
+/// required designation (R-112 M9) takes no other start: it stops instead (`stop`).
 fn release(db: &Connection, policy: &Value, waiting: &WaitingExecutor) -> Result<bool> {
     let Some(mut reason) = release_reason(policy, waiting) else { return Ok(false) };
+    if let Some(designated) = Designation::of(&waiting.route).filter(Designation::required) {
+        let why = reason["message"].as_str().unwrap_or_default().to_owned();
+        set_route(db, &waiting.agent, &stopped(&waiting.route, &designated, &why))?;
+        return Ok(true);
+    }
     reason["at"] = json!(Utc::now().to_rfc3339());
     let mut route = waiting.route.clone();
     route["waiting"] = json!(false);
     route["released"] = reason;
     set_route(db, &waiting.agent, &route)?;
     Ok(true)
+}
+
+/// `route`, of an executor queued for a required designation (R-112 M9) that can't be
+/// given it now (`why`): it waits no more, and its start is refused with why
+/// (`stopped_start`), so Core's rebuild tries the designation once more as that
+/// dispatch did, and else blocks the task saying so. Never another candidate.
+fn stopped(route: &Value, designated: &Designation, why: &str) -> Value {
+    let mut route = route.clone();
+    let mut note = designated.record();
+    note["outcome"] = json!("stopped");
+    note["reason"] = json!(why);
+    route["designation"] = note;
+    route["waiting"] = json!(false);
+    route["chosen"] = Value::Null;
+    route["stopped"] = json!({"code": "designationUnavailable", "at": Utc::now().to_rfc3339(),
+        "message": format!("Its required candidate {} can't be given to it now: {why}. A required designation takes no other candidate, \
+            so it does not start", designated.candidate),
+        "messageZh": format!("必须指定的候选 {} 此刻不能给它：{why}。必须指定不换别的候选，所以它不启动", designated.candidate)});
+    route
+}
+
+/// Why `agent`'s start is refused: its route stopped it for its required designation (`stopped`).
+pub(crate) fn stopped_start(route: &Value) -> Option<String> {
+    let stopped = &route["stopped"];
+    stopped["message"].as_str().map(|message| format!("designation_unavailable: {message} / {}", stopped["messageZh"].as_str().unwrap_or_default()))
 }
 
 /// Releases each waiting executor `release_reason` names. Answers the ones released.
@@ -585,6 +666,48 @@ impl crate::workspace::Workspace {
         let mut inputs = gathered.inputs(Utc::now(), Some(&waiting.machine), &excluded, waiting.harness_only(), waiting.level(), &assume);
         inputs.unavailable = &waiting.unavailable;
         (inputs.tier, inputs.tier_source) = (waiting.tier(), waiting.tier_source());
+        // A designated candidate first (R-112 M9): it alone, while the policy still has
+        // it as it was given. Else a required one stops, and a preferred one is routed
+        // among all, its record saying where it went and why.
+        let mut said = None;
+        if let Some(designated) = Designation::of(&waiting.route) {
+            let alone = designated.unchanged_in(&stored.policy)
+                .then(|| evaluate(stored.version, &designation::only(&stored.policy, &designated.candidate), "start", &inputs));
+            let mut note = designated.record();
+            match alone {
+                Some(alone) if alone.chosen.is_some() => {
+                    note["outcome"] = json!("designated");
+                    let mut record = alone.record;
+                    record["excluded"] = json!(excluded);
+                    record["designation"] = note;
+                    if !waiting.route["left"].is_null() {
+                        record["left"] = waiting.route["left"].clone();
+                    }
+                    let candidate = alone.chosen.unwrap_or_default();
+                    return self.start_as(&waiting, &candidate, alone.profile, record).await;
+                }
+                alone => {
+                    let why = match &alone {
+                        Some(alone) => designation::why_not(&alone.record),
+                        None => "the routing policy no longer has it with the harness and model it was designated with".to_owned(),
+                    };
+                    if designated.required() {
+                        let route = stopped(&waiting.route, &designated, &why);
+                        let id = agent.to_owned();
+                        self.stored(move |store| store.set_routing_route(&id, &route)).await?;
+                        eprintln!("Routing: executor {agent} stops: its required candidate {} can't be given to it now", designated.candidate);
+                        self.changed(agent);
+                        return Ok(());
+                    }
+                    note["outcome"] = json!("fellBack");
+                    note["reason"] = json!(why);
+                    if let Some(alone) = &alone {
+                        note["designated"] = alone.record["candidates"][0].clone();
+                    }
+                    said = Some(note);
+                }
+            }
+        }
         let route = evaluate(stored.version, &stored.policy, "start", &inputs);
         let mut record = route.record;
         record["excluded"] = json!(excluded);
@@ -592,6 +715,11 @@ impl crate::workspace::Workspace {
         // after, so its start says what it was changed from.
         if !waiting.route["left"].is_null() {
             record["left"] = waiting.route["left"].clone();
+        }
+        if let Some(mut note) = said {
+            note["chosen"] = record["chosen"].clone();
+            note["waiting"] = json!(route.chosen.is_none());
+            record["designation"] = note;
         }
         match route.chosen {
             Some(candidate) => self.start_as(&waiting, &candidate, route.profile, record).await,
