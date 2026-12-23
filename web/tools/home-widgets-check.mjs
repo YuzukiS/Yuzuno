@@ -412,7 +412,15 @@ async function run({ width, height, theme, lang, old = false }) {
       }
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
-      assert.equal(await reviewCity.evaluate((el) => document.activeElement === el), true, `${tag}: Escape gives focus back to Review`);
+      // Radix gives focus back in a task after the dialog has gone, not as it goes.
+      const back = await page
+        .waitForFunction(() => !!document.activeElement?.closest('.home-view [data-bg-widget="city"]'), null, { timeout: 3000 })
+        .then(() => true, () => false);
+      const focused = await page.evaluate(() => {
+        const el = document.activeElement;
+        return el ? `${el.tagName.toLowerCase()} ${(el.getAttribute("aria-label") || el.textContent || "").trim().slice(0, 40)}` : "none";
+      });
+      assert.ok(back && (await reviewCity.evaluate((el) => document.activeElement === el)), `${tag}: Escape gives focus back to Review (focus on: ${focused})`);
     } else {
       await page.waitForTimeout(200);
       await press(dialog.locator(".modal-actions").getByRole("button", { name: lang === "zh" ? "关闭" : "Close", exact: true }));
