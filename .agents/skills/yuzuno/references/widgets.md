@@ -6,7 +6,7 @@ These tools come with the Core release that has them. A session without `widget_
 
 ## What you do and what the user does
 
-- **You draft.** `widget_draft` keeps a definition as a draft, or with `widgetId` as a widget's new version. A draft reads nothing: Core sends no request and does not ask the quota reader. A widget's enabled version keeps running until the user enables the new one.
+- **You draft.** `widget_draft` keeps a definition as a draft, or with `widgetId` as a widget's new version. A definition equal to your own latest version of that widget is that version. After a version the user or another Agent wrote, each draft is a new version of yours, whatever it holds. A draft reads nothing: Core sends no request and does not ask the quota reader. A widget's enabled version keeps running until the user enables the new one.
 - **The user enables.** On Home the user previews the draft, tries it once and enables that exact version. Enabling authorizes that version's digest, its host and the key in each slot as it is then. A new version, or a key set again, waits until the user enables the widget again.
 - **You cannot** try, enable, pause, resume, refresh or delete a widget, or set its keys, and you never read what a widget shows. Ask the user for any of these. The widget routes refuse an Agent's credential.
 - **Read-only Agents** have neither tool.
@@ -17,10 +17,10 @@ After a draft, tell the user what it is, that it waits on Home, and what enablin
 
 - **Spec 1.** A definition is `spec`, `title`, `intervalMinutes` (1 to 1440), `size` (`small`, `wide` or `large`), `source`, `display` and an optional `attribution`. A refusal starts with its code (`url`, `header`, `display`, …), followed by what to fix.
 - **Source `http`.** One `https://` URL of a public host, on port 443. Plain HTTP, private addresses, redirects and other ports are refused. `headers` are fixed values. A key goes only in `secretHeaders`, which maps a header to a key slot. Never write a key in the URL or a header. The user sets each slot's key on Home, bound to the widget's host.
-- **Source `quota`.** `show` lists `claude`, `codex` and `deepseek`, each at most once, and the display is `{"quota": "weekLeft"}`. It has no URL, headers or keys. It reads no more often than the quota reader, every 5 minutes. The user chooses the accounts when enabling it.
+- **Source `quota`.** `show` lists `claude`, `codex` and `deepseek`, each at most once, and the display is `{"quota": "weekLeft"}`. It has no URL, headers or keys. It reads no more often than the quota reader, every 5 minutes. Enabling it grants every account Core lists in those scopes at that moment, a DeepSeek key kept in 1Password never among them. The user confirms that whole list and does not pick accounts one by one. An account added later is neither read nor shown for the widget until the user enables a version again.
 - **Display.** `metrics` are 1 to 6 values. Each has a `label` and a JSON Pointer `path` into the answer, with an optional `unit` and `decimals`. `history` keeps one value's recent points. `line` draws `x` against `y`.
 - **Personal values.** A location or an account in a URL is the user's: use what the user asked for, and nothing from elsewhere.
-- **Reading widgets.** `widget_get` shows each widget's state and codes. It shows a version's definition only if you wrote it.
+- **Reading widgets.** `widget_get` shows each widget's state and codes, and each version's author and `needs`. It shows a version's definition and digest only if you wrote it.
 
 ## Examples
 

@@ -8,13 +8,17 @@
 //!   schedule, snapshot or history changes. The user previews, tries and
 //!   enables a version on Home (routes.rs); a widget's enabled version keeps
 //!   running until then. A retry with the same requestId is the same draft.
-//!   Widgets never enabled are at most the limits' `maxActive`, and one
-//!   widget's versions the user has not enabled at most
+//!   A definition equal to the Agent's own latest version of the widget is
+//!   that version; after a version the user or another Agent wrote, a draft
+//!   is always a new version of the Agent's, whatever it holds (store.rs
+//!   `reuses`). Widgets never enabled are at most the limits' `maxActive`,
+//!   and one widget's versions the user has not enabled at most
 //!   `MAX_UNENABLED_VERSIONS`, so an Agent cannot flood Home with drafts.
 //! - `widget_get` reads the widgets' metadata: title, kind, state and its
 //!   codes, the versions with who wrote each, and what each would reach (its
-//!   hosts, key slots and reads a day). A definition is shown only to the
-//!   Agent that wrote it, since the user's URL can hold a location or a key.
+//!   hosts, key slots and reads a day). A definition and its digest are
+//!   shown only to the Agent that wrote it, since the user's URL can hold a
+//!   location or a key, and a digest would confirm a guess of it.
 //!   No answer holds a widget's data (snapshot, history or runs), its
 //!   grant's accounts, a key, or whether a key is set.
 //!
@@ -47,9 +51,9 @@ const NEXT: &str = "Saved as a draft: nothing reads it. On Home the user preview
     version; a widget's enabled version keeps running until then. You cannot try, enable, pause, resume, refresh or delete a \
     widget, or set its keys: ask the user. The user sets the key of each slot in needs.secretSlots on Home.";
 const NOTE: &str = "Metadata only: no widget's data (snapshot, history or runs), accounts, keys or whether a key is set. A \
-    definition is shown only for a version you wrote (widget_get with widgetId and version).";
-const HIDDEN: &str = "Not shown: the user or another Agent wrote this version, and a definition can hold a location or a key in \
-    its URL. needs says what it reaches; ask the user for anything else.";
+    definition and its digest are shown only for a version you wrote (widget_get with widgetId and version).";
+const HIDDEN: &str = "Not shown: the user or another Agent wrote this version, and its definition and digest are theirs: a \
+    definition can hold a location or a key in its URL. needs says what it reaches; ask the user for anything else.";
 
 pub(crate) fn tool_definition(name: &str) -> Value {
     let widget = json!({"type":"string","description":"A widget's id, from widget_get."});
@@ -60,10 +64,11 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              (source type quota). A draft reads nothing and sends nothing: on Home the user previews it, tries it once and enables \
              this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
              shows. With widgetId, the definition is that widget's new version, and its enabled version keeps running until the \
-             user enables the new one. A key is named by its slot in secretHeaders, never written in the definition or its URL; \
-             the user sets each key. The answer says what enabling it would reach: hosts, key slots and reads a day. Widgets never \
-             enabled are limited (draft_limit). After a lost reply, repeat the call with the same requestId. yuzuno_guide topic \
-             widgets has the definition format and examples.",
+             user enables the new one; it is your own latest version of it when equal to that, and otherwise always a new \
+             version. A key is named by its slot in secretHeaders, never written in the definition or its URL; the user sets each \
+             key. The answer says what enabling it would reach: hosts, key slots and reads a day. Widgets never enabled, and one \
+             widget's versions not enabled, are limited (draft_limit). After a lost reply, repeat the call with the same \
+             requestId. yuzuno_guide topic widgets has the definition format and examples.",
             json!({"requestId":{"type":"string","maxLength":128},
                 "widgetId":{"type":"string","description":"A widget's id, from widget_get, for its new version; omit it for a new widget."},
                 "spec":{"type":"object","description":"The widget's definition, spec 1 (yuzuno_guide topic widgets)."}}),
@@ -71,10 +76,10 @@ pub(crate) fn tool_definition(name: &str) -> Value {
         ),
         GET => (
             "Read the Home widgets' metadata you need to draft one: each widget's title, kind, state, pause reason, enabled and \
-             latest version, and last error code. With widgetId, its versions: who wrote each, its digest and what it would reach \
-             (hosts, key slots, reads a day). With version too, that version, with its definition if you wrote it. A definition \
-             the user or another Agent wrote is not shown, since its URL can hold a location or a key, and no widget's data is: \
-             no snapshot, history, run, account, key, or whether a key is set.",
+             latest version, and last error code. With widgetId, its versions: who wrote each and what it would reach (hosts, \
+             key slots, reads a day), with the digest of those you wrote. With version too, that version, with its definition if \
+             you wrote it. A definition or digest the user or another Agent wrote is not shown, since its URL can hold a location \
+             or a key, and no widget's data is: no snapshot, history, run, account, key, or whether a key is set.",
             json!({"widgetId":widget,
                 "version":{"type":"integer","minimum":1,"description":"With widgetId: one version, with its definition if you wrote it."}}),
             &[],
@@ -144,7 +149,7 @@ fn draft(db: &Connection, actor: &str, input: &Value) -> Result<(Value, bool)> {
         let kept = store::version(&tx, &earlier.widget_id, earlier.version)?.with_context(|| format!(
             "not_found: widget {} that requestId {request} drafted was deleted since; draft it again with a new requestId if it is still wanted",
             earlier.widget_id))?;
-        return Ok((answer(&earlier.widget_id, &kept)?, false));
+        return Ok((answer(actor, &earlier.widget_id, &kept)?, false));
     }
     spec::parse(definition)?;
     let (widget_id, version, added) = match target {
@@ -158,8 +163,8 @@ fn draft(db: &Connection, actor: &str, input: &Value) -> Result<(Value, bool)> {
         }
         Some(id) => {
             let widget = store::widget(&tx, id)?.with_context(|| format!("not_found: no widget {id}"))?;
-            let latest = store::version(&tx, id, widget.latest_version)?.with_context(|| format!("not_found: no widget {id}"))?;
-            if latest.hash != hash {
+            // The rule add_version_in keeps it by, in this transaction: only the Agent's own latest version is reused.
+            if !store::is_latest(&tx, id, actor, definition)? {
                 let waiting = store::versions_after(&tx, id, widget.grant.as_ref().map(|grant| grant.version))?;
                 ensure!(waiting < MAX_UNENABLED_VERSIONS,
                     "draft_limit: widget {id} has {waiting} versions the user has not enabled; ask the user to enable one, or to \
@@ -172,14 +177,19 @@ fn draft(db: &Connection, actor: &str, input: &Value) -> Result<(Value, bool)> {
     store::record_draft_request(&tx, actor, request,
         &DraftRequest { target: target.map(str::to_owned), hash, widget_id: widget_id.clone(), version: version.version })?;
     tx.commit()?;
-    Ok((answer(&widget_id, &version)?, added))
+    Ok((answer(actor, &widget_id, &version)?, added))
 }
 
-/// A draft's answer: the same for each retry of its request.
-fn answer(widget_id: &str, version: &Version) -> Result<Value> {
+/// A draft's answer: the same for each retry of its request. The version is
+/// the Agent's own (store.rs `reuses`); its digest is given only if so.
+fn answer(actor: &str, widget_id: &str, version: &Version) -> Result<Value> {
     let spec = spec::parse(&version.spec)?;
-    Ok(json!({"widgetId": widget_id, "version": version.version, "hash": version.hash, "kind": spec.source.kind,
-        "needs": needs(&spec)?, "next": NEXT}))
+    let mut answer = json!({"widgetId": widget_id, "version": version.version, "kind": spec.source.kind, "needs": needs(&spec)?,
+        "next": NEXT});
+    if version.author == actor {
+        answer["hash"] = json!(version.hash);
+    }
+    Ok(answer)
 }
 
 /// What enabling a definition would let it reach, as Home's offer says it:
@@ -230,7 +240,7 @@ fn get(db: &Connection, actor: &str, input: &Value) -> Result<Value> {
 /// Who wrote it, as an Agent is told: the user or an Agent, and whether it
 /// was this one; never another Agent's id.
 fn author(by: &str) -> &'static str {
-    if by == "user" { "user" } else { "agent" }
+    if by == store::USER { "user" } else { "agent" }
 }
 
 /// A widget as an Agent reads it: its title and kind as Home shows them
@@ -260,11 +270,11 @@ fn code_only(text: &str) -> bool {
     !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-/// A version's metadata, without its definition.
+/// A version's metadata, without its definition, and with its digest only
+/// for the Agent that wrote it.
 fn version_view(actor: &str, widget: &Widget, version: &Version) -> Value {
-    json!({
+    let mut view = json!({
         "version": version.version,
-        "hash": version.hash,
         "author": author(&version.author),
         "byYou": version.author == actor,
         "createdAt": version.created_at,
@@ -273,5 +283,9 @@ fn version_view(actor: &str, widget: &Widget, version: &Version) -> Value {
         "kind": version.spec["source"]["type"],
         "intervalMinutes": version.spec["intervalMinutes"],
         "needs": spec::parse(&version.spec).ok().and_then(|spec| needs(&spec).ok()),
-    })
+    });
+    if version.author == actor {
+        view["hash"] = json!(version.hash);
+    }
+    view
 }

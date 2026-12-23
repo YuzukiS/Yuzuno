@@ -89,6 +89,22 @@ async fn version_count(ws: &Arc<Workspace>, id: &str) -> usize {
     ws.stored(move |store| store::versions(&*store.db.read()?, &id, 1000)).await.unwrap().len()
 }
 
+/// How many times Home was told its widgets changed since the last count.
+fn announced(events: &mut crate::events::Subscription) -> usize {
+    std::iter::from_fn(|| events.try_next()).filter(|event| event.data.contains(r#""scope":"widgets""#)).count()
+}
+
+/// The user's new version of a widget, as Home's route keeps it.
+async fn user_redraft(ws: &Arc<Workspace>, id: &str, spec: Value) -> store::Version {
+    let id = id.to_owned();
+    ws.stored(move |store| super::authorize::redraft(&*store.db.write()?, &id, store::USER, &spec)).await.unwrap()
+}
+
+async fn author_of(ws: &Arc<Workspace>, id: &str, version: i64) -> String {
+    let id = id.to_owned();
+    ws.stored(move |store| Ok(store::version(&*store.db.read()?, &id, version)?.unwrap().author)).await.unwrap()
+}
+
 /// Every object key anywhere in `value`, but in a definition the Agent wrote
 /// itself (`spec`).
 fn keys(value: &Value, out: &mut Vec<String>) {
@@ -313,6 +329,116 @@ async fn an_agents_draft_reads_nothing_and_leaves_the_enabled_version_as_it_was(
     lab.tick(Utc::now() + Span::minutes(62)).await;
     lab.settle(&id).await;
     assert!(lab.server.requests().last().unwrap().starts_with("GET /v2/agent-path "));
+}
+
+/// Task comment 15770: an Agent learns nothing of a definition the user or
+/// another Agent wrote, from a digest or from what its draft does. After
+/// their latest version, a draft equal to it and a different one are each a
+/// new version of the Agent's, answered, announced and limited alike. Only
+/// the Agent's own latest version is reused. The user's enabled versions run
+/// on as they were, and the user's own drafts behave as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_learns_nothing_of_another_authors_definition_from_a_digest_or_a_draft() {
+    let lab = agents_lab();
+    let users = weather_at("Weather", 30, "/v1/now");
+    let user_same = lab.draft(users.clone()).await;
+    let user_other = lab.draft(weather_at("Weather, elsewhere", 30, "/v1/elsewhere")).await;
+    let user_full = lab.draft(users.clone()).await;
+    for id in [&user_same, &user_other] {
+        lab.enable(id).await.unwrap();
+    }
+    lab.tick(Utc::now()).await;
+    for id in [&user_same, &user_other] {
+        lab.settle(id).await;
+    }
+    let state = |widget: store::Widget| (widget.state, widget.grant, widget.epoch, widget.next_due, widget.failures);
+    let mut before = Vec::new();
+    for id in [&user_same, &user_other] {
+        before.push((state(lab.widget(id).await), lab.snapshot(id).await, lab.history(id).await));
+    }
+    let requests = lab.requests();
+    assert_eq!(requests, 2, "each enabled widget of the user's read once");
+    let bs = weather_at("Weather, from B", 30, "/v1/b");
+    let mut b_ids = Vec::new();
+    for n in 0..3 {
+        b_ids.push(draft(&lab.ws, B, &format!("b-{n}"), None, bs.clone()).await.unwrap()["widgetId"].as_str().unwrap().to_owned());
+    }
+    let mut events = lab.ws.changes.subscribe(None);
+    for (who, same_id, other_id, theirs) in [("user", &user_same, &user_other, &users), ("agent", &b_ids[0], &b_ids[1], &bs)] {
+        // The list, the versions and a version name no digest or definition of theirs.
+        for input in [json!({}), json!({"widgetId": same_id}), json!({"widgetId": same_id, "version": 1})] {
+            let answer = tool(&lab.ws, Some(A), tools::GET, input).await.unwrap();
+            let mut found = Vec::new();
+            keys(&answer, &mut found);
+            assert!(!found.iter().any(|key| key == "hash" || key == "spec"), "{who}: {answer}");
+            assert!(!answer.to_string().contains(&store::digest(theirs)), "{who}: {answer}");
+        }
+        // A's draft equal to their latest version and a different one: each a new version of A's, alike.
+        let mut changed = theirs.clone();
+        changed["title"] = json!(format!("{who}'s weather, changed"));
+        let same = draft(&lab.ws, A, &format!("same-{who}"), Some(same_id.as_str()), theirs.clone()).await.unwrap();
+        let other = draft(&lab.ws, A, &format!("other-{who}"), Some(other_id.as_str()), changed.clone()).await.unwrap();
+        assert_eq!(announced(&mut events), 2, "{who}: Home is told of each");
+        let shown = |answer: &Value| {
+            let mut answer = answer.clone();
+            answer.as_object_mut().unwrap().retain(|key, _| key != "widgetId" && key != "hash");
+            answer
+        };
+        assert_eq!(shown(&same), shown(&other), "{who}: the same answer, whether or not the definition was theirs");
+        assert_eq!((same["version"].clone(), same["hash"].clone(), other["hash"].clone()),
+            (json!(2), json!(store::digest(theirs)), json!(store::digest(&changed))), "{who}: the digests of what A sent");
+        for id in [same_id, other_id] {
+            assert_eq!((version_count(&lab.ws, id).await, author_of(&lab.ws, id, 2).await), (2, A.to_owned()), "{who}");
+        }
+        // A sees its own version whole, and theirs without a digest.
+        let versions = tool(&lab.ws, Some(A), tools::GET, json!({"widgetId": same_id})).await.unwrap()["versions"].clone();
+        assert_eq!((versions[0]["byYou"].clone(), versions[0]["hash"].clone()), (json!(true), same["hash"].clone()), "{who}");
+        assert_eq!((versions[1]["author"].clone(), versions[1]["byYou"].clone()), (json!(who), json!(false)), "{who}");
+        assert!(versions[1].get("hash").is_none(), "{who}: {versions}");
+        let theirs_shown = tool(&lab.ws, Some(A), tools::GET, json!({"widgetId": same_id, "version": 1})).await.unwrap()["version"].clone();
+        assert!(theirs_shown.get("hash").is_none() && theirs_shown.get("spec").is_none() && theirs_shown["specHidden"].is_string(),
+            "{who}: {theirs_shown}");
+        let mine = tool(&lab.ws, Some(A), tools::GET, json!({"widgetId": same_id, "version": 2})).await.unwrap()["version"].clone();
+        assert_eq!((mine["hash"].clone(), mine["spec"]["title"].clone()), (same["hash"].clone(), theirs["title"].clone()), "{who}");
+        // Its own latest version is reused, and a retry is the same answer: no new version, nothing to tell Home.
+        let again = draft(&lab.ws, A, &format!("again-{who}"), Some(same_id.as_str()), theirs.clone()).await.unwrap();
+        assert_eq!(again, same, "{who}: A's own latest version");
+        assert_eq!(draft(&lab.ws, A, &format!("same-{who}"), Some(same_id.as_str()), theirs.clone()).await.unwrap(), same, "{who}");
+        assert_eq!((version_count(&lab.ws, same_id).await, announced(&mut events)), (2, 0), "{who}");
+    }
+    // At the limit, after their latest version, A's equal and different drafts are refused alike;
+    // the author's own equal draft is its latest version.
+    let latest = |who: &str| weather_at(&format!("{who}, take {MAX_UNENABLED_VERSIONS}"), 30, "/v1/now");
+    for n in 2..=MAX_UNENABLED_VERSIONS {
+        let take = weather_at(&format!("user, take {n}"), 30, "/v1/now");
+        assert_eq!(user_redraft(&lab.ws, &user_full, take).await.version, n);
+        let take = weather_at(&format!("agent, take {n}"), 30, "/v1/now");
+        assert_eq!(draft(&lab.ws, B, &format!("b-take-{n}"), Some(b_ids[2].as_str()), take).await.unwrap()["version"], n);
+    }
+    announced(&mut events);
+    for (who, id) in [("user", &user_full), ("agent", &b_ids[2])] {
+        let equal = draft(&lab.ws, A, &format!("full-same-{who}"), Some(id.as_str()), latest(who)).await.unwrap_err();
+        let other = draft(&lab.ws, A, &format!("full-other-{who}"), Some(id.as_str()), latest("other")).await.unwrap_err();
+        assert_eq!((code(&equal), equal.to_string()), ("draft_limit".to_owned(), other.to_string()), "{who}: refused alike");
+        assert_eq!(version_count(&lab.ws, id).await, MAX_UNENABLED_VERSIONS as usize, "{who}");
+    }
+    assert_eq!(user_redraft(&lab.ws, &user_full, latest("user")).await.version, MAX_UNENABLED_VERSIONS, "the user's own latest");
+    let own = draft(&lab.ws, B, "b-again", Some(b_ids[2].as_str()), latest("agent")).await.unwrap();
+    assert_eq!((own["version"].clone(), own["hash"].clone()), (json!(MAX_UNENABLED_VERSIONS), json!(store::digest(&latest("agent")))));
+    assert_eq!(announced(&mut events), 0, "nothing new to show");
+    // As before, the user's draft equal to the latest version, an Agent's included, is that version.
+    assert_eq!(user_redraft(&lab.ws, &user_same, users.clone()).await.version, 2);
+    // A request kept before this rule, naming the user's version (the first head of this PR could): its retry shows no digest.
+    let (full, first_digest) = (user_full.clone(), store::digest(&users));
+    lab.ws.stored(move |store| store::record_draft_request(&*store.db.write()?, A, "kept-before",
+        &store::DraftRequest { target: Some(full.clone()), hash: first_digest, widget_id: full, version: 1 })).await.unwrap();
+    let replayed = draft(&lab.ws, A, "kept-before", Some(user_full.as_str()), users.clone()).await.unwrap();
+    assert!(replayed.get("hash").is_none() && replayed["version"] == 1, "{replayed}");
+    // The user's enabled widgets ran on as they were, and nothing was read.
+    for (n, id) in [&user_same, &user_other].into_iter().enumerate() {
+        assert_eq!((state(lab.widget(id).await), lab.snapshot(id).await, lab.history(id).await), before[n], "{id}");
+    }
+    assert_eq!(lab.requests(), requests, "no draft read anything");
 }
 
 /// The success, retry, conflict and refusal answers of a draft, and every

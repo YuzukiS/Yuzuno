@@ -330,9 +330,13 @@ pub(crate) fn create_in(tx: &Connection, author: &str, spec: &Value) -> Result<(
     Ok((id, version))
 }
 
+/// The author of what the user drafts on Home (routes.rs); an Agent's
+/// drafts are kept under its id (tools.rs).
+pub(crate) const USER: &str = "user";
+
 /// A new version of a widget, which stays a draft until the user enables it:
-/// a widget's enabled version keeps running meanwhile. A definition equal to
-/// its latest version is that version.
+/// a widget's enabled version keeps running meanwhile. A definition that is
+/// its latest version (`reuses`) is that version.
 pub(crate) fn add_version(db: &Connection, widget_id: &str, author: &str, spec: &Value) -> Result<Version> {
     let tx = db.unchecked_transaction()?;
     let (version, _) = add_version_in(&tx, widget_id, author, spec)?;
@@ -345,13 +349,31 @@ pub(crate) fn add_version(db: &Connection, widget_id: &str, author: &str, spec: 
 pub(crate) fn add_version_in(tx: &Connection, widget_id: &str, author: &str, spec: &Value) -> Result<(Version, bool)> {
     ensure!(spec.is_object(), "invalid_input: a widget definition is a JSON object");
     let latest = latest_version(tx, widget_id)?.with_context(|| format!("not_found: no widget {widget_id}"))?;
-    if latest.hash == digest(spec) {
+    if reuses(&latest, author, spec) {
         return Ok((latest, false));
     }
     let at = now();
     let version = insert_version(tx, widget_id, latest.version + 1, author, spec, &at)?;
     tx.execute("UPDATE widgets SET updated_at=?2 WHERE id=?1", params![widget_id, at])?;
     Ok((version, true))
+}
+
+/// Whether `author`'s definition `spec` is the widget's latest version as it
+/// stands, so that keeping it adds no version (`add_version_in`, in the same
+/// transaction).
+pub(crate) fn is_latest(tx: &Connection, widget_id: &str, author: &str, spec: &Value) -> Result<bool> {
+    let latest = latest_version(tx, widget_id)?.with_context(|| format!("not_found: no widget {widget_id}"))?;
+    Ok(reuses(&latest, author, spec))
+}
+
+/// The one rule for whether a definition is `latest` rather than a new
+/// version. The user reads every definition, so theirs is any equal latest
+/// version. An Agent's is only its own latest version: whether the user's or
+/// another Agent's definition equals its own is not the Agent's to learn
+/// (task comment 15770), so after their version it always drafts a new one,
+/// whatever it holds.
+fn reuses(latest: &Version, author: &str, spec: &Value) -> bool {
+    latest.hash == digest(spec) && (author == USER || latest.author == author)
 }
 
 /// What an Agent's draft request kept (tools.rs): the widget it named, if

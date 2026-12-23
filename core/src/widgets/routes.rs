@@ -182,14 +182,14 @@ struct Definition {
 
 async fn draft(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
     let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
-    let (id, version) = ws.stored(move |store| authorize::draft(&*store.db.write()?, "user", &spec)).await?;
+    let (id, version) = ws.stored(move |store| authorize::draft(&*store.db.write()?, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"id": id, "version": version.version, "hash": version.hash})))
 }
 
 async fn redraft(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, body: Bytes) -> Answer {
     let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
-    let version = ws.stored(move |store| authorize::redraft(&*store.db.write()?, &id, "user", &spec)).await?;
+    let version = ws.stored(move |store| authorize::redraft(&*store.db.write()?, &id, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"version": version.version, "hash": version.hash})))
 }
