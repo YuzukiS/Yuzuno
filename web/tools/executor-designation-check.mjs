@@ -198,9 +198,9 @@ async function serve(route) {
 const browser = await launchBrowser();
 const VIEWS = {
   desktop: { width: 1440, height: 1000, touch: false, locale: "en-US", language: null,
-    names: { tasks: "Tasks & messages", give: "Give to agent", newExecutor: "A new executor", settings: "Settings and updates", editor: "Executor templates", send: "Create and send" } },
+    names: { tasks: "Tasks & messages", give: "Give to agent", newExecutor: "A new executor", settings: "Settings and updates", search: "executor", editor: "Executor templates", send: "Create and send" } },
   phone: { width: 390, height: 844, touch: true, locale: "zh-CN", language: "zh-Hans",
-    names: { tasks: "任务与消息", give: "交给 Agent", newExecutor: "新建执行者", settings: "设置与更新", editor: "执行者模板", send: "创建并发送" } },
+    names: { tasks: "任务与消息", give: "交给 Agent", newExecutor: "新建执行者", settings: "设置与更新", search: "执行者", editor: "执行者模板", send: "创建并发送" } },
 };
 async function open(view) {
   const context = await browser.newContext({ viewport: { width: view.width, height: view.height }, hasTouch: view.touch, isMobile: view.touch,
@@ -230,9 +230,9 @@ const fits = (locator) => locator.evaluate((el) => ({
 const writesTo = (path) => report.writes.filter((w) => w.path === path);
 
 async function settings(page, view) {
-  await page.getByRole("button", { name: view.names.settings }).click({ timeout: 10_000 });
+  await page.locator(`button[aria-label="${view.names.settings}"]:visible`).first().click({ timeout: 10_000 });
   await page.locator(".settings-search input").waitFor({ timeout: 10_000 });
-  await page.locator(".settings-search input").fill("executor");
+  await page.locator(".settings-search input").fill(view.names.search);
   await page.locator(".settings-catalog-card").filter({ has: page.locator("h4", { hasText: view.names.editor }) }).first().locator("button").click({ timeout: 10_000 });
   const box = page.locator("#settings-editor-executor-templates");
   await box.waitFor({ timeout: 10_000 });
