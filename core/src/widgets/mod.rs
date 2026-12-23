@@ -15,7 +15,9 @@
 //! (limits.rs) and the user's routes (routes.rs), each refusing an Agent's
 //! credential. PR2 adds usage widgets (quota_source.rs): the quota reader's
 //! readings of the exact accounts the user granted, read for them on the
-//! reader's own passes. No MCP tool reaches widgets yet (slice PR3).
+//! reader's own passes. PR3 gives Agents two MCP tools (tools.rs):
+//! `widget_draft`, which keeps a definition as a draft and reads nothing, and
+//! `widget_get`, the widgets' metadata without their data.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -36,6 +38,8 @@
 //!   late result never writes back across one.
 //! - `widget_snapshots`, `widget_history`: what the last good read shows, and
 //!   its short history of values.
+//! - `widget_draft_requests`: each Agent's draft request by its requestId,
+//!   so a retry is the same draft (tools.rs).
 //!
 //! No table holds a secret: a definition names key slots only, and the keys
 //! live in the Workspace's `secrets` folder (secrets.rs), which a backup never
@@ -53,6 +57,7 @@ mod schedule;
 mod secrets;
 mod spec;
 pub(crate) mod store;
+pub(crate) mod tools;
 
 #[cfg(test)]
 mod authorize_tests;
@@ -68,6 +73,8 @@ mod schedule_tests;
 mod spec_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tools_tests;
 
 pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;

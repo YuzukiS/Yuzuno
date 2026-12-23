@@ -3,7 +3,7 @@
 //! `server::settings_routes`, and any Authorization header is refused before
 //! they are reached, so an Agent's credential reads no snapshot, history or
 //! key and changes nothing here. An Agent drafts through its MCP tool
-//! (slice PR3), never here.
+//! (tools.rs, slice PR3), never here.
 //!
 //! No answer holds a key: the key routes are write-only (secrets.rs), a
 //! read's answer has every key sent redacted, and a refusal names its code,
@@ -102,7 +102,7 @@ fn parsed<T: serde::de::DeserializeOwned>(body: &Bytes, what: &str) -> Result<T,
     })
 }
 
-fn announce(ws: &Workspace) {
+pub(super) fn announce(ws: &Workspace) {
     let _ = ws.changes.send(json!({"type": "workspace.changed", "scope": "widgets"}));
 }
 
@@ -182,14 +182,14 @@ struct Definition {
 
 async fn draft(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
     let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
-    let (id, version) = ws.stored(move |store| authorize::draft(&*store.db.write()?, "user", &spec)).await?;
+    let (id, version) = ws.stored(move |store| authorize::draft(&*store.db.write()?, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"id": id, "version": version.version, "hash": version.hash})))
 }
 
 async fn redraft(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, body: Bytes) -> Answer {
     let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
-    let version = ws.stored(move |store| authorize::redraft(&*store.db.write()?, &id, "user", &spec)).await?;
+    let version = ws.stored(move |store| authorize::redraft(&*store.db.write()?, &id, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"version": version.version, "hash": version.hash})))
 }
