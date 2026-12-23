@@ -228,18 +228,20 @@ fn identity(lab: &Lab, key: &str) -> i64 {
         params![lab.project, key], |r| r.get(0)).unwrap()
 }
 
-fn pick_ask(key: &str, task: &str, question: &str) -> Value {
-    json!({"op":"put","key":key,"kind":"ask","title":"选一种","body":{"root":"body","elements":{"body":{"type":"BriefBody","props":{},
+fn pick_ask(key: &str, task: &str, title: &str, question: &str) -> Value {
+    json!({"op":"put","key":key,"kind":"ask","title":title,"body":{"root":"body","elements":{"body":{"type":"BriefBody","props":{},
         "children":["t"]},"t":{"type":"Markdown","props":{"text":"两种做法"}}}},
         "ask":{"question":question,"reply":{"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}},"task":task})
 }
 
 // detail.ask links an Ask on one of the request's own cards, live and not
 // resolved, in the round the user answers now; the page reads where that
-// Ask stands: open, replied, resolved, asked again in a newer round, or gone.
-// It never reads as needing no decision. An Ask of another request's card,
-// an unknown key or a resolved Ask is not linked: the reply is kept, and the
-// answer says why.
+// round stands: open, replied, resolved, asked again in a newer round, or
+// gone. Past its round a link keeps its own round's title and start, so an
+// earlier reply never reads as one to the newer question, nor as resolved
+// when that one is. It never reads as needing no decision. An Ask of another
+// request's card, an unknown key or a resolved Ask is not linked: the reply
+// is kept, and the answer says why.
 #[tokio::test]
 async fn an_ask_is_linked_in_its_round_and_never_across_requests() {
     let lab = lab();
@@ -248,13 +250,13 @@ async fn an_ask_is_linked_in_its_round_and_never_across_requests() {
     let code = lab.route("desk", n, "导出", "我来安排。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
         .as_str().unwrap().to_owned();
     let pick = format!("{}/pick", code.to_lowercase());
-    lab.brief("lead", pick_ask(&pick, &code, "选哪种？")).await;
+    lab.brief("lead", pick_ask(&pick, &code, "选一种", "选哪种？")).await;
     let other = lab.say("设置页排版", "m2").await;
     lab.words_reached();
     let elsewhere = lab.route("desk", other, "排版", "我来。", vec![to_agent("排版", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
         .as_str().unwrap().to_owned();
     let theirs = format!("{}/pick", elsewhere.to_lowercase());
-    lab.brief("lead", pick_ask(&theirs, &elsewhere, "排哪种？")).await;
+    lab.brief("lead", pick_ask(&theirs, &elsewhere, "选一种", "排哪种？")).await;
     follow_up(&lab.ws, &lab.project, n, lab.words("各有什么代价？", "f1")).await.unwrap();
     lab.words_reached();
     let linked = |ask: &str| json!({"points":[point(1, "CSV", Some("yes"), "通用。"), point(2, "JSON", None, "嵌套好。")],"ask":ask});
@@ -262,7 +264,12 @@ async fn an_ask_is_linked_in_its_round_and_never_across_requests() {
     assert!(answered.get("notices").is_none(), "{answered}");
     let link = |note: usize| notes_of(&lab, n)[note]["detail"]["ask"].clone();
     let section = identity(&lab, &pick);
-    assert_eq!(link(1), json!({"key":pick,"sectionId":section,"title":"选一种","state":"open"}));
+    let since = link(1)["since"].clone();
+    assert!(since.is_string(), "{since}");
+    assert_eq!(link(1), json!({"key":pick,"sectionId":section,"since":since,"title":"选一种","state":"open"}));
+    // Its round's start is the Ask's line on the page, which Home matches it by.
+    let line = lab.request(n)["lines"].as_array().unwrap().iter().find(|line| line["kind"] == "ask").cloned().unwrap();
+    assert_eq!((line["sectionId"].clone(), line["at"].clone()), (json!(section), since.clone()));
     // Another request's Ask, a key no card has: the reply kept without a link.
     for (ask, said) in [(theirs.as_str(), format!("{theirs} is no Ask on R-{n}'s cards")), ("nobody/pick", format!("nobody/pick is no Ask on R-{n}'s cards"))] {
         let note = format!("另一条 {ask}");
@@ -275,22 +282,78 @@ async fn an_ask_is_linked_in_its_round_and_never_across_requests() {
     // Answered on Home: the link reads replied.
     user_answers(&lab, &pick);
     assert_eq!(link(1)["state"], "replied");
-    // Asked again, a new round: the old link is no answer to it; a new note links the new round.
-    lab.brief("lead", pick_ask(&pick, &code, "改成三选一，选哪种？")).await;
+    // Asked again under another title, a new round: the old link is no answer to it and keeps its own title and start;
+    // a new note links the new round.
+    lab.brief("lead", pick_ask(&pick, &code, "改选一种", "改成三选一，选哪种？")).await;
     assert_eq!(identity(&lab, &pick), section, "the same Ask on Home");
-    assert_eq!(link(1)["state"], "reasked");
+    let old = json!({"key":pick,"sectionId":section,"since":since,"title":"选一种","state":"reasked"});
+    assert_eq!(link(1), old);
     answer_detail(&lab, n, "新一轮在提问里。", json!([1]), false, linked(&pick)).await.unwrap();
     let newest = notes_of(&lab, n).len() - 1;
-    assert_eq!(link(newest)["state"], "open");
-    // Resolved: both read resolved, and a new link to it is dropped.
+    let renewed = link(newest)["since"].clone();
+    assert_ne!(renewed, since, "a round of its own");
+    assert_eq!(link(newest), json!({"key":pick,"sectionId":section,"since":renewed,"title":"改选一种","state":"open"}));
+    // The new round answered, then resolved: the new link reads it, the old one stays its own round's.
+    user_answers(&lab, &pick);
+    assert_eq!((link(1), link(newest)["state"].clone()), (old.clone(), json!("replied")));
     lab.brief("lead", json!({"op":"resolve","key":pick})).await;
-    assert_eq!((link(1)["state"].clone(), link(newest)["state"].clone()), (json!("resolved"), json!("resolved")));
+    assert_eq!((link(1), link(newest)["state"].clone(), link(newest)["title"].clone()), (old.clone(), json!("resolved"), json!("改选一种")));
     let late = answer_detail(&lab, n, "已经定了。", json!([1]), false, linked(&pick)).await.unwrap();
     assert_eq!(late["notices"], json!([format!("detail.ask dropped: {pick} is resolved; link an Ask the user still answers, or leave ask out")]));
-    // No longer kept on Home: gone, never "no decision needed"; its title as it was linked.
+    // No longer kept on Home: gone, never "no decision needed"; each with the title and start it was linked with.
     lab.ws.store.db.write().unwrap().execute("DELETE FROM project_brief_sections WHERE project_id=?1 AND key=?2", params![lab.project, pick])
         .unwrap();
-    assert_eq!(link(1), json!({"key":pick,"sectionId":section,"title":"选一种","state":"gone"}));
+    assert_eq!(link(1), json!({"key":pick,"sectionId":section,"since":since,"title":"选一种","state":"gone"}));
+    assert_eq!(link(newest), json!({"key":pick,"sectionId":section,"since":renewed,"title":"改选一种","state":"gone"}));
+}
+
+// A card routed to several requests shows its Asks under the first of them
+// only (progress.rs show): a later request's reply cannot link one, so it
+// never offers a question its page does not show. An Ask history keeps,
+// answered before its task ended, is no way in either. A link kept while the
+// Ask was live still reads where its round stands. Each time the reply is
+// kept, and the answer says why.
+#[tokio::test]
+async fn an_ask_is_linked_only_where_its_request_shows_it_and_while_it_is_live() {
+    let lab = lab();
+    let first = lab.say("导出 CSV", "m1").await;
+    lab.words_reached();
+    let code = lab.route("desk", first, "导出", "我来安排。", vec![to_agent("导出代码", "lead", "开发")]).await.unwrap()["routes"][0]["task"]
+        .as_str().unwrap().to_owned();
+    let pick = format!("{}/pick", code.to_lowercase());
+    lab.brief("lead", pick_ask(&pick, &code, "选一种", "选哪种？")).await;
+    let second = lab.say("导出也要 JSON", "m2").await;
+    lab.words_reached();
+    lab.route("desk", second, "导出 JSON", "并进去。", vec![join(&code.to_lowercase(), "同一件事")]).await.unwrap();
+    let asks = |n: i64| lab.request(n)["lines"].as_array().unwrap().iter().filter(|line| line["kind"] == "ask").count();
+    assert_eq!((asks(first), asks(second)), (1, 0), "the shared card's Ask shows under R-{first} only");
+    let linked = |ask: &str| json!({"text":"两种都能做。","ask":ask});
+    let last = |n: i64| notes_of(&lab, n).last().unwrap()["detail"].clone();
+    // The later request: its reply is kept, with no link.
+    follow_up(&lab.ws, &lab.project, second, lab.words("JSON 选哪种？", "f1")).await.unwrap();
+    lab.words_reached();
+    let dropped = answer_detail(&lab, second, "在 R-1 的提问里选。", json!([1]), false, linked(&pick)).await.unwrap();
+    assert_eq!(dropped["notices"], json!([format!("detail.ask dropped: {pick} is shown under an earlier request that shares its card, \
+        not under R-{second}; answer there, or leave ask out")]), "{dropped}");
+    assert_eq!(last(second), json!({"text":"两种都能做。"}));
+    // The request that shows it links it.
+    follow_up(&lab.ws, &lab.project, first, lab.words("CSV 选哪种？", "f2")).await.unwrap();
+    lab.words_reached();
+    let kept = answer_detail(&lab, first, "在提问里选。", json!([1]), false, linked(&pick)).await.unwrap();
+    assert!(kept.get("notices").is_none(), "{kept}");
+    assert_eq!(last(first)["ask"]["state"], "open");
+    // Answered, then its task ended: the Ask leaves for history, answered. The kept link reads its round, replied.
+    user_answers(&lab, &pick);
+    lab.end(&code, "done");
+    assert_eq!(lab.count(&format!("SELECT COUNT(*) FROM project_brief_sections WHERE key='{pick}' AND live=1")), 0, "archived");
+    assert_eq!((last(first)["ask"]["state"].clone(), last(first)["ask"]["title"].clone()), (json!("replied"), json!("选一种")));
+    // A new link to it is dropped: history is no way in.
+    follow_up(&lab.ws, &lab.project, first, lab.words("还能改吗？", "f3")).await.unwrap();
+    lab.words_reached();
+    let late = answer_detail(&lab, first, "已经定了。", json!([2]), false, linked(&pick)).await.unwrap();
+    assert_eq!(late["notices"], json!([format!("detail.ask dropped: {pick} is no longer live on Home: it was answered and its task \
+        ended; link an Ask the user still answers, or leave ask out")]), "{late}");
+    assert_eq!(last(first), json!({"text":"两种都能做。"}));
 }
 
 // A note is the same note as before whatever its detail says (R-45's

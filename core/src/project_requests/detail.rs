@@ -206,25 +206,37 @@ impl Detail {
     }
 
     /// Its Ask linked to the round the user answers now, read in the
-    /// transaction that records the note: an Ask on one of request
-    /// `request`'s cards (R-`n`), live and not resolved; else no link, and
-    /// why in `notices`. The link names that Ask's identity on Home and when
-    /// its round began, so a later round of it is never taken for this one.
+    /// transaction that records the note: the live section `key`
+    /// (project_brief::live_card), an Ask not resolved that R-`n`'s page
+    /// shows (`shown_asks`); else no link, and why in `notices`. Never an
+    /// Ask only an earlier request sharing the card shows, nor one history
+    /// keeps (answered before its task ended, or resolved). The link names
+    /// that Ask's identity on Home and when its round began, so a later round
+    /// of it is never taken for this one.
     fn link(&self, db: &Connection, project: &str, request: &str, n: i64, notices: &mut Vec<String>) -> Result<Option<Value>> {
         let Some(key) = &self.ask else { return Ok(None) };
-        let asks = asks(db, project, request)?;
-        let found: Vec<&Value> = asks.iter().filter(|ask| ask["key"] == key.as_str()).collect();
-        match found.iter().find(|ask| matches!(ask["state"].as_str(), Some("open" | "replied"))) {
-            Some(ask) => Ok(Some(json!({"key":key,"sectionId":ask["sectionId"],"since":ask["at"],"title":ask["title"]}))),
-            None => {
-                notices.push(if found.is_empty() {
-                    format!("detail.ask dropped: {key} is no Ask on R-{n}'s cards; open it under one of their cards first, then link it")
-                } else {
-                    format!("detail.ask dropped: {key} is resolved; link an Ask the user still answers, or leave ask out")
-                });
-                Ok(None)
+        let asks = shown_asks(db, project, request, n)?;
+        let live = crate::project_brief::live_card(db, project, key)?;
+        let found = asks.iter().find(|(_, ask)| live.as_ref().is_some_and(|card| ask["sectionId"] == card.identity));
+        let why = match found {
+            Some((true, ask)) if matches!(ask["state"].as_str(), Some("open" | "replied")) => {
+                return Ok(Some(json!({"key":key,"sectionId":ask["sectionId"],"since":ask["at"],"title":ask["title"]})));
             }
-        }
+            Some((true, _)) => format!("{key} is resolved; link an Ask the user still answers, or leave ask out"),
+            Some((false, _)) => format!(
+                "{key} is shown under an earlier request that shares its card, not under R-{n}; answer there, or leave ask out"
+            ),
+            None => match asks.iter().find(|(_, ask)| ask["key"] == key.as_str()) {
+                Some((_, ask)) if ask["state"] == "resolved" => {
+                    format!("{key} is resolved; link an Ask the user still answers, or leave ask out")
+                }
+                Some(_) => format!("{key} is no longer live on Home: it was answered and its task ended; link an Ask the user still \
+                    answers, or leave ask out"),
+                None => format!("{key} is no Ask on R-{n}'s cards; open it under one of their cards first, then link it"),
+            },
+        };
+        notices.push(format!("detail.ask dropped: {why}"));
+        Ok(None)
     }
 
     /// As the note keeps it: what it shows, with its Ask's link.
@@ -269,23 +281,35 @@ fn problems_text(problems: &Value) -> String {
         .join("; ")
 }
 
-/// The Asks on the cards of request `request`'s tasks, live ones first, as
-/// a request's lines read them (project_brief::asks_of): what `link` links
-/// and `shown` reads.
+/// The Asks on the cards of request `request`'s tasks, live ones first, and
+/// those history keeps (project_brief::asks_of): where a kept link's Ask
+/// stands now, whichever request's page shows it (`shown`).
 pub(super) fn asks(db: &Connection, project: &str, request: &str) -> Result<Vec<Value>> {
+    Ok(shown_asks(db, project, request, 0)?.into_iter().map(|(_, ask)| ask).collect())
+}
+
+/// As `asks`, each with whether R-`n`'s page shows it: a card routed to
+/// several requests shows its Asks under the first of them only
+/// (progress.rs `show`, `shown_under`).
+fn shown_asks(db: &Connection, project: &str, request: &str, n: i64) -> Result<Vec<(bool, Value)>> {
     let mut asks = vec![];
     for task in super::progress::routed_tasks(db, request)? {
-        asks.extend(crate::project_brief::asks_of(db, project, &task)?);
+        let shown = super::progress::shown_under(db, &task, n)?;
+        asks.extend(crate::project_brief::asks_of(db, project, &task)?.into_iter().map(|ask| (shown, ask)));
     }
     Ok(asks)
 }
 
 /// A kept detail as the request's page shows it: as kept, its Ask's link
-/// with where that Ask stands now (`asks`, read once per request by the
-/// caller): open, replied or resolved in the round the note linked;
-/// `reasked`, asked again in a newer round still open; or `gone`, no longer
-/// kept on Home. A link never reads as needing no decision. None for one
-/// that cannot be read, which leaves its note as a note alone.
+/// {key, sectionId, since, title, state} with where the round it linked
+/// stands now (`asks`, read once per request by the caller): open, replied
+/// or resolved in that round, under the Ask's title now; `reasked` once a
+/// newer round asks something else, however that one stands; or `gone`, no
+/// longer kept on Home. Past its round, the link keeps the title it was
+/// linked with and its round's start (`since`), so a reply is never shown as
+/// one to a newer question: Home matches sectionId and since against the
+/// Ask it shows. A link never reads as needing no decision. None for a
+/// detail that cannot be read, which leaves its note as a note alone.
 pub(super) fn shown(raw: &str, asks: &mut dyn FnMut() -> Result<Vec<Value>>) -> Result<Option<Value>> {
     let mut detail = match serde_json::from_str::<Value>(raw) {
         Ok(detail) if detail.is_object() => detail,
@@ -293,14 +317,11 @@ pub(super) fn shown(raw: &str, asks: &mut dyn FnMut() -> Result<Vec<Value>>) -> 
     };
     let Some(link) = detail.get("ask").filter(|link| link.is_object()).cloned() else { return Ok(Some(detail)) };
     let asks = asks()?;
-    let now = asks.iter().find(|ask| ask["sectionId"] == link["sectionId"]);
-    let state = match now {
-        None => "gone",
-        Some(ask) if ask["at"] == link["since"] => ask["state"].as_str().unwrap_or("open"),
-        Some(ask) if ask["state"] != "resolved" => "reasked",
-        Some(_) => "resolved",
+    let (state, title) = match asks.iter().find(|ask| ask["sectionId"] == link["sectionId"]) {
+        Some(ask) if ask["at"] == link["since"] => (ask["state"].as_str().unwrap_or("open"), &ask["title"]),
+        Some(_) => ("reasked", &link["title"]),
+        None => ("gone", &link["title"]),
     };
-    let title = now.map_or(&link["title"], |ask| &ask["title"]).clone();
-    detail["ask"] = json!({"key":link["key"],"sectionId":link["sectionId"],"title":title,"state":state});
+    detail["ask"] = json!({"key":link["key"],"sectionId":link["sectionId"],"since":link["since"],"title":title,"state":state});
     Ok(Some(detail))
 }
