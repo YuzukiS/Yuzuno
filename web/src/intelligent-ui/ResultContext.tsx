@@ -27,6 +27,8 @@ type ResultContextValue = {
   sources: Source[];
   onFile?: (path: string, line?: number) => void;
   onDraft?: (text: string) => void;
+  /** Whether rows and bars can be marked (true but in a block only shown, such as a reply's whole answer, R-118). */
+  selectable: boolean;
   selection: string[];
   title: string;
 };
@@ -51,6 +53,7 @@ export function ResultProvider({
   resultId,
   onFile,
   onDraft,
+  selectable = true,
   children,
 }: {
   spec: ResultSpec;
@@ -61,6 +64,7 @@ export function ResultProvider({
   children: ReactNode;
   onFile?: (path: string, line?: number) => void;
   onDraft?: (text: string) => void;
+  selectable?: boolean;
 }) {
   const key = `${VIEW_PREFIX}${identity}`;
   // Taken when a saved view is read or a view saved, not to draw the result:
@@ -144,7 +148,7 @@ export function ResultProvider({
     });
   return (
     <Context.Provider
-      value={{ identity, resultId, views, update, sources, onFile, onDraft, selection, title }}
+      value={{ identity, resultId, views, update, sources, onFile, onDraft, selectable, selection, title }}
     >
       {children}
     </Context.Provider>

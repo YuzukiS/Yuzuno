@@ -64,8 +64,18 @@ export const replyDetailText = strings(
   },
 );
 
-/** ① to ⑳ for 1 to 20, the numbers the user answers by; a number past them as itself. */
-export const circled = (n: number) => (Number.isInteger(n) && n >= 1 && n <= 20 ? String.fromCodePoint(0x2460 + n - 1) : `(${n})`);
+/**
+ * A point's number as the user answers by it, drawn as ① to ⑳ are (design v3 §4) but by the page: a circled digit is in
+ * no font Yuzuno ships, and a machine without one shows an empty box where the number should be. Read as "1.".
+ */
+function PointNumber({ n, className = "" }: { n: number; className?: string }) {
+  return (
+    <>
+      <span className={`reply-n ${className}`.trim()} aria-hidden="true">{n}</span>
+      <span className="sr-only">{n}. </span>
+    </>
+  );
+}
 
 /** How many characters (code points) of the user's reply the decided entry says (design v3 §6.3). */
 const REPLY_CHARS = 24;
@@ -123,9 +133,8 @@ function ReplyIndex({ points }: { points: readonly ReplyPoint[] | undefined }) {
         <div key={group.verdict ?? "none"} className="reply-index-group" role="listitem" data-verdict={group.verdict ?? "none"}>
           <span className="reply-index-name">{t.groups[group.verdict ?? "none"]}</span>
           {group.points.map((point) => (
-            <span key={point.n} className="reply-index-item" title={`${circled(point.n)} ${point.title}`}>
-              <span aria-hidden="true">{circled(point.n)}</span>
-              <span className="sr-only">{point.n}. </span>
+            <span key={point.n} className="reply-index-item" title={`${point.n}. ${point.title}`}>
+              <PointNumber n={point.n} />
               {point.title}
             </span>
           ))}
@@ -255,7 +264,7 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
           {typeof detail.text === "string" && detail.text.trim() && <BriefMarkdown text={detail.text} />}
           {ui && ("spec" in ui ? (
             <div className="reply-ui">
-              <ShownResult spec={ui.spec} raw={ui.raw} identity={`${base}-ui`} />
+              <ShownResult spec={ui.spec} raw={ui.raw} identity={`${base}-ui`} selectable={false} />
             </div>
           ) : (
             <div className="reply-ui">
@@ -269,8 +278,7 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
                 return (
                   <li key={point.n} id={`${base}-${point.n}`} className="reply-point" data-verdict={verdict ?? "none"}>
                     <h4 className="reply-point-title">
-                      <span className="reply-point-n" aria-hidden="true">{circled(point.n)}</span>
-                      <span className="sr-only">{point.n}. </span>
+                      <PointNumber n={point.n} className="reply-point-n" />
                       {point.title}
                       {verdict && <span className="reply-verdict" data-verdict={verdict}>{t.groups[verdict]}</span>}
                     </h4>

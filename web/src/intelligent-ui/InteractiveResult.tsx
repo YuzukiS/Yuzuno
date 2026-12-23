@@ -178,6 +178,7 @@ export default function InteractiveResult({
   arrival,
   live = false,
   streamed = false,
+  selectable = true,
 }: {
   spec: ResultSpec;
   raw: RawText;
@@ -191,6 +192,8 @@ export default function InteractiveResult({
   live?: boolean;
   /** Drawn while its block was written: kept as it grows and closes. */
   streamed?: boolean;
+  /** Rows and bars can be marked; false where it is only shown (a reply's whole answer, R-118). */
+  selectable?: boolean;
 }) {
   const t = useStrings(resultText);
   // Taking the place of a placeholder, it fades in over small, opacity only,
@@ -238,6 +241,7 @@ export default function InteractiveResult({
           resultId={resultId}
           onFile={onFile}
           onDraft={onDraft}
+          selectable={selectable}
         >
           <StateProvider initialState={{}}>
             <VisibilityProvider>

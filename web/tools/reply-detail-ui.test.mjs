@@ -97,7 +97,7 @@ const request = (n, minutes, state, cards, extra = {}) => ({
 const ui = () => ({
   root: "r",
   elements: {
-    r: { type: "Result", props: { title: "Cost of each option" }, children: ["m", "t"] },
+    r: { type: "Result", props: { title: "Cost of each option", summary: "Four of six are worth it." }, children: ["m", "t"] },
     m: { type: "Metrics", props: { items: [{ label: "Options", value: "6" }, { label: "Kept", value: "4" }] } },
     t: { type: "Table", props: { id: "options", title: "Options", selectable: true,
       columns: [{ key: "name", label: "Option" }, { key: "cost", label: "Cost" }],
@@ -151,7 +151,8 @@ function fixtures({ askState = "open", line = {}, sectionAsk = {}, linkState, de
       lines: [{ kind: "ask", sectionId: ask23.id, key: ask23.key, title: ask23.title, state: "resolved", at: since23, task: "YN-123", cardSectionId: null }],
     }),
   ];
-  return { requests, sections: [card20, ask20, ask23] };
+  // R-23's Ask was resolved, so Home no longer shows it (a resolved Ask leaves the Brief); its request's line still says it.
+  return { requests, sections: [card20, ask20] };
 }
 
 function mount({ lang = "en", readOnly = false, opened = [], views = [], data = fixtures() } = {}) {
@@ -210,8 +211,8 @@ test("folded: the note whole, its points by verdict, a toggle that says what it 
   assert.deepEqual([...index.querySelectorAll('[role="listitem"]')].map((group) =>
     [group.dataset.verdict, page.text(group.querySelector(".reply-index-name")), [...group.querySelectorAll(".reply-index-item")].map((item) =>
       item.querySelector('[aria-hidden="true"]').textContent + item.lastChild.textContent)]),
-  [["yes", "Recommended", ["①Theme toggle", "⑥Folded details"]], ["later", "Later", ["②Bigger type"]], ["no", "Not recommended", ["⑤Animated bar"]],
-    ["none", "Points", ["③Shorter titles"]]]);
+  [["yes", "Recommended", ["1Theme toggle", "6Folded details"]], ["later", "Later", ["2Bigger type"]], ["no", "Not recommended", ["5Animated bar"]],
+    ["none", "Points", ["3Shorter titles"]]]);
   assert.ok(index.querySelector(".sr-only"), "each number read as a number");
   const toggle = toggleOf(detail);
   assert.equal(page.text(toggle), "Full answer · 5 points · with metrics, a table");
@@ -247,9 +248,11 @@ test("opened in place: cleaned text, a display-only ui block, numbered points; h
   assert.equal(body.querySelector(".prose img, .prose script, .prose form, .prose input, .prose button, .prose iframe"), null);
   assert.equal([...body.querySelectorAll("a")].filter((a) => /^\s*javascript:/i.test(a.getAttribute("href") ?? "")).length, 0);
   assert.equal(page.window.pwned, undefined, "nothing in it ran");
-  // The ui block, drawn by the conversation's renderer: what it shows, and nothing that sends, drafts or selects.
+  // The ui block, drawn by the conversation's renderer (loaded lazily, as in a reply): what it shows, and nothing that
+  // sends, drafts or selects.
+  for (let i = 0; i < 100 && !body.querySelector(".reply-ui .interactive-result"); i += 1) await tick(30);
   const shown = body.querySelector(".reply-ui .interactive-result");
-  assert.ok(shown, "the result is drawn");
+  assert.ok(shown, `the result is drawn: ${body.querySelector(".reply-ui")?.innerHTML.slice(0, 300)}`);
   assert.match(page.text(shown), /Cost of each option/);
   assert.match(page.text(shown), /Theme/);
   assert.equal(shown.querySelector('.result-continue, form, input[type="checkbox"], .result-primary'), null,
@@ -257,8 +260,8 @@ test("opened in place: cleaned text, a display-only ui block, numbered points; h
   // The points: in number order, each its own id, its number read, its verdict in words.
   const items = [...body.querySelectorAll("ol.reply-points > li")];
   assert.deepEqual(items.map((li) => [li.id.replace(/^.*-reply-/, ""), page.text(li.querySelector("h4")), li.dataset.verdict]), [
-    ["2-look-1", "①1. Theme toggleRecommended", "yes"], ["2-look-2", "②2. Bigger typeLater", "later"], ["2-look-3", "③3. Shorter titles", "none"],
-    ["2-look-5", "⑤5. Animated barNot recommended", "no"], ["2-look-6", "⑥6. Folded detailsRecommended", "yes"]]);
+    ["2-look-1", "11. Theme toggleRecommended", "yes"], ["2-look-2", "22. Bigger typeLater", "later"], ["2-look-3", "33. Shorter titles", "none"],
+    ["2-look-5", "55. Animated barNot recommended", "no"], ["2-look-6", "66. Folded detailsRecommended", "yes"]]);
   assert.equal(items[0].querySelector(".reply-point-n").getAttribute("aria-hidden"), "true");
   assert.match(page.text(body.querySelector(".reply-foot")), /^Replies to #1, #2 · Dev Lead · .+Hide full answer$/);
   // Escape inside it hides it, the focus back on the toggle.

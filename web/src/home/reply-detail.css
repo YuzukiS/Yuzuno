@@ -45,8 +45,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.reply-index-item > [aria-hidden] {
-  margin-right: 2px;
+.reply-index-item > .reply-n {
+  margin-right: 4px;
+}
+/* A point's number, a figure in a ring (design v3 draws ① to ⑳): drawn here, since no font Yuzuno ships has the
+   circled digits. Round for one digit, a pill for two. */
+.reply-n {
+  display: inline-block;
+  box-sizing: border-box;
+  min-inline-size: 1.5em;
+  padding: 0 .32em;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: .72em;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.38;
+  text-align: center;
+  vertical-align: .14em;
 }
 .reply-tools {
   display: flex;
@@ -140,7 +156,7 @@
   font-weight: 600;
 }
 .reply-point-n {
-  font-weight: 400;
+  font-weight: 500;
 }
 .reply-verdict {
   padding: 0 7px;
@@ -169,4 +185,12 @@
 .reply-foot > .talk-link {
   padding-left: 0;
   padding-right: 0;
+}
+/* An answered request's first look keeps its confirm action under the area name "act", which its look does not have,
+   so the action takes a column of its own beside the front desk's answer. With a whole answer under that answer, a
+   narrow card puts the action under it instead, so the answer has the card's width. A look without one is unchanged. */
+@container request (max-width: 669px) {
+  .request-look:has(> .request-look-line[data-look="fact"] .reply-detail) > .request-block-act {
+    grid-area: auto;
+  }
 }

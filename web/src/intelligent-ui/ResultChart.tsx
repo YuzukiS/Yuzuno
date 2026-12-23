@@ -13,7 +13,7 @@ import { ResultTable } from "./ResultTable";
 import { emptyView, useResult } from "./ResultContext";
 
 export function ResultChart(props: ChartProps) {
-  const { views, update } = useResult();
+  const { views, update, selectable } = useResult();
   const selected = (views[props.id] || emptyView).selected;
   const data = props.data.map((row) => ({
     resultRowKey: row.id,
@@ -28,7 +28,7 @@ export function ResultChart(props: ChartProps) {
       </h4>
       <div
         className="result-chart-plot"
-        aria-label={`${props.title}; exact values and selection controls in the data table below`}
+        aria-label={`${props.title}; exact values${selectable ? " and selection controls" : ""} in the data table below`}
       >
         <ResponsiveContainer
           width="100%"
@@ -65,7 +65,7 @@ export function ResultChart(props: ChartProps) {
               radius={[0, 4, 4, 0]}
               maxBarSize={20}
               isAnimationActive={false}
-              onClick={(row) => {
+              onClick={selectable ? (row) => {
                 const key = String(row.payload?.resultRowKey || "");
                 if (props.data.some((item) => item.id === key))
                   update(props.id, {
@@ -73,13 +73,13 @@ export function ResultChart(props: ChartProps) {
                       ? selected.filter((id) => id !== key)
                       : [...selected, key],
                   });
-              }}
+              } : undefined}
             />
           </BarChart>
         </ResponsiveContainer>
       </div>
       <details className="result-chart-data" open>
-        <summary>Data & selection</summary>
+        <summary>{selectable ? "Data & selection" : "Data"}</summary>
         <ResultTable
           id={props.id}
           title={`${props.title} data`}
@@ -92,7 +92,7 @@ export function ResultChart(props: ChartProps) {
             cells: { label: row.label, value: row.value },
             sourceIds: row.sourceIds,
           }))}
-          selectable
+          selectable={selectable}
         />
       </details>
     </section>

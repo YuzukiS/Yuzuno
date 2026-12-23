@@ -6,11 +6,13 @@
 // with no whole answer, drawn as before. At 1360, 1180, 390 and 320 px, in Chinese and English, light and dark.
 import assert from "node:assert/strict";
 
+// YUZUNO_REPLY_RUNS=zh-320-light,en-1360-dark runs only those (to look again at one case); all of them by default.
+const only = process.env.YUZUNO_REPLY_RUNS?.split(",").map((name) => name.trim()).filter(Boolean);
 export const replyRuns = [1360, 1180, 390, 320].flatMap((width) =>
   ["zh-Hans", "en"].flatMap((language) => ["light", "dark"].map((theme) => ({
     name: `${language === "en" ? "en" : "zh"}-${width}-${theme}`, language, theme, phone: width < 400,
     viewport: { width, height: width === 320 ? 720 : 900 },
-  }))));
+  })))).filter((run) => !only?.length || only.includes(run.name));
 
 const POINTS = [
   { n: 1, title: "长对话滚动到底部时保留位置", verdict: "yes", text: "改动小，用户追问过两次。" },
@@ -38,7 +40,7 @@ const TEXT = [
 const CHART = {
   root: "r",
   elements: {
-    r: { type: "Result", props: { title: "导出格式的实测大小" }, children: ["m", "c", "t"] },
+    r: { type: "Result", props: { title: "导出格式的实测大小", summary: "CSV 最小，JSON 最大。" }, children: ["m", "c", "t"] },
     m: { type: "Metrics", props: { items: [{ label: "样本", value: "12 份" }, { label: "最小", value: "CSV" }] } },
     c: { type: "BarChart", props: { id: "size", title: "平均大小", unit: "KB", data: [
       { id: "csv", label: "CSV", value: 41 }, { id: "json", label: "JSON", value: 88 }, { id: "xlsx", label: "XLSX", value: 63 }] } },
@@ -134,7 +136,8 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   assert.equal(await r118.locator('[data-look="project"] .request-look-said').getAttribute("data-open"), "");
   assert.deepEqual(await detail.locator(".reply-index-name").allTextContents(), zh ? ["建议", "暂缓", "不建议"] : ["Recommended", "Later", "Not recommended"]);
   const items = await detail.locator(".reply-index-item").evaluateAll((all) => all.map((el) => ({
-    one: el.getBoundingClientRect().height < 1.6 * parseFloat(getComputedStyle(el).lineHeight), cut: el.scrollWidth > el.clientWidth + 1 })));
+    // One line: under two font sizes high (its line height is `normal`, which has no number to read).
+    one: el.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(el).fontSize), cut: el.scrollWidth > el.clientWidth + 1 })));
   assert.equal(items.length, 6);
   assert.ok(items.every((item) => item.one), `each item on one line: ${JSON.stringify(items)}`);
   assert.equal((await toggle.textContent()).trim(), w("Full answer · 6 points", "完整答复 · 6 项"));
@@ -153,6 +156,8 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   }
   await body.waitFor();
   await settle();
+  // Where the toggle is as it opens: where hiding it from its foot brings it back (design v3 §6.3).
+  const openedTop = await top(toggle);
   const after = await layout();
   assert.equal(await toggle.getAttribute("aria-expanded"), "true");
   assert.equal(await toggle.getAttribute("aria-controls"), await body.getAttribute("id"));
@@ -174,8 +179,11 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   assert.ok(inside.table.inside, JSON.stringify(inside));
   const ratio = contrast(inside.color, inside.ground);
   assert.ok(ratio >= 4.5, `text on its ground: ${ratio.toFixed(2)}`);
-  assert.deepEqual(await body.locator("ol.reply-points > li h4").evaluateAll((all) => all.map((h) => h.textContent.slice(0, 2))),
-    ["①1", "②2", "③3", "④4", "⑤5", "⑥6"]);
+  // Each number drawn in its ring by the page (no font is needed for it), read as "n.".
+  assert.deepEqual(await body.locator("ol.reply-points > li h4 .reply-n").evaluateAll((all) => all.map((n) => {
+    const box = n.getBoundingClientRect(), style = getComputedStyle(n);
+    return [n.textContent, n.nextElementSibling?.textContent, style.borderTopStyle, box.width > 6 && box.height > 6 && box.width < 2 * box.height];
+  })), POINTS.map((point) => [String(point.n), `${point.n}. `, "solid", true]));
   result.facts.opened = { before, after, contrast: Number(ratio.toFixed(2)), pre: inside.pre };
   await shot("r118-open", r118);
   pass("Opened in place: the delivery beside it unmoved, code and table inside the box, its points numbered", result.facts.opened);
@@ -191,7 +199,7 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   }
 
   // ---- Hidden from its foot after reading to the end: the toggle back where it was as it opened, with the focus ----
-  const opened = await top(toggle);
+  const opened = openedTop;
   await detail.locator(".reply-hide").scrollIntoViewIfNeeded();
   await settle();
   if (run.phone) await tap(detail.locator(".reply-hide"));
@@ -281,18 +289,42 @@ export async function checkReplies({ run, page, block, tap, shot, result, pass, 
   const r119 = block(119);
   const d119 = r119.locator('.reply-detail[data-place="fact"]');
   await r119.scrollIntoViewIfNeeded();
+  // The boxes it sits in, from the answer up to its card: how wide each is and how it lays out what it holds.
+  const chain = () => d119.evaluate((el) => {
+    const out = [];
+    for (let at = el; at && !at.matches("[data-request-block]"); at = at.parentElement) {
+      const style = getComputedStyle(at);
+      out.push({ el: `${at.tagName.toLowerCase()}.${[...at.classList].slice(0, 2).join(".")}${at.dataset.look ? `[${at.dataset.look}]` : ""}`,
+        width: Math.round(at.getBoundingClientRect().width), display: style.display, columns: style.gridTemplateColumns,
+        area: style.gridArea, flex: style.flex });
+    }
+    return out;
+  });
+  result.facts.r119Folded = await chain();
+  // On a narrow card the answer has the card's width, its confirm action under it rather than a column beside it.
+  const room = await d119.evaluate((el) => {
+    const look = el.closest(".request-look"), style = getComputedStyle(look);
+    return { detail: Math.round(el.getBoundingClientRect().width),
+      look: Math.round(look.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) };
+  });
+  result.facts.r119Room = room;
+  if (run.viewport.width <= 390) assert.ok(room.detail >= room.look - 2, `the whole answer has the card's width: ${JSON.stringify(room)}`);
+  await shot("r119-folded", r119);
   assert.equal((await d119.locator(".reply-toggle").textContent()).trim(), w("Full answer · with metrics, a chart, a table", "完整答复 · 含指标、图表、表格"));
   assert.equal((await d119.locator(".reply-ask").textContent()).trim(), w("For information; nothing to decide", "仅说明，无需你决定"));
   await tap(d119.locator(".reply-toggle"));
   await d119.locator(".reply-ui .interactive-result").waitFor();
   await settle();
+  result.facts.r119Open = await chain();
+  result.facts.r119Acts = await d119.evaluate((el) => [...el.querySelectorAll(".reply-ui :is(.result-continue, .result-primary, form, input[type=checkbox])")]
+    .map((node) => `${node.tagName.toLowerCase()}.${[...node.classList].join(".")} ${node.textContent.trim().slice(0, 30)}`));
   const shown = await d119.evaluate((el) => {
     const ui = el.querySelector(".reply-ui"), box = el.querySelector(".reply-body").getBoundingClientRect();
     const scrolled = [...ui.querySelectorAll("*")].find((node) => node.scrollWidth > node.clientWidth + 1 && getComputedStyle(node).overflowX !== "visible");
     return { acts: ui.querySelectorAll(".result-continue, .result-primary, form, input[type=checkbox]").length,
       inside: ui.getBoundingClientRect().right <= box.right + 1, scrolls: !!scrolled, values: ui.textContent.includes("41") && ui.textContent.includes("88") };
   });
-  assert.equal(shown.acts, 0, "nothing in it sends, drafts or selects");
+  assert.equal(shown.acts, 0, `nothing in it sends, drafts or selects: ${JSON.stringify(result.facts.r119Acts)}`);
   assert.ok(shown.inside && shown.values, JSON.stringify(shown));
   if (run.viewport.width <= 390) assert.ok(shown.scrolls, "the wide table scrolls inside its box");
   assert.deepEqual(await over(119), []);

@@ -62,7 +62,7 @@ export function ResultTable({
   title,
   rows,
   columns: definitions,
-  selectable = false,
+  selectable: asked = false,
   pageSize,
 }: TableProps & {
   /** Home (T-9): show this many rows until "Show all", so a long table
@@ -72,7 +72,9 @@ export function ResultTable({
   pageSize?: number;
 }) {
   const t = useStrings(text);
-  const { views, update } = useResult();
+  const { views, update, selectable: marks } = useResult();
+  // Rows are marked only where the result lets anything be (not in a reply's whole answer, R-118).
+  const selectable = asked && marks;
   const view = views[id] || emptyView;
   const columns = useMemo<ColumnDef<TableProps["rows"][number]>[]>(
     () =>
