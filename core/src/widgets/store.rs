@@ -1,7 +1,4 @@
 //! The widget tables and every write to them (what they hold: mod.rs).
-// The scheduler, routes and tools that call these arrive in slice 1c; until
-// then only Store::open, the backup copy, authorize.rs and the tests do.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use crate::model::now;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -97,6 +94,10 @@ CREATE TABLE IF NOT EXISTS widget_history(
   observed_at TEXT NOT NULL,
   value REAL NOT NULL,
   PRIMARY KEY(grant_id, slot)
+);
+CREATE TABLE IF NOT EXISTS widget_progress(
+  grant_id TEXT PRIMARY KEY REFERENCES widget_grants(id) ON DELETE CASCADE,
+  done_through TEXT NOT NULL
 );";
 
 /// The tables, made when missing; a Workspace that has them is left as it is.
@@ -235,6 +236,27 @@ pub(crate) enum Outcome {
     /// A fixed reason code (design §6.4), never a response's text.
     Failed { reason: String },
     Cancelled { reason: String },
+}
+
+/// What a run's end does to its widget's schedule (schedule.rs decides it).
+/// The default changes nothing but what a run always writes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Then {
+    /// After a good read: when the widget is next due. None keeps it.
+    pub(crate) next_due: Option<String>,
+    /// After a failure: when it is tried again, or that it pauses.
+    pub(crate) failure: Option<OnFailure>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum OnFailure {
+    /// Tried again no sooner than `at` (a Retry-After, or a backoff).
+    Retry { at: String },
+    /// The same read would fail again: tried again no sooner than `at`, and
+    /// paused as failing once `pause_after` reads in a row failed.
+    Permanent { at: String, pause_after: i64 },
+    /// Paused until the user acts: a key refused, missing or changed.
+    Pause(Paused),
 }
 
 /// A definition's canonical text: object keys in byte order at every level,
@@ -443,8 +465,25 @@ pub(crate) fn start_run(db: &Connection, widget_id: &str, slot: &str, trigger: T
 /// the run started with, and only once for its slot; otherwise the run is
 /// discarded. A run already ended (cancelled, interrupted), or gone with its
 /// widget, stays as it is and nothing is written. History keeps the newest
-/// `history_points` values of the grant.
+/// `history_points` values of the grant. The schedule is left as it is.
+#[cfg(test)]
 pub(crate) fn finish_run(db: &Connection, run_id: &str, outcome: Outcome, history_points: usize) -> Result<RunStatus> {
+    commit(db, run_id, outcome, history_points, &Then::default())
+}
+
+/// The slot of a scheduled read a grant last wrote, kept apart from its
+/// runs: runs are pruned to the newest `RUNS_KEPT`, and with them the rows
+/// `widget_runs_ok_once` covers, but no slot at or before this one is written
+/// again, after a restart, a clock set back or a catch-up. Slots are UTC
+/// times in one fixed-width form (schedule.rs `slot_text`), so text order is
+/// time order. None before the grant's first scheduled read.
+pub(crate) fn done_through(db: &Connection, grant_id: &str) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT done_through FROM widget_progress WHERE grant_id=?1", [grant_id], |row| row.get(0)).optional()?)
+}
+
+/// `finish_run`, and what its end does to the schedule (`then`), in the same
+/// transaction: a late or superseded run changes neither.
+pub(crate) fn commit(db: &Connection, run_id: &str, outcome: Outcome, history_points: usize, then: &Then) -> Result<RunStatus> {
     let tx = db.unchecked_transaction()?;
     let Some(run) = tx.query_row(&format!("{RUN} WHERE id=?1"), [run_id], run_row).optional()? else {
         return Ok(RunStatus::Discarded);
@@ -461,10 +500,12 @@ pub(crate) fn finish_run(db: &Connection, run_id: &str, outcome: Outcome, histor
         Outcome::Cancelled { reason } => (RunStatus::Cancelled, Some(reason)),
         _ if !same => (RunStatus::Discarded, Some(SUPERSEDED.to_owned())),
         Outcome::Ok { observed_at, body, point } => {
+            let scheduled = run.trigger != Trigger::Manual;
             let done: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM widget_runs WHERE grant_id=?1 AND slot=?2 AND status='ok')",
                 params![run.grant_id, run.slot], |row| row.get(0))?;
-            if done {
+            let passed = scheduled && done_through(&tx, &run.grant_id)?.is_some_and(|through| run.slot <= through);
+            if done || passed {
                 (RunStatus::Discarded, Some(SLOT_DONE.to_owned()))
             } else {
                 tx.execute(
@@ -479,14 +520,34 @@ pub(crate) fn finish_run(db: &Connection, run_id: &str, outcome: Outcome, histor
                          (SELECT slot FROM widget_history WHERE grant_id=?1 ORDER BY observed_at DESC, slot DESC LIMIT ?2)",
                         params![run.grant_id, i64::try_from(history_points)?])?;
                 }
-                tx.execute("UPDATE widgets SET failures=0,last_error=NULL,last_error_at=NULL,updated_at=?2 WHERE id=?1",
-                    params![run.widget_id, at])?;
+                if scheduled {
+                    tx.execute("INSERT INTO widget_progress(grant_id,done_through) VALUES(?1,?2)
+                        ON CONFLICT(grant_id) DO UPDATE SET done_through=MAX(done_through,excluded.done_through)",
+                        params![run.grant_id, run.slot])?;
+                }
+                tx.execute("UPDATE widgets SET failures=0,last_error=NULL,last_error_at=NULL,retry_at=NULL,
+                    next_due=COALESCE(?3,next_due),updated_at=?2 WHERE id=?1",
+                    params![run.widget_id, at, then.next_due])?;
                 (RunStatus::Ok, None)
             }
         }
         Outcome::Failed { reason } => {
             tx.execute("UPDATE widgets SET failures=failures+1,last_error=?2,last_error_at=?3,updated_at=?3 WHERE id=?1",
                 params![run.widget_id, reason, at])?;
+            let failures: i64 = tx.query_row("SELECT failures FROM widgets WHERE id=?1", [&run.widget_id], |row| row.get(0))?;
+            let pause = match &then.failure {
+                None => None,
+                Some(OnFailure::Pause(why)) => Some(*why),
+                Some(OnFailure::Permanent { pause_after, .. }) if failures >= *pause_after => Some(Paused::Failing),
+                Some(OnFailure::Retry { at: retry } | OnFailure::Permanent { at: retry, .. }) => {
+                    tx.execute("UPDATE widgets SET retry_at=?2 WHERE id=?1", params![run.widget_id, retry])?;
+                    None
+                }
+            };
+            if let Some(why) = pause {
+                tx.execute("UPDATE widgets SET state='paused',paused_reason=?2,paused_by=NULL,epoch=epoch+1,next_due=NULL,retry_at=NULL
+                    WHERE id=?1", params![run.widget_id, why])?;
+            }
             (RunStatus::Failed, Some(reason))
         }
     };
@@ -497,6 +558,25 @@ pub(crate) fn finish_run(db: &Connection, run_id: &str, outcome: Outcome, histor
         params![run.widget_id, RUNS_KEPT])?;
     tx.commit()?;
     Ok(status)
+}
+
+/// Moves an active widget's next slot on without a read, when the slot due
+/// was written already: only while it is still at `epoch`.
+pub(crate) fn advance(db: &Connection, widget_id: &str, epoch: i64, next_due: &str) -> Result<bool> {
+    Ok(db.execute("UPDATE widgets SET next_due=?3 WHERE id=?1 AND epoch=?2 AND state='active'", params![widget_id, epoch, next_due])? > 0)
+}
+
+/// How many widgets are active.
+pub(crate) fn active_count(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT COUNT(*) FROM widgets WHERE state='active'", [], |row| row.get(0))?)
+}
+
+/// A widget's newest good run under its grant now, as (run, when it ended).
+pub(crate) fn last_ok(db: &Connection, widget_id: &str) -> Result<Option<(String, String)>> {
+    Ok(db.query_row(
+        "SELECT r.id,r.finished_at FROM widget_runs r JOIN widgets w ON w.id=r.widget_id AND w.grant_id=r.grant_id
+         WHERE r.widget_id=?1 AND r.status='ok' ORDER BY r.finished_at DESC LIMIT 1",
+        [widget_id], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
 }
 
 /// Marks the runs an earlier Core process left going as interrupted: no
@@ -665,6 +745,7 @@ fn run_row(row: &Row) -> rusqlite::Result<Run> {
     })
 }
 
+#[cfg(test)]
 pub(crate) fn run(db: &Connection, run_id: &str) -> Result<Option<Run>> {
     Ok(db.query_row(&format!("{RUN} WHERE id=?1"), [run_id], run_row).optional()?)
 }

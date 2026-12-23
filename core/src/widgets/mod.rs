@@ -10,8 +10,10 @@
 //! copy. Slice 1b is the controlled read and its bounds: the definition
 //! format (spec.rs), where a widget may connect (address.rs), the widget key
 //! file (secrets.rs), the read itself (fetch.rs) and what the user authorizes
-//! (authorize.rs). Nothing yet schedules a read or is reached by a route or
-//! an MCP tool; that is slice 1c.
+//! (authorize.rs). Slice 1c runs them: the scheduler and the user's actions
+//! (schedule.rs), what a read shows (map.rs), the limits the user sets
+//! (limits.rs) and the user's routes (routes.rs), each refusing an Agent's
+//! credential. No MCP tool reaches widgets yet (slice PR3).
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -23,8 +25,10 @@
 //! - `widget_grants`: each authorization, kept by ID. Runs, the snapshot and
 //!   the history all belong to one grant, so a new version or account never
 //!   shows a value read under another.
-//! - `widget_runs`: each read. At most one runs per widget at once, and a
-//!   slot of a grant succeeds at most once. A run commits only while the
+//! - `widget_runs`: each read, the newest 200 per widget. At most one runs
+//!   per widget at once, and a slot of a grant succeeds at most once: the
+//!   last slot a grant wrote stays in `widget_progress` when its run is
+//!   pruned, and no slot at or before it is written again. A run commits only while the
 //!   widget is still active under the same grant and epoch it started with:
 //!   the epoch changes on every pause, resume, enable and backup copy, so a
 //!   late result never writes back across one.
@@ -39,6 +43,10 @@
 mod address;
 mod authorize;
 mod fetch;
+mod limits;
+mod map;
+pub(crate) mod routes;
+mod schedule;
 mod secrets;
 mod spec;
 pub(crate) mod store;
@@ -48,8 +56,13 @@ mod authorize_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
+mod map_tests;
+#[cfg(test)]
+mod schedule_tests;
+#[cfg(test)]
 mod spec_tests;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use schedule::Service;
 pub(crate) use store::{interrupt_unfinished, migrate, pause_for_backup, restored};

@@ -19,7 +19,6 @@
 //!   what a source answers has every key it was sent replaced by
 //!   `[redacted]` before anything keeps or shows it (`Redactor`): in text,
 //!   in an object's key, and as a JSON number when the key is one.
-#![cfg_attr(not(test), allow(dead_code))]
 use super::{address, spec};
 use crate::routing_keys::Secret;
 use anyhow::{bail, ensure, Context, Result};

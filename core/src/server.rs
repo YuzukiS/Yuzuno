@@ -94,6 +94,7 @@ pub fn router_with_updates(ws: Arc<Workspace>, assets: PathBuf, port: u16, updat
     ws.start_merge_queue();
     ws.start_backup_schedule();
     ws.start_brief_refresh();
+    ws.start_widgets();
     ws.start_web_push();
     let mcp = crate::collaboration_mcp::router(ws.clone(), port);
     let router = browser_routes(assets, updates.clone())
@@ -129,6 +130,7 @@ pub fn remote_router(ws: Arc<Workspace>, assets: PathBuf, updates: Option<Arc<cr
 
 /// The settings a phone changes as the computer does (YN-79, the user's
 /// 2026-11-09 choice): routing keys, accounts, readings, policy and models,
+/// Home widgets (YN-296),
 /// an OpenCode Agent's login, phone access itself, and backups and restores.
 /// Both entries serve them. The phone entry still admits only its configured
 /// Tailscale login (`RemoteEntry::admit`), with no second check, so any
@@ -151,6 +153,9 @@ fn settings_routes() -> Router<Arc<Workspace>> {
         .merge(crate::workspace_backup::online::changes())
         // A preview of keeping the latest backups lists host folders.
         .merge(crate::workspace_backup::retention::changes())
+        // Home widgets: their snapshots, history, keys and every action on
+        // them are the user's (YN-296, lead decision 15581 §2).
+        .merge(crate::widgets::routes::router())
         .layer(middleware::from_fn(crate::routing_keys::routes::no_agent_credential))
 }
 

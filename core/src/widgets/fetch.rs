@@ -25,7 +25,6 @@
 //! A test build can resolve names from a table and dial a local stand-in
 //! instead of each checked address (`TestNet`); a production build has no
 //! such path.
-#![cfg_attr(not(test), allow(dead_code))]
 use super::{
     address::{self, Host},
     secrets::{Key, Redactor},
@@ -53,7 +52,7 @@ use std::{
 use tokio::net::TcpStream;
 
 /// Defaults of the reads' limits (design §9: `requestTimeoutSeconds`,
-/// `maxResponseKiB`); the settings that change them come with scheduling.
+/// `maxResponseKiB`); the user's settings change them (limits.rs).
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 /// The longest a source's Retry-After is waited for.
@@ -224,6 +223,7 @@ pub(crate) struct Reader {
 /// A test's network: the names it resolves, the one address every checked
 /// address is dialled at (a stand-in on 127.0.0.1), and the stand-in's root.
 #[cfg(test)]
+#[derive(Clone)]
 pub(crate) struct TestNet {
     pub(crate) names: BTreeMap<String, Vec<IpAddr>>,
     pub(crate) dial: SocketAddr,

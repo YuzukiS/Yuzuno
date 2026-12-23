@@ -236,7 +236,7 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
     };
     let rows = |store_: &Store| -> i64 {
         let db = store_.db.read().unwrap();
-        ["widget_runs", "widget_snapshots", "widget_history", "widget_grants"].iter()
+        ["widget_runs", "widget_snapshots", "widget_history", "widget_progress", "widget_grants"].iter()
             .map(|t| db.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap()).sum()
     };
     let tried = reader.read(&trial).await.unwrap();

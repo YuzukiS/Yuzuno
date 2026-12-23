@@ -9,7 +9,6 @@
 //! before resolution when it can only be local (`localhost`, `.local`,
 //! `.internal`, a single label, a numeric last label), and after it when any
 //! address it resolves to is not public.
-#![cfg_attr(not(test), allow(dead_code))]
 use anyhow::{bail, ensure, Result};
 use axum::http::Uri;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
