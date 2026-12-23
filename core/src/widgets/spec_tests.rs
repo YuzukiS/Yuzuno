@@ -210,3 +210,22 @@ fn a_usage_widget_names_only_its_scopes_and_reads_no_more_often_than_the_quota_r
         assert_eq!(code(&value), expected, "{value}");
     }
 }
+
+/// A later spec is a whole number above this Core's (design r2 §6.5), read
+/// before anything else a definition says; every other refusal, of the
+/// version or of the rest, is a definition this Core refuses as it is.
+#[test]
+fn only_a_whole_spec_number_above_this_cores_is_a_later_definition() {
+    let later = |value: &Value| spec::parse(value).unwrap_err().is::<spec::Unsupported>();
+    for value in [with(weather(), "/spec", json!(2)), with(with(weather(), "/spec", json!(7)), "/source/type", json!("chain")),
+        json!({"spec": 2})] {
+        assert!(later(&value), "{value}");
+        assert_eq!(code(&value), "spec_version");
+    }
+    for value in [with(weather(), "/spec", json!(0)), with(weather(), "/spec", json!("2")), with(weather(), "/spec", json!(2.5)),
+        with(weather(), "/spec", json!(-2)), with(weather(), "/spec", Value::Null), json!({"title": "No spec"}), json!([2]),
+        with(weather(), "/title", json!("")), with(weather(), "/source/type", json!("chain")),
+        with(weather(), "/before", json!([]))] {
+        assert!(!later(&value), "{value}");
+    }
+}

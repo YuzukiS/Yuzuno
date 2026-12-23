@@ -843,3 +843,182 @@ async fn a_run_started_before_a_pause_never_takes_the_place_of_the_run_after_the
     assert_eq!(lab.history(&id).await, [2.0]);
     assert_eq!(lab.requests(), 1, "the earlier start sent nothing");
 }
+
+/// A synthetic definition of spec 2, which this Core does not read: a step
+/// before its source, whose value the source's query takes.
+fn later_spec() -> Value {
+    json!({"spec":2,"title":"Weather by city","intervalMinutes":30,"size":"small",
+        "inputs":{"city":{"label":"City","value":"Zürich"}},
+        "before":[{"id":"geo","url":"https://weather.example.test/v1/geocode?name={city}","keep":{"lat":"/results/0/lat"}}],
+        "source":{"type":"http","url":"https://weather.example.test/v1/forecast?lat={geo.lat}","headers":{},"secretHeaders":{}},
+        "display":{"metrics":[{"label":"Now","path":"/current/temp","unit":"°C"}]}})
+}
+
+/// `definition` kept as a widget's next version and enabled as a newer Core
+/// would have, before a rollback to this one: never checked by this Core,
+/// granted the host it names, and due at once. Its version.
+async fn kept_and_enabled(lab: &Lab, id: &str, definition: Value) -> i64 {
+    let wid = id.to_owned();
+    lab.ws.stored(move |store| {
+        let db = store.db.write()?;
+        let version = store::add_version(&db, &wid, "user", &definition)?;
+        let targets = vec![WEATHER.to_owned()];
+        store::enable(&db, &wid, &store::Authorization { version: version.version, hash: &version.hash, targets: &targets, account: "" })?;
+        Ok(version.version)
+    })
+    .await
+    .unwrap()
+}
+
+/// What that newer Core showed of it: a good read of its own, by hand, so
+/// that the slot due now is still to read.
+async fn shown_by_a_newer_core(lab: &Lab, id: &str) -> store::Snapshot {
+    let wid = id.to_owned();
+    lab.ws.stored(move |store| {
+        let db = store.db.write()?;
+        let run = store::start_run(&db, &wid, "manual-newer", Trigger::Manual, 0)?.unwrap();
+        let outcome = Outcome::Ok { observed_at: crate::model::now(), body: json!({"root":"m","elements":{}}), point: Some(4.5) };
+        store::commit(&db, &run.id, outcome, 288, &Then::default())?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    lab.snapshot(id).await.unwrap()
+}
+
+/// F1 (design r2 §8, PR 2-0): an enabled widget whose definition is of a
+/// later spec pauses as failing at its first run, sending nothing; no later
+/// look starts it, resuming it is refused, and it keeps its last good read,
+/// while a spec 1 widget reads on. The user's way back is enabling a version
+/// this Core reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_definition_of_a_later_spec_pauses_at_once_sends_nothing_and_is_not_resumed_while_spec_1_reads_on() {
+    let lab = lab();
+    let plain = lab.draft(weather_at("Weather", 30, "/v1/plain")).await;
+    lab.enable(&plain).await.unwrap();
+    let id = lab.draft(weather("Weather by city", 30)).await;
+    let later = kept_and_enabled(&lab, &id, later_spec()).await;
+    let shown = shown_by_a_newer_core(&lab, &id).await;
+    let before = lab.widget(&id).await;
+    let only_plain = |lab: &Lab| lab.server.requests().iter().all(|head| head.starts_with("GET /v1/plain "));
+
+    let now = Utc::now();
+    assert_eq!(lab.tick(now).await.len(), 2, "both are due");
+    lab.settle(&id).await;
+    lab.settle(&plain).await;
+    let w = lab.widget(&id).await;
+    assert_eq!((w.state, w.paused, w.paused_by.as_deref(), w.last_error.as_deref()),
+        (State::Paused, Some(Paused::Failing), None, Some("spec_unsupported")));
+    assert_eq!((w.failures, w.epoch, w.grant.as_ref().map(|grant| grant.version)), (1, before.epoch + 1, Some(later)));
+    assert_eq!((w.next_due, w.retry_at), (None, None));
+    let runs = lab.runs(&id).await;
+    let failed = runs.iter().find(|run| run.id != shown.run_id).unwrap();
+    assert_eq!((failed.status, failed.reason.as_deref()), (RunStatus::Failed, Some("spec_unsupported")));
+    assert_eq!(lab.snapshot(&id).await.as_ref(), Some(&shown), "its last good read stays");
+    assert_eq!((lab.requests(), only_plain(&lab)), (1, true), "only the spec 1 widget sent a request");
+    assert_eq!(lab.history(&plain).await, [6.5]);
+
+    // No later look starts it: not on the next slot, nor a day on, when the
+    // spec 1 widget reads its next slot and then makes up the ones missed.
+    for then in [now + Span::minutes(31), now + Span::days(1)] {
+        let started = lab.tick(then).await;
+        assert_eq!(started.iter().map(|run| run.widget_id.as_str()).collect::<Vec<_>>(), [plain.as_str()]);
+        lab.settle(&plain).await;
+    }
+    assert_eq!(lab.history(&plain).await.len(), 3, "the spec 1 widget reads on");
+
+    // Resuming is refused and changes nothing; a trial and a refresh send nothing.
+    assert_eq!(code(&schedule::resume(&lab.ws, &id).await.unwrap_err()), "spec_version");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, later).await.unwrap_err()), "spec_version");
+    assert_eq!(code(&schedule::refresh_now(&lab.ws, &id).await.unwrap_err()), "not_active");
+    let w = lab.widget(&id).await;
+    assert_eq!((w.state, w.paused, w.epoch, w.failures), (State::Paused, Some(Paused::Failing), before.epoch + 1, 1));
+    assert!(lab.tick(now + Span::days(2)).await.iter().all(|run| run.widget_id == plain));
+    lab.settle(&plain).await;
+    assert_eq!(lab.runs(&id).await.len(), runs.len(), "no run of it started since");
+    assert_eq!(lab.snapshot(&id).await, Some(shown));
+    assert_eq!((lab.requests(), only_plain(&lab)), (4, true));
+
+    // The user enables the version this Core reads: it reads again.
+    lab.enable(&id).await.unwrap();
+    assert!(lab.tick(Utc::now()).await.iter().any(|run| run.widget_id == id));
+    lab.settle(&id).await;
+    let w = lab.widget(&id).await;
+    assert_eq!((w.state, w.last_error, w.grant.map(|grant| grant.version)), (State::Active, None, Some(1)));
+    assert_eq!(lab.history(&id).await, [6.5]);
+    assert_eq!(lab.requests(), 5);
+    assert!(lab.server.requests().last().unwrap().starts_with("GET /v1/now "));
+}
+
+/// A run of a later spec's grant that the user's enabling of a version this
+/// Core reads overtook, before it started (`launch`) or after it found it
+/// could not read the definition (`commit`), pauses nothing and counts no
+/// failure: the version enabled reads.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_overtaken_by_enabling_a_version_this_core_reads_never_pauses_it() {
+    for at in ["launch", "commit"] {
+        let lab = lab();
+        let id = lab.draft(weather("Weather by city", 30)).await;
+        kept_and_enabled(&lab, &id, later_spec()).await;
+        let (there, go) = lab.hold_at(at);
+        let ws = lab.ws.clone();
+        let looking = tokio::spawn(async move { schedule::tick(&ws, Utc::now(), false).await.map(|ticked| ticked.started) });
+        there.await.unwrap();
+        lab.enable(&id).await.unwrap();
+        let _ = go.send(());
+        let old = looking.await.unwrap().unwrap().remove(0);
+        lab.settle(&id).await;
+        let w = lab.widget(&id).await;
+        assert_eq!((w.state, w.paused, w.failures, w.last_error.as_deref()), (State::Active, None, 0, None), "{at}");
+        assert_eq!(w.grant.map(|grant| grant.version), Some(1), "{at}");
+        let ended = lab.runs(&id).await.into_iter().find(|run| run.id == old.id).unwrap();
+        assert_eq!((ended.status, ended.reason.as_deref()), (RunStatus::Cancelled, Some(store::SUPERSEDED)), "{at}");
+        assert_eq!(lab.requests(), 0, "{at}");
+        assert_eq!(lab.tick(Utc::now()).await.len(), 1, "{at}");
+        lab.settle(&id).await;
+        assert_eq!((lab.requests(), lab.history(&id).await), (1, vec![6.5]), "{at}");
+    }
+}
+
+/// What Core fails at before a read and is not a later spec is tried again
+/// after a minute (`core_error`) and never pauses the widget: a definition
+/// it refuses as it is, and a store read that fails, here a table gone for
+/// a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_failures_before_a_read_are_tried_again_and_never_taken_for_a_later_spec() {
+    let lab = lab();
+    let mut kept = Vec::new();
+    for (n, (pointer, value)) in [("/spec", json!("2")), ("/spec", json!(0)), ("/title", json!(""))].into_iter().enumerate() {
+        let id = lab.draft(weather(&format!("Weather {n}"), 30)).await;
+        let mut definition = weather("Weather", 30);
+        *definition.pointer_mut(pointer).unwrap() = value;
+        kept_and_enabled(&lab, &id, definition).await;
+        kept.push(id);
+    }
+    let read = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&read).await.unwrap();
+    lab.sql("ALTER TABLE widget_snapshots RENAME TO widget_snapshots_away", Vec::new()).await;
+    assert_eq!(lab.tick(Utc::now()).await.len(), 4);
+    for id in kept.iter().chain([&read]) {
+        lab.settle(id).await;
+        let w = lab.widget(id).await;
+        assert_eq!((w.state, w.paused, w.failures, w.last_error.as_deref()), (State::Active, None, 1, Some("core_error")), "{id}");
+        let wait = at(w.retry_at.as_deref().unwrap()) - Utc::now();
+        assert!(wait > Span::seconds(50) && wait <= Span::seconds(60), "{id}: {wait}");
+    }
+    assert_eq!(lab.requests(), 0);
+    // The store reads again: so does the widget, after its minute.
+    lab.sql("ALTER TABLE widget_snapshots_away RENAME TO widget_snapshots", Vec::new()).await;
+    let started = lab.tick(Utc::now() + Span::minutes(2)).await;
+    assert_eq!(started.len(), 4, "each is tried again");
+    for id in kept.iter().chain([&read]) {
+        lab.settle(id).await;
+    }
+    let w = lab.widget(&read).await;
+    assert_eq!((w.state, w.failures, w.last_error), (State::Active, 0, None));
+    assert_eq!((lab.requests(), lab.history(&read).await), (1, vec![6.5]));
+    for id in &kept {
+        let w = lab.widget(id).await;
+        assert_eq!((w.state, w.failures, w.last_error.as_deref()), (State::Active, 2, Some("core_error")), "{id}");
+    }
+}

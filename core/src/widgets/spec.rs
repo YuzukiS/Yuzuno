@@ -135,11 +135,28 @@ pub(crate) struct Needs {
     pub(crate) requests_per_day: u32,
 }
 
+/// A definition of a later spec than this Core reads, as a newer Core may
+/// have kept and enabled before a rollback (design r2 §6.5). Only a whole
+/// number above `SPEC` is one: any other `spec` is refused as it is, also
+/// `spec_version`, but is not a newer definition. Readable as the error of
+/// `parse` (`anyhow::Error::is`); its text is a `spec_version` refusal.
+#[derive(Debug)]
+pub(crate) struct Unsupported(pub(crate) u64);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "spec_version: this Core reads widget definitions of spec {SPEC}, not spec {}", self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
 /// A definition, checked whole. The first refusal found is answered.
 pub(crate) fn parse(value: &Value) -> Result<Spec> {
     ensure!(value.is_object(), "spec_invalid: a widget definition is a JSON object");
-    match value.get("spec") {
-        Some(version) if version.as_u64() == Some(u64::from(SPEC)) => {}
+    match value.get("spec").and_then(Value::as_u64) {
+        Some(version) if version == u64::from(SPEC) => {}
+        Some(version) if version > u64::from(SPEC) => return Err(Unsupported(version).into()),
         _ => bail!("spec_version: this Core reads widget definitions of spec {SPEC}"),
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
