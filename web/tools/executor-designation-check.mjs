@@ -176,6 +176,7 @@ async function serve(route) {
     "/api/machines": () => ({ machines: [{ id: "local", name: "Core host", kind: "local", defaultCwd: "/fixture", lastCheck: null }] }),
     "/api/models": () => ({ models: [] }),
     "/api/catchup": () => ({ items: [], generatedAt: "", source: "records", coverage: { fromSeq: 0, toSeq: 0 } }),
+    "/api/projects/p1/requests": () => ({ requests: [], hasMore: false }),
   }[path];
   if (json) return route.fulfill({ json: json() });
   if (path === `/api/agents/${lead.id}`) return route.fulfill({ json: { agent: lead, pending: [], messageReceipts: [], artifacts: [], turns: [] } });
@@ -258,11 +259,23 @@ async function dispatchForm(page, view) {
   return { form, picker };
 }
 const card = (page, key) => page.locator(`[data-section-key="${key}"]`).first();
-/** Once its reply is taken, an Ask has no open decision anywhere on Home, and is an answer card. */
+/** Once its reply is taken, an Ask has no open decision anywhere on Home, and says it was replied (Home reads it as an
+ * answer card only when Core's next read has it, which this fixture's page doesn't push). */
 async function answeredOn(page, key) {
-  await page.waitForFunction((key) => ![...document.querySelectorAll("[data-section-key]")]
-    .some((el) => el.dataset.sectionKey === key && el.querySelector(".home-ask-decision")), key, { timeout: 10_000 });
-  await page.locator(`[data-section-key="${key}"].is-answer`).first().waitFor({ timeout: 10_000 });
+  await page.waitForFunction((key) => {
+    const cards = [...document.querySelectorAll("[data-section-key]")].filter((el) => el.dataset.sectionKey === key);
+    return cards.length > 0 && !cards.some((el) => el.querySelector(".home-ask-decision"))
+      && cards.some((el) => el.classList.contains("is-answer") || el.querySelector(".home-ask-replied, .home-answer-reply"));
+  }, key, { timeout: 10_000 });
+}
+/** On its Project's page, an answered Ask bound to no task is an answer card in the Project cards group. */
+async function answerCard(page, key) {
+  const group = page.locator("details[data-project-block]").first();
+  await group.waitFor({ state: "attached", timeout: 15_000 });
+  if (!(await group.evaluate((el) => el.open))) await group.locator("summary").first().click();
+  const card = page.locator(`details[data-project-block] .home-section.is-answer[data-section-key="${key}"]`).first();
+  await card.waitFor({ timeout: 10_000 });
+  return card;
 }
 async function goHome(page) {
   await page.locator(".toolbar-nav .catchup-nav").first().click({ timeout: 10_000 });
@@ -421,17 +434,16 @@ try {
     assert.equal(writesTo("/api/projects/p1/brief/reply").at(-1).body.choice, "decline");
     check(`${name}: an expired designation can't be approved, only declined`);
 
-    // Answered, an Ask is a short answer card; its record (one toggle) keeps the proposal's facts.
-    const answered = page.locator('[data-section-key="yn-7/model"].is-answer').first();
-    await answered.locator(".home-answer-toggle").click({ timeout: 10_000 });
-    await answered.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
-    assert.equal(await answered.locator(".home-designation-expired").count(), 0, "no expiry warning on an answered Ask");
-    assert.deepEqual(await fits(answered), { box: true, wider: [] });
-    await shot(answered, `${name}-12-home-approved`);
-    const declined = page.locator('[data-section-key="yn-8/model"].is-answer').first();
-    await declined.locator(".home-answer-toggle").click({ timeout: 10_000 });
-    await declined.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
-    await shot(declined, `${name}-13-home-declined`);
+    // Answered, an Ask is an answer card on its Project's page; its record (one toggle) keeps the proposal's facts.
+    await page.goto(`https://${HOST}/#/home?w=ws-designation&p=p1`);
+    for (const [key, shotName] of [["yn-9/model", "12-project-approved"], ["yn-8/model", "13-project-declined"]]) {
+      const answered = await answerCard(page, key);
+      await answered.locator(".home-answer-toggle").click({ timeout: 10_000 });
+      await answered.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
+      assert.equal(await answered.locator(".home-designation-expired").count(), 0, "no expiry warning on an answered Ask");
+      assert.deepEqual(await fits(answered), { box: true, wider: [] });
+      await shot(answered, `${name}-${shotName}`);
+    }
     check(`${name}: an answered designation Ask, approved or declined, keeps its facts in its record`);
     await page.context().close();
 
