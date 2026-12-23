@@ -79,7 +79,7 @@ pub(crate) const EXCLUDED: &[(&str, &str)] = &[
     (online::JOURNAL, "This Core's record of its backups and restores"),
     (schedule::FILE, "This Core's daily backup schedule; a restored Workspace starts with none"),
     (crate::web_push::FILE, "This Core's push key and the devices it notifies; each device turns push on again"),
-    (crate::routing_keys::DIR, "Routing keys and the 1Password token: secrets never copied; each is entered again"),
+    (crate::routing_keys::DIR, "Routing keys, Home widget keys and the 1Password token: secrets never copied; each is entered again"),
     ("cleanup-snapshots", "Snapshots of what a workspace cleanup removed, kept on this host for the days Settings say"),
     ("cleanup-inventories", "Read-only inventories a workspace cleanup took of this host; a new one is taken any time"),
 ];
@@ -181,6 +181,9 @@ struct Facts {
     tables: BTreeMap<String, i64>,
     workspace_id: String,
     credentials: i64,
+    /// Home widgets paused because the copy is a backup's (YN-296); drafts
+    /// are not among them.
+    restored_widgets: i64,
 }
 
 /// What a caller watches and stops: the step reached, the scratch folder a
@@ -456,6 +459,18 @@ pub fn restore_with(backup: &Path, target: &Path, keep_out: Option<&Path>, ctl: 
             return Err(error).with_context(|| format!("Cannot put the Workspace at {}", target.display()));
         }
         sync_dir(&parent)?;
+        let mut notes = vec![
+            format!("The restored Workspace keeps the identity {} of the one backed up; do not run a Core on both at once.",
+                manifest.workspace_id),
+            "The Workspace's own MCP credentials were not in the backup; Core makes new ones when an Agent connects.".into(),
+            "Paths inside records and native histories still name the folder that was backed up; they are not rewritten.".into(),
+            "Native sessions, CLI accounts and working directories were not in the backup (notCovered).".into(),
+            "Home cards that refresh themselves are paused in the restored Workspace (restored from a backup); turn each on again on its card.".into(),
+        ];
+        if facts.restored_widgets > 0 {
+            notes.push("Home widgets that were on are paused in the restored Workspace (restored from a backup), and drafts are still drafts; \
+                resume each on Home.".into());
+        }
         Ok(Restored {
             restored_to: target.clone(),
             workspace_id: manifest.workspace_id.clone(),
@@ -464,14 +479,7 @@ pub fn restore_with(backup: &Path, target: &Path, keep_out: Option<&Path>, ctl: 
             bytes,
             excluded: manifest.excluded.clone(),
             not_covered: manifest.not_covered.clone(),
-            notes: vec![
-                format!("The restored Workspace keeps the identity {} of the one backed up; do not run a Core on both at once.",
-                    manifest.workspace_id),
-                "The Workspace's own MCP credentials were not in the backup; Core makes new ones when an Agent connects.".into(),
-                "Paths inside records and native histories still name the folder that was backed up; they are not rewritten.".into(),
-                "Native sessions, CLI accounts and working directories were not in the backup (notCovered).".into(),
-                "Home cards that refresh themselves are paused in the restored Workspace (restored from a backup); turn each on again on its card.".into(),
-            ],
+            notes,
         })
     })();
     if result.is_err() {
@@ -717,7 +725,8 @@ fn facts(db: &Connection, role: Role) -> Result<Facts> {
     let workspace_id = db.query_row("SELECT value FROM workspace_meta WHERE key='workspaceId'", [], |row| row.get(0))
         .context("The database has no Workspace identity")?;
     let credentials = db.query_row("SELECT COUNT(*) FROM workspace_meta WHERE key GLOB ?1", [CREDENTIALS], |row| row.get(0))?;
-    Ok(Facts { schema: storage.schema, record_layouts: storage.record_layouts, agents, tables, workspace_id, credentials })
+    let restored_widgets = crate::widgets::restored(db)?;
+    Ok(Facts { schema: storage.schema, record_layouts: storage.record_layouts, agents, tables, workspace_id, credentials, restored_widgets })
 }
 
 /// A database copy is the one the manifest describes.
@@ -749,14 +758,15 @@ fn copy_snapshot(source: &Connection, path: &Path) -> Result<()> {
 
 /// Readies a database copy: one file with no write-ahead log beside it (Core
 /// turns WAL on when it opens it), the credentials removed and no trace of
-/// them left in its free pages, every Home card refresh paused (YN-113: a
-/// restored Workspace never refreshes beside this one), and the copy checked
-/// whole.
+/// them left in its free pages, every Home card refresh and every enabled
+/// Home widget paused (YN-113, YN-296: a restored Workspace never refreshes
+/// or reads beside this one), and the copy checked whole.
 fn finish_copy(path: &Path) -> Result<(Database, usize, String)> {
     let target = Connection::open(path)?;
     target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
     let removed = target.execute("DELETE FROM workspace_meta WHERE key GLOB ?1", [CREDENTIALS])?;
     crate::project_brief::refresh::pause_for_backup(&target)?;
+    crate::widgets::pause_for_backup(&target)?;
     target.execute_batch("VACUUM")?;
     let facts = facts(&target, Role::Workspace)?;
     target.close().map_err(|(_, error)| error)?;

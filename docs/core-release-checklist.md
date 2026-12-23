@@ -69,14 +69,14 @@ Run `baseline`. It downloads the previous release's signed descriptor and checks
    - what happens on a fallback to the previous release;
    - changed MCP tools;
    - changes to the release tools themselves.
-4. **Write the text.** Chinese first, then the same text in English, each with these sections:
+4. **Write the text** in the language the Project's handover document sets for published text, with these sections:
    - a summary with the main changes;
    - updating from `core.N-1` (read first);
    - compatibility and fallback;
    - changes by feature, one line per task;
    - known limits.
    
-   Keep to the Lead's must-include items. `init` refuses notes over 32,768 bytes; Chinese takes 3 bytes a character.
+   Keep to the Lead's must-include items. `init` refuses notes over 32,768 bytes of UTF-8, in which a common Chinese character takes 3.
 5. **Review string.** Complete `review-string-draft.txt`:
    - fill `{{QUEUE: …}}` from each PR's merge-queue entry (`merge_list`: policy, gate, review merges, binaries);
    - give each `{{WHY #n}}` its reason.

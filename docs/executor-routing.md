@@ -753,7 +753,7 @@ Every other Agent and level starts as the table says.
 
 #### Read only (YN-74)
 
-`read-only` is for an executor that reads and proposes and changes nothing itself, such as a [workspace cleanup](workspace-cleanup.md)'s. It has no shell, except one in Codex's read-only sandbox. It has no tool that writes a file, starts no Job and has no network. Every harness keeps it.
+`read-only` is for an executor that reads and proposes and changes nothing itself, such as a [workspace cleanup](workspace-cleanup.md)'s. It has no shell, except one in Codex's read-only sandbox. It has no tool that writes a file, starts no Job and has no network. Every harness but dsh keeps it.
 
 **Yuzuno's own tools.** The executor may call only these:
 - `cleanup_inventory`, `cleanup_plan_submit`, `cleanup_plan_get`, `cleanup_apply`;
@@ -892,6 +892,99 @@ dispatch is routed:
   claude-swap account that left its pool is changed for another account of
   the pool ([claude-swap accounts](#claude-swap-accounts)); nothing else of
   it is.
+
+### A designated candidate (R-112 M9)
+
+A dispatch can give its executor one candidate of the policy: one model,
+for this dispatch only. The policy's order and every other dispatch stay as
+they are. Use `task_dispatch` with
+`executor.designation: {candidateId, mode, askKey?}`:
+
+- **`preferred`** gives the executor that candidate if it can be given now.
+  If it can't, the dispatch is routed as usual. The route records where the
+  executor went and why.
+- **`required`** gives the executor that candidate or nothing:
+  - If the candidate can't be given at dispatch, the dispatch is refused
+    (`designation_unavailable`, with why). No executor is made and the
+    approval is not used.
+  - An executor already queued for it that can't be given it any more stops
+    instead of waiting without end: its route says `stopped`
+    (`designationUnavailable`) and its start is refused. Core's rebuild then
+    tries the same designation once more. When that fails too, Core blocks
+    the task and mails the dispatcher.
+  - It never takes another candidate, and routing turned off while it waits
+    does not release it onto the host's login.
+
+The candidate is checked as any candidate is: enabled, its key or account,
+quota, time window, machine, harness and permission level. A designation
+only narrows routing to that one candidate. Without routing there is
+nothing to designate: routing off, or a template with `routing: "fixed"`,
+is refused with `designation_needs_routing`.
+
+**Who designates.** The user, in their own dispatch, names a candidate
+directly (no `askKey`; the route says `by: "user"`). A lead names one only as
+the user approved it on Home, each time:
+
+1. The lead puts an Ask under the task's card with
+   `ask.designation: {taskId, candidateId, harness, model?, policyVersion, mode, reason, expiresAt}`.
+   Its question names the model (or, with none, the harness) and the mode,
+   and says what happens if the candidate can't be given. Its options are
+   `approve` and `decline`. Core refuses the Ask at once when:
+   - its writer is not a lead (`designation_not_lead`);
+   - the task is not in the Project (`designation_task_unknown`);
+   - routing is off (`designation_routing_off`);
+   - no enabled candidate has that id (`designation_candidate_unknown`);
+   - the policy is at another version (`designation_policy_changed`);
+   - the harness or model differs from the candidate's (`designation_candidate_changed`);
+   - `expiresAt` is in the past or more than 72 hours ahead (`designation_expiry`);
+   - the question does not name the model and the mode (`designation_question`).
+2. The user chooses `approve` on Home. Nothing else approves it: not their
+   words, a note, a comment, a message or an Agent.
+3. The lead dispatches the task with `executor.designation` naming the same
+   candidate and mode, and `askKey`, the Ask's key. Core reads the Ask's row
+   itself, in the dispatch's transaction, and refuses the dispatch in either
+   mode, with nothing made or used, when:
+   - `askKey` is missing (`designation_ask_required`);
+   - no live Ask with a designation has that key (`designation_ask_missing`);
+   - the Ask is another lead's (`designation_not_yours`);
+   - it is for another task (`designation_other_task`);
+   - the dispatch names another candidate or mode (`designation_mismatch`);
+   - the user declined it (`designation_declined`);
+   - it is unanswered, answered in words only, or resolved (`designation_not_approved`);
+   - it was written again after the reply (`designation_ask_changed`). An edit keeps a reply, so the version the user approved is the only one that counts;
+   - it has expired (`designation_expired`);
+   - the policy has changed since it was asked (`designation_policy_changed`);
+   - the candidate has changed (`designation_candidate_changed`) or been turned off (`designation_candidate_off`);
+   - the approval is used already (`designation_used`).
+
+   Falling back to automatic routing is only for a candidate that can't be
+   given now. It never stands in for an approval that doesn't check.
+
+**Once.** The dispatch that uses an approval writes a row in
+`routing_designation_uses`, keyed by the Ask's key and version. That write
+is in the dispatch's own transaction, so a refusal uses nothing.
+- A retry of the same request replays its answer.
+- Any other request is refused (`designation_used`), even a lead's request
+  named like a rebuild when no rebuild was begun.
+- Two dispatches at once are ordered by the write lock: one makes an
+  executor and the other is refused.
+- Only the rebuild of the executor it gave takes the designation again, in
+  the same mode, without the Ask (which may be resolved by then). The lead
+  resolves the Ask once the dispatch is made.
+
+**The record.** The route (`route_json`, `task_get` under
+`executorSlot.route`) and the executor's materials (`Designated model`) keep
+`designation`, with these fields:
+- what was designated: `candidate`, `harness`, `model` and `mode`;
+- `by`, the user or a lead;
+- for a lead's, `approval`: the Ask's key and version, when the user replied, when it expires, the policy version, who proposed it, why, and when it was used;
+- `outcome`: `designated`, `fellBack` or `stopped`;
+- for a fallback or a stop, `reason`, and where the executor went: `chosen`, `waiting`, or `unrouted` when nothing could stand in.
+
+A queued executor is routed again (YN-138) as its mode says. Its designated
+candidate comes first while the policy still has it with the same harness
+and model. A `preferred` one then falls back to any candidate. A `required`
+one stops.
 
 ### A real DeepSeek executor: the lab check (S3b3)
 

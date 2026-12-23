@@ -996,6 +996,25 @@ fn rules(store: &Store, db: &Connection, ctx: &Caller, request: &Request) -> Res
                         continue;
                     }
                 }
+                // A lead's proposal to designate one routing candidate for one dispatch (R-112 M9): the user's approve
+                // on this very version is what lets that dispatch use it (routing_policy/designation.rs), so who asks
+                // it, for which task and candidate, as the routing policy has it now, and until when are checked here,
+                // on every put; the dispatch checks them all again.
+                let designation = &change.section["ask"]["designation"];
+                if change.kind == "ask" && designation.is_object() {
+                    if !can_edit {
+                        problems.push(problem("designation_not_lead", format!("{at}.ask.designation"),
+                            "Only a lead of this Project proposes a designation. Tell the lead which model the work needs, on your Task or by mail.",
+                            "ask"));
+                        continue;
+                    }
+                    let checked = crate::routing_policy::designation::check_proposal(db, &ctx.project, &change.section["ask"], chrono::Utc::now())?;
+                    if let Some((code, field, why)) = checked {
+                        let path = if field == "question" { format!("{at}.ask.question") } else { format!("{at}.ask.designation.{field}") };
+                        problems.push(problem(code, path, why, "ask"));
+                        continue;
+                    }
+                }
                 // A report put again whole keeps what its last version showed,
                 // but what drops names (YN-248 ①): judged here, so a
                 // validateOnly check and the write itself both say it.
@@ -2107,10 +2126,13 @@ fn apply(
             }
             Op::Claim => {
                 let row = row()?;
-                // Content and seen state are unchanged; only who owns it.
+                // Content and seen state are unchanged; only who owns it. A designation's Ask (R-112 M9)
+                // was approved for the lead that proposed it: claimed, it counts as written again, so
+                // its reply approves no dispatch of the new owner's (designation_ask_changed).
+                let written = if row.data["ask"]["designation"].is_object() { now() } else { row.updated_at.clone() };
                 tx.execute(
-                    "UPDATE project_brief_sections SET owner_id=?2,owner_name=?3 WHERE seq=?1",
-                    params![row.seq, ctx.agent, ctx.agent_name],
+                    "UPDATE project_brief_sections SET owner_id=?2,owner_name=?3,updated_at=?4 WHERE seq=?1",
+                    params![row.seq, ctx.agent, ctx.agent_name, written],
                 )?;
                 changed.push(json!({"key":change.key,"version":row.version}));
             }

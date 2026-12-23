@@ -124,6 +124,11 @@ To start a stopped machine again, open its page in Settings → Machines and
 make a check succeed, or change its target or data root, or restart Core. A
 later `/api/machine-live` read alone does not clear a stopped session, nor do
 the remote Jobs that run there: they are checked every 10 seconds meanwhile.
+Nor does an automatic check (`POST /api/machines/{id}/auto-check`, one a
+page makes by itself): it reads and records the machine as the user's check
+does, joining one already running of the machine as stored, but only the
+user's check (`POST /api/machines/{id}/check`) starts a stopped machine
+again.
 A Job that was already running on the machine is not affected by any of
 this: its supervisor runs without the session, and Core checks the same
 attempt again when it can.

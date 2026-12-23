@@ -146,7 +146,7 @@ not a template's or a Project's.
 | **Label** and **Id** | How the template is shown, and how a dispatch names it: lowercase letters, digits and hyphens. A new template's id follows its label, or is `template-1`, `template-2` and so on for a label without Latin letters or digits. |
 | **Routing** (`routing`) | Unset: the template follows routing. Its executors get their harness, model, effort and account from the Workspace's [routing](executor-routing.md#routing-at-dispatch-s3b2). While routing is off, or none of its candidates keeps the template's permission level, they get the default harness and model for new Agents: the task's Project's, then the Workspace's, then Codex. Such a template names no harness, model or effort. `"fixed"`: its executors start with this template's own harness, model and machine on the host's login, whatever the [routing policy](executor-routing.md#the-policy-get-and-put-apiroutingpolicy-s3a) says. In Settings it is the template's **Runs with**: **Follows routing**, or the tool it is fixed to. Executor routing's **Templates** section sets it too: one switch per template. On, the template is routed by the rules. Off, it is fixed to a tool you choose beside the switch, which starts as the Workspace's default tool for new Agents. A tool that doesn't keep the template's permission level isn't saved: choose another tool, or change the level. |
 | **Harness** | A fixed template's only: Codex, Claude Code, [DeepSeek Harness](dsh.md) (`dsh`), or OpenCode where this Core creates OpenCode Agents. If OpenCode is turned off later, its templates are kept and can still be edited, but no new one can be added, and a dispatch from one is refused. A dsh executor's DeepSeek key comes from a routing candidate: a dispatch from a template fixed to dsh that routing gives none is refused (`dsh_needs_key`). |
-| **Permissions** (`permissionLevel`) | **Ask you first** (`ask`), **Auto-approve** (`auto`) or **Full access** (`full`): one permission for every harness, which Core maps to each harness's own. The page shows what the chosen level is on each tool, and which tools routing passes over for it. See [Permission levels](executor-routing.md#permission-levels-yn-56). Left unset, each harness's default for new Agents. A fixed template's level must be one its harness keeps: Claude Code doesn't keep Full access, and OpenCode keeps each, as rules of its own. A fixed Codex template may instead follow its machine's own Codex configuration (`permissionPreset: "config"`). A dispatch whose harness doesn't keep the level is refused (`level_not_kept`). Its executor's materials name the level. |
+| **Permissions** (`permissionLevel`) | **Ask you first** (`ask`), **Auto-approve** (`auto`), **Full access** (`full`) or **Read only** (`read-only`, for an executor that reads and proposes and changes nothing itself: see [Read only](executor-routing.md#read-only-yn-74)): one permission for every harness, which Core maps to each harness's own. The page shows what the chosen level is on each tool, and which tools routing passes over for it. See [Permission levels](executor-routing.md#permission-levels-yn-56). Left unset, each harness's default for new Agents. A fixed template's level must be one its harness keeps: Claude Code doesn't keep Full access, dsh doesn't keep Read only, and OpenCode keeps each, as rules of its own. A fixed Codex template may instead follow its machine's own Codex configuration (`permissionPreset: "config"`). A dispatch whose harness doesn't keep the level is refused (`level_not_kept`). Its executor's materials name the level. |
 | **Model**, **Reasoning effort** | A fixed template's only, shown once it runs with a tool, as for a new Agent. Left unset, the template inherits the defaults for new Agents, the Project's and then the Workspace's. A model it names is checked against this Core host's catalog when you save. Codex takes a reasoning effort; Claude Code keeps each Agent's own. An OpenCode model is named as OpenCode names it, `<provider>/<model>` (such as `deepseek/deepseek-flash`): its form is checked when you save, and whether that OpenCode offers it when the executor first sends, which is refused with the reason if not. Left unset, OpenCode uses its own configuration's model. The template form's Model field takes it, as does `executor_templates_change`. |
 | **Runs on** | Where its executors run: this Core host, a machine from the Machines list, or **Choose automatically** (`auto`). OpenCode and dsh offer this Core host only; Codex, no machine that keeps its Agents contained. A machine the list no longer has is shown as not in it, and kept until you change it. |
 | **Name** | The executor's name. `{task}` is the task's ID and `{label}` the template's label; empty is `{task} · {label}`. |
@@ -223,8 +223,14 @@ not a template's or a Project's.
   saved. Saving (the page's save bar, or **Save templates** where the
   editor stands alone) saves the new templates like any other edit. A
   preset is never stored as one. No Agent saves presets; a lead changes
-  templates as below. "Read-only" in the investigation, decision memo and
-  design is an instruction only: no permission enforces it.
+  templates as below. The investigation, decision memo and design presets
+  set no permission level (only the runbook does, as above): what they say
+  of not changing the repository ("read-only" in the investigation) is an
+  instruction, which nothing enforces. A template given **Read only**
+  (`read-only`) has Core and its harness enforce it, and takes away more
+  than those instructions do: its executors start no Job (the investigation
+  allows Jobs that only measure) and write no file, such as a memo under
+  `results/`.
 - **The editor.** Each template is a card: its label, harness and when to
   choose it; its delivery, chosen from three cards; its steps, shown as its
   delivery's default until you choose **Change the steps**, then one row
@@ -419,8 +425,8 @@ and is chosen unless you pick a template. Core then:
   `running`, those starting or running there; `waiting`, those queued for a
   slot there), `connected` (whether Core holds a live connection to an Agent
   there now; always true for this Core host, and false says only that none
-  is connected, not that the machine is down), `lastCheck` (when the user's
-  newest manual check ran and whether it reached the machine, or null) and
+  is connected, not that the machine is down), `lastCheck` (when its newest
+  check ran and whether it reached the machine, or null) and
   `projectFolder` (whether the caller's Project has a folder there, which an
   executor on another machine works in). A machine is named only by its id
   and name: no SSH destination, user, port, key, executable, folder, data

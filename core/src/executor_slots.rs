@@ -1023,6 +1023,13 @@ impl Workspace {
         if agent.closed_at.is_some() || agent.disconnected_at.is_some() || agent.connection_state != "disconnected" {
             return Ok(false);
         }
+        // An executor its required designation can't be given any more (R-112 M9) does not
+        // start: a definite failure, with why, which Core's rebuild then settles.
+        let own = id.to_owned();
+        let route = self.stored(move |store| store.routing_route(&own)).await?;
+        if let Some(why) = route.as_ref().and_then(crate::routing_policy::dispatch::stopped_start) {
+            anyhow::bail!("{why}");
+        }
         match agent.harness.as_str() {
             "claude" => self.claude_ensure(id).await.map(drop)?,
             "opencode" => self.opencode_ensure(id).await.map(drop)?,

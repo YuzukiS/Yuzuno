@@ -23,6 +23,7 @@ use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
+pub(crate) mod designation;
 pub mod dispatch;
 pub mod evaluate;
 pub(crate) mod left;

@@ -508,6 +508,10 @@ pub(super) fn body(snapshot: &Value) -> String {
     if let Some(tier) = snapshot["template"]["tier"].as_str() {
         field("Tier", "tier", &json!(tier_text(tier, snapshot["template"]["tierSource"].as_str())), "template.tier", 200);
     }
+    // The routing candidate this dispatch designated and what became of it (R-112 M9).
+    if snapshot["template"]["designation"].is_object() {
+        field("Designated model", "designated model", &json!(designation_text(&snapshot["template"]["designation"])), "template.designation", 600);
+    }
     // Read whole from the materials, never in the mail (T-34).
     if snapshot["handover"].is_object() {
         field("Project handover", "Project handover", &snapshot["handover"]["markdown"], "handover.markdown", 0);
@@ -600,6 +604,30 @@ fn tier_text(tier: &str, source: Option<&str>) -> String {
         Some(source) => format!("{name} (from {source})"),
         None => name.to_owned(),
     }
+}
+
+/// A dispatch's designated candidate (R-112 M9) in a sentence: which, how, whose, and what
+/// became of it: `codex gpt-6 (candidate c-codex), required, by the lead as the user approved
+/// on Home (yn-3/model, replied ...): given`.
+fn designation_text(d: &Value) -> String {
+    let model = d["model"].as_str().map_or_else(|| "its default model".to_owned(), str::to_owned);
+    let whose = match d["by"].as_str() {
+        Some("user") => "by the user".to_owned(),
+        _ => format!("by the lead as the user approved on Home ({}, replied {})",
+            d["approval"]["askKey"].as_str().unwrap_or_default(), d["approval"]["repliedAt"].as_str().unwrap_or_default()),
+    };
+    let became = match d["outcome"].as_str() {
+        Some("designated") => "given to this executor".to_owned(),
+        Some("fellBack") => match (d["chosen"].as_str(), d["waiting"] == true) {
+            (Some(chosen), _) => format!("not given now ({}): routing chose {chosen} instead", d["reason"].as_str().unwrap_or_default()),
+            (None, true) => format!("not given now ({}): this executor waits for a candidate, that one first", d["reason"].as_str().unwrap_or_default()),
+            (None, false) => format!("not given now ({}): made as without routing", d["reason"].as_str().unwrap_or_default()),
+        },
+        Some(other) => other.to_owned(),
+        None => "not read yet".to_owned(),
+    };
+    format!("{} {model} (candidate {}), {}, {whose}: {became}", d["harness"].as_str().unwrap_or_default(),
+        d["candidate"].as_str().unwrap_or_default(), d["mode"].as_str().unwrap_or_default())
 }
 
 /// A template's steps on one line: `materials → work: Write the note → gate

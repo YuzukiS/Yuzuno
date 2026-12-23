@@ -395,3 +395,316 @@ async fn over_a_real_sshd_the_api_brings_a_machine_online_closes_it_without_inte
     assert!(started.elapsed() < Timing::PRODUCTION.closing(), "{:?}", started.elapsed());
     assert_eq!(peek()["state"], "idle");
 }
+
+// Automatic checks (YN-293): `POST /api/machines/{id}/auto-check`, as the New
+// agent dialog will make one by itself, beside the user's own check.
+
+/// The probe of `id` reaches it every time, counted (remote::STAND_INS).
+fn counted_probe(id: &str) -> Arc<std::sync::atomic::AtomicUsize> {
+    let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = probes.clone();
+    crate::remote::STAND_INS.lock().unwrap().push((id.into(), crate::remote::StandIn {
+        answer: Arc::new(move |request: &Value| {
+            anyhow::ensure!(request["action"] == "probe", "only a probe is expected: {request}");
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(serde_json::json!({"hostname": "box-a", "platform": "Linux", "home": "/home/tester"}))
+        }),
+        program: String::new(),
+    }));
+    probes
+}
+
+fn probes_of(probes: &std::sync::atomic::AtomicUsize) -> usize {
+    probes.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn forget(id: &str) {
+    crate::remote::STAND_INS.lock().unwrap().retain(|(machine, _)| machine != id);
+    crate::machines::STARTS_AT.lock().unwrap().retain(|(machine, _)| machine != id);
+}
+
+/// The next check of `id` stops once it has probed, before it records.
+fn pause_before_record(id: &str) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Semaphore>) {
+    let (stopped, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    crate::machines::BEFORE_RECORD.lock().unwrap().push((id.into(), stopped.clone(), go.clone()));
+    (stopped, go)
+}
+
+async fn until_paused(paused: &tokio::sync::Notify) {
+    tokio::time::timeout(Duration::from_secs(10), paused.notified()).await.expect("the check probed");
+}
+
+/// How many `{"machines":true}` the Workspace said since the last call.
+fn machines_said(changes: &mut crate::events::Subscription) -> usize {
+    let mut said = 0;
+    while let Some(entry) = changes.try_next() {
+        if serde_json::from_str::<Value>(&entry.data).unwrap()["machines"] == true {
+            said += 1;
+        }
+    }
+    said
+}
+
+/// A machine `id` stopped as `host_changed` (R-93), with no interest
+/// recorded: nothing starts a session there by itself, so its stop changes
+/// only by what a check or an edit does.
+fn host_changed(id: &str) -> (Lab, Router) {
+    let lab = Lab::with_id(id, "box-a");
+    lab.ws.machine_live.configure(&lab.refusing_ssh(), Timing::PRODUCTION);
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    lab.ws.machine_live.host_changed(&lab.ws.store.machine(id).unwrap());
+    (lab, app)
+}
+
+fn auto_check(app: &Router, id: &str) -> tokio::task::JoinHandle<(StatusCode, String)> {
+    let (app, uri) = (app.clone(), format!("/api/machines/{id}/auto-check"));
+    tokio::spawn(async move { send(&app, "POST", &uri, serde_json::json!({})).await })
+}
+
+fn manual_check(app: &Router, id: &str) -> tokio::task::JoinHandle<(StatusCode, String)> {
+    let (app, uri) = (app.clone(), format!("/api/machines/{id}/check"));
+    tokio::spawn(async move { send(&app, "POST", &uri, serde_json::json!({})).await })
+}
+
+fn answered(response: (StatusCode, String)) -> crate::machines::MachineCheck {
+    assert_eq!(response.0, StatusCode::OK, "{}", response.1);
+    serde_json::from_str(&response.1).unwrap()
+}
+
+/// An automatic check that reaches the machine is recorded and said as the
+/// user's own is, and leaves its stop as it was: `host_changed`, with the
+/// identity the first hello named. The user's own check, `/check` as
+/// before, then ends both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_check_is_recorded_and_never_ends_a_stop_which_the_users_own_check_does() {
+    const ID: &str = "yn293-auto-stop-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let mut changes = lab.ws.changes.subscribe(None);
+    let auto = answered(auto_check(&app, ID).await.unwrap());
+    assert!(auto.reachable, "{auto:?}");
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], auto);
+    assert_eq!(machines_said(&mut changes), 1);
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (Some("host_changed"), true), "an automatic check never ends a stop");
+    let manual = answered(manual_check(&app, ID).await.unwrap());
+    assert!(manual.reachable && manual.started_at > auto.started_at, "{manual:?}");
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], manual);
+    assert_eq!(machines_said(&mut changes), 1);
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (None, false), "the user's own check ends it, and the identity");
+    assert_eq!(probes_of(&probes), 2);
+    assert!(!lab.ws.machine_checks_running.running(ID));
+    forget(ID);
+}
+
+/// An automatic check of a machine whose Codex, default folder,
+/// containment, data root or target changed, or that was removed, while it
+/// ran is refused with its code and message, records nothing, says
+/// nothing, and leaves the stop to what the edit itself does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_check_of_a_machine_changed_or_removed_meanwhile_is_refused_with_its_code() {
+    const ID: &str = "yn293-auto-edit-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let mut record = serde_json::json!({"name": "Lab box", "target": "box-a", "codex": "codex",
+        "defaultCwd": "/srv/synthetic/work", "contained": false});
+    // The first three leave the session's target and data root as they were.
+    let edits = [("codex", serde_json::json!("/opt/synthetic/codex"), true), ("defaultCwd", serde_json::json!("/srv/synthetic/other"), true),
+        ("contained", serde_json::json!(true), true), ("dataRoot", serde_json::json!("/srv/synthetic/root-b"), false),
+        ("target", serde_json::json!("box-b"), false)];
+    for (field, value, keeps_stop) in edits {
+        let (paused, go) = pause_before_record(ID);
+        let check = auto_check(&app, ID);
+        until_paused(&paused).await;
+        let mut changes = lab.ws.changes.subscribe(None);
+        record[field] = value;
+        let (status, answer) = send(&app, "PUT", &format!("/api/machines/{ID}"), record.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{field}: {answer}");
+        go.add_permits(1);
+        let (status, answer) = check.await.unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!((status, answer["code"].as_str(), answer["error"].as_str()), (StatusCode::BAD_REQUEST, Some("machine_changed"),
+            Some("This machine was changed while it was being tested; test it again")), "{field}: {answer}");
+        assert!(!lab.ws.store.machine_checks().unwrap().contains_key(ID), "{field}");
+        assert_eq!(machines_said(&mut changes), 1, "the edit's own only: {field}");
+        if keeps_stop {
+            assert_eq!(lab.ws.machine_live.stop_of(ID), (Some("host_changed"), true), "{field}");
+        }
+    }
+    let (paused, go) = pause_before_record(ID);
+    let check = auto_check(&app, ID);
+    until_paused(&paused).await;
+    let (status, answer) = send(&app, "DELETE", &format!("/api/machines/{ID}"), serde_json::json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    go.add_permits(1);
+    let (status, answer) = check.await.unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!((status, answer["code"].as_str(), answer["error"].as_str()), (StatusCode::BAD_REQUEST, Some("machine_removed"),
+        Some("This machine was removed while it was being tested")), "{answer}");
+    assert!(!lab.ws.store.machine_checks().unwrap().contains_key(ID));
+    assert_eq!(probes_of(&probes), 6);
+    assert!(!lab.ws.machine_checks_running.running(ID));
+    forget(ID);
+}
+
+/// Two automatic checks at once: one probe, one record, one change said,
+/// the same answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_checks_at_once_share_one_probe_and_answer() {
+    const ID: &str = "yn293-auto-share-box";
+    let lab = Lab::with_id(ID, "box-a");
+    lab.ws.machine_live.configure(&lab.refusing_ssh(), Timing::PRODUCTION);
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    let probes = counted_probe(ID);
+    let mut changes = lab.ws.changes.subscribe(None);
+    let (paused, go) = pause_before_record(ID);
+    let first = auto_check(&app, ID);
+    until_paused(&paused).await;
+    let second = auto_check(&app, ID);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!second.is_finished(), "it waits for the running check");
+    go.add_permits(1);
+    let (first, second) = (first.await.unwrap(), second.await.unwrap());
+    assert_eq!(first, second);
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], answered(first));
+    assert_eq!((probes_of(&probes), machines_said(&mut changes)), (1, 1));
+    assert!(!lab.ws.machine_checks_running.running(ID));
+    forget(ID);
+}
+
+/// An automatic check while the user's own runs joins it: one probe, and
+/// the user's check still ends the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_check_joins_the_users_running_check_which_still_ends_the_stop() {
+    const ID: &str = "yn293-auto-join-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let (paused, go) = pause_before_record(ID);
+    let manual = manual_check(&app, ID);
+    until_paused(&paused).await;
+    let auto = auto_check(&app, ID);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!auto.is_finished(), "it waits for the user's check");
+    go.add_permits(1);
+    let (manual, auto) = (answered(manual.await.unwrap()), answered(auto.await.unwrap()));
+    assert!(manual.reachable && auto == manual, "{manual:?} {auto:?}");
+    assert_eq!(probes_of(&probes), 1);
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (None, false), "the user's check ended the stop");
+    forget(ID);
+}
+
+/// The user's check while an automatic one runs is a check of its own, which
+/// ends the stop. The automatic one ending first neither ends the stop nor
+/// unregisters the user's check: a later automatic one joins that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_users_check_during_an_automatic_one_runs_its_own_and_stays_the_one_later_checks_join() {
+    const ID: &str = "yn293-auto-then-manual-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let (auto_paused, auto_go) = pause_before_record(ID);
+    let first = auto_check(&app, ID);
+    until_paused(&auto_paused).await;
+    let (manual_paused, manual_go) = pause_before_record(ID);
+    let manual = manual_check(&app, ID);
+    until_paused(&manual_paused).await;
+    assert_eq!(probes_of(&probes), 2, "the user's check never joins an automatic one");
+    auto_go.add_permits(1);
+    let first = answered(first.await.unwrap());
+    assert!(first.reachable, "{first:?}");
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (Some("host_changed"), true));
+    assert!(lab.ws.machine_checks_running.running(ID), "the user's check is still registered");
+    let later = auto_check(&app, ID);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!later.is_finished(), "it joined the user's check");
+    manual_go.add_permits(1);
+    let (manual, later) = (answered(manual.await.unwrap()), answered(later.await.unwrap()));
+    assert!(manual.reachable && later == manual && manual.started_at > first.started_at, "{first:?} {manual:?} {later:?}");
+    assert_eq!(probes_of(&probes), 2);
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], manual);
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (None, false), "the user's check ended the stop");
+    forget(ID);
+}
+
+/// An automatic check started before the user's, in the same millisecond by
+/// the clock, and recorded after it, never replaces the user's check: the
+/// user's started a millisecond later, and the automatic one answers with
+/// what is kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_automatic_check_never_replaces_the_users_check_started_in_the_same_millisecond() {
+    const ID: &str = "yn293-auto-same-ms-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let at = chrono::DateTime::parse_from_rfc3339("2026-11-10T00:00:00.000Z").unwrap().with_timezone(&chrono::Utc);
+    crate::machines::STARTS_AT.lock().unwrap().push((ID.into(), at));
+    let (paused, go) = pause_before_record(ID);
+    let auto = auto_check(&app, ID);
+    until_paused(&paused).await;
+    let manual = answered(manual_check(&app, ID).await.unwrap());
+    assert!(manual.reachable && manual.started_at == "2026-11-10T00:00:00.001Z", "{manual:?}");
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (None, false), "the user's check ended the stop");
+    go.add_permits(1);
+    let auto = answered(auto.await.unwrap());
+    assert_eq!(auto, manual, "the automatic check answers with the one kept");
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], manual);
+    assert_eq!(probes_of(&probes), 2);
+    forget(ID);
+}
+
+/// After an edit an automatic check is one of its own, not the one of the
+/// machine as it was: that one, refused, does not unregister it, and the
+/// next automatic check joins it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_automatic_check_after_an_edit_never_joins_the_one_of_the_machine_as_it_was() {
+    const ID: &str = "yn293-auto-key-box";
+    let lab = Lab::with_id(ID, "box-a");
+    lab.ws.machine_live.configure(&lab.refusing_ssh(), Timing::PRODUCTION);
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    let probes = counted_probe(ID);
+    let (old_paused, old_go) = pause_before_record(ID);
+    let old = auto_check(&app, ID);
+    until_paused(&old_paused).await;
+    let (status, answer) = send(&app, "PUT", &format!("/api/machines/{ID}"), serde_json::json!({"name": "Lab box",
+        "target": "box-a", "codex": "codex", "defaultCwd": "/srv/synthetic/other"})).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (new_paused, new_go) = pause_before_record(ID);
+    let newer = auto_check(&app, ID);
+    until_paused(&new_paused).await;
+    assert_eq!(probes_of(&probes), 2, "a check of the machine as it is now");
+    old_go.add_permits(1);
+    let (status, answer) = old.await.unwrap();
+    assert!(status == StatusCode::BAD_REQUEST && answer.contains("machine_changed"), "{answer}");
+    assert!(lab.ws.machine_checks_running.running(ID), "the newer check is still registered");
+    let joined = auto_check(&app, ID);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!joined.is_finished(), "it joined the newer check");
+    new_go.add_permits(1);
+    let (newer, joined) = (answered(newer.await.unwrap()), answered(joined.await.unwrap()));
+    assert!(newer.reachable && joined == newer, "{newer:?} {joined:?}");
+    assert_eq!(newer.default_folder.as_ref().map(|folder| folder.path.as_str()), Some("/srv/synthetic/other"));
+    assert_eq!(probes_of(&probes), 2);
+    forget(ID);
+}
+
+/// A check whose caller leaves runs to its end: the user's check, its
+/// request dropped while an automatic one waits on it, still records, ends
+/// the stop, says the change once and answers the automatic check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_whose_caller_leaves_still_ends_and_answers_the_check_that_joined_it() {
+    const ID: &str = "yn293-auto-left-box";
+    let (lab, app) = host_changed(ID);
+    let probes = counted_probe(ID);
+    let mut changes = lab.ws.changes.subscribe(None);
+    let (paused, go) = pause_before_record(ID);
+    let manual = manual_check(&app, ID);
+    until_paused(&paused).await;
+    let auto = auto_check(&app, ID);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    manual.abort();
+    assert!(manual.await.unwrap_err().is_cancelled());
+    go.add_permits(1);
+    let auto = answered(auto.await.unwrap());
+    assert!(auto.reachable, "{auto:?}");
+    assert_eq!(lab.ws.store.machine_checks().unwrap()[ID], auto);
+    assert_eq!(lab.ws.machine_live.stop_of(ID), (None, false), "the user's check ended the stop though its caller left");
+    assert_eq!((probes_of(&probes), machines_said(&mut changes)), (1, 1));
+    forget(ID);
+}

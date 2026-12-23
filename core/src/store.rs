@@ -1458,6 +1458,10 @@ impl Store {
         crate::claude_quota::migrate(&db)?;
         crate::results::migrate(&db)?;
         crate::project_brief::migrate(&db)?;
+        crate::widgets::migrate(&db)?;
+        // Only this Core's process runs widgets: a run left going was cut off
+        // with the last one, and its result can no longer come.
+        crate::widgets::interrupt_unfinished(&db)?;
         crate::project_requests::migrate(&db)?;
         crate::brief_turns::migrate(&db)?;
         crate::task_workspaces::migrate(&db)?;
