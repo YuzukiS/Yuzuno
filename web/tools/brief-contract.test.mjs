@@ -223,6 +223,34 @@ test("a report may ask for a check, and an ask may be a decision on a report (R-
   assert.match(briefGuide("sections"), /A check approves nothing that can't be undone/);
 });
 
+test("a lead's designation is approved or declined by its two options, asked on its own (R-112 M9)", () => {
+  const ask = (value) => section("Markdown", { text: "x" }, { key: "yn-3/model", kind: "ask", ask: value });
+  const designation = { taskId: "YN-3", candidateId: "c-strong", harness: "codex", model: "gpt-synthetic", policyVersion: 4,
+    mode: "required", reason: "The parser's design needs a strong model.", expiresAt: "2026-10-18T08:00:00Z" };
+  const options = [{ id: "approve", label: "Approve this model" }, { id: "decline", label: "Keep automatic routing" }];
+  const question = "Give YN-3's executor gpt-synthetic (required: if it can't be given, nothing is dispatched)?";
+  const checked = checkBriefSection(ask({ question, designation, reply: { options, freeText: true } }));
+  assert.deepEqual(checked.ask.designation, designation);
+  const { model, ...noModel } = designation;
+  assert.equal(model, "gpt-synthetic");
+  assert.ok(checkBriefSection(ask({ question, designation: { ...noModel, mode: "preferred" }, reply: { options } })));
+  // Only approve and decline answer it: no third option, form or choice.
+  for (const reply of [{ options: [...options, { id: "later", label: "Later" }] }, { options: [options[0], { id: "no", label: "No" }] },
+    { freeText: true }, { options, choice: { a: { id: "a", label: "A" }, b: { id: "b", label: "B" } } }])
+    assert.equal(first(ask({ question, designation, reply })).code, "invalid_designation", JSON.stringify(reply));
+  const alone = problems(ask({ question, designation, gate: { taskId: "YN-3", step: 1 }, reply: { options } })).map((p) => p.code);
+  assert.deepEqual(alone, ["designation_alone"]);
+  assert.equal(first(ask({ question, designation: { ...designation, mode: "only" }, reply: { options } })).path, "ask.designation.mode");
+  assert.equal(first(ask({ question, designation: { ...designation, expiresAt: "tomorrow" }, reply: { options } })).path, "ask.designation.expiresAt");
+  assert.equal(first(ask({ question, designation: { ...designation, by: "user" }, reply: { options } })).code, "unknown_field");
+  // The guide says who may propose one, what approves it and what Core refuses.
+  const guide = briefGuide("ask");
+  assert.match(guide, /designation \{taskId, candidateId, harness, model\?, policyVersion, mode, reason, expiresAt\}: only from a lead/);
+  assert.match(guide, /only the user's approve on this version approves it, never their words/);
+  for (const code of ["designation_not_lead", "designation_policy_changed", "designation_expiry", "designation_question", "designation_alone"])
+    assert.match(briefGuide(), new RegExp(code), code);
+});
+
 test("the key is topic or topic/sub", () => {
   for (const key of ["a", "round-12", "0x", "round-12/review", "a/b", `${"a".repeat(48)}/${"b".repeat(48)}`])
     assert.ok(checkBriefSection({ ...section("Markdown", { text: "x" }), key }), key);

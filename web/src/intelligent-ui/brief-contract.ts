@@ -739,6 +739,20 @@ const askSchema = z.strictObject({
     title: z.string().trim().min(1).max(L.titleChars),
     text: z.string().trim().min(1).max(L.proposalChars),
   }).optional(),
+  // A lead's proposal to designate one routing candidate, one model, for one
+  // dispatch of a task (R-112 M9): the user's "approve" on this version lets
+  // that dispatch use it, once. Core checks that the writer is a lead and the
+  // task, candidate, policy version and expiry against the routing policy.
+  designation: z.strictObject({
+    taskId: z.string().trim().min(1).max(64),
+    candidateId: z.string().trim().min(1).max(64),
+    harness: z.string().trim().min(1).max(32),
+    model: z.string().trim().min(1).max(128).optional(),
+    policyVersion: z.number().int().min(0),
+    mode: z.enum(["preferred", "required"]),
+    reason: z.string().trim().min(1).max(L.proposalChars),
+    expiresAt: time,
+  }).optional(),
   // A decision on a report (R-107): the report under the same topic it is
   // asked about, the version Core binds it to (its own once the update is
   // written) and the blocks of it the user should read first.
@@ -757,6 +771,8 @@ const checkSchema = z.strictObject({ question: z.string().trim().min(1).max(L.qu
 /** A proposal's replies (YN-237 ④), by their ids: open it as a new request linked to this one, fold it into this one,
  * or note it for later. Only "new" makes Core do anything; the other two reach the lead as any reply does. */
 export const PROPOSAL_OPTIONS = ["new", "merge", "later"] as const;
+/** A designation's replies (R-112 M9), by their ids: only "approve" approves it, for the lead's one dispatch. */
+export const DESIGNATION_OPTIONS = ["approve", "decline"] as const;
 const statusSchema = z.strictObject({ asOf: time, validFor: z.number().int().min(L.validForMin).max(L.validForMax) });
 const timeSchema = z.strictObject({ due: time.optional(), eta: time.optional(), nextUpdate: time.optional() });
 const attachmentSchema = z.strictObject({
@@ -808,6 +824,8 @@ export const BRIEF_PROBLEM_CODES = {
   ask_required: "kind ask without ask.",
   ask_without_reply: "An ask without options, freeText, form or choice.",
   invalid_proposal: `A proposal's ask whose options are not new, merge and later, or that also offers a form or a choice.`,
+  invalid_designation: "A designation's ask whose options are not approve and decline, or that also offers a form or a choice.",
+  designation_alone: "An ask with designation and also gate, proposal or about: a designation is asked on its own.",
   status_required: "kind status without status.",
   misplaced_field: "ask or status on a section of another kind, or check on one that is not a report.",
   about_other_topic: "An ask's about names a key outside the ask's own topic, or the ask's own key.",
@@ -1599,6 +1617,13 @@ export function checkBriefSection(envelope: unknown, previousBody?: unknown): Br
     const ids = (options ?? []).map((o) => o.id);
     if (section.ask.proposal && (form || choice || ids.length !== PROPOSAL_OPTIONS.length || !PROPOSAL_OPTIONS.every((id) => ids.includes(id))))
       add(problem("invalid_proposal", "ask.reply", `A proposal's reply is options with the ids ${PROPOSAL_OPTIONS.join(", ")} (labels yours, e.g. "Open a new request", "Fold into R-n", "Note it for later"), with freeText if you like; no form or choice.`, "ask"));
+    // A designation (R-112 M9) is approved or declined by its two options, and asked on its own.
+    if (section.ask.designation) {
+      if (form || choice || ids.length !== DESIGNATION_OPTIONS.length || !DESIGNATION_OPTIONS.every((id) => ids.includes(id)))
+        add(problem("invalid_designation", "ask.reply", `A designation's reply is options with the ids ${DESIGNATION_OPTIONS.join(", ")} (labels yours, e.g. "Approve this model", "Keep automatic routing"), with freeText if you like; no form or choice. Only approve approves it, never the user's words.`, "ask"));
+      if (section.ask.gate || section.ask.proposal || section.ask.about)
+        add(problem("designation_alone", "ask.designation", "A designation is asked on its own: leave out gate, proposal and about, or ask them in another ask.", "ask"));
+    }
     // A decision on a report (R-107): under the report's topic, on its own, and each choice says where it leads.
     const { about, recommend } = section.ask;
     if (about) {
@@ -2575,6 +2600,7 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `Use options for one choice and a form for several related answers, as in the decision and form examples; a review of a file, as in the review example (when and how: yuzuno_guide topic brief, "Ask for a review").`,
     `Write the ask to be answered alone: Home shows an open ask whole where the user reads its request. Say what is decided now and why; the facts it rests on, each as far as it was really checked (a dry run is not a signed release); what each option leads to and what can't be undone; what you recommend and why. Link the longer background (a report, the latest status, the task) rather than copying it. A simple question stays one sentence (yuzuno_guide topic brief, "Write an Ask to be answered alone").`,
     `- proposal {request, title, text}: only from a lead, while doing request R-<request> of this Project, for a matter found there that could be its own request: title and text are what the new request would say (why, its effect, what it would do). Its reply is options with the ids ${PROPOSAL_OPTIONS.join(", ")}. new: Core opens it as the next request, sent to the front desk like the user's own, the two requests linked both ways, once however often the reply is sent; merge and later make nothing: the reply reaches you as any reply does, to fold it into R-<request> or keep it noted. Fixes R-<request>'s acceptance needs are no proposal: do them. Core refuses it from a member who is not a lead (proposal_not_lead) or for a request the Project does not have (proposal_request_unknown).`,
+    `- designation {taskId, candidateId, harness, model?, policyVersion, mode, reason, expiresAt}: only from a lead, under the task's card, to give the executor of its next dispatch of that task one routing candidate of the Workspace (Settings → Routing), as the user approves it here each time: candidateId with its harness and model as the routing policy has them at policyVersion (its current version); mode preferred (that candidate if it can be given at the dispatch, else routing as usual, the route saying where the executor went and why) or required (that candidate or none: if it can't be given, the dispatch is refused, and an executor queued for it that can't be given it any more does not start; never another candidate); reason, why the task needs it; expiresAt, after now and at most 72 hours ahead. The question names the model (or, with none, the harness) and the mode (preferred or required, 优先 or 必须), with what happens if the candidate can't be given. Its reply is options with the ids ${DESIGNATION_OPTIONS.join(", ")}; only the user's approve on this version approves it, never their words, a note, a comment or a message, and an edit or put after the reply needs a new approve. Approve does nothing by itself: the lead dispatches the task with executor.designation {candidateId, mode, askKey: this ask's key} (task_dispatch), and Core checks it all again there and uses the approval once, for one executor (its rebuild too); then resolve the ask. Core refuses one from a member who is not a lead (designation_not_lead) and one that doesn't hold now (designation_task_unknown, designation_routing_off, designation_candidate_unknown, designation_policy_changed, designation_candidate_changed, designation_expiry, designation_question). Not with gate, proposal or about (designation_alone).`,
     `- gate {taskId, step}: only for an executor at a gate step of its task's template (step counts from 0, as executor_templates_list lists them): the approval it asks for. Core refuses it from any other Agent (gate_not_yours) or for a step that is not a gate (gate_step_unknown). The executor's Overview shows the ask at that step and the user can answer it there too; the step is done once the ask is replied.`,
     `The user's answer reaches you as an ordinary message quoting the section. The ask then shows "replied": it leaves Needs you, and brief_get lists it in you.repliedAsks (key, title, repliedAt, the reply in short, updatedSinceReply). It stays until you resolve it with {op:"resolve", key}; nothing closes it for you.`,
     `The user may also write to you about an ask without answering it (Home's "Wait, what?"): a message that begins "Note from the user on Home" and names the version they saw. A note chooses nothing, answers nothing of a form and approves nothing; the ask stays as it was, open in Needs you or replied. Take it as a question or a remark: revise the ask (edit or put it), or resolve or remove it if it no longer applies, and act on no option as chosen.`,
@@ -2684,6 +2710,7 @@ const guideParts = (): Record<BriefGuidePart, string[]> => (built ??= {
     `- ask_only: Your current Project permission allows only your own valid asks, removing your own older sections, optional noChange, and the card of a Task you answer for (see sections). A Project's leads edit Home; the user chooses them. Read brief_get you.capabilities and keep internal progress in tasks and mail.`,
     `- gate_not_yours, gate_step_unknown: an ask's gate names a task you are not the executor of, or a step of its template that is not a gate (see ask).`,
     `- proposal_not_lead, proposal_request_unknown: a proposal from a member who is not a lead, or naming a request this Project does not have (see ask).`,
+    `- designation_not_lead, designation_task_unknown, designation_routing_off, designation_candidate_unknown, designation_policy_changed, designation_candidate_changed, designation_expiry, designation_question: a designation from a member who is not a lead, for a task this Project does not have, while routing is off, naming no enabled candidate, at another policy version, with another harness or model than the candidate has, expiring in the past or over 72 hours ahead, or whose question does not name the model and the mode (see ask).`,
     `- invalid_task: task names no Task, a Task of another Project or an archived one, or comes from a member who is not a lead (see sections).`,
     `- not_card_responsible: an executor's report or status sub-topic outside the card of the Task it is the current executor of (see sections).`,
     `- visual_dropped: a put of a report leaves out the card's figure or a structured block its last version showed, and drops does not name them; the reason lists them with how to keep them (see sections).`,
