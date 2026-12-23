@@ -216,11 +216,13 @@ pub(crate) fn plan(source: &Source, keys: &BTreeMap<String, Key>) -> Result<Plan
     Ok(Plan { uri, host, headers, redactor: Redactor::of(sent), account, dedup })
 }
 
-/// What a source answered, with every key sent redacted out.
+/// What a source answered, with every key sent redacted out, and how many
+/// bytes it was (a chain bounds its steps' answers together, chain.rs).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Reading {
     pub(crate) body: Value,
     pub(crate) observed_at: String,
+    pub(crate) bytes: usize,
 }
 
 /// Reads sources over the public network, or in a test through `TestNet`.
@@ -287,9 +289,10 @@ impl Reader {
         let body = Limited::new(response.into_body(), self.max_bytes).collect().await.map_err(|error| {
             if error.downcast_ref::<LengthLimitError>().is_some() { Failure::TooLarge } else { Failure::BodyCut }
         })?.to_bytes();
+        let bytes = body.len();
         let mut body: Value = serde_json::from_slice(&body).map_err(|_| Failure::NotJson)?;
         plan.redactor.json(&mut body);
-        Ok(Reading { body, observed_at: crate::model::now() })
+        Ok(Reading { body, observed_at: crate::model::now(), bytes })
     }
 
     /// Every address of the host, each public, or the read is refused.

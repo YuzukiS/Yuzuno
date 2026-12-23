@@ -285,7 +285,7 @@ impl Usage {
     /// The user enables the newest version as Home offers it now.
     async fn enable(&self, id: &str) -> anyhow::Result<store::Grant> {
         let offer = self.offer(id).await?;
-        schedule::enable(&self.ws, id, offer.version, offer.hash, offer.targets, offer.account).await
+        schedule::enable(&self.ws, id, offer.version, offer.hash, offer.targets, offer.account, None, None).await
     }
 
     async fn snapshot(&self, id: &str) -> Option<store::Snapshot> {
@@ -402,14 +402,14 @@ async fn the_reader_reads_for_a_usage_widget_only_the_accounts_granted_and_only_
 
     // Tried before anything was read: the reader is woken for what it shows,
     // as a page wakes it, and never asked for a 1Password key's balance.
-    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let tried = schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     assert_eq!((tried.ok, tried.error.as_deref(), tried.reading), (false, Some("quota_unread"), true), "{tried:?}");
     assert_eq!(lab.pass(false).await, counts(1, &[("login", 1), ("work", 1)], [1, 1, 0]), "the woken pass");
     assert!(!lab.kept().iter().any(|(source, _, _)| source == "balance:ds-op"), "never the 1Password key");
     // A trial is not a page showing the allowances: timed passes read nothing for it.
     assert_eq!(lab.pass(true).await, Counts::default());
 
-    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let tried = schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     assert!(tried.ok && !tried.reading, "{tried:?}");
     let offer = lab.offer(&id).await.unwrap();
     assert_eq!(offer.targets, ["quota:claude", "quota:codex", "quota:deepseek"]);
@@ -470,7 +470,7 @@ async fn the_reader_reads_for_a_usage_widget_only_the_accounts_granted_and_only_
 async fn a_usage_widget_shows_its_accounts_as_read_at_their_time_and_stale_when_the_reader_says() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Usage", 30, &["deepseek", "codex", "claude"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let oldest = lab.kept().into_iter().map(|(_, _, at)| at).min_by_key(|at| DateTime::parse_from_rfc3339(at).unwrap()).unwrap();
@@ -529,7 +529,7 @@ async fn a_usage_widget_shows_its_accounts_as_read_at_their_time_and_stale_when_
 async fn an_account_granted_that_is_gone_or_another_now_pauses_the_widget_and_none_of_another_accounts_values_show() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Usage", 5, &["claude", "codex", "deepseek"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let start = Utc::now();
@@ -605,7 +605,7 @@ async fn an_account_granted_that_is_gone_or_another_now_pauses_the_widget_and_no
 async fn a_restored_backup_reads_nothing_for_its_usage_widgets_until_the_user_resumes_one_whose_accounts_are_there() {
     let Some(lab) = Usage::new().await else { return };
     let all = lab.draft(usage("Usage", 5, &["claude", "codex", "deepseek"])).await;
-    schedule::trial(&lab.ws, &all, 1).await.unwrap();
+    schedule::trial(&lab.ws, &all, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&all).await.unwrap();
     let subscriptions = lab.draft(usage("Subscriptions", 5, &["claude", "codex"])).await;
@@ -690,7 +690,7 @@ async fn a_usage_widget_is_never_planned_as_a_request_and_a_grant_names_only_acc
     assert_eq!(fetch::plan(&source, &Default::default()).unwrap_err(), Failure::SourceRefused);
     let id = lab.draft(usage("Usage", 5, &["claude"])).await;
     let (keys, wid) = (Keys::of(&lab.ws.data_dir), id.clone());
-    let refused = lab.ws.stored(move |store| authorize::trial(&*store.db.read()?, &keys, &wid, 1)).await.unwrap_err();
+    let refused = lab.ws.stored(move |store| authorize::trial(&*store.db.read()?, &keys, &wid, 1, None).map(|_| ())).await.unwrap_err();
     assert_eq!(code(&refused), "source_refused");
     let routing = KeyStore::of(&lab.ws.data_dir);
     for account in ["", "claude:", "codex:login", "deepseek:ds-a", "weather.example.test", "claude:aa,"] {
@@ -858,7 +858,7 @@ async fn a_balance_read_with_an_earlier_key_that_answers_late_never_shows_as_the
 async fn a_widget_never_asks_for_the_quota_of_another_account_signed_in_to_a_home_it_was_granted() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Codex", 60, &["codex"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let start = Utc::now();
@@ -898,7 +898,7 @@ async fn a_widget_never_asks_for_the_quota_of_another_account_signed_in_to_a_hom
 async fn a_widget_shares_what_the_policy_reads_of_every_login() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Usage", 60, &["claude", "codex"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let policy = json!({"enabled": true, "candidates": [
@@ -922,7 +922,7 @@ async fn a_widget_shares_what_the_policy_reads_of_every_login() {
 async fn a_widget_alone_keeps_only_the_claude_accounts_it_was_granted() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Claude", 5, &["claude"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let listed = |lab: &Usage| lab.kept().into_iter().find(|(source, _, _)| source == "cswap").map(|(_, reading, at)| (reading, at));
@@ -955,7 +955,7 @@ async fn a_widget_alone_keeps_only_the_claude_accounts_it_was_granted() {
 async fn an_account_added_shows_in_the_trial_and_is_granted_by_enabling_again() {
     let Some(lab) = Usage::new().await else { return };
     let id = lab.draft(usage("Usage", 5, &["claude", "codex"])).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     lab.enable(&id).await.unwrap();
     let mut three = two_accounts();
@@ -967,10 +967,10 @@ async fn an_account_added_shows_in_the_trial_and_is_granted_by_enabling_again() 
     // Readings older than the reader keeps them fresh: what a trial finds a while later.
     let old = (Utc::now() - Span::minutes(11)).to_rfc3339();
     lab.sql("UPDATE routing_quotas SET observed_at=?1", vec![old]).await;
-    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let tried = schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     assert!(tried.reading, "the trial reads its scopes whole: {tried:?}");
     lab.pass(false).await;
-    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let tried = schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     let offered: Vec<String> = tried.answer.unwrap()["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap().to_owned()).collect();
     assert_eq!(offered, ["Claude #1", "Claude #2", "Claude #3", "Codex", "Home work", "Home other"]);
     lab.enable(&id).await.unwrap();
@@ -994,7 +994,7 @@ async fn an_agents_usage_draft_reads_nothing_and_widget_get_names_no_account() {
     assert!(standing.cswap.is_empty() && standing.codex.is_empty() && standing.balances.is_empty(), "{standing:?}");
     // The user's own usage widget, tried, enabled and read.
     let id = lab.draft(usage("Mine", 5, &show)).await;
-    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     lab.pass(false).await;
     let grant = lab.enable(&id).await.unwrap();
     assert_eq!(lab.tick(Utc::now()).await[0].status, RunStatus::Ok);

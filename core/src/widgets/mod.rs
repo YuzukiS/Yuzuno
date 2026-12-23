@@ -17,7 +17,10 @@
 //! readings of the exact accounts the user granted, read for them on the
 //! reader's own passes. PR3 gives Agents two MCP tools (tools.rs):
 //! `widget_draft`, which keeps a definition as a draft and reads nothing, and
-//! `widget_get`, the widgets' metadata without their data.
+//! `widget_get`, the widgets' metadata without their data. Phase 2's PR 2-1
+//! (design r2) reads a chain of steps on one host (chain.rs, spec 2), checks
+//! each step again right before it is sent (guard.rs), and enables a spec 2
+//! version only with the ID of a trial of its very offer.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -48,7 +51,9 @@
 //! (`pause_for_backup`): a restored Workspace never reads beside this one.
 mod address;
 mod authorize;
+mod chain;
 mod fetch;
+mod guard;
 mod limits;
 mod map;
 mod quota_source;
@@ -61,6 +66,8 @@ pub(crate) mod tools;
 
 #[cfg(test)]
 mod authorize_tests;
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]

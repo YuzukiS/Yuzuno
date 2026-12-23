@@ -22,11 +22,12 @@
 //!   for; any other failure backs off, interval × 2^(n−1) up to
 //!   `maxBackoffMinutes`, and one that would fail again pauses the widget as
 //!   failing after `pauseAfterFailures` in a row. A failure keeps the last
-//!   good snapshot. A definition of a later spec than this Core reads (one a
-//!   newer Core enabled before a rollback; spec.rs `Unsupported`) pauses its
-//!   widget as failing at its first run (`spec_unsupported`), sending
-//!   nothing, and resuming it is refused (`spec_version`) until the user
-//!   enables a version this Core reads. Any other failure Core has before
+//!   good snapshot. A definition a later Core reads and this one cannot (one
+//!   a newer Core enabled before a rollback: a later spec, or a spec 2 one
+//!   with a transform; spec.rs `Unsupported`) pauses its widget as failing
+//!   at its first run (`spec_unsupported`), sending nothing and running
+//!   nothing, and resuming it is refused (`spec_version`, `transform`) until
+//!   the user enables a version this Core reads. Any other failure Core has before
 //!   reading is tried again after a minute (`core_error`).
 //! - **The user's actions.** Enable (at least `minIntervalMinutes`, at most
 //!   `maxActive` active), resume, pause, delete, refresh now and trial are
@@ -40,10 +41,34 @@
 //!   nothing: a run shows the quota reader's readings of the accounts
 //!   granted, at the readings' own time, and a trial wakes the reader for
 //!   what it finds missing or stale. Neither waits for a request's turn.
+//! - **Chains** (spec 2, design r2 §3, PR 2-1): a run reads each step in
+//!   order (`read_chain`), each URL with what the steps before it kept, and
+//!   a step's failure is named after it (`http_500@geo`). Every request,
+//!   after any wait for its turn, and every use of a cached value is checked
+//!   right before (guard.rs): a run whose widget was paused, enabled again
+//!   or deleted, or whose key was set again, sends nothing more. A run that
+//!   read with its grant's keys, of spec 1 too, writes its answer only while
+//!   each of them is still the version granted, checked under the database
+//!   writer with the keys held steady to the write (guard.rs `written`):
+//!   one set again or removed meanwhile pauses the widget for its key. A spec 2
+//!   run is bounded by the user's run limits (limits.rs `RunLimits`): its
+//!   steps, its time and its answers' bytes together. Reads of the same
+//!   request share only its answer: each run keeps its own values of it. A
+//!   step with `cacheMinutes` keeps its values in memory (`Kept`) for its
+//!   grant, epoch, mapping and request alone; a refresh the user asks for
+//!   and a trial read every step anew, and a trial keeps nothing.
+//! - **Trials of spec 2** (design r2 §5.2): Core checks the offer the page
+//!   names before anything is resolved or sent (authorize.rs `trial`), one
+//!   trial of a version runs at once (`trial_running`), and one that read
+//!   every step and showed what Home would, with its offer unchanged to its
+//!   end, gives the one-time ID that enables it (guard.rs `TrialBook`); one
+//!   whose offer changed meanwhile is `stale` and gives none.
 use super::{
-    authorize,
+    authorize::{self, Chain, Tried},
+    chain::{self, Fault, Values},
     fetch::{Class, Failure, Plan, Reader, Reading},
-    limits::{self, Limits},
+    guard::{self, Stop, TrialBook},
+    limits::{self, Limits, RunLimits},
     map,
     quota_source::{self, Shown},
     secrets::Keys,
@@ -57,7 +82,7 @@ use futures_util::future::{BoxFuture, FutureExt as _, Shared, WeakShared};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -70,11 +95,24 @@ pub(crate) const LOOK: Duration = Duration::from_secs(30);
 const AFTER_CORE_ERROR: Duration = Duration::from_secs(60);
 /// Why a run of a definition of a later spec than this Core reads failed.
 const SPEC_UNSUPPORTED: &str = "spec_unsupported";
+/// Steps' values cached at most, in all; the one nearest its end goes first.
+const KEPT_MOST: usize = 256;
 
 /// How a read ended, the same for every read that shared it: what it got,
 /// and when the answer came, which a source's wait and a backoff count from.
 type Ended = (Result<Reading, Failure>, DateTime<Utc>);
-type Read = BoxFuture<'static, Ended>;
+type Read = BoxFuture<'static, Flown>;
+/// The check right before a request is sent (guard.rs), as the run or trial
+/// that sends it makes it.
+type Check = Arc<dyn Fn() -> BoxFuture<'static, Result<(), Stop>> + Send + Sync>;
+
+/// How a request under way ended: sent and answered, or stopped by the
+/// check of the read that would have sent it, before it was sent.
+#[derive(Clone)]
+enum Flown {
+    Sent(Ended),
+    Stopped(Stop),
+}
 
 /// The scheduler's state in memory (`Workspace::widgets`).
 #[derive(Default)]
@@ -92,6 +130,11 @@ pub(crate) struct Service {
     /// Where a test holds Core between two steps, to come between them.
     #[cfg(test)]
     pub(crate) gaps: Mutex<HashMap<&'static str, Gap>>,
+    /// The IDs of trials of spec 2 that may enable their version.
+    pub(crate) tried: TrialBook,
+    /// How many times a run used a step's cached values, for a test.
+    #[cfg(test)]
+    pub(crate) cache_hits: std::sync::atomic::AtomicUsize,
 }
 
 /// A test's hold at one step: Core says it `reached` it, then waits for `go`.
@@ -111,8 +154,51 @@ struct Inner {
     gates: HashMap<String, DateTime<Utc>>,
     /// When each version of a widget was last tried.
     trials: HashMap<(String, i64), Instant>,
+    /// The versions being tried now.
+    trying: HashSet<(String, i64)>,
+    /// Steps' values kept for their `cacheMinutes`.
+    kept: HashMap<Kept, Cached>,
     all: Option<(u32, Arc<Semaphore>)>,
     hosts: HashMap<String, (u32, Arc<Semaphore>)>,
+}
+
+/// What a step's cached values are kept apart by (design r2 §3.4): its
+/// widget's grant and epoch, the step, what it keeps of an answer, and the
+/// request (its URL, headers and keys, fetch.rs `Plan::dedup`). Another
+/// widget, grant or epoch, another mapping or another key never reads them.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+struct Kept {
+    widget: String,
+    grant: String,
+    epoch: i64,
+    step: String,
+    mapping: String,
+    request: String,
+}
+
+struct Cached {
+    values: Values,
+    until: Instant,
+}
+
+/// Why a read was not sent.
+enum NotSent {
+    /// Its source asked not to be read before then.
+    Gated(DateTime<Utc>),
+    /// The check right before it stopped it (guard.rs).
+    Stopped(Stop),
+}
+
+/// A trial going: the version is not tried again until it ends.
+struct Trying {
+    service: Arc<Service>,
+    key: (String, i64),
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        self.service.inner.lock().unwrap().trying.remove(&self.key);
+    }
 }
 
 struct Going {
@@ -156,8 +242,11 @@ impl Service {
 
     /// Stops the run of a widget going now, whatever it started under: the
     /// widget is gone. Its request goes with it unless another read shares it.
+    /// Its cached values go too.
     fn cancel(&self, widget_id: &str) {
-        if let Some(going) = self.inner.lock().unwrap().running.remove(widget_id) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.kept.retain(|kept, _| kept.widget != widget_id);
+        if let Some(going) = inner.running.remove(widget_id) {
             going.abort.abort();
         }
     }
@@ -167,6 +256,8 @@ impl Service {
     /// replaced, never one started since under the epoch it left.
     fn cancel_before(&self, widget_id: &str, epoch: i64) {
         let mut inner = self.inner.lock().unwrap();
+        // No run under an earlier epoch reads them again.
+        inner.kept.retain(|kept, _| kept.widget != widget_id || kept.epoch >= epoch);
         if inner.running.get(widget_id).is_some_and(|going| going.epoch < epoch) {
             if let Some(going) = inner.running.remove(widget_id) {
                 going.abort.abort();
@@ -204,55 +295,123 @@ impl Service {
         })
     }
 
-    /// Reads `plan`, sharing a read of the same request under way. Refused
-    /// without sending, with the time it waits for, while its source asked
-    /// not to be read before then: checked under the same lock a read is
-    /// shared under, and a wait the answer asks for is set before the read
-    /// ends, so no read of the request starts between the two.
-    async fn read(self: &Arc<Self>, plan: Plan, limits: &Limits) -> Result<Ended, DateTime<Utc>> {
-        let flight: Shared<Read> = {
-            let mut inner = self.inner.lock().unwrap();
-            let under_way = inner.flights.get(&plan.dedup).and_then(WeakShared::upgrade);
-            match under_way {
-                Some(flight) => flight,
-                None => {
-                    let now = Utc::now();
-                    if let Some(until) = inner.gates.get(&plan.dedup).copied().filter(|until| *until > now) {
-                        return Err(until);
-                    }
-                    let all = permits(&mut inner.all, limits.concurrency);
-                    let host = host_permits(&mut inner.hosts, plan.targets().join(","), limits.per_host_concurrency);
-                    let reader = self.reader(limits);
-                    let (key, service) = (plan.dedup.clone(), Arc::downgrade(self));
-                    let read: Read = async move {
-                        let read = match reader {
-                            Some(reader) => {
-                                let _all = all.acquire_owned().await;
-                                let _host = host.acquire_owned().await;
-                                reader.read(&plan).await
-                            }
-                            None => Err(Failure::Connect),
-                        };
-                        let at = Utc::now();
-                        if let (Err(failure), Some(service)) = (&read, service.upgrade()) {
-                            if let Some(until) = asked_until(failure, at) {
-                                service.gate(&plan.dedup, until);
-                            }
+    /// Reads `plan`, sharing a read of the same request under way, waiting
+    /// for its turn or sent. Not sent, with the time it waits for, while its
+    /// source asked not to be read before then: checked under the same lock
+    /// a read is shared under, and a wait the answer asks for is set before
+    /// the read ends, so no read of the request starts between the two. Not
+    /// sent either when `check` (guard.rs) stops it: right before it is
+    /// sent, after its wait for its turn, as the read that sends it checks;
+    /// and right before a read shares it. A read shared whose sender was
+    /// stopped before sending reads anew, with its own check.
+    async fn read(self: &Arc<Self>, plan: Plan, limits: &Limits, check: Check) -> Result<Ended, NotSent> {
+        let plan = Arc::new(plan);
+        loop {
+            let (flight, shared) = {
+                let mut inner = self.inner.lock().unwrap();
+                match inner.flights.get(&plan.dedup).and_then(WeakShared::upgrade) {
+                    Some(flight) => (flight, true),
+                    None => {
+                        if let Some(until) = self.gated_in(&inner, &plan.dedup) {
+                            return Err(NotSent::Gated(until));
                         }
-                        (read, at)
+                        let flight = self.flight(&mut inner, plan.clone(), limits, check.clone());
+                        if let Some(weak) = flight.downgrade() {
+                            inner.flights.insert(plan.dedup.clone(), weak);
+                        }
+                        (flight, false)
                     }
-                    .boxed();
-                    let flight = read.shared();
-                    if let Some(weak) = flight.downgrade() {
-                        inner.flights.insert(key, weak);
-                    }
-                    flight
+                }
+            };
+            if shared {
+                check().await.map_err(NotSent::Stopped)?;
+            }
+            match self.landed(flight).await {
+                Flown::Sent(ended) => return Ok(ended),
+                Flown::Stopped(stop) if !shared => return Err(NotSent::Stopped(stop)),
+                // Its sender stopped before it was sent: this read sends it, if its own check lets it.
+                Flown::Stopped(_) => {}
+            }
+        }
+    }
+
+    /// The request of `plan`, sent once it has its turn among all reads and
+    /// its host's, and `check` lets it.
+    fn flight(self: &Arc<Self>, inner: &mut Inner, plan: Arc<Plan>, limits: &Limits, check: Check) -> Shared<Read> {
+        let all = permits(&mut inner.all, limits.concurrency);
+        let host = host_permits(&mut inner.hosts, plan.targets().join(","), limits.per_host_concurrency);
+        let reader = self.reader(limits);
+        let service = Arc::downgrade(self);
+        let read: Read = async move {
+            let _all = all.acquire_owned().await;
+            let _host = host.acquire_owned().await;
+            if let Some(service) = service.upgrade() {
+                service.gap("turn").await;
+            }
+            if let Err(stop) = check().await {
+                // No read shares it from now: one that shared it reads anew.
+                if let Some(service) = service.upgrade() {
+                    service.inner.lock().unwrap().flights.remove(&plan.dedup);
+                }
+                return Flown::Stopped(stop);
+            }
+            let read = match reader {
+                Some(reader) => reader.read(&plan).await,
+                None => Err(Failure::Connect),
+            };
+            let at = Utc::now();
+            if let (Err(failure), Some(service)) = (&read, service.upgrade()) {
+                if let Some(until) = asked_until(failure, at) {
+                    service.gate(&plan.dedup, until);
                 }
             }
-        };
+            Flown::Sent((read, at))
+        }
+        .boxed();
+        read.shared()
+    }
+
+    fn gated_in(&self, inner: &Inner, dedup: &str) -> Option<DateTime<Utc>> {
+        inner.gates.get(dedup).copied().filter(|until| *until > Utc::now())
+    }
+
+    async fn landed(&self, flight: Shared<Read>) -> Flown {
         let ended = flight.await;
         self.inner.lock().unwrap().flights.retain(|_, weak| weak.upgrade().is_some());
-        Ok(ended)
+        ended
+    }
+
+    /// A step's values cached under `kept`, while they last.
+    fn cached(&self, kept: &Kept) -> Option<Values> {
+        self.inner.lock().unwrap().kept.get(kept).filter(|cached| cached.until > Instant::now()).map(|cached| cached.values.clone())
+    }
+
+    /// Keeps a step's values for `minutes`.
+    fn keep(&self, kept: Kept, values: Values, minutes: u32) {
+        let mut inner = self.inner.lock().unwrap();
+        let now = Instant::now();
+        inner.kept.retain(|_, cached| cached.until > now);
+        while inner.kept.len() >= KEPT_MOST {
+            let Some(first) = inner.kept.iter().min_by_key(|(_, cached)| cached.until).map(|(kept, _)| kept.clone()) else { break };
+            inner.kept.remove(&first);
+        }
+        inner.kept.insert(kept, Cached { values, until: now + Duration::from_secs(u64::from(minutes) * 60) });
+    }
+
+    /// A test's cached values made `by` older.
+    #[cfg(test)]
+    pub(crate) fn age_kept(&self, by: Duration) {
+        for cached in self.inner.lock().unwrap().kept.values_mut() {
+            // On a machine up for less than `by`, as long ago as it goes: past already.
+            cached.until = cached.until.checked_sub(by).unwrap_or_else(Instant::now);
+        }
+    }
+
+    /// How many steps' values are cached now.
+    #[cfg(test)]
+    pub(crate) fn kept_count(&self) -> usize {
+        let now = Instant::now();
+        self.inner.lock().unwrap().kept.values().filter(|cached| cached.until > now).count()
     }
 }
 
@@ -420,13 +579,14 @@ struct Prepared {
     failures: i64,
     previous: Option<Value>,
     limits: Limits,
+    run_limits: RunLimits,
     reads: Reads,
 }
 
-/// What a run reads: a request planned under its grant, or what a usage
+/// What a run reads: its requests planned under its grant, or what a usage
 /// widget's accounts show from the quota reader's readings.
 enum Reads {
-    Request(Result<Box<Plan>>),
+    Request(Result<Box<Chain>>),
     Usage(Result<Shown, Failure>),
 }
 
@@ -458,39 +618,191 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
             failures: widget.failures,
             previous: store::snapshot(&db, &id)?.map(|snapshot| snapshot.body),
             limits: limits::get(&db)?,
+            run_limits: limits::run_limits(&db)?,
             reads,
         }))))
     })
     .await;
-    let (outcome, then, points) = match prepared {
+    // `sent`: it read with its grant's keys (not a usage widget's readings).
+    let (outcome, then, points, sent) = match prepared {
         Err(error) => {
             eprintln!("Home widget {}: {error:#}", run.widget_id);
-            let at = Utc::now() + chrono::Duration::seconds(AFTER_CORE_ERROR.as_secs() as i64);
-            (Outcome::Failed { reason: "core_error".into() }, Then { next_due: None, failure: Some(OnFailure::Retry { at: at.to_rfc3339() }) }, 0)
+            let (outcome, then) = core_error();
+            (outcome, then, 0, false)
         }
         // Paused, enabled again or restored since it started: nothing is sent.
-        Ok((false, _)) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0),
+        Ok((false, _)) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0, false),
         // No later run could read it either: it pauses now, sending nothing,
         // and keeps its last good snapshot. The pause is written only while
         // the widget is still under this run's grant and epoch (store.rs `commit`).
         Ok((true, Ready::Unsupported)) => {
-            eprintln!("Home widget {}: its definition is of a later spec than this Core reads; paused", run.widget_id);
-            (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) }, 0)
+            eprintln!("Home widget {}: its definition is one a later Core reads, not this one; paused", run.widget_id);
+            let then = Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) };
+            (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, then, 0, false)
         }
         Ok((true, Ready::Run(prepared))) => {
             let points = prepared.limits.history_points as usize;
+            let sent = matches!(prepared.reads, Reads::Request(Ok(_)));
             let (outcome, then) = read_and_map(ws, run, *prepared).await;
-            (outcome, then, points)
+            (outcome, then, points, sent)
         }
     };
     ws.widgets.gap("commit").await;
-    let run_id = run.id.clone();
-    ws.stored(move |store| store::commit(&*store.db.write()?, &run_id, outcome, points, &then)).await?;
+    let (run_id, widget_id, grant_id, epoch) = (run.id.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+    let keys = Keys::of(&ws.data_dir);
+    ws.stored(move |store| {
+        let db = store.db.write()?;
+        if !sent {
+            return store::commit(&db, &run_id, outcome, points, &then);
+        }
+        // Lock order: the database writer, then the key file's (secrets.rs
+        // `Keys::steady`), each taken without a wait for the network; a key
+        // change takes the key file's alone.
+        keys.steady(|keys| {
+            let (outcome, then) = checked_write(guard::written(&db, keys, &widget_id, &grant_id, epoch), outcome, then);
+            store::commit(&db, &run_id, outcome, points, &then)
+        })
+    })
+    .await?;
     Ok(())
 }
 
+/// What a run that read with its grant's keys writes, as `check` (guard.rs
+/// `written`) finds the keys: what it ended with, while they are the
+/// versions granted. Else it writes nothing it read: the widget pauses for
+/// its key, as when a step finds it (`secret_changed`, `secret_missing`),
+/// not as an ordinary failure that is tried again. A run that ended
+/// cancelled, or paused for a key already, keeps its own reason.
+fn checked_write(check: Result<(), Stop>, outcome: Outcome, then: Then) -> (Outcome, Then) {
+    let kept = matches!(outcome, Outcome::Cancelled { .. }) || matches!(then.failure, Some(OnFailure::Pause(Paused::Auth)));
+    match check {
+        Ok(()) | Err(Stop::Superseded) => (outcome, then),
+        _ if kept => (outcome, then),
+        Err(Stop::Key(failure)) => {
+            (Outcome::Failed { reason: failure.code() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Auth)) })
+        }
+        Err(Stop::Core) => core_error(),
+    }
+}
+
+/// A failure Core itself had before reading: tried again after a minute.
+fn core_error() -> (Outcome, Then) {
+    let at = Utc::now() + chrono::Duration::seconds(AFTER_CORE_ERROR.as_secs() as i64);
+    (Outcome::Failed { reason: "core_error".into() }, Then { next_due: None, failure: Some(OnFailure::Retry { at: at.to_rfc3339() }) })
+}
+
+/// A failure's reason as a run keeps it: its code, and the step it was at
+/// unless that is the source (`http_500@geo`).
+fn reason(code: String, step: Option<&str>) -> String {
+    match step {
+        Some(step) => format!("{code}@{step}"),
+        None => code,
+    }
+}
+
+/// How a run's reads ended short of an answer to show.
+enum Ending {
+    /// A step failed, its answer having come `at`; `request` is the request
+    /// it sent, when it sent one.
+    Failed { fault: Fault, step: Option<String>, at: DateTime<Utc>, request: Option<String> },
+    /// A step's source asked not to be read before `until`: not sent.
+    Gated { until: DateTime<Utc>, step: Option<String> },
+    /// The check before a step stopped the run (guard.rs).
+    Stopped { stop: Stop, step: Option<String> },
+}
+
+/// The run guard for the step `read` of `run` (guard.rs `run`), read each
+/// time it is called.
+fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
+    let (ws, id, grant, epoch) = (ws.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+    let (slots, host) = (read.slots(), read.host().to_owned());
+    Arc::new(move || {
+        let (ws, id, grant, slots, host) = (ws.clone(), id.clone(), grant.clone(), slots.clone(), host.clone());
+        async move {
+            let keys = Keys::of(&ws.data_dir);
+            ws.stored(move |store| Ok(guard::run(&*store.db.read()?, &keys, &id, &grant, epoch, &slots, &host))).await
+                .unwrap_or(Err(Stop::Core))
+        }
+        .boxed()
+    })
+}
+
+/// The trial guard for the step `read` (guard.rs `trial`), read each time it
+/// is called.
+fn trial_check(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Check {
+    let (ws, id, account, slots) = (ws.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
+    Arc::new(move || {
+        let (ws, id, account, slots) = (ws.clone(), id.clone(), account.clone(), slots.clone());
+        async move {
+            let keys = Keys::of(&ws.data_dir);
+            ws.stored(move |store| Ok(guard::trial(&*store.db.read()?, &keys, &id, version, &account, &slots))).await
+                .unwrap_or(Err(Stop::Core))
+        }
+        .boxed()
+    })
+}
+
+/// A run's reads, in order, under its grant (design r2 §3): each URL takes
+/// what the steps before it kept, and each request and each use of cached
+/// values is checked right before (guard.rs). A spec 2 run reads at most
+/// `maxSteps` steps and `maxRunKiB` of answers in all; its caller bounds its
+/// time. The source's answer and when it came, or how the run ended short
+/// of one.
+async fn read_chain(ws: &Arc<Workspace>, run: &Run, chain: &Chain, limits: &Limits, run_limits: &RunLimits)
+    -> Result<(Reading, DateTime<Utc>), Ending> {
+    if chain.chained && chain.reads.len() > run_limits.max_steps as usize {
+        return Err(Ending::Failed { fault: Fault::Steps, step: None, at: Utc::now(), request: None });
+    }
+    let last = chain.reads.len().saturating_sub(1);
+    let (mut kept, mut bytes) = (Values::new(), 0usize);
+    for (i, read) in chain.reads.iter().enumerate() {
+        ws.widgets.gap("step").await;
+        let step = read.named().map(str::to_owned);
+        let failed = |fault: Fault, at: DateTime<Utc>| Ending::Failed { fault, step: read.named().map(str::to_owned), at, request: None };
+        let plan = chain.plan(i, &kept).map_err(|fault| failed(fault, Utc::now()))?;
+        let check = run_check(ws, run, read);
+        // A step before the source keeps its values for its `cacheMinutes`,
+        // for this grant, epoch, mapping and request alone.
+        let cache = read.cache_minutes.filter(|_| i < last).map(|minutes| (Kept {
+            widget: run.widget_id.clone(),
+            grant: run.grant_id.clone(),
+            epoch: run.epoch,
+            step: read.id.clone(),
+            mapping: read.mapping(),
+            request: plan.dedup.clone(),
+        }, minutes));
+        // A refresh the user asks for reads every step anew.
+        if let Some(values) = cache.as_ref().filter(|_| run.trigger != Trigger::Manual).and_then(|(kept, _)| ws.widgets.cached(kept)) {
+            check().await.map_err(|stop| Ending::Stopped { stop, step: step.clone() })?;
+            #[cfg(test)]
+            ws.widgets.cache_hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            kept.extend(values);
+            continue;
+        }
+        let request = plan.dedup.clone();
+        let (answer, at) = match ws.widgets.read(plan, limits, check).await {
+            Ok(ended) => ended,
+            Err(NotSent::Gated(until)) => return Err(Ending::Gated { until, step }),
+            Err(NotSent::Stopped(stop)) => return Err(Ending::Stopped { stop, step }),
+        };
+        let reading = answer.map_err(|failure| Ending::Failed { fault: Fault::Read(failure), step: step.clone(), at, request: Some(request) })?;
+        bytes += reading.bytes;
+        if chain.chained && bytes > run_limits.max_bytes() {
+            return Err(failed(Fault::RunTooLarge, at));
+        }
+        if i == last {
+            return Ok((reading, at));
+        }
+        read.keep_from(&reading.body, &mut kept).map_err(|fault| failed(fault, at))?;
+        if let Some((key, minutes)) = cache {
+            ws.widgets.keep(key, read.kept_of(&kept), minutes);
+        }
+    }
+    Err(Ending::Failed { fault: Fault::Steps, step: None, at: Utc::now(), request: None })
+}
+
 async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Outcome, Then) {
-    let Prepared { spec, failures, previous, limits, reads } = prepared;
+    let Prepared { spec, failures, previous, limits, run_limits, reads } = prepared;
     let minutes = interval(&spec, &limits);
     // After a good read of a slot, the next slot; a refresh keeps the slot due.
     let next_due = || (run.trigger != Trigger::Manual).then(|| parse(&run.slot))
@@ -499,43 +811,54 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
     // never sent): the time a read waited for its turn, the host or the
     // source is not taken from it.
     let later = |at: DateTime<Utc>| at + backoff(minutes, failures, limits.max_backoff_minutes);
-    let failed = |failure: &Failure, at: DateTime<Utc>| {
-        let then = match failure.class() {
+    let failed = |fault: &Fault, step: Option<&str>, at: DateTime<Utc>| {
+        let asked = match fault {
+            Fault::Read(failure) => asked_until(failure, at),
+            _ => None,
+        };
+        let then = match fault.class() {
             Class::Auth => OnFailure::Pause(Paused::Auth),
-            Class::RateLimited => OnFailure::Retry { at: asked_until(failure, at).unwrap_or_else(|| later(at)).to_rfc3339() },
+            Class::RateLimited => OnFailure::Retry { at: asked.unwrap_or_else(|| later(at)).to_rfc3339() },
             Class::Temporary => OnFailure::Retry { at: later(at).to_rfc3339() },
             Class::Permanent => OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() },
         };
-        (Outcome::Failed { reason: failure.code() }, Then { next_due: None, failure: Some(then) })
+        (Outcome::Failed { reason: reason(fault.code(), step) }, Then { next_due: None, failure: Some(then) })
     };
-    let plan = match reads {
+    let chain = match reads {
         // A usage widget sends nothing: it shows the readings, at their time.
         Reads::Usage(Ok(Shown { observed_at, body })) => {
             return (Outcome::Ok { observed_at, body, point: None }, Then { next_due: next_due(), failure: None });
         }
-        Reads::Usage(Err(failure)) => return failed(&failure, Utc::now()),
-        Reads::Request(Ok(plan)) => *plan,
+        Reads::Usage(Err(failure)) => return failed(&Fault::Read(failure), None, Utc::now()),
+        Reads::Request(Ok(chain)) => chain,
         Reads::Request(Err(error)) => {
-            return failed(&error.downcast_ref::<Failure>().cloned().unwrap_or(Failure::SourceRefused), Utc::now());
+            return failed(&Fault::Read(error.downcast_ref::<Failure>().cloned().unwrap_or(Failure::SourceRefused)), None, Utc::now());
         }
     };
-    let dedup = plan.dedup.clone();
-    let (read, at) = match ws.widgets.read(plan, &limits).await {
+    let read = read_chain(ws, run, &chain, &limits, &run_limits);
+    let ended = if chain.chained {
+        tokio::time::timeout(run_limits.timeout(), read).await
+            .unwrap_or_else(|_| Err(Ending::Failed { fault: Fault::RunTimeout, step: None, at: Utc::now(), request: None }))
+    } else {
+        read.await
+    };
+    let (reading, at) = match ended {
         Ok(ended) => ended,
         // Not sent: the request waits until then, as its source asked.
-        Err(until) => {
+        Err(Ending::Gated { until, step }) => {
             let then = OnFailure::Retry { at: until.to_rfc3339() };
-            return (Outcome::Failed { reason: "rate_limited".into() }, Then { next_due: None, failure: Some(then) });
+            return (Outcome::Failed { reason: reason("rate_limited".into(), step.as_deref()) }, Then { next_due: None, failure: Some(then) });
         }
-    };
-    let reading = match read {
-        Ok(reading) => reading,
-        Err(failure) => {
-            let (outcome, then) = failed(&failure, at);
+        // Paused, enabled again or deleted since it started: nothing more is sent, and nothing written.
+        Err(Ending::Stopped { stop: Stop::Superseded, .. }) => return (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default()),
+        Err(Ending::Stopped { stop: Stop::Key(failure), step }) => return failed(&Fault::Read(failure), step.as_deref(), Utc::now()),
+        Err(Ending::Stopped { stop: Stop::Core, .. }) => return core_error(),
+        Err(Ending::Failed { fault, step, at, request }) => {
+            let (outcome, then) = failed(&fault, step.as_deref(), at);
             // A 429 without a Retry-After: its request waits as this widget backs off.
-            if let (Class::RateLimited, Some(OnFailure::Retry { at: retry })) = (failure.class(), &then.failure) {
+            if let (Class::RateLimited, Some(request), Some(OnFailure::Retry { at: retry })) = (fault.class(), &request, &then.failure) {
                 if let Some(until) = parse(retry) {
-                    ws.widgets.gate(&dedup, until);
+                    ws.widgets.gate(request, until);
                 }
             }
             return (outcome, then);
@@ -564,15 +887,18 @@ pub(crate) struct Refreshed {
 
 /// The user's "refresh now": no second request while one is going or within
 /// the cooldown of a good read, and none before the time a source asked to
-/// wait or a failure backs off to (`rate_limited`).
+/// wait or a failure backs off to (`rate_limited`). It reads every step
+/// anew, cached values or not.
 pub(crate) async fn refresh_now(ws: &Arc<Workspace>, widget_id: &str) -> Result<Refreshed> {
     let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
-    let (widget, limits, last, dedup) = ws.stored(move |store| {
+    let (widget, limits, last, requests) = ws.stored(move |store| {
         let db = store.db.read()?;
         let widget = store::widget(&db, &id)?;
-        // The request it would send, to keep to a wait another widget's read of it was asked for.
-        let dedup = widget.as_ref().and_then(|widget| authorize::refresh(&db, &keys, widget).ok()).map(|plan| plan.dedup);
-        Ok((widget, limits::get(&db)?, store::last_ok(&db, &id)?, dedup))
+        // The requests it would send whatever the steps before keep, to keep
+        // to a wait another widget's read of one was asked for.
+        let requests = widget.as_ref().and_then(|widget| authorize::refresh(&db, &keys, widget).ok())
+            .map(|chain| chain.fixed_requests()).unwrap_or_default();
+        Ok((widget, limits::get(&db)?, store::last_ok(&db, &id)?, requests))
     })
     .await?;
     let widget = widget.with_context(|| format!("not_found: no widget {widget_id}"))?;
@@ -587,7 +913,7 @@ pub(crate) async fn refresh_now(ws: &Arc<Workspace>, widget_id: &str) -> Result<
             return Ok(Refreshed { run_id, how: "coalesced" });
         }
     }
-    let held = dedup.and_then(|dedup| ws.widgets.gated(&dedup, now));
+    let held = requests.iter().filter_map(|dedup| ws.widgets.gated(dedup, now)).max();
     if let Some(until) = widget.retry_at.as_deref().and_then(parse).into_iter().chain(held).filter(|until| *until > now).max() {
         bail!("rate_limited: widget {widget_id} is not read again before {}; a refresh does not go before it", until.to_rfc3339());
     }
@@ -627,39 +953,174 @@ pub(crate) struct Trial {
     /// or stale: try again once it has read.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) reading: bool,
+    /// Each step read before the source, in order, as far as the trial went.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) steps: Vec<TrialStep>,
+    /// A spec 2 trial that read every step and showed what Home would, its
+    /// offer as it was from its start to its end: the ID that enables this
+    /// version, once, within 30 minutes (guard.rs `TrialBook`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trial_id: Option<String>,
+    /// Its version or a key changed while it read: nothing more was sent,
+    /// and what it read enables nothing.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) stale: bool,
 }
 
-/// The user's one read of a version, planned and checked as every read is
-/// (authorize.rs `trial`). Refused within the cooldown of the last trial of
-/// the same version (`cooldown`) and before a wait its source asked for
-/// (`rate_limited`).
-pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) -> Result<Trial> {
+/// A step a trial read before its source: its answer, with every key sent
+/// redacted, and the values it kept of it, or why it gave none.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TrialStep {
+    pub(crate) id: String,
+    pub(crate) host: String,
+    pub(crate) ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) answer: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) kept: Option<BTreeMap<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+impl Trial {
+    fn failed(error: String, retry_at: Option<String>, steps: Vec<TrialStep>) -> Trial {
+        Trial {
+            ok: false,
+            observed_at: None,
+            answer: None,
+            snapshot: None,
+            error: Some(error),
+            retry_at,
+            reading: false,
+            steps,
+            trial_id: None,
+            stale: false,
+        }
+    }
+}
+
+/// The user's one read of a version, checked before anything is resolved
+/// or sent (authorize.rs `trial`, with `asked`, the trial's body, for a spec
+/// 2 version), and each step again right before it is sent. Refused while
+/// the version is being tried (`trial_running`), within the cooldown of its
+/// last trial (`cooldown`) and before a wait its source asked for
+/// (`rate_limited`). It never reads or keeps a cached value.
+pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, asked: Option<Value>) -> Result<Trial> {
     let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
-    let (plan, spec, limits) = ws.stored(move |store| {
+    let (tried, limits, run_limits) = ws.stored(move |store| {
         let db = store.db.read()?;
         let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
-        let spec = spec::parse(&stored.spec)?;
-        let plan = if spec.is_quota() { None } else { Some(authorize::trial(&db, &keys, &id, version)?) };
-        Ok((plan, spec, limits::get(&db)?))
+        let tried = if spec::parse(&stored.spec)?.is_quota() {
+            let (spec, scope) = authorize::asked(&db, &keys, &id, version, asked.as_ref())?;
+            (spec, None, scope)
+        } else {
+            let Tried { spec, chain, scope } = authorize::trial(&db, &keys, &id, version, asked.as_ref())?;
+            (spec, Some(chain), scope)
+        };
+        Ok((tried, limits::get(&db)?, limits::run_limits(&db)?))
     })
     .await?;
-    {
+    let _trying = {
         let mut inner = ws.widgets.inner.lock().unwrap();
         let key = (widget_id.to_owned(), version);
+        ensure!(!inner.trying.contains(&key),
+            "trial_running: version {version} of widget {widget_id} is being tried now; its answer goes to the page that tried it");
         if let Some(last) = inner.trials.get(&key).filter(|last| last.elapsed() < limits.cooldown()) {
             let wait = limits.cooldown().saturating_sub(last.elapsed()).as_secs().max(1);
             bail!("cooldown: version {version} of widget {widget_id} was just tried; try again in {wait} s");
         }
         inner.trials.retain(|_, at| at.elapsed() < Duration::from_secs(300));
-        inner.trials.insert(key, Instant::now());
+        inner.trials.insert(key.clone(), Instant::now());
+        inner.trying.insert(key.clone());
+        Trying { service: ws.widgets.clone(), key }
+    };
+    let (spec, chain, scope) = tried;
+    let mut tried = match chain {
+        None => usage_trial(ws, spec).await?,
+        Some(chain) => {
+            // As the trial found the keys before its first request: for spec 2, the offer the page named.
+            let account = scope.as_ref().map_or_else(|| chain.account.clone(), |scope| scope.account.clone());
+            let read = read_trial(ws, widget_id, version, &account, &spec, &chain, &limits, &run_limits);
+            if chain.chained {
+                match tokio::time::timeout(run_limits.timeout(), read).await {
+                    Ok(tried) => tried?,
+                    Err(_) => Trial::failed(Fault::RunTimeout.code(), None, Vec::new()),
+                }
+            } else {
+                read.await?
+            }
+        }
+    };
+    if let Some(scope) = scope {
+        // The offer checked again once it read.
+        let (id, keys, then) = (widget_id.to_owned(), Keys::of(&ws.data_dir), scope.clone());
+        let held = ws.stored(move |store| Ok(authorize::offer(&*store.db.read()?, &keys, &id, version).is_ok_and(|now| now.scope(&id) == then)))
+            .await.unwrap_or(false);
+        tried.stale |= !held;
+        if tried.ok && tried.error.is_none() && !tried.stale {
+            tried.trial_id = Some(ws.widgets.tried.record(scope));
+        }
     }
-    let Some(plan) = plan else { return usage_trial(ws, spec).await };
-    let dedup = plan.dedup.clone();
-    match ws.widgets.read(plan, &limits).await {
-        Err(until) => bail!("rate_limited: its source asked not to be read again before {}", until.to_rfc3339()),
-        Ok((Ok(reading), _)) => {
+    Ok(tried)
+}
+
+/// A trial's reads, in order, as a run's are (`read_chain`), each checked
+/// right before it is sent against the keys `account` names, but with no
+/// cached value read or kept.
+#[allow(clippy::too_many_arguments)]
+async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, spec: &Spec, chain: &Chain, limits: &Limits,
+    run_limits: &RunLimits) -> Result<Trial> {
+    if chain.chained && chain.reads.len() > run_limits.max_steps as usize {
+        return Ok(Trial::failed(Fault::Steps.code(), None, Vec::new()));
+    }
+    let last = chain.reads.len().saturating_sub(1);
+    let (mut kept, mut bytes, mut steps) = (Values::new(), 0usize, Vec::new());
+    for (i, read) in chain.reads.iter().enumerate() {
+        let step = read.named();
+        // A step before the source that gave nothing, shown with its answer if it had one.
+        let ended = |mut steps: Vec<TrialStep>, code: String, answer: Option<Value>| {
+            if i < last {
+                steps.push(TrialStep { id: read.id.clone(), host: read.host().into(), ok: false, answer, kept: None, error: Some(code.clone()) });
+            }
+            Trial::failed(reason(code, step), None, steps)
+        };
+        let plan = match chain.plan(i, &kept) {
+            Ok(plan) => plan,
+            Err(fault) => return Ok(ended(steps, fault.code(), None)),
+        };
+        let dedup = plan.dedup.clone();
+        let check = trial_check(ws, widget_id, version, account, read);
+        let (answer, at) = match ws.widgets.read(plan, limits, check).await {
+            Ok(ended) => ended,
+            Err(NotSent::Gated(until)) if i == 0 => bail!("rate_limited: its source asked not to be read again before {}", until.to_rfc3339()),
+            Err(NotSent::Gated(until)) => return Ok(Trial { retry_at: Some(until.to_rfc3339()), ..ended(steps, "rate_limited".into(), None) }),
+            Err(NotSent::Stopped(Stop::Core)) => return Ok(Trial::failed("core_error".into(), None, steps)),
+            // The version or a key changed since the trial began: nothing more is sent.
+            Err(NotSent::Stopped(_)) => return Ok(Trial { stale: true, ..ended(steps, "offer_changed".into(), None) }),
+        };
+        let reading = match answer {
+            Ok(reading) => reading,
+            Err(failure) => {
+                let retry_at = match &failure {
+                    Failure::RateLimited { retry_after, .. } => {
+                        let wait = retry_after.unwrap_or(limits.cooldown()).max(limits.cooldown());
+                        let until = at + chrono::Duration::from_std(wait)?;
+                        ws.widgets.gate(&dedup, until);
+                        Some(until.to_rfc3339())
+                    }
+                    _ => None,
+                };
+                return Ok(Trial { retry_at, ..ended(steps, failure.code(), None) });
+            }
+        };
+        bytes += reading.bytes;
+        if chain.chained && bytes > run_limits.max_bytes() {
+            return Ok(ended(steps, Fault::RunTooLarge.code(), None));
+        }
+        if i == last {
             let mapped = map::map(&spec.display, &reading.body, None);
-            Ok(Trial {
+            return Ok(Trial {
                 ok: true,
                 observed_at: Some(reading.observed_at),
                 snapshot: mapped.as_ref().ok().map(|mapped| mapped.body.clone()),
@@ -667,21 +1128,21 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) ->
                 answer: Some(reading.body),
                 retry_at: None,
                 reading: false,
-            })
+                steps,
+                trial_id: None,
+                stale: false,
+            });
         }
-        Ok((Err(failure), at)) => {
-            let retry_at = match &failure {
-                Failure::RateLimited { retry_after, .. } => {
-                    let wait = retry_after.unwrap_or(limits.cooldown()).max(limits.cooldown());
-                    let until = at + chrono::Duration::from_std(wait)?;
-                    ws.widgets.gate(&dedup, until);
-                    Some(until.to_rfc3339())
-                }
-                _ => None,
-            };
-            Ok(Trial { ok: false, observed_at: None, answer: None, snapshot: None, error: Some(failure.code()), retry_at, reading: false })
+        if let Err(fault) = read.keep_from(&reading.body, &mut kept) {
+            return Ok(ended(steps, fault.code(), Some(reading.body)));
         }
+        let values = read.kept_of(&kept).into_iter()
+            .map(|(name, value)| (name.split_once('.').map_or(name.as_str(), |(_, field)| field).to_owned(), json!(value.value)))
+            .collect();
+        steps.push(TrialStep { id: read.id.clone(), host: read.host().into(), ok: true, answer: Some(reading.body), kept: Some(values),
+            error: None });
     }
+    Ok(Trial::failed(Fault::Steps.code(), None, steps))
 }
 
 /// A usage widget's trial: what it would show if enabled now, from the
@@ -701,18 +1162,23 @@ async fn usage_trial(ws: &Arc<Workspace>, spec: Spec) -> Result<Trial> {
             error: None,
             retry_at: None,
             reading,
+            steps: Vec::new(),
+            trial_id: None,
+            stale: false,
         },
-        Err(code) => Trial { ok: false, observed_at: None, answer: None, snapshot: None, error: Some(code), retry_at: None, reading },
+        Err(code) => Trial { reading, ..Trial::failed(code, None, Vec::new()) },
     })
 }
 
 /// The user enables a version as they were offered it (authorize.rs
-/// `enable`), within the limits: an interval of at least
-/// `minIntervalMinutes` (`interval`) and at most `maxActive` widgets active
-/// (`limit`). The run going under an earlier grant stops.
-pub(crate) async fn enable(ws: &Arc<Workspace>, widget_id: &str, version: i64, hash: String, targets: Vec<String>, account: String)
-    -> Result<Grant> {
-    let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
+/// `enable`; for spec 2, with its `flowDigest` and the ID of a trial of it),
+/// within the limits: an interval of at least `minIntervalMinutes`
+/// (`interval`) and at most `maxActive` widgets active (`limit`). The run
+/// going under an earlier grant stops.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn enable(ws: &Arc<Workspace>, widget_id: &str, version: i64, hash: String, targets: Vec<String>, account: String,
+    flow_digest: Option<String>, trial_id: Option<String>) -> Result<Grant> {
+    let (id, keys, service) = (widget_id.to_owned(), Keys::of(&ws.data_dir), ws.widgets.clone());
     let (grant, epoch) = ws.stored(move |store| {
         let db = store.db.write()?;
         let limits = limits::get(&db)?;
@@ -722,7 +1188,8 @@ pub(crate) async fn enable(ws: &Arc<Workspace>, widget_id: &str, version: i64, h
             "interval: version {version} reads every {} minutes; the shortest the limits allow is {}", spec.interval_minutes,
             limits.min_interval_minutes);
         within_active(&db, &id, &limits)?;
-        let grant = authorize::enable(&db, &keys, &id, &Authorization { version, hash: &hash, targets: &targets, account: &account })?;
+        let approved = Authorization { version, hash: &hash, targets: &targets, account: &account };
+        let grant = authorize::enable(&db, &keys, &service.tried, &id, &approved, flow_digest.as_deref(), trial_id.as_deref())?;
         Ok((grant, epoch_of(&db, &id)?))
     })
     .await?;

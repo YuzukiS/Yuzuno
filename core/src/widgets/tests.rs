@@ -61,7 +61,7 @@ fn open(data: &Path) -> Store {
 
 /// Every table and index, as its schema and its rows; the widget tables
 /// apart when `widgets` is false.
-fn dump(db: &Connection, widgets: bool) -> BTreeMap<String, (Option<String>, Vec<String>)> {
+pub(super) fn dump(db: &Connection, widgets: bool) -> BTreeMap<String, (Option<String>, Vec<String>)> {
     let mut query = db.prepare("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").unwrap();
     let objects: Vec<(String, String, Option<String>)> =
         query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect();

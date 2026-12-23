@@ -4,6 +4,7 @@
 use super::{
     authorize,
     fetch::{Failure, Reader, TestNet},
+    guard::TrialBook,
     secrets::Keys,
     store::{self, Authorization, Outcome, Paused, State, Trigger},
 };
@@ -64,7 +65,7 @@ fn code(error: &anyhow::Error) -> String {
 /// The user enables a version as Home offers it.
 fn enable(db: &rusqlite::Connection, keys: &Keys, id: &str) -> store::Grant {
     let offer = authorize::offer(db, keys, id, 1).unwrap();
-    authorize::enable(db, keys, id, &offer.authorization()).unwrap()
+    authorize::enable(db, keys, &TrialBook::default(), id, &offer.authorization(), None, None).unwrap()
 }
 
 #[test]
@@ -113,13 +114,13 @@ fn the_user_enables_exactly_what_they_were_offered() {
 
     // The key is set again after the user saw the offer: that offer is gone.
     let second = set_key(&keys, PRICES);
-    let stale = authorize::enable(&db, &keys, &id, &offer.authorization()).unwrap_err();
+    let stale = authorize::enable(&db, &keys, &TrialBook::default(), &id, &offer.authorization(), None, None).unwrap_err();
     assert_eq!(code(&stale), "offer_changed", "{stale}");
     let other_hosts = [String::from("weather.example.test")];
     let refused = [
-        authorize::enable(&db, &keys, &id, &Authorization { hash: &"0".repeat(64), ..offer.authorization() }).unwrap_err(),
-        authorize::enable(&db, &keys, &id, &Authorization { targets: &other_hosts, account: &format!("prices-demo@{second}"),
-            ..offer.authorization() }).unwrap_err(),
+        authorize::enable(&db, &keys, &TrialBook::default(), &id, &Authorization { hash: &"0".repeat(64), ..offer.authorization() }, None, None).unwrap_err(),
+        authorize::enable(&db, &keys, &TrialBook::default(), &id, &Authorization { targets: &other_hosts, account: &format!("prices-demo@{second}"),
+            ..offer.authorization() }, None, None).unwrap_err(),
     ];
     assert_eq!(refused.iter().map(code).collect::<Vec<_>>(), ["hash_mismatch", "offer_changed"]);
     assert_eq!(store::widget(&db, &id).unwrap().unwrap().state, State::Draft, "nothing refused enables it");
@@ -206,11 +207,11 @@ fn a_refresh_reads_only_with_the_key_its_grant_names() {
     assert_eq!(authorize::refresh(&db, &keys, &widget()).unwrap().targets(), [PRICES]);
 
     set_key(&keys, PRICES);
-    assert_eq!(failure(&authorize::refresh(&db, &keys, &widget()).unwrap_err()), Some(Failure::SecretChanged));
+    assert_eq!(failure(&authorize::refresh(&db, &keys, &widget()).err().unwrap()), Some(Failure::SecretChanged));
     keys.remove("prices-demo").unwrap();
-    assert_eq!(failure(&authorize::refresh(&db, &keys, &widget()).unwrap_err()), Some(Failure::SecretMissing));
+    assert_eq!(failure(&authorize::refresh(&db, &keys, &widget()).err().unwrap()), Some(Failure::SecretMissing));
     store::pause(&db, &id, Paused::User, None).unwrap();
-    assert_eq!(code(&authorize::refresh(&db, &keys, &widget()).unwrap_err()), "not_active");
+    assert_eq!(code(&authorize::refresh(&db, &keys, &widget()).err().unwrap()), "not_active");
 }
 
 /// A trial reads a draft once with the key and keeps nothing; a run's answer
@@ -229,9 +230,9 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
     let (id, trial) = {
         let db = store_.db.write().unwrap();
         let (id, _) = authorize::draft(&db, "agent-a", &price("Coin")).unwrap();
-        errors.push(authorize::trial(&db, &keys, &id, 1).unwrap_err());
+        errors.push(authorize::trial(&db, &keys, &id, 1, None).err().unwrap());
         set_key(&keys, PRICES);
-        let trial = authorize::trial(&db, &keys, &id, 1).unwrap();
+        let trial = authorize::trial(&db, &keys, &id, 1, None).unwrap().chain.first();
         (id, trial)
     };
     let rows = |store_: &Store| -> i64 {
@@ -248,7 +249,7 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
         enable(&db, &keys, &id);
         let widget = store::widget(&db, &id).unwrap().unwrap();
         let run = store::start_run(&db, &id, "2026-12-22T10:00:00Z", Trigger::Schedule, 0).unwrap().unwrap();
-        (run, authorize::refresh(&db, &keys, &widget).unwrap())
+        (run, authorize::refresh(&db, &keys, &widget).unwrap().first())
     };
     let read = reader.read(&plan).await.unwrap();
     {
@@ -261,9 +262,9 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
         store::pause(&db, &id, Paused::Auth, None).unwrap();
         set_key(&keys, PRICES);
         errors.push(authorize::resume(&db, &keys, &id).unwrap_err());
-        errors.push(authorize::refresh(&db, &keys, &store::widget(&db, &id).unwrap().unwrap()).unwrap_err());
+        errors.push(authorize::refresh(&db, &keys, &store::widget(&db, &id).unwrap().unwrap()).err().unwrap());
         let offer = authorize::offer(&db, &keys, &id, 1).unwrap();
-        errors.push(authorize::enable(&db, &keys, &id, &Authorization { hash: &"0".repeat(64), ..offer.authorization() })
+        errors.push(authorize::enable(&db, &keys, &TrialBook::default(), &id, &Authorization { hash: &"0".repeat(64), ..offer.authorization() }, None, None)
             .unwrap_err());
         assert_eq!(store::snapshot(&db, &id).unwrap().unwrap().body["echo"], "[redacted]");
         db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
@@ -301,7 +302,7 @@ async fn a_key_echoed_as_a_number_is_never_shown_kept_or_made_a_value() {
     let (id, trial) = {
         let db = store_.db.write().unwrap();
         let (id, _) = authorize::draft(&db, "agent-a", &echoing).unwrap();
-        let trial = authorize::trial(&db, &keys, &id, 1).unwrap();
+        let trial = authorize::trial(&db, &keys, &id, 1, None).unwrap().chain.first();
         (id, trial)
     };
     assert_eq!(reader.read(&trial).await.unwrap().body, expected, "the trial");
@@ -310,7 +311,7 @@ async fn a_key_echoed_as_a_number_is_never_shown_kept_or_made_a_value() {
         let db = store_.db.write().unwrap();
         enable(&db, &keys, &id);
         let run = store::start_run(&db, &id, "2026-12-22T10:00:00Z", Trigger::Schedule, 0).unwrap().unwrap();
-        (run, authorize::refresh(&db, &keys, &store::widget(&db, &id).unwrap().unwrap()).unwrap())
+        (run, authorize::refresh(&db, &keys, &store::widget(&db, &id).unwrap().unwrap()).unwrap().first())
     };
     let read = reader.read(&plan).await.unwrap();
     assert_eq!(read.body, expected, "a refresh");
