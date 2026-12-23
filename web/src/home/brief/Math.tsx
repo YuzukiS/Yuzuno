@@ -23,7 +23,9 @@ export function BriefMath({ tex, display = false }: { tex: string; display?: boo
       return null;
     }
   }, [tex, display]);
-  if (html === null)
+  // Made once for each typesetting, so that drawing it again keeps its text and a selection in it (YN-299, as BriefMarkdown).
+  const inner = useMemo(() => (html === null ? null : { __html: html }), [html]);
+  if (inner === null)
     return (
       <pre className="brief-math is-error" role="status">
         <code>{tex}</code>
@@ -32,7 +34,7 @@ export function BriefMath({ tex, display = false }: { tex: string; display?: boo
   return (
     <div
       className={`brief-math ${display ? "is-display" : "is-inline"}`}
-      dangerouslySetInnerHTML={{ __html: html }}
+      dangerouslySetInnerHTML={inner}
     />
   );
 }

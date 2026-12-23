@@ -60,6 +60,11 @@ export function BriefMarkdown({ text }: { text: string }) {
   const html = useMemo(() => briefMarkdownHtml(text), [text]);
   const foldable = whole && (kind === "report" || kind === "status") && chars(text) > FOLD_CHARS;
   const fold = useMemo(() => (foldable ? foldHtml(html) : null), [foldable, html]);
+  // The HTML as React takes it, made once for each text (YN-299): React 19 compares dangerouslySetInnerHTML by the
+  // object, not by its string, and writes innerHTML again for a new one. One made at each render replaced the words
+  // at every read of Home, and the reader's selection in them went with the old ones.
+  const inner = useMemo(() => ({ __html: html }), [html]);
+  const folded = useMemo(() => fold && { lead: { __html: fold.lead }, rest: { __html: fold.rest } }, [fold]);
   // Controlled, so that the control's words always say what the details shows (review 4eab0f94).
   const [open, setOpen] = useState(false);
   const links = useMessageLinks();
@@ -90,14 +95,14 @@ export function BriefMarkdown({ text }: { text: string }) {
     }
     event.preventDefault();
   };
-  if (!fold) return <div className="prose brief-markdown" dangerouslySetInnerHTML={{ __html: html }} onClick={follow} />;
+  if (!fold || !folded) return <div className="prose brief-markdown" dangerouslySetInnerHTML={inner} onClick={follow} />;
   // A details element: the folded text stays in the page, where find in page and assistive technology still read it.
   return (
     <div className="brief-markdown-fold" onClick={follow}>
-      <div className="prose brief-markdown" dangerouslySetInnerHTML={{ __html: fold.lead }} />
+      <div className="prose brief-markdown" dangerouslySetInnerHTML={folded.lead} />
       <details className="brief-markdown-more" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary>{open ? t.markdownLess : t.markdownMore(fold.hidden)}</summary>
-        <div className="prose brief-markdown" dangerouslySetInnerHTML={{ __html: fold.rest }} />
+        <div className="prose brief-markdown" dangerouslySetInnerHTML={folded.rest} />
       </details>
     </div>
   );
