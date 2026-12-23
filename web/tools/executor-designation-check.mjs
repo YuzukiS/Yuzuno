@@ -259,14 +259,12 @@ async function dispatchForm(page, view) {
   return { form, picker };
 }
 const card = (page, key) => page.locator(`[data-section-key="${key}"]`).first();
-/** Once its reply is taken, an Ask has no open decision anywhere on Home, and says it was replied (Home reads it as an
- * answer card only when Core's next read has it, which this fixture's page doesn't push). */
+/** Once its reply is taken, no open decision is left for an Ask anywhere on Home: its card says it was replied, or,
+ * once Home reads it again, leaves Needs you for its Project's page. The reply itself went to Core's endpoint. */
 async function answeredOn(page, key) {
-  await page.waitForFunction((key) => {
-    const cards = [...document.querySelectorAll("[data-section-key]")].filter((el) => el.dataset.sectionKey === key);
-    return cards.length > 0 && !cards.some((el) => el.querySelector(".home-ask-decision"))
-      && cards.some((el) => el.classList.contains("is-answer") || el.querySelector(".home-ask-replied, .home-answer-reply"));
-  }, key, { timeout: 10_000 });
+  await page.waitForFunction((key) => ![...document.querySelectorAll("[data-section-key]")]
+    .some((el) => el.dataset.sectionKey === key && el.querySelector(".home-ask-decision")), key, { timeout: 10_000 });
+  assert.ok(writesTo("/api/projects/p1/brief/reply").some((w) => w.body.key === key), `a reply to ${key} was sent`);
 }
 /** On its Project's page, an answered Ask bound to no task is an answer card in the Project cards group. */
 async function answerCard(page, key) {
