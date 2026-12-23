@@ -167,3 +167,41 @@ fn backups_leave_the_folder_out_with_a_reason() {
     let reason = crate::workspace_backup::EXCLUDED.iter().find(|(name, _)| *name == DIR).map(|(_, why)| *why);
     assert!(reason.is_some_and(|why| why.contains("never copied")), "{reason:?}");
 }
+
+/// YN-296 PR2, task comment 15742 ①: each write of a key is a version of its
+/// own, though it is set within the same second, or removed and set again;
+/// a version is random, never anything of the value, and is in no route's
+/// answer. A file an older Core kept or wrote, without versions, is read as
+/// it was, and its keys are given versions when first offered.
+#[test]
+fn each_write_of_a_key_is_another_version_and_an_older_cores_file_is_read_as_it_was() {
+    let (tmp, store) = store();
+    let version = |store: &Store| store.keys().unwrap().into_iter().find(|k| k.id == "a").and_then(|k| k.version);
+    store.put_local("a", Provider::Deepseek, Secret::new(KEY.into())).unwrap();
+    let first = version(&store).unwrap();
+    let again = store.put_local("a", Provider::Deepseek, Secret::new(KEY.into())).unwrap();
+    assert_ne!(again.version.as_deref(), Some(first.as_str()), "set again within the second: another version");
+    assert!(store.remove("a").unwrap());
+    store.put_local("a", Provider::Deepseek, Secret::new(KEY.into())).unwrap();
+    let third = version(&store).unwrap();
+    assert!(![first.as_str(), again.version.as_deref().unwrap()].contains(&third.as_str()), "removed and set again: another");
+    let file = tmp.path().join(DIR).join(FILE);
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(!third.contains(KEY) && text.contains(&third) && !serde_json::to_string(&store.keys().unwrap()).unwrap().contains(&third),
+        "kept in the file, in no answer");
+    let entry = store.entry("a").unwrap().unwrap();
+    assert!(entry.provider == Provider::Deepseek && matches!(entry.source, Source::Local(_)) && entry.version.as_deref() == Some(third.as_str()));
+    store.put_reference("b", Provider::Deepseek, "op://Vault/item/credential").unwrap();
+    assert!(store.remove("b").unwrap());
+    let kept: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(kept["keyVersions"].as_object().unwrap().keys().collect::<Vec<_>>(), ["a"], "a key removed takes its version");
+
+    // An older Core's file: the same keys, no versions.
+    let mut older = kept.clone();
+    older.as_object_mut().unwrap().remove("keyVersions");
+    fs::write(&file, older.to_string()).unwrap();
+    assert_eq!(version(&store), None, "read as it was");
+    let given = store.versioned_keys().unwrap().into_iter().find(|k| k.id == "a").and_then(|k| k.version).unwrap();
+    assert!(given != third && version(&store).as_deref() == Some(given.as_str()), "given a version once, and kept");
+    assert_eq!(store.versioned_keys().unwrap().into_iter().find(|k| k.id == "a").and_then(|k| k.version), Some(given));
+}

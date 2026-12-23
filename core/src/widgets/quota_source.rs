@@ -7,19 +7,28 @@
 //! - **Exact accounts.** Enabling a version grants the scopes it shows and
 //!   every account in them that Core can name now: each claude-swap account
 //!   by its fingerprint, each Codex login by its home and a fingerprint of its
-//!   account, each local DeepSeek key by its id and when it was set. A
-//!   1Password key is never offered, so a widget never has Core ask
-//!   1Password. An account added later is neither shown nor read for the
-//!   widget until the user enables a version again.
+//!   account, each local DeepSeek key by its id and the write of it Core
+//!   keeps a version of (routing_keys `versioned_keys`: random, never
+//!   anything of the value). A 1Password key is never offered, so a widget
+//!   never has Core ask 1Password.
+//! - **An account added later** is neither shown nor read for the widget
+//!   until the user enables a version again. The user's trial reads its
+//!   scopes whole, as a page does (quota.rs `want`), and the offer lists
+//!   every account there then; the widget shows the new one once enabled.
 //! - **Another account is another grant.** An account granted that is gone,
 //!   or that is another account now (a claude-swap account removed, a Codex
-//!   home signed in to another account, a key set again or moved to
-//!   1Password), pauses the widget (`account_changed`), and only the user
-//!   enables it again. A balance read before its key was set is never shown:
-//!   it may be the earlier key's.
+//!   home signed in to another account, a key set again, even within the
+//!   second, or moved to 1Password), pauses the widget (`account_changed`),
+//!   and only the user enables it again. A balance shows only when it was
+//!   read with the write granted (`keyVersion`): one read with the earlier
+//!   key, answering late, never shows as the new key's.
 //! - **The reader reads for it** on each timed pass, every five minutes,
-//!   while the widget is active (`standing`): only the homes and keys its
-//!   grant names, merged with what pages and the routing policy read.
+//!   while the widget is active (`standing`): only the accounts its grant
+//!   names, merged with what pages and the routing policy read. Read for
+//!   widgets alone, claude-swap's list keeps only the accounts granted, and a
+//!   Codex home's quota is asked for only when its login is an account
+//!   granted there (quota.rs). A run shows the newer of what pages and the
+//!   policy read and what was read for widgets.
 //! - **Its time is the reading's.** A snapshot's time is that of the oldest
 //!   reading it shows, and it is stale when that reading is, as the reader
 //!   says (quota.rs `STALE_AFTER_SECONDS`). A run that reads the same
@@ -62,7 +71,8 @@ const MAX_DETAIL: usize = 200;
 enum Granted {
     Claude { fingerprint: String },
     Codex { home: String, fingerprint: String },
-    Deepseek { key: String, set_at: String },
+    /// A local key, and the write of it granted (routing_keys `KeyView::version`).
+    Deepseek { key: String, version: String },
 }
 
 impl Granted {
@@ -70,7 +80,7 @@ impl Granted {
         match self {
             Granted::Claude { fingerprint } => format!("claude:{fingerprint}"),
             Granted::Codex { home, fingerprint } => format!("codex:{home}:{fingerprint}"),
-            Granted::Deepseek { key, set_at } => format!("deepseek:{key}@{set_at}"),
+            Granted::Deepseek { key, version } => format!("deepseek:{key}@{version}"),
         }
     }
 
@@ -83,8 +93,8 @@ impl Granted {
             let (home, fingerprint) = rest.rsplit_once(':')?;
             return (named(home) && named(fingerprint)).then(|| Granted::Codex { home: home.into(), fingerprint: fingerprint.into() });
         }
-        let (key, set_at) = text.strip_prefix("deepseek:")?.split_once('@')?;
-        (named(key) && named(set_at)).then(|| Granted::Deepseek { key: key.into(), set_at: set_at.into() })
+        let (key, version) = text.strip_prefix("deepseek:")?.split_once('@')?;
+        (named(key) && named(version)).then(|| Granted::Deepseek { key: key.into(), version: version.into() })
     }
 }
 
@@ -123,7 +133,8 @@ pub(crate) struct Shown {
 }
 
 /// What Core knows of the accounts now: the readings kept, the Codex homes
-/// listed, and the routing keys when a DeepSeek account is wanted.
+/// listed, and the routing keys when a DeepSeek account is wanted. A reading
+/// for widgets alone is kept apart (quota.rs `widget:` sources).
 struct Known {
     kept: Vec<(String, Value, String)>,
     homes: Vec<CodexHome>,
@@ -154,17 +165,38 @@ fn clipped(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
 
+/// The newer of two readings; the first when neither is newer.
+fn newer<'a>(first: Option<(&'a Value, &'a str)>, second: Option<(&'a Value, &'a str)>) -> Option<(&'a Value, &'a str)> {
+    match (first, second) {
+        (Some(first), Some(second)) if parse_time(second.1) > parse_time(first.1) => Some(second),
+        (Some(first), _) => Some(first),
+        (None, second) => second,
+    }
+}
+
 impl Known {
-    fn of(db: &Connection, routing: &KeyStore, deepseek: bool) -> Result<Known> {
-        Ok(Known {
-            kept: quota::kept(db)?,
-            homes: routing_accounts::codex_homes_in(db)?,
-            keys: if deepseek { routing.keys()? } else { Vec::new() },
-        })
+    fn of(db: &Connection, keys: Vec<KeyView>) -> Result<Known> {
+        Ok(Known { kept: quota::kept(db)?, homes: routing_accounts::codex_homes_in(db)?, keys })
     }
 
     fn reading(&self, source: &str) -> Option<(&Value, &str)> {
         self.kept.iter().find(|(kept, _, _)| kept == source).map(|(_, reading, at)| (reading, at.as_str()))
+    }
+
+    /// The newest list of claude-swap's accounts that speaks for
+    /// `fingerprint`: the whole list, or one read for widgets alone that
+    /// kept the accounts granted then (`for`) or found one gone (`gone`),
+    /// this one among them.
+    fn cswap(&self, fingerprint: &str) -> Option<(&Value, &str)> {
+        let names = |reading: &Value, list: &str| reading[list].as_array().into_iter().flatten().any(|kept| kept.as_str() == Some(fingerprint));
+        let part = self.reading("widget:cswap").filter(|(reading, _)| names(reading, "for") || names(reading, "gone"));
+        newer(self.reading("cswap"), part)
+    }
+
+    /// The newest reading of the Codex login in `home`: as pages and the
+    /// policy read it, or for widgets alone.
+    fn codex_reading(&self, home: &str) -> Option<(&Value, &str)> {
+        newer(self.reading(&format!("codex:{home}")), self.reading(&format!("widget:codex:{home}")))
     }
 
     /// The host's own login and each listed home, as (id, label).
@@ -184,9 +216,12 @@ impl Known {
     fn item(&self, granted: &Granted) -> Result<Item, Failure> {
         match granted {
             Granted::Claude { fingerprint } => {
-                let Some((reading, at)) = self.reading("cswap") else {
+                let Some((reading, at)) = self.cswap(fingerprint) else {
                     return Ok(unread((0, u64::MAX, fingerprint.clone()), "Claude"));
                 };
+                if reading["gone"].as_array().into_iter().flatten().any(|gone| gone.as_str() == Some(fingerprint.as_str())) {
+                    return Err(Failure::AccountChanged);
+                }
                 let account = reading["accounts"].as_array().into_iter().flatten().find(|account| account["fingerprint"] == fingerprint.as_str());
                 match account {
                     Some(account) => Ok(Item {
@@ -211,8 +246,11 @@ impl Known {
                     return Err(Failure::AccountChanged);
                 };
                 let order = (1, position as u64, String::new());
-                let Some((reading, at)) = self.reading(&format!("codex:{home}")) else { return Ok(unread(order, label)) };
+                let Some((reading, at)) = self.codex_reading(home) else { return Ok(unread(order, label)) };
                 match reading["fingerprint"].as_str() {
+                    // Read for widgets while this account was granted none:
+                    // whose login it is, without its quota.
+                    Some(read) if read == fingerprint.as_str() && reading["unknown"]["code"] == "notGranted" => Ok(unread(order, label)),
                     Some(read) if read == fingerprint.as_str() => Ok(Item { order, values: vec![week(label, reading)], at: Some(at.into()), shared: false }),
                     Some(_) => Err(Failure::AccountChanged),
                     // Codex did not say whose login it is (signed out, or not
@@ -223,13 +261,15 @@ impl Known {
                     None => Ok(unread(order, label)),
                 }
             }
-            Granted::Deepseek { key, set_at } => {
-                if !self.deepseek().any(|current| current.id == *key && current.set_at == *set_at) {
+            Granted::Deepseek { key, version } => {
+                if !self.deepseek().any(|current| current.id == *key && current.version.as_deref() == Some(version.as_str())) {
                     return Err(Failure::AccountChanged);
                 }
                 let (order, label) = ((2, 0, key.clone()), format!("DeepSeek {key}"));
                 match self.reading(&format!("balance:{key}")) {
-                    Some((reading, at)) if read_after(at, set_at) => {
+                    // Read with the write granted: one read with another
+                    // write of the key, however late it answered, is not.
+                    Some((reading, at)) if reading["keyVersion"] == version.as_str() => {
                         Ok(Item { order, values: balances(&label, reading), at: Some(at.into()), shared: false })
                     }
                     _ => Ok(unread(order, &label)),
@@ -237,12 +277,6 @@ impl Known {
             }
         }
     }
-}
-
-/// Whether a balance observed `at` was read with the key set at `set_at`,
-/// which is kept to the second: only a read from the second after it on is.
-fn read_after(at: &str, set_at: &str) -> bool {
-    matches!((parse_time(at), parse_time(set_at)), (Some(at), Some(set)) if at >= set + chrono::Duration::seconds(1))
 }
 
 fn claude_label(account: &Value) -> String {
@@ -309,12 +343,16 @@ fn balances(label: &str, reading: &Value) -> Vec<Value> {
 }
 
 /// What enabling `spec` grants now: its scopes, and every account in them
-/// Core can name. Refused while a reading it needs to name one is missing
-/// (`quota_unread`: try the widget first, which has the reader read it), and
-/// with no account or more than `MAX_ACCOUNTS` (`quota_accounts`).
+/// Core can name: claude-swap's whole list, but for an account a newer read
+/// for widgets found gone; each Codex login as last read; each local
+/// DeepSeek key as written now. Refused while a reading it needs to name one
+/// is missing (`quota_unread`: try the widget first, which has the reader
+/// read it), and with no account or more than `MAX_ACCOUNTS`
+/// (`quota_accounts`).
 pub(crate) fn offer(db: &Connection, routing: &KeyStore, spec: &Spec) -> Result<Offered> {
     let scopes = scopes(spec);
-    let known = Known::of(db, routing, scopes.contains(&"deepseek"))?;
+    let keys = if scopes.contains(&"deepseek") { routing.versioned_keys()? } else { Vec::new() };
+    let known = Known::of(db, keys)?;
     let mut accounts = Vec::new();
     let mut add = |scope: &'static str, label: String, granted: Granted| {
         accounts.push(AccountView { scope, label: clipped(&label, MAX_LABEL), account: granted.name() });
@@ -327,7 +365,7 @@ pub(crate) fn offer(db: &Connection, routing: &KeyStore, spec: &Spec) -> Result<
                 };
                 for account in reading["accounts"].as_array().into_iter().flatten() {
                     if let Some(fingerprint) = account["fingerprint"].as_str() {
-                        if let Some(granted) = Granted::parse(&format!("claude:{fingerprint}")) {
+                        if let Some(granted) = Granted::parse(&format!("claude:{fingerprint}")).filter(|granted| known.item(granted).is_ok()) {
                             add("claude", claude_label(account), granted);
                         }
                     }
@@ -335,7 +373,7 @@ pub(crate) fn offer(db: &Connection, routing: &KeyStore, spec: &Spec) -> Result<
             }
             "codex" => {
                 for (home, label) in known.codex() {
-                    let Some((reading, _)) = known.reading(&format!("codex:{home}")) else {
+                    let Some((reading, _)) = known.codex_reading(&home) else {
                         bail!("quota_unread: the Codex login {label} has not been read yet; try the widget first");
                     };
                     // A login whose account Codex did not name (signed out, an
@@ -349,7 +387,8 @@ pub(crate) fn offer(db: &Connection, routing: &KeyStore, spec: &Spec) -> Result<
             }
             _ => {
                 for key in known.deepseek() {
-                    if let Some(granted) = Granted::parse(&format!("deepseek:{}@{}", key.id, key.set_at)) {
+                    let Some(version) = &key.version else { continue };
+                    if let Some(granted) = Granted::parse(&format!("deepseek:{}@{version}", key.id)) {
                         add("deepseek", format!("DeepSeek {}", key.id), granted);
                     }
                 }
@@ -372,7 +411,8 @@ pub(crate) fn offer(db: &Connection, routing: &KeyStore, spec: &Spec) -> Result<
 /// database or the routing key file could not be read.
 pub(crate) fn show(db: &Connection, routing: &KeyStore, account: &str) -> Result<Result<Shown, Failure>> {
     let Some(granted) = granted(account) else { return Ok(Err(Failure::AccountChanged)) };
-    let known = Known::of(db, routing, granted.iter().any(|granted| matches!(granted, Granted::Deepseek { .. })))?;
+    let deepseek = granted.iter().any(|granted| matches!(granted, Granted::Deepseek { .. }));
+    let known = Known::of(db, if deepseek { routing.keys()? } else { Vec::new() })?;
     let mut items = Vec::new();
     for granted in &granted {
         match known.item(granted) {
@@ -447,12 +487,14 @@ pub(crate) fn standing(db: &Connection) -> Result<Standing> {
         }
         for granted in granted(&grant.account).unwrap_or_default() {
             match granted {
-                Granted::Claude { .. } => standing.cswap = true,
-                Granted::Codex { home, .. } => {
-                    standing.codex.insert(home);
+                Granted::Claude { fingerprint } => {
+                    standing.cswap.insert(fingerprint);
                 }
-                Granted::Deepseek { key, set_at } => {
-                    standing.balances.insert((key, set_at));
+                Granted::Codex { home, fingerprint } => {
+                    standing.codex.entry(home).or_default().insert(fingerprint);
+                }
+                Granted::Deepseek { key, version } => {
+                    standing.balances.entry(key).or_default().insert(version);
                 }
             }
         }

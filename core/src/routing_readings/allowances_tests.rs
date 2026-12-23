@@ -5,7 +5,7 @@ use crate::routing_keys::KeyView;
 
 fn key(id: &str, provider: Provider, source: &'static str) -> KeyView {
     KeyView { id: id.into(), provider, source, set: true, set_at: "2026-12-01T00:00:00Z".into(),
-        reference: (source == "1password").then(|| "op://Vault/item/credential".into()) }
+        reference: (source == "1password").then(|| "op://Vault/item/credential".into()), version: None }
 }
 
 fn home(id: &str, label: &str) -> CodexHome {
@@ -86,4 +86,27 @@ fn nothing_kept_is_all_due_and_an_unreadable_key_file_says_so() {
     let (shown, due) = view(&kept, &[], Some(&[]), now);
     assert_eq!(shown["claude"]["unavailable"], unavailable, "why claude-swap could not be read");
     assert!(!due.cswap && shown.get("keysUnavailable").is_none());
+}
+
+/// YN-296 PR2, task comment 15742 ①: a balance read with the key as it was
+/// before it was set again, answered late, is not the key's now: not shown,
+/// and due. One read with the key as it is shows; one kept before readings
+/// named the key's version shows as it did.
+#[test]
+fn a_balance_read_with_another_write_of_the_key_is_not_shown_as_its() {
+    let now = Utc::now();
+    let balance = |version: Option<&str>| {
+        let mut reading = json!({"available": true, "balances": [{"currency": "CNY", "total": "1.00", "granted": "0.00", "toppedUp": "1.00"}]});
+        if let Some(version) = version {
+            reading["keyVersion"] = version.into();
+        }
+        ("balance:deepseek".to_owned(), reading, now.to_rfc3339())
+    };
+    let keys = [KeyView { version: Some("v2".into()), ..key("deepseek", Provider::Deepseek, "local") }];
+    let (shown, due) = view(&[balance(Some("v1"))], &[], Some(&keys), now);
+    assert_eq!((shown["deepseek"].clone(), due.balances), (json!([{"keyId": "deepseek", "source": "local"}]), true));
+    for kept in [balance(Some("v2")), balance(None)] {
+        let (shown, due) = view(&[kept], &[], Some(&keys), now);
+        assert_eq!((shown["deepseek"][0]["balances"][0]["total"].clone(), due.balances), (json!("1.00"), false));
+    }
 }

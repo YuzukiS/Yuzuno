@@ -24,25 +24,38 @@
 //!   There is one reader for every page and window: the loop, one pass at a time.
 //!
 //! - **Home usage widgets** (YN-296 PR2, widgets/quota_source.rs): while one
-//!   is active, each timed pass also reads what its grant names (`Standing`):
-//!   claude-swap's accounts, and only the Codex homes and local DeepSeek keys
-//!   granted, whether or not a page shows them. A read a page or the policy
-//!   makes whole in the same pass is not made again, and a widget never has a
-//!   1Password key's balance read. A widget's trial wakes the loop for what
-//!   it finds missing or stale, as a page does, without counting as a page
+//!   is active, each timed pass also reads the accounts its grant names
+//!   (`Standing`), whether or not a page shows them. A read a page or the
+//!   policy makes whole in the same pass is not made again. Read for widgets
+//!   alone, only what was granted is read or kept, apart from what pages and
+//!   the policy read (`widget:` sources, which neither ever reads):
+//!   - claude-swap lists every account in one command, so of its list only
+//!     the accounts granted are kept, with which they are (`widget:cswap`,
+//!     `for`) and which granted it no longer lists (`gone`): never a part of
+//!     the list standing for the whole.
+//!   - a Codex home is asked whose login it is first, and its quota only when
+//!     that is an account granted there (`widget:codex:<home>`; otherwise
+//!     `notGranted`, its fingerprint alone, for the widget to pause).
+//!   - a DeepSeek key is read as one read of the key file has it, only when
+//!     it is local and the write granted (routing_keys `entry`); never a
+//!     1Password key's balance, which only a page opened to read them asks.
+//!
+//!   A widget's trial wakes the loop for what it finds missing or stale, as a
+//!   page does, and so reads its scopes whole, without counting as a page
 //!   that shows the allowances (`want`). A local Codex login's reading names
-//!   its account by a fingerprint of its email (`codex_fingerprint`), so a
-//!   widget shows only the account it was granted.
+//!   its account by a fingerprint of its email (`codex_fingerprint`), and a
+//!   DeepSeek balance the write of the key it was read with (`keyVersion`),
+//!   so a widget shows only the account it was granted.
 //!
 //! Each reading is kept with its time, and the readings route answers from
 //! what is kept. Nothing here runs a model. Readings come back to Core without
 //! emails: an account is its number and fingerprint.
-use crate::{remote::RemoteMachine, routing_accounts, routing_keys::{balance, Provider, Store as KeyStore}, store::Store, workspace::Workspace};
+use crate::{remote::RemoteMachine, routing_accounts, routing_keys::{balance, op, Provider, Source, Store as KeyStore}, store::Store, workspace::Workspace};
 use anyhow::Result;
 use chrono::{DateTime, TimeZone, Utc};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, Mutex, OnceLock}, time::{Duration, Instant}};
 use tokio::sync::Notify;
 
 /// How often the background refresh reads, while the policy needs readings.
@@ -120,29 +133,32 @@ impl Wanted {
 /// How long a page's ask keeps the allowances read: as long as a reading stays fresh.
 const VIEWED_FOR: Duration = Duration::from_secs(STALE_AFTER_SECONDS as u64);
 
-/// What active Home usage widgets read on a timed pass (YN-296 PR2), as
-/// their grants name it (widgets/quota_source.rs `standing`): claude-swap's
-/// accounts, which one list reads together, and only the Codex homes and the
-/// local DeepSeek keys granted, a key as it was set when granted. Never a
-/// 1Password key's balance.
+/// The accounts active Home usage widgets are granted, which a timed pass
+/// reads for them (YN-296 PR2), as their grants name them
+/// (widgets/quota_source.rs `standing`). Never a 1Password key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Standing {
-    pub(crate) cswap: bool,
-    /// Codex homes by id; `login` is the host's own login.
-    pub(crate) codex: BTreeSet<String>,
-    /// DeepSeek keys by (id, when it was set).
-    pub(crate) balances: BTreeSet<(String, String)>,
+    /// claude-swap accounts by fingerprint.
+    pub(crate) cswap: BTreeSet<String>,
+    /// The fingerprints of the Codex accounts granted in each home, by its
+    /// id; `login` is the host's own login.
+    pub(crate) codex: BTreeMap<String, BTreeSet<String>>,
+    /// The writes of each local DeepSeek key granted (routing_keys
+    /// `versioned_keys`), by its id.
+    pub(crate) balances: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Standing {
     fn any(&self) -> bool {
-        self.cswap || !self.codex.is_empty() || !self.balances.is_empty()
+        !self.cswap.is_empty() || !self.codex.is_empty() || !self.balances.is_empty()
     }
 
     /// What of it a pass reading `whole` does not read already: `whole`
     /// reads every account of each read it names.
     fn beyond(mut self, whole: Wanted) -> Standing {
-        self.cswap &= !whole.cswap;
+        if whole.cswap {
+            self.cswap.clear();
+        }
         if whole.codex {
             self.codex.clear();
         }
@@ -359,12 +375,31 @@ pub(crate) fn codex_plan(value: &Value) -> Option<String> {
 /// Codex named and the `codex` limit's windows; never an email or account ID.
 /// `env` is a CODEX_HOME, empty for the host's own login.
 pub(crate) async fn codex_login(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
+    codex_login_for(program, env, None).await
+}
+
+/// The fingerprint of the account Codex's `account/read` names, by its email.
+fn account_fingerprint(account: &Value) -> Option<String> {
+    account["email"].as_str().filter(|email| !email.trim().is_empty()).map(codex_fingerprint)
+}
+
+/// As `codex_login`; with `allowed`, for Home usage widgets alone (YN-296
+/// PR2): the login's account is read first, and its limits are asked for
+/// only when it is one of the accounts `allowed` names (`notGranted` when
+/// not, with its fingerprint, or none when Codex named no email).
+async fn codex_login_for(program: &str, env: &[(String, crate::routing_keys::Secret)], allowed: Option<&BTreeSet<String>>) -> Value {
     let read = async {
         let session = crate::codex_sessions::ReadSession::open_with(program, env).await?;
         let account = session.0.request_within("account/read", json!({"refreshToken": false}), Duration::from_secs(10)).await;
-        let limits = match &account {
-            Ok(a) if a["account"]["type"] == "chatgpt" => Some(session.0.request_within("account/rateLimits/read", Value::Null, Duration::from_secs(10)).await),
-            _ => None,
+        let ask = match &account {
+            Ok(a) if a["account"]["type"] == "chatgpt" => {
+                allowed.is_none_or(|allowed| account_fingerprint(&a["account"]).is_some_and(|read| allowed.contains(&read)))
+            }
+            _ => false,
+        };
+        let limits = match ask {
+            true => Some(session.0.request_within("account/rateLimits/read", Value::Null, Duration::from_secs(10)).await),
+            false => None,
         };
         let _ = session.close().await;
         anyhow::Ok((account?, limits))
@@ -384,13 +419,14 @@ pub(crate) async fn codex_login(program: &str, env: &[(String, crate::routing_ke
         if let Some(plan) = codex_plan(&account["planType"]) {
             out["plan"] = plan.into();
         }
-        if let Some(email) = account["email"].as_str().filter(|email| !email.trim().is_empty()) {
-            out["fingerprint"] = codex_fingerprint(email).into();
+        if let Some(fingerprint) = account_fingerprint(account) {
+            out["fingerprint"] = fingerprint.into();
         }
         match limits {
             Some(Ok(limits)) => out["limits"] = json!({"rateLimits": limits["rateLimits"],
                 "rateLimitsByLimitId": {"codex": limits["rateLimitsByLimitId"]["codex"]}}),
-            _ => out["error"] = "limitsUnreadable".into(),
+            Some(Err(_)) => out["error"] = "limitsUnreadable".into(),
+            None => out["error"] = "notGranted".into(),
         }
     }
     out
@@ -421,10 +457,11 @@ fn codex_answer_code(answer: &Value) -> Option<&str> {
 }
 
 /// Reads one Codex home's quota: `env` is its CODEX_HOME, empty for the host's
-/// own login. The reading names the account it is of, when Codex said
-/// (YN-296 PR2): a usage widget shows only the account it was granted.
-async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)]) -> Value {
-    let answer = codex_login(program, env).await;
+/// own login; `allowed` as `codex_login_for`. The reading names the account
+/// it is of, when Codex said (YN-296 PR2): a usage widget shows only the
+/// account it was granted.
+async fn codex_quota(program: &str, env: &[(String, crate::routing_keys::Secret)], allowed: Option<&BTreeSet<String>>) -> Value {
+    let answer = codex_login_for(program, env, allowed).await;
     let mut reading = match codex_answer_code(&answer) {
         Some(code) => json!({"unknown": codex_unknown(code)}),
         None => codex_windows(&answer["limits"]),
@@ -444,6 +481,8 @@ fn codex_unknown(code: &str) -> Value {
         "notSubscription" => unknown(code, "This Codex login is not a ChatGPT subscription: it has no quota", "这个 Codex 登录不是 ChatGPT 订阅，没有额度"),
         "notSignedIn" => unknown(code, "This Codex home is not signed in", "这个 Codex 目录没有登录"),
         "limitsUnreadable" => unknown(code, "Codex did not give its limits", "Codex 没有给出额度"),
+        "notGranted" => unknown(code, "This Codex home is signed in to an account no Home widget was granted: its quota is not read for one",
+            "这个 Codex 目录登录的不是 Home 组件获准的账号：不为组件读取它的额度"),
         _ => unknown("codexUnreadable", "Codex could not be asked for its account", "无法向 Codex 读取账号"),
     }
 }
@@ -661,20 +700,50 @@ pub fn machines_view(kept: &[(String, Value, String)], now: DateTime<Utc>) -> Va
 }
 
 impl Workspace {
-    /// Reads claude-swap's accounts now, and keeps them with the time.
-    async fn read_cswap_quota(self: &Arc<Self>) -> Result<()> {
+    /// Reads claude-swap's accounts now, and keeps them with the time: the
+    /// whole list, or with `only`, for Home usage widgets alone (YN-296 PR2),
+    /// the accounts it names apart (`widget:cswap`), with which they are
+    /// (`for`) and which of them, or of those an earlier such read found gone
+    /// since the whole list was last read, claude-swap does not list
+    /// (`gone`): so an account gone is never offered again from the older
+    /// whole list.
+    async fn read_cswap_quota(self: &Arc<Self>, only: Option<&BTreeSet<String>>) -> Result<()> {
         let command = self.stored(|store| store.cswap_settings()).await?.command;
         let at = Utc::now();
-        let reading = match routing_accounts::cswap_accounts(&command).await {
+        let mut reading = match routing_accounts::cswap_accounts(&command).await {
             Ok(accounts) => cswap_reading(&accounts),
             Err(why) => json!({"accounts": [], "unavailable": why}),
         };
-        self.stored(move |store| store.put_quota("cswap", &reading, at)).await
+        let Some(granted) = only else {
+            return self.stored(move |store| store.put_quota("cswap", &reading, at)).await;
+        };
+        let kept = self.stored(|store| store.quotas()).await?;
+        let found = |source: &str| kept.iter().find(|(kept, _, _)| kept == source).map(|(_, reading, at)| (reading, at.as_str()));
+        let later = |a: &str, b: &str| matches!((DateTime::parse_from_rfc3339(a), DateTime::parse_from_rfc3339(b)), (Ok(a), Ok(b)) if a > b);
+        let mut gone: BTreeSet<String> = match (found("widget:cswap"), found("cswap")) {
+            (Some((part, part_at)), whole) if whole.is_none_or(|(_, whole_at)| later(part_at, whole_at)) => {
+                part["gone"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+            }
+            _ => BTreeSet::new(),
+        };
+        if !reading["unavailable"].is_object() {
+            let listed: BTreeSet<&str> = reading["accounts"].as_array().into_iter().flatten().filter_map(|a| a["fingerprint"].as_str()).collect();
+            gone.extend(granted.iter().cloned());
+            gone.retain(|fingerprint| !listed.contains(fingerprint.as_str()));
+        }
+        if let Some(accounts) = reading["accounts"].as_array_mut() {
+            accounts.retain(|account| account["fingerprint"].as_str().is_some_and(|fingerprint| granted.contains(fingerprint)));
+        }
+        reading["for"] = json!(granted);
+        reading["gone"] = json!(gone);
+        self.stored(move |store| store.put_quota("widget:cswap", &reading, at)).await
     }
 
-    /// Reads the host's own Codex login and each listed home now, or of them
-    /// only those `only` names. A home not read keeps its reading.
-    async fn read_codex_quotas(self: &Arc<Self>, only: Option<&BTreeSet<String>>) -> Result<()> {
+    /// Reads the host's own Codex login and each listed home now; or with
+    /// `only`, for Home usage widgets alone (YN-296 PR2), the homes it names,
+    /// each for the accounts it names there (`codex_login_for`), kept apart
+    /// (`widget:codex:<home>`). A home not read keeps its reading.
+    async fn read_codex_quotas(self: &Arc<Self>, only: Option<&BTreeMap<String, BTreeSet<String>>>) -> Result<()> {
         let homes = self.stored(|store| store.codex_homes()).await?;
         let mut targets: Vec<(String, Vec<(String, crate::routing_keys::Secret)>)> = vec![("login".into(), Vec::new())];
         // `login` is the host's own login, never a listed home's id (check_homes refuses it).
@@ -682,46 +751,76 @@ impl Workspace {
             targets.push((home.id, vec![("CODEX_HOME".into(), crate::routing_keys::Secret::new(home.home))]));
         }
         let ids: Vec<String> = targets.iter().map(|(id, _)| id.clone()).collect();
-        self.stored(move |store| store.keep_quotas("codex:", &ids)).await?;
+        self.stored(move |store| {
+            store.keep_quotas("codex:", &ids)?;
+            store.keep_quotas("widget:codex:", &ids)
+        })
+        .await?;
         for (id, env) in targets {
-            if only.is_some_and(|only| !only.contains(&id)) {
-                continue;
-            }
+            let allowed = match only {
+                None => None,
+                Some(only) => match only.get(&id) {
+                    Some(allowed) => Some(allowed),
+                    None => continue,
+                },
+            };
             let at = Utc::now();
-            let reading = codex_quota(&self.program, &env).await;
-            self.stored(move |store| store.put_quota(&format!("codex:{id}"), &reading, at)).await?;
+            let reading = codex_quota(&self.program, &env, allowed).await;
+            let source = if allowed.is_some() { format!("widget:codex:{id}") } else { format!("codex:{id}") };
+            self.stored(move |store| store.put_quota(&source, &reading, at)).await?;
         }
         Ok(())
     }
 
     /// Reads the balance of each DeepSeek key `wanted` names (YN-244): the
     /// local ones, the 1Password ones, or both; and of each local key a
-    /// widget was granted, as it was set then (YN-296 PR2). A key no longer
-    /// listed leaves the readings. The key goes to DeepSeek's balance read
-    /// and nowhere else.
-    async fn read_balances(self: &Arc<Self>, wanted: Wanted, granted: &BTreeSet<(String, String)>) -> Result<()> {
+    /// widget was granted, the write `granted` names (YN-296 PR2). A key no
+    /// longer listed leaves the readings. Each key is read as one read of the
+    /// key file has it (`entry`): whatever it was when listed, a key that is
+    /// not DeepSeek's now is not read, a 1Password one only for a page that
+    /// asked for them, and a local one for a widget only when it is the write
+    /// granted. The reading names that write (`keyVersion`). The key goes to
+    /// DeepSeek's balance read and nowhere else.
+    async fn read_balances(self: &Arc<Self>, wanted: Wanted, granted: &BTreeMap<String, BTreeSet<String>>) -> Result<()> {
         let dir = self.data_dir.clone();
         let keys = tokio::task::spawn_blocking(move || KeyStore::of(&dir).keys()).await??;
-        let deepseek: Vec<_> = keys.into_iter().filter(|k| k.provider == Provider::Deepseek && k.set).collect();
-        let ids: Vec<String> = deepseek.iter().map(|k| k.id.clone()).collect();
-        self.stored(move |store| store.keep_quotas("balance:", &ids)).await?;
+        let ids: Vec<String> = keys.into_iter().filter(|k| k.provider == Provider::Deepseek && k.set).map(|k| k.id).collect();
+        let listed = ids.clone();
+        self.stored(move |store| store.keep_quotas("balance:", &listed)).await?;
         #[cfg(test)]
         if let Some(hook) = self.routing_quotas.after_listing.lock().unwrap().as_ref() {
             hook();
         }
         let reader = self.routing_quotas.balance_reader();
-        for key in deepseek {
-            let asked = if key.source == "1password" { wanted.op_balances } else { wanted.balances };
-            let granted = key.source != "1password" && granted.contains(&(key.id.clone(), key.set_at.clone()));
-            if !(asked || granted) {
+        for id in ids {
+            let (dir, of) = (self.data_dir.clone(), id.clone());
+            let Some(entry) = tokio::task::spawn_blocking(move || KeyStore::of(&dir).entry(&of)).await?? else { continue };
+            if entry.provider != Provider::Deepseek {
                 continue;
             }
             let at = Utc::now();
-            let reading = match self.routing_key(&key.id).await {
-                Ok((_, secret)) => reader.read(&secret).await,
-                Err(_) => balance::key_unreadable(key.source),
+            let mut reading = match entry.source {
+                Source::Local(secret) => {
+                    let write = entry.version.as_ref().is_some_and(|version| granted.get(&id).is_some_and(|writes| writes.contains(version)));
+                    if !(wanted.balances || write) {
+                        continue;
+                    }
+                    reader.read(&secret).await
+                }
+                Source::OnePassword { reference } => {
+                    if !wanted.op_balances {
+                        continue;
+                    }
+                    match op::read(&KeyStore::of(&self.data_dir), &reference).await {
+                        Ok(secret) => reader.read(&secret).await,
+                        Err(_) => balance::key_unreadable("1password"),
+                    }
+                }
             };
-            self.stored(move |store| store.put_quota(&format!("balance:{}", key.id), &reading, at)).await?;
+            if let Some(version) = entry.version {
+                reading["keyVersion"] = version.into();
+            }
+            self.stored(move |store| store.put_quota(&format!("balance:{id}"), &reading, at)).await?;
         }
         Ok(())
     }
@@ -730,8 +829,8 @@ impl Workspace {
     /// what Home widgets stand to read (YN-296 PR2), never another machine's
     /// logins: their readings are the policy's to keep or drop.
     pub(crate) async fn refresh_allowances(self: &Arc<Self>, wanted: Wanted, standing: &Standing) -> Result<()> {
-        if wanted.cswap || standing.cswap {
-            self.read_cswap_quota().await?;
+        if wanted.cswap || !standing.cswap.is_empty() {
+            self.read_cswap_quota((!wanted.cswap).then_some(&standing.cswap)).await?;
         }
         if wanted.codex || !standing.codex.is_empty() {
             self.read_codex_quotas((!wanted.codex).then_some(&standing.codex)).await?;
@@ -745,7 +844,7 @@ impl Workspace {
     /// Reads the quotas `needs` names now, and keeps each with its time.
     pub(crate) async fn refresh_quotas(self: &Arc<Self>, needs: &Needs) -> Result<()> {
         if needs.cswap {
-            self.read_cswap_quota().await?;
+            self.read_cswap_quota(None).await?;
         }
         if needs.codex {
             self.read_codex_quotas(None).await?;

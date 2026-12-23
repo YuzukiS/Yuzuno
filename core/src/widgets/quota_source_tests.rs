@@ -179,8 +179,6 @@ impl Usage {
         keys.put_local("ds-b", Provider::Deepseek, Secret::new(KEY_B.into())).unwrap();
         keys.put_reference("ds-op", Provider::Deepseek, OP_REFERENCE).unwrap();
         lab.limits(|limits| limits.refresh_cooldown_seconds = 0).await;
-        // A key is kept to the second it was set: a balance counts as its from the next second on.
-        tokio::time::sleep(Duration::from_millis(1100)).await;
         Some(lab)
     }
 
@@ -384,6 +382,14 @@ async fn set_at(lab: &Usage, key: &str) -> String {
         .unwrap()
 }
 
+/// The write of `key` Core keeps a version of: what a grant names it by.
+async fn version(lab: &Usage, key: &str) -> String {
+    let (dir, key) = (lab.ws.data_dir.clone(), key.to_owned());
+    tokio::task::spawn_blocking(move || KeyStore::of(&dir).keys().unwrap().into_iter().find(|k| k.id == key).unwrap().version.unwrap())
+        .await
+        .unwrap()
+}
+
 /// Design §13 T13, and the lead's 15706: the reader reads for an active
 /// usage widget on its timed passes with no page open, and only the accounts
 /// granted; paused, deleted or restored it reads nothing for it, and a page
@@ -408,13 +414,14 @@ async fn the_reader_reads_for_a_usage_widget_only_the_accounts_granted_and_only_
     let offer = lab.offer(&id).await.unwrap();
     assert_eq!(offer.targets, ["quota:claude", "quota:codex", "quota:deepseek"]);
     let mut granted = [claude("person@example.com", None), claude("second@example.com", Some("org-1")), codex("login", LOGIN_EMAIL),
-        codex("work", WORK_EMAIL), format!("deepseek:ds-a@{}", set_at(&lab, "ds-a").await), format!("deepseek:ds-b@{}", set_at(&lab, "ds-b").await)];
+        codex("work", WORK_EMAIL), format!("deepseek:ds-a@{}", version(&lab, "ds-a").await), format!("deepseek:ds-b@{}", version(&lab, "ds-b").await)];
     granted.sort();
     assert_eq!(offer.account, granted.join(","), "each account in its scopes, and not the 1Password key");
     assert_eq!((offer.requests_per_day, offer.slots.len(), offer.accounts.len()), (288, 0, 6));
     let shown = serde_json::to_string(&offer).unwrap() + &serde_json::to_string(&tried).unwrap();
     let root = lab.root().display().to_string();
-    for absent in ["example.com", KEY_A, KEY_B, OP_REFERENCE, "ds-op", root.as_str()] {
+    let when = set_at(&lab, "ds-a").await;
+    for absent in ["example.com", KEY_A, KEY_B, OP_REFERENCE, "ds-op", root.as_str(), when.as_str()] {
         assert!(!shown.contains(absent), "{absent} is not in what the user is shown: {shown}");
     }
     lab.enable(&id).await.unwrap();
@@ -429,7 +436,8 @@ async fn the_reader_reads_for_a_usage_widget_only_the_accounts_granted_and_only_
     let granted_reads = counts(1, &[("login", 1), ("work", 1)], [1, 1, 0]);
     assert_eq!(lab.pass(true).await, granted_reads, "a widget on, no page: a timed pass reads what it was granted");
     let standing = lab.ws.stored(|store| super::standing(&*store.db.read()?)).await.unwrap();
-    assert_eq!((standing.cswap, standing.codex.len(), standing.balances.len()), (true, 2, 2), "{standing:?}");
+    assert_eq!((standing.cswap.len(), standing.codex.len(), standing.balances.len()), (2, 2, 2), "{standing:?}");
+    assert!(standing.codex.values().chain(standing.balances.values()).all(|granted| granted.len() == 1), "{standing:?}");
 
     // Paused: nothing. Resumed (an account added does not stop it): again.
     assert!(schedule::pause(&lab.ws, &id).await.unwrap());
@@ -560,13 +568,15 @@ async fn an_account_granted_that_is_gone_or_another_now_pauses_the_widget_and_no
     KeyStore::of(&lab.ws.data_dir).put_local("ds-a", Provider::Deepseek, Secret::new(KEY_A2.into())).unwrap();
     let ran = lab.tick(next()).await;
     assert_eq!(ran[0].reason.as_deref(), Some("account_changed"));
+    let offer = lab.offer(&id).await.unwrap();
+    assert!(!offer.account.contains(&claude("second@example.com", Some("org-1"))),
+        "an account a read for widgets found gone is not offered again from the older whole list: {}", offer.account);
     lab.enable(&id).await.unwrap();
     *lab.balance.lock().unwrap() = BALANCE.replace("110.00", "220.00");
     assert_eq!(lab.tick(next()).await[0].status, RunStatus::Ok);
     let snapshot = lab.snapshot(&id).await.unwrap();
     assert_eq!((value(&snapshot, "DeepSeek ds-a"), value(&snapshot, "DeepSeek ds-b")), (json!("—"), json!(110.0)),
         "the 110 read with the earlier key is not this key's: {:?}", snapshot.body);
-    tokio::time::sleep(Duration::from_millis(1100)).await;
     let before = lab.counts();
     lab.pass(true).await;
     assert_eq!(lab.since(&before).keys, [1, 1, 0]);
