@@ -223,6 +223,13 @@ pub struct CodexHome {
     pub home: String,
 }
 
+/// The Codex homes `db` lists. A Home usage widget reads them in a
+/// transaction of its own (YN-296 PR2).
+pub(crate) fn codex_homes_in(db: &rusqlite::Connection) -> Result<Vec<CodexHome>> {
+    let raw: Option<String> = db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [CODEX_KEY], |r| r.get(0)).optional()?;
+    Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+}
+
 /// Checks a list as a save takes it: ids as routing keys' ids, labels of 1
 /// to 60 characters, homes absolute folders that exist, belong to Core's
 /// user and no other user may write into, each once.
@@ -258,8 +265,7 @@ impl Store {
     }
 
     pub(crate) fn codex_homes(&self) -> Result<Vec<CodexHome>> {
-        let raw: Option<String> = self.db.read()?.query_row("SELECT value FROM workspace_meta WHERE key=?1", [CODEX_KEY], |r| r.get(0)).optional()?;
-        Ok(raw.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or_default())
+        codex_homes_in(&*self.db.read()?)
     }
 
     pub(crate) fn save_codex_homes(&self, homes: &[CodexHome]) -> Result<()> {

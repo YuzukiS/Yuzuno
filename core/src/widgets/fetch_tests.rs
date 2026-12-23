@@ -47,6 +47,7 @@ fn source(url: &str, slot: Option<&str>) -> Source {
         url: url.into(),
         headers: BTreeMap::from([("accept".into(), "application/json".into())]),
         secret_headers: slot.map(|slot| BTreeMap::from([("x-api-key".to_string(), slot.to_string())])).unwrap_or_default(),
+        show: Vec::new(),
     }
 }
 

@@ -31,11 +31,16 @@
 //!   version within the cooldown is refused. Pausing, enabling or deleting
 //!   stops the run it replaced, never one started since (`cancel_before`);
 //!   the late result of a run replaced is never written (store.rs).
+//! - **Usage widgets** (quota_source.rs, PR2) run on the same slots but send
+//!   nothing: a run shows the quota reader's readings of the accounts
+//!   granted, at the readings' own time, and a trial wakes the reader for
+//!   what it finds missing or stale. Neither waits for a request's turn.
 use super::{
     authorize,
     fetch::{Class, Failure, Plan, Reader, Reading},
     limits::{self, Limits},
     map,
+    quota_source::{self, Shown},
     secrets::Keys,
     spec::{self, Spec},
     store::{self, Authorization, Grant, OnFailure, Outcome, Paused, Run, State, Then, Trigger, Widget},
@@ -403,7 +408,14 @@ struct Prepared {
     failures: i64,
     previous: Option<Value>,
     limits: Limits,
-    plan: Result<Plan>,
+    reads: Reads,
+}
+
+/// What a run reads: a request planned under its grant, or what a usage
+/// widget's accounts show from the quota reader's readings.
+enum Reads {
+    Request(Result<Box<Plan>>),
+    Usage(Result<Shown, Failure>),
 }
 
 async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> {
@@ -418,13 +430,19 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         let grant = widget.grant.clone().with_context(|| format!("not_enabled: widget {id} has no grant"))?;
         let version = store::version(&db, &id, grant.version)?.with_context(|| format!("not_found: no version {}", grant.version))?;
         let current = widget.state == State::Active && grant.id == run_grant && widget.epoch == run_epoch;
+        let spec = spec::parse(&version.spec)?;
+        let reads = if spec.is_quota() {
+            Reads::Usage(quota_source::show(&db, &keys.routing(), &grant.account)?)
+        } else {
+            Reads::Request(authorize::refresh(&db, &keys, &widget).map(Box::new))
+        };
         Ok(Prepared {
             current,
-            spec: spec::parse(&version.spec)?,
+            spec,
             failures: widget.failures,
             previous: store::snapshot(&db, &id)?.map(|snapshot| snapshot.body),
             limits: limits::get(&db)?,
-            plan: authorize::refresh(&db, &keys, &widget),
+            reads,
         })
     })
     .await;
@@ -448,8 +466,11 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
 }
 
 async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Outcome, Then) {
-    let Prepared { spec, failures, previous, limits, plan, .. } = prepared;
+    let Prepared { spec, failures, previous, limits, reads, .. } = prepared;
     let minutes = interval(&spec, &limits);
+    // After a good read of a slot, the next slot; a refresh keeps the slot due.
+    let next_due = || (run.trigger != Trigger::Manual).then(|| parse(&run.slot))
+        .flatten().map(|slot| slot_text(slot + chrono::Duration::minutes(minutes.into())));
     // A backoff counts from `at`, when the answer came (or now, for a read
     // never sent): the time a read waited for its turn, the host or the
     // source is not taken from it.
@@ -463,9 +484,16 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
         };
         (Outcome::Failed { reason: failure.code() }, Then { next_due: None, failure: Some(then) })
     };
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(error) => return failed(&error.downcast_ref::<Failure>().cloned().unwrap_or(Failure::SourceRefused), Utc::now()),
+    let plan = match reads {
+        // A usage widget sends nothing: it shows the readings, at their time.
+        Reads::Usage(Ok(Shown { observed_at, body })) => {
+            return (Outcome::Ok { observed_at, body, point: None }, Then { next_due: next_due(), failure: None });
+        }
+        Reads::Usage(Err(failure)) => return failed(&failure, Utc::now()),
+        Reads::Request(Ok(plan)) => *plan,
+        Reads::Request(Err(error)) => {
+            return failed(&error.downcast_ref::<Failure>().cloned().unwrap_or(Failure::SourceRefused), Utc::now());
+        }
     };
     let dedup = plan.dedup.clone();
     let (read, at) = match ws.widgets.read(plan, &limits).await {
@@ -495,9 +523,7 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
             (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
         }
         Ok(mapped) => {
-            let next_due = (run.trigger != Trigger::Manual).then(|| parse(&run.slot))
-                .flatten().map(|slot| slot_text(slot + chrono::Duration::minutes(minutes.into())));
-            (Outcome::Ok { observed_at: reading.observed_at, body: mapped.body, point: mapped.point }, Then { next_due, failure: None })
+            (Outcome::Ok { observed_at: reading.observed_at, body: mapped.body, point: mapped.point }, Then { next_due: next_due(), failure: None })
         }
     }
 }
@@ -573,6 +599,10 @@ pub(crate) struct Trial {
     pub(crate) error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) retry_at: Option<String>,
+    /// A usage widget's trial woke the quota reader for what it found missing
+    /// or stale: try again once it has read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) reading: bool,
 }
 
 /// The user's one read of a version, planned and checked as every read is
@@ -583,9 +613,10 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) ->
     let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
     let (plan, spec, limits) = ws.stored(move |store| {
         let db = store.db.read()?;
-        let plan = authorize::trial(&db, &keys, &id, version)?;
         let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
-        Ok((plan, spec::parse(&stored.spec)?, limits::get(&db)?))
+        let spec = spec::parse(&stored.spec)?;
+        let plan = if spec.is_quota() { None } else { Some(authorize::trial(&db, &keys, &id, version)?) };
+        Ok((plan, spec, limits::get(&db)?))
     })
     .await?;
     {
@@ -598,6 +629,7 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) ->
         inner.trials.retain(|_, at| at.elapsed() < Duration::from_secs(300));
         inner.trials.insert(key, Instant::now());
     }
+    let Some(plan) = plan else { return usage_trial(ws, spec).await };
     let dedup = plan.dedup.clone();
     match ws.widgets.read(plan, &limits).await {
         Err(until) => bail!("rate_limited: its source asked not to be read again before {}", until.to_rfc3339()),
@@ -610,6 +642,7 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) ->
                 error: mapped.err().map(|failure| failure.code().to_owned()),
                 answer: Some(reading.body),
                 retry_at: None,
+                reading: false,
             })
         }
         Ok((Err(failure), at)) => {
@@ -622,9 +655,31 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64) ->
                 }
                 _ => None,
             };
-            Ok(Trial { ok: false, observed_at: None, answer: None, snapshot: None, error: Some(failure.code()), retry_at })
+            Ok(Trial { ok: false, observed_at: None, answer: None, snapshot: None, error: Some(failure.code()), retry_at, reading: false })
         }
     }
+}
+
+/// A usage widget's trial: what it would show if enabled now, from the
+/// readings kept, with the accounts it would be granted (`answer`). What of
+/// its scopes is missing or stale wakes the reader, as a page does; nothing
+/// else is read for it.
+async fn usage_trial(ws: &Arc<Workspace>, spec: Spec) -> Result<Trial> {
+    let routing = Keys::of(&ws.data_dir).routing();
+    let tried = ws.stored(move |store| quota_source::trial(&*store.db.read()?, &routing, &spec, Utc::now())).await?;
+    let reading = tried.due.any() && ws.routing_quotas.want(tried.due);
+    Ok(match tried.shown {
+        Ok((shown, accounts)) => Trial {
+            ok: true,
+            observed_at: Some(shown.observed_at),
+            answer: Some(json!({"accounts": accounts})),
+            snapshot: Some(shown.body),
+            error: None,
+            retry_at: None,
+            reading,
+        },
+        Err(code) => Trial { ok: false, observed_at: None, answer: None, snapshot: None, error: Some(code), retry_at: None, reading },
+    })
 }
 
 /// The user enables a version as they were offered it (authorize.rs

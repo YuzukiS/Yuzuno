@@ -736,7 +736,7 @@ mod tests {
         assert_eq!(sorted, kept, "only its tools are listed");
         let everything = crate::collaboration_store::tool_definitions().len();
         assert_eq!(other.list_all_tools().await.unwrap().len(), everything, "another Agent lists every tool");
-        for tool in ["job_submit", "task_dispatch", "merge_enqueue", "github_pr_submit", "cleanup_restore"] {
+        for tool in ["job_submit", "task_dispatch", "merge_enqueue", "github_pr_submit", "cleanup_restore", "widget_draft", "widget_get"] {
             let refused = reader.call_tool(call(tool, json!({}))).await.unwrap();
             assert_eq!(refused.is_error, Some(true), "{tool}");
             let error = refused.structured_content.unwrap()["error"].as_str().unwrap().to_owned();

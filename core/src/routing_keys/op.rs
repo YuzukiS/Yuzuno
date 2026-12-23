@@ -164,8 +164,15 @@ async fn ready(store: &Store) -> Result<Secret, Unavailable> {
     Ok(token)
 }
 
+/// Each read of a 1Password key a test build began, for a test to see that
+/// none was (a Home usage widget never has one read, YN-296 PR2).
+#[cfg(test)]
+pub(crate) static READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Reads the key `reference` names, once, into memory.
 pub async fn read(store: &Store, reference: &str) -> Result<Secret, Unavailable> {
+    #[cfg(test)]
+    READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let token = ready(store).await?;
     match run(&["read", "--no-newline", reference], Some(&token)).await {
         Ok(Some(output)) if output.status.success() => {

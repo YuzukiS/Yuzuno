@@ -327,7 +327,7 @@ async fn the_allowances_show_every_account_and_key_and_never_a_key_email_or_othe
     // Another machine's login, which only the policy reads: an allowance read never drops it.
     ws.store.put_quota("machine:m-1", &json!({"name": "devbox", "claude": {"week": {"leftPct": 9.0}}}), Utc::now()).unwrap();
 
-    ws.refresh_allowances(Wanted { cswap: true, codex: false, balances: true, op_balances: false }).await.unwrap();
+    ws.refresh_allowances(Wanted { cswap: true, codex: false, balances: true, op_balances: false }, &Standing::default()).await.unwrap();
     assert_eq!(deepseek.requests().len(), 1, "the local key's balance only: a 1Password key waits for the list to open");
     assert_eq!(machines_view(&ws.store.quotas().unwrap(), Utc::now()).as_array().unwrap().len(), 1, "the machine's reading stays");
 
