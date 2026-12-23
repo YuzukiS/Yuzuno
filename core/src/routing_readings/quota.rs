@@ -61,6 +61,10 @@ pub(crate) struct State {
     /// Where a test reads DeepSeek balances instead of DeepSeek.
     #[cfg(test)]
     pub(crate) balance_reader: Mutex<Option<balance::Reader>>,
+    /// What a test does once a pass has listed the keys, before it reads
+    /// one: a key switched in between (YN-296 PR2).
+    #[cfg(test)]
+    pub(crate) after_listing: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 #[derive(Default)]
@@ -701,6 +705,10 @@ impl Workspace {
         let deepseek: Vec<_> = keys.into_iter().filter(|k| k.provider == Provider::Deepseek && k.set).collect();
         let ids: Vec<String> = deepseek.iter().map(|k| k.id.clone()).collect();
         self.stored(move |store| store.keep_quotas("balance:", &ids)).await?;
+        #[cfg(test)]
+        if let Some(hook) = self.routing_quotas.after_listing.lock().unwrap().as_ref() {
+            hook();
+        }
         let reader = self.routing_quotas.balance_reader();
         for key in deepseek {
             let asked = if key.source == "1password" { wanted.op_balances } else { wanted.balances };

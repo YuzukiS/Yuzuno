@@ -36,7 +36,10 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{atomic::Ordering, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tower::ServiceExt;
@@ -52,9 +55,10 @@ const OTHER_EMAIL: &str = "other-home@example.com";
 const BALANCE: &str = r#"{"is_available":true,"balance_infos":[
     {"currency":"CNY","total_balance":"110.00","granted_balance":"10.00","topped_up_balance":"100.00"}]}"#;
 
-/// A stub Codex: logs which home each read is of, names the account in that
-/// home's `email` file (the host's own login's is `login-email`), and has
-/// 30% of the week used at the login, 50% in a listed home.
+/// A stub Codex: logs which home each read is of (`codex-calls`) and each
+/// request for its limits (`codex-limits`), names the account in that home's
+/// `email` file (the host's own login's is `login-email`), and has 30% of the
+/// week used at the login, 50% in a listed home.
 const CODEX: &str = r#"
 import json, os, sys
 root = "ROOT"
@@ -73,6 +77,8 @@ for line in sys.stdin:
     if m == "account/read":
         result = {"account": {"type": "chatgpt", "email": email, "planType": "plus"}} if email else {"account": None}
     elif m == "account/rateLimits/read":
+        with open(os.path.join(root, "codex-limits"), "a") as log:
+            log.write(name + "\n")
         result = {"rateLimits": {"limitId": "codex",
             "secondary": {"usedPercent": used, "windowDurationMins": 10080, "resetsAt": 1794500000}}}
     else:
@@ -126,6 +132,8 @@ struct Usage {
     ws: Arc<Workspace>,
     deepseek: stand_in::Server,
     balance: Arc<Mutex<String>>,
+    /// How long the DeepSeek stand-in waits before it answers, in ms.
+    slow: Arc<AtomicU64>,
 }
 
 fn open(data: &Path, root: &Path, deepseek: &stand_in::Server) -> Arc<Workspace> {
@@ -153,11 +161,14 @@ impl Usage {
         let root = dir.path().to_path_buf();
         script(&root.join("codex"), &format!("#!{}\n{}", python.display(), CODEX.replace("ROOT", &root.display().to_string())));
         script(&root.join("cswap"), &format!("#!/bin/sh\necho x >> '{0}/cswap-calls'\ncat '{0}/list.json'\n", root.display()));
-        let balance = Arc::new(Mutex::new(BALANCE.to_owned()));
-        let answering = balance.clone();
-        let deepseek = stand_in::serve(move |_, _| Answer::ok(answering.lock().unwrap().clone()));
+        let (balance, slow) = (Arc::new(Mutex::new(BALANCE.to_owned())), Arc::new(AtomicU64::new(0)));
+        let (answering, waiting) = (balance.clone(), slow.clone());
+        let deepseek = stand_in::serve(move |_, _| Answer {
+            wait: Duration::from_millis(waiting.load(Ordering::SeqCst)),
+            ..Answer::ok(answering.lock().unwrap().clone())
+        });
         let ws = open(&root.join("data"), &root, &deepseek);
-        let lab = Usage { dir, ws, deepseek, balance };
+        let lab = Usage { dir, ws, deepseek, balance, slow };
         lab.accounts(&two_accounts());
         lab.ws.store.save_cswap_settings(&CswapSettings { command: root.join("cswap").display().to_string() }).unwrap();
         lab.sign_in("login", LOGIN_EMAIL);
@@ -222,6 +233,20 @@ impl Usage {
         let heads = self.deepseek.requests();
         let with = |keys: &[&str]| heads.iter().filter(|head| keys.iter().any(|key| head.contains(key))).count();
         Counts { cswap: lines("cswap-calls").len(), codex, keys: [with(&[KEY_A, KEY_A2]), with(&[KEY_B]), with(&[KEY_C])] }
+    }
+
+    /// The requests for a Codex login's limits so far, by home.
+    fn limit_reads(&self) -> BTreeMap<String, usize> {
+        let mut reads = BTreeMap::new();
+        for home in fs::read_to_string(self.root().join("codex-limits")).unwrap_or_default().lines() {
+            *reads.entry(home.to_owned()).or_insert(0) += 1;
+        }
+        reads
+    }
+
+    /// The DeepSeek balance reads so far made with `key`.
+    fn reads_with(&self, key: &str) -> usize {
+        self.deepseek.requests().iter().filter(|head| head.contains(key)).count()
     }
 
     /// What was read since `before`.
@@ -300,7 +325,7 @@ impl Usage {
 
     /// Core stops and starts again on the same folder: nothing stays in memory.
     async fn restart(self) -> Usage {
-        let Usage { dir, ws, deepseek, balance } = self;
+        let Usage { dir, ws, deepseek, balance, slow } = self;
         for _ in 0..250 {
             if Arc::strong_count(&ws) == 1 {
                 break;
@@ -310,7 +335,7 @@ impl Usage {
         let data = ws.data_dir.clone();
         drop(ws);
         let ws = open(&data, dir.path(), &deepseek);
-        Usage { dir, ws, deepseek, balance }
+        Usage { dir, ws, deepseek, balance, slow }
     }
 }
 
@@ -673,4 +698,272 @@ async fn a_usage_widget_is_never_planned_as_a_request_and_a_grant_names_only_acc
     assert_eq!(quota::codex_fingerprint(" Person@Example.com"), quota::codex_fingerprint("person@example.com"));
     assert_ne!(quota::codex_fingerprint("person@example.com"), routing_accounts::fingerprint("person@example.com", None));
     assert_eq!(spec::QUOTA_MINUTES, 5);
+}
+
+/// What `now` counts beyond `before`, by home.
+fn more(now: &BTreeMap<String, usize>, before: &BTreeMap<String, usize>) -> BTreeMap<String, usize> {
+    now.iter().filter_map(|(home, n)| {
+        let more = n - before.get(home).copied().unwrap_or(0);
+        (more > 0).then(|| (home.clone(), more))
+    }).collect()
+}
+
+fn homes(counts: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    counts.iter().map(|(home, n)| (home.to_string(), *n)).collect()
+}
+
+/// Task comment 15742 ①: a key set again within the second it was granted
+/// in, or removed and set again, is another key, though the time it was set
+/// is the same to the second. The grant does not hold for it, and the reader
+/// never reads the new key for the widget.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_set_again_within_the_second_it_was_granted_is_another_key() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Balances", 5, &["deepseek"])).await;
+    let keys = KeyStore::of(&lab.ws.data_dir);
+    let mut at = Utc::now();
+    for removed in [false, true] {
+        let mut tries = 0;
+        loop {
+            keys.put_local("ds-a", Provider::Deepseek, Secret::new(KEY_A.into())).unwrap();
+            let granted = set_at(&lab, "ds-a").await;
+            lab.enable(&id).await.unwrap();
+            if removed {
+                assert!(keys.remove("ds-a").unwrap());
+            }
+            keys.put_local("ds-a", Provider::Deepseek, Secret::new(KEY_A2.into())).unwrap();
+            if set_at(&lab, "ds-a").await == granted {
+                break;
+            }
+            tries += 1;
+            assert!(tries < 10, "the key was never granted and set again within one second");
+        }
+        *lab.balance.lock().unwrap() = BALANCE.replace("110.00", "220.00");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let before = lab.reads_with(KEY_A2);
+        lab.pass(true).await;
+        assert_eq!(lab.reads_with(KEY_A2), before, "removed: {removed}: the key set since the grant is never read for the widget");
+        at += Span::minutes(5);
+        let ran = lab.tick(at).await;
+        assert_eq!((ran[0].status, ran[0].reason.as_deref()), (RunStatus::Failed, Some("account_changed")), "removed: {removed}");
+        if let Some(snapshot) = lab.snapshot(&id).await {
+            assert_ne!(value(&snapshot, "DeepSeek ds-a"), json!(220.0), "the new key's balance never shows under the earlier grant");
+        }
+        *lab.balance.lock().unwrap() = BALANCE.to_owned();
+    }
+}
+
+/// Task comment 15742 ①: the reader lists the keys, then reads one. A key
+/// switched in between, to 1Password, to another provider or set again, is
+/// not the key granted: nothing is read with it for the widget, and
+/// 1Password is never asked. A page keeps its own leave: local keys when it
+/// shows them, 1Password ones only when it is opened to read them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_switched_after_the_reader_listed_it_is_never_read_for_a_widget() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Balances", 5, &["deepseek"])).await;
+    let dir = lab.ws.data_dir.clone();
+    let switch = |how: &'static str| {
+        let (dir, done) = (dir.clone(), AtomicBool::new(false));
+        *lab.ws.routing_quotas.after_listing.lock().unwrap() = Some(Box::new(move || {
+            if done.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let keys = KeyStore::of(&dir);
+            match how {
+                "1Password" => keys.put_reference("ds-b", Provider::Deepseek, OP_REFERENCE).map(drop).unwrap(),
+                "another provider" => keys.put_local("ds-b", Provider::Openai, Secret::new(KEY_C.into())).map(drop).unwrap(),
+                _ => keys.put_local("ds-b", Provider::Deepseek, Secret::new(KEY_C.into())).map(drop).unwrap(),
+            }
+        }));
+    };
+    let mut at = Utc::now();
+    for how in ["1Password", "another provider", "set again"] {
+        KeyStore::of(&dir).put_local("ds-b", Provider::Deepseek, Secret::new(KEY_B.into())).unwrap();
+        lab.enable(&id).await.unwrap();
+        switch(how);
+        let (asked, with_c, with_a) = (crate::routing_keys::op::READS.load(Ordering::SeqCst), lab.reads_with(KEY_C), lab.reads_with(KEY_A));
+        lab.pass(true).await;
+        assert_eq!(crate::routing_keys::op::READS.load(Ordering::SeqCst), asked, "{how}: 1Password is never asked for a widget");
+        assert_eq!(lab.reads_with(KEY_C), with_c, "{how}: nothing is read with the key it is now");
+        assert_eq!(lab.reads_with(KEY_A), with_a + 1, "{how}: the other key granted is read");
+        at += Span::minutes(5);
+        assert_eq!(lab.tick(at).await[0].reason.as_deref(), Some("account_changed"), "{how}");
+    }
+
+    // A page that shows the allowances reads local keys; one switched to
+    // 1Password since it was listed is not read while the page is not opened
+    // to read 1Password keys, and is when it is.
+    KeyStore::of(&dir).put_local("ds-b", Provider::Deepseek, Secret::new(KEY_B.into())).unwrap();
+    switch("1Password");
+    let asked = crate::routing_keys::op::READS.load(Ordering::SeqCst);
+    lab.ws.routing_quotas.asked(Wanted { balances: true, ..Wanted::default() });
+    lab.pass(false).await;
+    assert_eq!(crate::routing_keys::op::READS.load(Ordering::SeqCst), asked, "a page not opened to read 1Password keys");
+    *lab.ws.routing_quotas.after_listing.lock().unwrap() = None;
+    lab.ws.routing_quotas.asked(Wanted { op_balances: true, ..Wanted::default() });
+    lab.pass(false).await;
+    assert!(crate::routing_keys::op::READS.load(Ordering::SeqCst) > asked, "a page opened to read them still does");
+}
+
+/// Task comment 15742 ①: a balance read with a key that is set again while
+/// the read is under way answers after: it is never shown as the new key's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_balance_read_with_an_earlier_key_that_answers_late_never_shows_as_the_new_keys() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Balances", 5, &["deepseek"])).await;
+    lab.enable(&id).await.unwrap();
+    lab.slow.store(1500, Ordering::SeqCst);
+    let ws = lab.ws.clone();
+    let pass = tokio::spawn(async move { ws.quota_pass(true).await });
+    for _ in 0..100 {
+        if lab.reads_with(KEY_A) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lab.reads_with(KEY_A), 1, "the read with the earlier key is under way");
+    KeyStore::of(&lab.ws.data_dir).put_local("ds-a", Provider::Deepseek, Secret::new(KEY_A2.into())).unwrap();
+    lab.enable(&id).await.unwrap();
+    lab.slow.store(0, Ordering::SeqCst);
+    pass.await.unwrap();
+    let at = Utc::now();
+    assert_eq!(lab.tick(at).await[0].status, RunStatus::Ok);
+    assert_eq!(value(&lab.snapshot(&id).await.unwrap(), "DeepSeek ds-a"), json!("—"), "the earlier key's balance, answered late");
+    *lab.balance.lock().unwrap() = BALANCE.replace("110.00", "220.00");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    lab.pass(true).await;
+    assert_eq!(lab.reads_with(KEY_A2), 1);
+    assert_eq!(lab.tick(at + Span::minutes(5)).await[0].status, RunStatus::Ok);
+    assert_eq!(value(&lab.snapshot(&id).await.unwrap(), "DeepSeek ds-a"), json!(220.0));
+}
+
+/// Task comment 15742 ②: a Codex home signed in to another account is never
+/// asked for that account's quota for a widget granted the earlier one,
+/// however many passes go by before the widget runs again, and no reading
+/// gives the new account a week. The widget still pauses as account_changed.
+/// A page that reads every login reads it once a pass, for itself and the
+/// widget.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widget_never_asks_for_the_quota_of_another_account_signed_in_to_a_home_it_was_granted() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Codex", 60, &["codex"])).await;
+    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    lab.pass(false).await;
+    lab.enable(&id).await.unwrap();
+    let start = Utc::now();
+    assert_eq!(lab.tick(start).await[0].status, RunStatus::Ok);
+
+    lab.sign_in("work", OTHER_EMAIL);
+    let (before, limits) = (lab.counts(), lab.limit_reads());
+    for _ in 0..3 {
+        lab.pass(true).await;
+    }
+    assert_eq!(lab.since(&before).codex, homes(&[("login", 3), ("work", 3)]), "each pass asks each granted home whose login it is");
+    assert_eq!(more(&lab.limit_reads(), &limits), homes(&[("login", 3)]), "and the quota of the account granted only");
+    let other = quota::codex_fingerprint(OTHER_EMAIL);
+    for (source, reading, _) in lab.kept() {
+        assert!(!(reading["fingerprint"] == other.as_str() && reading["week"].is_object()), "{source} gives the new account a week: {reading}");
+    }
+    let ran = lab.tick(start + Span::minutes(60)).await;
+    assert_eq!((ran[0].status, ran[0].reason.as_deref()), (RunStatus::Failed, Some("account_changed")));
+    assert_eq!(lab.pass(true).await, Counts::default(), "paused: nothing is read for it");
+
+    // Enabled again for the account there now; a page shows the allowances:
+    // each login is read once a pass, its quota with it, for both.
+    lab.enable(&id).await.unwrap();
+    lab.ws.routing_quotas.asked(Wanted::default());
+    let (before, limits) = (lab.counts(), lab.limit_reads());
+    lab.pass(true).await;
+    assert_eq!(lab.since(&before).codex, homes(&[("login", 1), ("work", 1)]));
+    assert_eq!(more(&lab.limit_reads(), &limits), homes(&[("login", 1), ("work", 1)]));
+    assert_eq!(lab.tick(start + Span::minutes(120)).await[0].status, RunStatus::Ok);
+    assert_eq!(value(&lab.snapshot(&id).await.unwrap(), "Home work"), json!(50.0));
+}
+
+/// Task comment 15742 ②: what the routing policy reads of every login it
+/// needs is the widget's read too: once a pass, the quota of an account
+/// signed in since included, as the policy needs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widget_shares_what_the_policy_reads_of_every_login() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Usage", 60, &["claude", "codex"])).await;
+    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    lab.pass(false).await;
+    lab.enable(&id).await.unwrap();
+    let policy = json!({"enabled": true, "candidates": [
+        {"enabled": true, "harness": "claude", "credential": {"kind": "pool"}, "conditions": []},
+        {"enabled": true, "harness": "codex", "credential": {"kind": "codexHome"}, "conditions": [{"kind": "quota"}]}]});
+    lab.ws.store.save_routing_policy(0, policy).unwrap().unwrap();
+    lab.sign_in("work", OTHER_EMAIL);
+    let (before, limits) = (lab.counts(), lab.limit_reads());
+    lab.pass(true).await;
+    assert_eq!(lab.since(&before), counts(1, &[("login", 1), ("work", 1)], [0, 0, 0]), "once, for the policy and the widget");
+    assert_eq!(more(&lab.limit_reads(), &limits), homes(&[("login", 1), ("work", 1)]), "the policy reads every login's quota");
+    assert_eq!(lab.tick(Utc::now()).await[0].reason.as_deref(), Some("account_changed"));
+}
+
+/// Task comment 15742 ②: claude-swap lists every account in one command. Read
+/// for a usage widget alone, the usage of only the accounts granted is kept,
+/// and the list pages and the policy read stays as they read it, never a
+/// part of it standing for the whole. A page, or the policy, still reads the
+/// whole list, and a widget then reads nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widget_alone_keeps_only_the_claude_accounts_it_was_granted() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Claude", 5, &["claude"])).await;
+    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    lab.pass(false).await;
+    lab.enable(&id).await.unwrap();
+    let listed = |lab: &Usage| lab.kept().into_iter().find(|(source, _, _)| source == "cswap").map(|(_, reading, at)| (reading, at));
+    let whole = listed(&lab).unwrap();
+
+    let mut three = two_accounts();
+    three.push(account(3, "third@example.com", None, Some(50.0)));
+    lab.accounts(&three);
+    let third = routing_accounts::fingerprint("third@example.com", None);
+    assert_eq!(lab.pass(true).await.cswap, 1);
+    for (source, reading, _) in lab.kept() {
+        assert!(!reading.to_string().contains(&third), "{source} keeps an account not granted: {reading}");
+    }
+    assert_eq!(listed(&lab), Some(whole), "the list pages and the policy read is as they read it");
+    assert_eq!(lab.tick(Utc::now()).await[0].status, RunStatus::Ok);
+    let snapshot = lab.snapshot(&id).await.unwrap();
+    assert_eq!(labels(&snapshot), ["Claude #1", "Claude #2"]);
+
+    // A page reads the whole list, a widget nothing more; the third account is there for the page.
+    lab.ws.routing_quotas.asked(Wanted { cswap: true, ..Wanted::default() });
+    assert_eq!(lab.pass(true).await.cswap, 1);
+    assert!(listed(&lab).unwrap().0.to_string().contains(&third));
+}
+
+/// Task comment 15742 ②: how the user sees an account added to a scope. The
+/// widget shows only what it was granted; the user's trial reads its scopes
+/// whole, as a page does, and lists every account there now, and enabling
+/// it again grants them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_added_shows_in_the_trial_and_is_granted_by_enabling_again() {
+    let Some(lab) = Usage::new().await else { return };
+    let id = lab.draft(usage("Usage", 5, &["claude", "codex"])).await;
+    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    lab.pass(false).await;
+    lab.enable(&id).await.unwrap();
+    let mut three = two_accounts();
+    three.push(account(3, "third@example.com", None, Some(50.0)));
+    lab.accounts(&three);
+    lab.home("other", OTHER_EMAIL);
+    lab.save_homes(&["work", "other"]);
+    lab.pass(true).await;
+    // Readings older than the reader keeps them fresh: what a trial finds a while later.
+    let old = (Utc::now() - Span::minutes(11)).to_rfc3339();
+    lab.sql("UPDATE routing_quotas SET observed_at=?1", vec![old]).await;
+    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    assert!(tried.reading, "the trial reads its scopes whole: {tried:?}");
+    lab.pass(false).await;
+    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let offered: Vec<String> = tried.answer.unwrap()["accounts"].as_array().unwrap().iter().map(|a| a["label"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(offered, ["Claude #1", "Claude #2", "Claude #3", "Codex", "Home work", "Home other"]);
+    lab.enable(&id).await.unwrap();
+    assert_eq!(lab.tick(Utc::now()).await[0].status, RunStatus::Ok);
+    assert_eq!(labels(&lab.snapshot(&id).await.unwrap()), ["Claude #1", "Claude #2", "Claude #3", "Codex", "Home work", "Home other"]);
 }
