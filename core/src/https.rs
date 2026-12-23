@@ -21,7 +21,9 @@ pub(crate) fn roots() -> rustls::RootCertStore {
     rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() }
 }
 
-fn connector<C>(roots: rustls::RootCertStore, inner: C) -> Result<HttpsConnector<C>> {
+/// TLS over `inner`, which only connects; a widget read pins its addresses
+/// in its own (widgets/fetch.rs).
+pub(crate) fn connector<C>(roots: rustls::RootCertStore, inner: C) -> Result<HttpsConnector<C>> {
     let tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .context("TLS")?
