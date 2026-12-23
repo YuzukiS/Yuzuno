@@ -1,0 +1,299 @@
+/* Home's background widgets (YN-296): Home's own card, with its state, its
+   data and its review. Colours and type come from Home's tokens. */
+.home-bg-tag {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.home-bg-tag.is-draft,
+.home-bg-tag.is-paused {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--home-soft);
+  font-weight: 600;
+}
+.home-bg-tag.is-paused {
+  color: var(--home-attention-ink);
+}
+.home-bg-widget.is-draft {
+  border-style: dashed;
+}
+.home-bg-state,
+.home-bg-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  color: var(--home-ink-2);
+  overflow-wrap: anywhere;
+}
+.home-bg-state.is-attention {
+  color: var(--home-attention-ink);
+}
+.home-bg-state.is-error,
+.home-bg-note.is-error {
+  color: var(--home-error-ink);
+}
+.home-bg-state > span,
+.home-bg-note > span {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.home-bg-state .quiet-button,
+.home-bg-note .quiet-button {
+  flex: none;
+}
+.home-bg-data {
+  min-width: 0;
+  margin-top: 8px;
+}
+/* Past its time: the chart loses its colour, the words keep their contrast,
+   and the "Data as of" line says it expired. */
+.home-bg-widget.is-stale .home-bg-data :is(.brief-chart, .recharts-wrapper) {
+  filter: grayscale(1);
+}
+.home-bg-empty {
+  margin: 8px 0 0;
+  color: var(--home-ink-2);
+}
+.home-bg-widget .home-summary-byline {
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.home-bg-source,
+.home-bg-next,
+.home-bg-attribution {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* "Next 09:15 PM" is one phrase: the footer wraps between its parts, never inside a time. */
+.home-bg-next {
+  white-space: nowrap;
+}
+.home-bg-line {
+  margin-top: 8px;
+}
+.home-bg-attribution a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.home-bg-draft-actions {
+  margin-left: auto;
+}
+
+/* The review before enabling a version. */
+.home-bg-review-sub {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.home-bg-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0 0 12px;
+}
+.home-bg-facts dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.home-bg-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.home-bg-url {
+  font-size: 0.92em;
+  word-break: break-all;
+}
+.home-bg-keys,
+.home-bg-accounts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-keys li {
+  display: grid;
+  gap: 4px;
+}
+.home-bg-scope {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--home-soft);
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.home-bg-accounts-note {
+  margin: 0 0 6px;
+}
+.home-bg-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-weight: 600;
+}
+.home-bg-key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px 8px;
+}
+.home-bg-key-form label {
+  display: grid;
+  flex: 1 1 16em;
+  gap: 3px;
+  min-width: 0;
+}
+.home-bg-key-form input {
+  min-width: 0;
+}
+.home-bg-key-form .home-note,
+.home-bg-key-form .inline-error {
+  flex-basis: 100%;
+}
+.home-bg-key-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.home-bg-warn {
+  margin: 6px 0;
+  color: var(--home-attention-ink);
+}
+.home-bg-diff h4 {
+  margin: 0 0 6px;
+}
+.home-bg-diff pre,
+.home-bg-definition pre,
+.home-bg-answer pre {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.home-bg-diff .is-add {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+}
+.home-bg-diff .is-del {
+  background: color-mix(in srgb, var(--home-error, var(--coral)) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.home-bg-definition,
+.home-bg-trial,
+.home-bg-diff {
+  margin: 10px 0 0;
+}
+.home-bg-trial-view {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--home-surface, var(--paper));
+}
+.home-bg-review .modal-actions {
+  flex-wrap: wrap;
+}
+@media (max-width: 560px) {
+  .home-bg-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .home-bg-facts dd {
+    margin-bottom: 8px;
+  }
+  .home-bg-review .modal-actions > button {
+    flex: 1 1 100%;
+    min-height: 40px;
+  }
+  /* A card's own actions are a finger's target too. */
+  .home-bg-state,
+  .home-bg-note {
+    align-items: center;
+  }
+  .home-bg-state .quiet-button,
+  .home-bg-note .quiet-button,
+  .home-bg-draft-actions > button {
+    min-height: 40px;
+  }
+}
+
+/* Settings → Home widgets: a key's row keeps the settings list's rhythm;
+   replacing or removing it opens in the row, under its words. */
+.widget-key-row .settings-row-main,
+.widget-key-add .settings-row-main {
+  gap: 5px;
+}
+.widget-key-row .settings-row-title {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.widget-key-earlier {
+  color: var(--ink);
+  font-weight: 550;
+}
+.widget-key-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.widget-key-confirm > span {
+  flex-basis: 100%;
+}
+.widget-key-new {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  width: 100%;
+}
+.widget-key-new label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.widget-key-new input {
+  min-width: 0;
+}
+.widget-key-new-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .widget-key-row {
+    flex-wrap: wrap;
+  }
+  .widget-key-row .settings-row-action {
+    justify-content: flex-start;
+    padding-left: 0;
+  }
+  .widget-key-new {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .widget-key-new-actions > button {
+    flex: 1 1 0;
+    min-height: 40px;
+  }
+  /* Every action here (a key row's, Add a key, Save limits) is a finger's target. */
+  .widget-settings button {
+    min-height: 40px;
+  }
+}
