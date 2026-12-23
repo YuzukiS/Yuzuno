@@ -117,6 +117,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if !has {
         db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN answer_only INTEGER")?;
     }
+    // detail (R-118, detail.rs): the whole answer under a note, as JSON;
+    // NULL for a note without one, as every note before it. Older Cores
+    // ignore it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_request_notes') WHERE name='detail')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_request_notes ADD COLUMN detail TEXT")?;
+    }
     Ok(())
 }
 
@@ -148,6 +156,7 @@ pub(crate) fn tool_definition() -> Value {
                 files as the user wrote them, links the two both ways (on the user's page too), sends it to you as a request to route or \
                 answer, and keeps your note here as the reply to #m. #m then takes back nothing this request delivered. Goes with request \
                 and note alone; the same follow-up again finds the request it opened, never a second."},
+            "detail":detail_schema(),
             "suggestedFollowUps":crate::collaboration_store::suggested_follow_ups::answer_schema(),
             "routes":{"type":"array","minItems":1,"maxItems":MAX_ROUTES,"description":"Required, with title, unless replyTo answers \
                 follow-ups alone, or splitFollowUp opens one as its own request.","items":{"type":"object","additionalProperties":false,"required":["kind","why"],"properties":{
@@ -162,6 +171,34 @@ pub(crate) fn tool_definition() -> Value {
                 "agentId":{"type":"string","description":"card: an open member of the Project, not an executor."},
                 "cardKey":{"type":"string","description":"existing: the card's section key, its task's key in lowercase."}}}}}}
     })
+}
+
+/// A note's detail (R-118, detail.rs). Its rules are said here, not in the
+/// tool's description, which has no room left.
+fn detail_schema() -> Value {
+    use super::detail::{DISPLAY, MAX_CHARS, MAX_NUMBER, MAX_POINTS, MAX_UI_BYTES, MAX_UI_COMPONENTS};
+    let markdown = |what: &str| json!({"type":"string","minLength":1,"description":what});
+    json!({"type":"object","additionalProperties":false,
+        "description":format!("Optional: only when one or two sentences cannot carry the answer. The whole answer under your note, which \
+            the user opens in place on the request's card; only Home reads it (no receipt, task, message or mail repeats it), so your \
+            chat needs a sentence only. note still states the conclusion, and with points the numbers you recommend. At least one of \
+            text, points and ui; text and the points' titles and texts at most {MAX_CHARS} characters together. Research or data to \
+            keep, anything the user acts in, or more is a report. A choice or approval is an Ask: open it under a card of this \
+            request first, then name it in ask. Sent again with the same note (and replyTo), the note recorded first keeps its detail."),
+        "properties":{
+            "text":markdown("Markdown, shown first."),
+            "points":{"type":"array","minItems":1,"maxItems":MAX_POINTS,"description":"What the user decides by, each by the number \
+                they answer with: keep the numbers an earlier reply gave the same items. Shown in the order of n.",
+                "items":{"type":"object","additionalProperties":false,"required":["n","title","text"],"properties":{
+                    "n":{"type":"integer","minimum":1,"maximum":MAX_NUMBER},
+                    "title":{"type":"string","minLength":1,"maxLength":MAX_LINE},
+                    "verdict":{"type":"string","enum":["yes","later","no"],"description":"What you recommend: do it, later, or not."},
+                    "text":markdown("Markdown: what it is for and what it costs.")}}},
+            "ui":{"type":"object","description":format!("One small display-only yuzuno-ui spec {{root, elements}}, as a reply's block \
+                (yuzuno_guide topic results): {}; at most {MAX_UI_COMPONENTS} components and {MAX_UI_BYTES} bytes. Checked by the \
+                result validator; one it cannot check is left out, the reply kept.", DISPLAY.join(", "))},
+            "ask":{"type":"string","description":"The key of an open Ask on one of this request's cards where the decision is made, \
+                linked to its current round. One Core cannot link is left out, the reply kept."}}})
 }
 
 /// A card route's materials (YN-135): task_dispatch's, except that baseSha
@@ -328,6 +365,9 @@ struct Call {
     /// (R-86 ③): they take back nothing the request delivered. Only with
     /// replyTo alone.
     answer_only: bool,
+    /// The whole answer under the note (R-118, detail.rs), as checked so far;
+    /// None for a note alone. Never with a split.
+    detail: Option<super::detail::Detail>,
 }
 
 /// A short line: not only blank, at most MAX_LINE characters once its
@@ -357,7 +397,7 @@ fn request_number(value: Option<&Value>) -> Result<i64> {
 fn parse(input: &Value) -> Result<Call> {
     let object = input.as_object().context("invalid_input: expected an object")?;
     if let Some(key) = object.keys().find(|key| {
-        !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp" | "suggestedFollowUps" | "answerOnly")
+        !matches!(key.as_str(), "request" | "title" | "note" | "routes" | "replyTo" | "splitFollowUp" | "suggestedFollowUps" | "answerOnly" | "detail")
     }) {
         bail!("invalid_input: unknown argument {key}");
     }
@@ -390,21 +430,23 @@ fn parse(input: &Value) -> Result<Call> {
     if let Some(given) = input.get("splitFollowUp") {
         let m = given.as_i64().filter(|m| *m > 0)
             .with_context(|| format!("invalid_input: splitFollowUp is {given}; a follow-up's number is a whole number from 1"))?;
-        if let Some(key) = ["title", "routes", "replyTo", "suggestedFollowUps"].into_iter().find(|key| input.get(*key).is_some()) {
+        if let Some(key) = ["title", "routes", "replyTo", "suggestedFollowUps", "detail"].into_iter().find(|key| input.get(*key).is_some()) {
             bail!("invalid_input: splitFollowUp goes with request and note alone, not {key}: route the new request with its own call once \
                 it is open. Nothing was opened");
         }
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m), suggested: None, answer_only });
+        return Ok(Call { n, title: None, note, reply_to: Some(vec![m]), routes: vec![], split: Some(m), suggested: None, answer_only,
+            detail: None });
     }
     let reply_to = reply_to(input.get("replyTo"))?;
+    let detail = super::detail::parse(input.get("detail"))?;
     // An answer to follow-ups alone (R-45): request, note and replyTo, no
     // title or routes. Anything else is a routing call, as before.
     if reply_to.is_some() && input.get("routes").is_none() {
         ensure!(input.get("title").is_none(),
             "invalid_input: an answer alone (replyTo without routes) keeps the request's title; leave title out, or send it with the routes");
         let note = line(input, "note", "")?;
-        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None, suggested, answer_only });
+        return Ok(Call { n, title: None, note, reply_to, routes: vec![], split: None, suggested, answer_only, detail });
     }
     let title = line(input, "title", "")?;
     let note = line(input, "note", "")?;
@@ -417,7 +459,7 @@ fn parse(input: &Value) -> Result<Call> {
             delivers with its result, which takes them (task_submit_result suggestedFollowUps). Here they go only with an answer \
             route, or with replyTo naming the newest follow-up of a request answered with no card. Nothing was routed");
     }
-    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None, suggested, answer_only })
+    Ok(Call { n, title: Some(title), note, reply_to, routes, split: None, suggested, answer_only, detail })
 }
 
 /// replyTo (R-45): absent, or one or more follow-up numbers, each a whole
@@ -595,8 +637,10 @@ pub(super) fn ctx_of(db: &Connection, row: &RouteRow) -> Result<Ctx> {
 /// Checks the call against the request's recorded routes and records it, in
 /// one transaction under the request's gate: its title, its note when it
 /// says something new, and the routes not recorded before. A route given
-/// again must be the one recorded at its index.
-fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
+/// again must be the one recorded at its index. With it, what the answer
+/// tells of the note's detail (R-118): a part left out, or the detail of the
+/// same note recorded before kept.
+fn record(store: &Store, actor: &str, call: &Call) -> Result<(Ctx, Vec<String>)> {
     let mut writer = store.db.write()?;
     let tx = writer.transaction()?;
     let project = desk(&tx, actor)?;
@@ -661,31 +705,37 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
     // An answer's suggestions (R-72) are its note's: the same words with other suggestions are a new note for a new answer
     // route, and refused for an answer recorded before, which never changes; left out, a call sent again is the same as
     // before.
-    let last: Option<(i64, String, Option<String>)> = tx
-        .query_row("SELECT n,note,suggested FROM project_request_notes WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [&request.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+    // A note's detail (R-118) is no part of what makes it the same: said
+    // again with another detail, it is the same note, which keeps the detail
+    // it was recorded with, as the answer's notice says.
+    let last: Option<(i64, String, Option<String>, Option<String>)> = tx
+        .query_row("SELECT n,note,suggested,detail FROM project_request_notes WHERE request_id=?1 ORDER BY n DESC LIMIT 1", [&request.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
         .optional()?;
     let reply_to = call.reply_to.as_ref().map(serde_json::to_string).transpose()?;
     let suggested = call.suggested.as_ref().map(serde_json::to_string).transpose()?;
     let same = |kept: &Option<String>| *kept == suggested || (suggested.is_none() && !new_answer);
-    let said = match &reply_to {
-        None => last.as_ref().is_some_and(|(_, note, kept)| *note == call.note && same(kept)),
+    // The note this one is the same as, by its number, and the detail it keeps.
+    let said: Option<(i64, Option<String>)> = match &reply_to {
+        None => last.as_ref().filter(|(_, note, kept, _)| *note == call.note && same(kept)).map(|(n, .., detail)| (*n, detail.clone())),
         Some(reply_to) => {
-            let matching_note: Option<(i64, Option<String>)> = tx
+            let matching_note: Option<(i64, Option<String>, Option<String>)> = tx
                 .query_row(
-                    "SELECT n,suggested FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
+                    "SELECT n,suggested,detail FROM project_request_notes WHERE request_id=?1 AND by_agent_id=?2 AND note=?3 AND reply_to=?4
                      AND COALESCE(answer_only,0)=?5 ORDER BY n DESC LIMIT 1",
                     params![request.id, actor, call.note, reply_to, call.answer_only],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
             match matching_note {
                 // A new answer route reads the latest note at its timestamp. Reuse a match
                 // only if that route would read it; other calls can deduplicate older replies.
-                Some((n, kept)) if same(&kept) => !new_answer || last.as_ref().is_some_and(|(latest, ..)| *latest == n),
-                None => false,
-                Some(_) if new_answer => false,
-                Some((_, kept)) => bail!(
+                Some((n, kept, detail)) if same(&kept) => {
+                    (!new_answer || last.as_ref().is_some_and(|(latest, ..)| *latest == n)).then_some((n, detail))
+                }
+                None => None,
+                Some(_) if new_answer => None,
+                Some((_, kept, _)) => bail!(
                     "suggested_follow_ups_invalid: this answer to R-{} was recorded with {}, and a recorded answer never changes: \
                      send it again as it was, or write a new answer. Nothing was routed",
                     call.n,
@@ -694,13 +744,26 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
             }
         }
     };
-    if !said {
-        tx.execute(
-            "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to,suggested,answer_only)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![request.id, last.map_or(1, |(n, ..)| n + 1), call.note, actor, at, reply_to, suggested,
-                call.answer_only.then_some(1)],
-        )?;
+    let mut notices = vec![];
+    let mut linking = vec![];
+    let detail = call.detail.as_ref().map(|detail| detail.kept(&tx, &project, &request.id, call.n, &mut linking)).transpose()?;
+    match said {
+        Some((same_n, kept)) => {
+            let kept: Option<Value> = kept.map(|raw| serde_json::from_str(&raw)).transpose()?;
+            if detail.is_some() && detail != kept {
+                notices.push(format!("detail: note #{same_n} says the same and was recorded first with {}, and a recorded note never \
+                    changes, so it keeps that; write a new note to answer anew", if kept.is_some() { "its own detail" } else { "none" }));
+            }
+        }
+        None => {
+            notices.extend(linking);
+            tx.execute(
+                "INSERT INTO project_request_notes(request_id,n,note,by_agent_id,at,reply_to,suggested,answer_only,detail)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                params![request.id, last.map_or(1, |(n, ..)| n + 1), call.note, actor, at, reply_to, suggested,
+                    call.answer_only.then_some(1), detail.as_ref().map(Value::to_string)],
+            )?;
+        }
     }
     let todo = of_request(&tx, &request.id)?
         .into_iter()
@@ -708,7 +771,7 @@ fn record(store: &Store, actor: &str, call: &Call) -> Result<Ctx> {
         .collect();
     let front = store.brief_in(&tx, actor)?.map(|brief| brief.agent.name).unwrap_or_default();
     tx.commit()?;
-    Ok(Ctx { workspace, project, name, front, request, todo, given: call.routes.len() })
+    Ok((Ctx { workspace, project, name, front, request, todo, given: call.routes.len() }, notices))
 }
 
 /// Where a call's suggested follow-ups (R-72) may go, checked before anything
@@ -796,7 +859,7 @@ fn worktree_here(db: &Connection, index: usize, executor: &Value, materials: &Va
 /// done in order, and the answer says how each stands.
 pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value) -> Result<Value> {
     let actor = actor.context("agent_only: project_route is the front desk's; the user acts on the Project's page")?;
-    let call = parse(&input)?;
+    let mut call = parse(&input)?;
     let (who, n) = (actor.clone(), call.n);
     let request: String = ws
         .stored(move |store| {
@@ -807,6 +870,13 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
                 .with_context(|| format!("request_not_found: your Project has no request R-{n}. Nothing was routed"))
         })
         .await?;
+    // A detail's ui is checked by the result validator before anything is
+    // recorded, outside every database lock and the request's gate (R-118):
+    // a note without one waits for no validator.
+    let mut notices = vec![];
+    if let Some(detail) = call.detail.take() {
+        call.detail = detail.check_ui(&ws.results, &mut notices).await?;
+    }
     // One call at a time per request: a route is never done twice at once.
     let gate = ws.gate(&format!("project-route:{request}")).await;
     let _held = gate.lock().await;
@@ -832,7 +902,8 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
         }
     }
     let (who, given) = (actor.clone(), call.clone());
-    let ctx = ws.stored(move |store| record(store, &who, &given)).await?;
+    let (ctx, recorded) = ws.stored(move |store| record(store, &who, &given)).await?;
+    notices.extend(recorded);
     for row in &ctx.todo {
         let outcome = match row.kind.as_str() {
             CARD => card(&ws, &actor, &ctx, row).await,
@@ -864,6 +935,10 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
         if answer_only {
             answer["acceptance"] = super::receipt::entry(&db, &id, None)?.unwrap_or(Value::Null);
         }
+        // What became of the note's detail, when something of it was not kept as sent (R-118); never the detail itself.
+        if !notices.is_empty() {
+            answer["notices"] = json!(notices);
+        }
         Ok(answer)
     })
     .await
@@ -878,7 +953,7 @@ async fn split(ws: &Arc<Workspace>, actor: &str, call: Call, m: i64) -> Result<V
     let to = opened.n();
     let receipt = super::split::deliver(ws, opened).await?;
     let (who, n) = (actor.to_owned(), call.n);
-    let ctx = ws.stored(move |store| record(store, &who, &call)).await?;
+    let (ctx, _) = ws.stored(move |store| record(store, &who, &call)).await?;
     super::announce(ws, &ctx.project);
     Ok(json!({"request":format!("R-{n}"),"title":ctx.request.title,"splitFollowUp":m,
         "opened":{"request":format!("R-{to}"),"delivery":receipt.status},

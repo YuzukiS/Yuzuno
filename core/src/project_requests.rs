@@ -12,6 +12,7 @@
 //! YN-184).
 mod acceptance;
 pub(crate) mod conversation;
+mod detail;
 mod front_desk;
 mod owed;
 pub(crate) mod pending;
