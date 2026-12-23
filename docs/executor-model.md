@@ -358,7 +358,10 @@ records (see [An executor's session](#an-executors-session)).
     machine only the PRs are compared. The read runs before the result is
     written, within Core's other Git reads' limits (8 s in all, 64 KiB per
     answer), with no hooks, fsmonitor or filter drivers; it never rewrites
-    the folder's Git index, and the check names no file or folder.
+    the folder's Git index, and the check names no file or folder. A
+    folder that is no checkout is `not_checked`; a checkout Git won't open
+    is unknown. Who changed a file isn't told: in a folder the executor
+    shares with others, their changes count too, and the notice says so.
   - `pr`: a result that ends the work with no PR for the dispatch (none
     linked since it, and none of the task's open) differs. A `doing` result
     is an intermediate one, whose PR may come later.

@@ -163,6 +163,16 @@ async fn git(dir: &Path, config: &[String], args: &[&str], limit: usize) -> Resu
     Ok(Out { code: status.map_err(|_| "git_failed")?.code(), stdout, more })
 }
 
+/// Whether `dir` or a folder above it has a `.git`, as a checkout's top has.
+async fn marked(dir: &Path) -> bool {
+    for folder in dir.ancestors() {
+        if tokio::fs::symlink_metadata(folder.join(".git")).await.is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// The commit the checkout at `dir` is at, and its tracked paths, relative
 /// to its top, changed since `since` (since that commit when None): in a
 /// commit since then, or in the work tree or the index now. Untracked and
@@ -177,7 +187,13 @@ pub(crate) async fn changed(dir: &Path, since: Option<&str>, limits: &Limits) ->
     }
     let read = async {
         let inside = git(dir, &[], &["rev-parse", "--is-inside-work-tree"], 64).await?;
-        if inside.code != Some(0) || String::from_utf8_lossy(&inside.stdout).trim() != "true" {
+        if inside.code != Some(0) {
+            // Git says why only in its error output, which is not read. A
+            // folder with no .git in or above it is no checkout; a checkout
+            // Git won't open (one it finds unsafe, or damaged) is unread.
+            return Err(if marked(dir).await { "checkout_unreadable" } else { "not_a_checkout" });
+        }
+        if String::from_utf8_lossy(&inside.stdout).trim() != "true" {
             return Err("not_a_checkout");
         }
         let head = git(dir, &[], &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], 128).await?;

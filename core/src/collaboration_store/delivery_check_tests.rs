@@ -109,7 +109,7 @@ fn a_result_says_how_its_delivery_differs_from_its_template_and_is_never_refused
     assert_eq!(changed["deliveryCheck"]["differences"], json!(["worktree_changed"]));
     assert_eq!(changed["deliveryCheck"]["worktree"], json!({"state":"read","changedFiles":2}));
     let notice = changed["deliveryCheck"]["notice"].as_str().unwrap();
-    assert!(notice.contains("2 tracked files") && !notice.contains("/synthetic"), "a count, never a path: {notice}");
+    assert!(notice.contains("2 tracked files") && notice.contains("which others may share") && !notice.contains("/synthetic"), "a count, never a path: {notice}");
 
     // pr, with no PR.
     let t = lab.task("Build");

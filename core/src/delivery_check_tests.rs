@@ -68,11 +68,16 @@ async fn a_read_that_cannot_finish_says_why_and_names_nothing() {
     let repo = checkout(dir.path());
     assert_eq!(changed(Path::new("relative/folder"), None, &LIMITS).await.unwrap_err(), "folder_missing");
     assert_eq!(changed(&dir.path().join("gone"), None, &LIMITS).await.unwrap_err(), "folder_missing");
-    // A folder Git can't take as a checkout (its .git names nothing), so no
-    // checkout above it is found either.
-    let plain = dir.path().join("plain");
-    write(&plain, ".git", "gitdir: /synthetic/nothing\n");
-    assert_eq!(changed(&plain, None, &LIMITS).await.unwrap_err(), "not_a_checkout");
+    // A checkout Git won't open (its .git names nothing) is unread, never
+    // taken for a folder that is no checkout.
+    let damaged = dir.path().join("damaged");
+    write(&damaged, ".git", "gitdir: /synthetic/nothing\n");
+    assert_eq!(changed(&damaged, None, &LIMITS).await.unwrap_err(), "checkout_unreadable");
+    // A folder with no .git in or above it is no checkout. The test's own
+    // folder may be inside one, so the top folder stands for it.
+    if !Path::new("/.git").exists() {
+        assert_eq!(changed(Path::new("/"), None, &LIMITS).await.unwrap_err(), "not_a_checkout");
+    }
     let empty = dir.path().join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     git(&empty, &["init", "-q"]);

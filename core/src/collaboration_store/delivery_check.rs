@@ -223,7 +223,8 @@ fn notice(mode: &str, differences: &[&str], check: &Value) -> String {
     }
     if differences.contains(&"worktree_changed") {
         let n = check["worktree"]["changedFiles"].as_u64().unwrap_or(0);
-        parts.push(format!("{n} tracked {} in its executor's folder changed since then", if n == 1 { "file" } else { "files" }));
+        parts.push(format!("{n} tracked {} changed since then in the folder its executor works in, which others may share",
+            if n == 1 { "file" } else { "files" }));
     }
     format!("This dispatch's template delivers no repository change (deliveryMode none), but {}. Nothing was refused or changed. \
         A lead may check whether a pr template fits this work; if the difference is meant, say why with deliveryNote.", parts.join(", and "))
