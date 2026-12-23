@@ -1,3 +1,4 @@
+import { designationReply, type DesignationReplyId } from "../designation.ts";
 import { changedSinceSeen } from "./brief-layout.ts";
 import { runsText, visibleRuns } from "./card-face.ts";
 import { sectionSummary } from "./card-summary.ts";
@@ -62,6 +63,9 @@ export type BlockFact =
       kind: "replied"; title: string; reply: string; who: Who | null; task: string; at: string; taken: boolean;
       /** Whether the reply reached its Agent, as its receipt says now (R-84 ②); absent where Core does not say. */
       delivery?: import("./types").ReplyDelivery["status"];
+      /** A lead's designation Ask's reply (R-112 M9) by the id chosen and the user's words: said in Core's meaning,
+       * never by `reply`, which quotes the lead's label for it. */
+      designation?: { choice: DesignationReplyId; text: string | null };
     }
   /** …else its card's title, by who wrote it… */
   | { kind: "card"; title: string; who: Who | null; author: string; task: string; at: string; stale: boolean }
@@ -599,6 +603,7 @@ function progressOf(row: TaskRow, request: ProjectRequest): { fact: BlockFact; a
         at: replied.ask.repliedAt!,
         taken: replied.ask.state === "resolved",
         ...(replied.ask.state === "replied" && replied.ask.delivery ? { delivery: replied.ask.delivery.status } : {}),
+        ...(designationReply(replied.ask) ? { designation: designationReply(replied.ask)! } : {}),
       },
       at: repliedAt,
     };

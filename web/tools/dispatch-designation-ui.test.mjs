@@ -190,9 +190,12 @@ test("a chosen model goes with this dispatch only, preferred unless required is 
     const modes = [...page.document.querySelectorAll(".collab-designation-modes input[name=designation-mode]")];
     assert.deepEqual(modes.map((input) => [input.value, input.checked]), [["preferred", true], ["required", false]], "preferred by default");
     const box = page.document.querySelector(".collab-designation").textContent;
-    assert.match(box, /Preferred: else routing as usual/);
-    assert.match(box, /routing chooses as it would without one\. The task shows where the executor went and why\./);
-    assert.match(box, /Required: this model or none/);
+    assert.match(box, /If this model is unavailable/);
+    assert.match(box, /Preferred: if unavailable, choose automatically/);
+    // Where it went is on the task only through routing (Core's route): one made without it has no route to say so.
+    assert.match(box, /routing chooses as it would without one\. Where routing chooses another, the task names it and why; an executor made without routing in the end keeps the designation only in its dispatch materials\./);
+    assert.doesNotMatch(box, /The task shows where the executor went/);
+    assert.match(box, /Required: if unavailable, stop the dispatch/);
     assert.match(box, /nothing is dispatched and you're told why/);
     assert.match(box, /Core rebuilds it once, then blocks the task/);
     assert.match(box, /For this dispatch only: routing's order and every other dispatch stay as they are\./);
@@ -229,7 +232,7 @@ test("a candidate that doesn't take the template's kind of work says so, and wha
     assert.equal([...select.options].find((option) => option.value === "c-opus").textContent, "Claude Code · opus (doesn't take fast work)");
     await choose(page, select, "c-opus");
     assert.match(page.document.querySelector(".collab-designation-warning").textContent,
-      /This template asks for fast work, which this candidate doesn't take, so routing won't give it: preferred falls back, required isn't dispatched\./);
+      /This template asks for fast work, which this candidate doesn't take, so routing won't give it: preferred chooses automatically, required stops the dispatch\./);
     // The template's line: routed, its kind of work, delivery, when to choose it, and what is only told.
     const facts = page.document.querySelector(".collab-template-facts");
     assert.equal(facts.querySelector(".collab-template-facts-line").textContent, "Follows routing · Fast work · Pull request");
@@ -338,12 +341,12 @@ test("the task says what became of its designation: given, fell back and where, 
     [route(designation({ outcome: "designated", mode: "required" })), "designated",
       "Designated model: Claude Code · opus (required, by you). Given to this executor."],
     [route(designation({ outcome: "fellBack", reason: "its weekly quota is below 10%", chosen: "c-codex" })), "fellBack",
-      "Designated model: Claude Code · opus (preferred, by you). Not given now (its weekly quota is below 10%): routing chose Codex nightly instead."],
+      "Designated model: Claude Code · opus (preferred, by you). Unavailable now (its weekly quota is below 10%): routing chose Codex nightly instead."],
     [route(designation({ outcome: "fellBack", reason: "outside its time window", waiting: true }), { chosen: null, waiting: true }), "fellBack",
-      "Designated model: Claude Code · opus (preferred, by you). Not given now (outside its time window): the executor waits for a candidate, this one first."],
+      "Designated model: Claude Code · opus (preferred, by you). Unavailable now (outside its time window): the executor waits for a candidate, this one first."],
     [route(designation({ outcome: "stopped", mode: "required", by: "lead", reason: "its key was removed",
       approval: { askKey: "yn-9/model", askVersion: 2 } })), "stopped",
-      "Designated model: Claude Code · opus (required, proposed by a lead, approved by you on Home (yn-9/model)). Can't be given any more (its key was removed). A required model takes no other, so the executor doesn't start: Core rebuilds it once, and if that fails too, blocks the task and tells its dispatcher."],
+      "Designated model: Claude Code · opus (required, proposed by a lead, approved by you on Home (yn-9/model)). Unavailable now (its key was removed). A required model takes no other, so the executor doesn't start: Core rebuilds it once, and if that fails too, blocks the task and tells its dispatcher."],
   ];
   for (const [value, outcome, line] of cases) {
     const page = mount({ current: task({ status: "doing", assigneeAgentId: "executor-1",
@@ -388,14 +391,17 @@ test("in Chinese: the select, the modes, the hints and the outcome", async () =>
     await choose(page, madeAs(page), "builder");
     const select = await waitFor(() => labelled(page, "本次派发的模型"), "the zh select");
     assert.equal(select.options[0].textContent, "自动：按路由顺序");
-    assert.equal([...select.options].find((option) => option.value === "c-opus").textContent, "Claude Code · opus（不接「快」活）");
+    assert.equal([...select.options].find((option) => option.value === "c-opus").textContent, "Claude Code · opus（不接快档）");
     await choose(page, select, "c-opus");
     const box = page.document.querySelector(".collab-designation").textContent;
-    assert.match(box, /优先：给不了就照常路由/);
-    assert.match(box, /必须：只用这个模型/);
+    assert.match(box, /模型不可用时/);
+    assert.match(box, /优先：不可用时自动选择/);
+    assert.match(box, /必须：不可用时停止派发/);
+    assert.match(box, /最终未经路由创建的执行者，这条指定只记在它的派发材料里。/);
+    assert.doesNotMatch(box, /给不了|快活|强活/);
     assert.match(box, /只用于这次派发：路由顺序和其他派发都不变。/);
-    assert.match(page.document.querySelector(".collab-designation-warning").textContent, /这个模板要「快」活，这个候选不接/);
-    assert.equal(page.document.querySelector(".collab-template-facts-line").textContent, "跟随路由 · 快活 · 通过 PR");
+    assert.match(page.document.querySelector(".collab-designation-warning").textContent, /^这个模板要快档，这个候选不接，路由不会给它：优先会自动选择别的，必须则停止派发。$/);
+    assert.equal(page.document.querySelector(".collab-template-facts-line").textContent, "跟随路由 · 快档 · 通过 PR");
     await choose(page, madeAs(page), "survey");
     assert.match(page.document.querySelector(".collab-template-words").textContent, /它的文字写着「只读」，但权限不是「只读」：这只是请求，没有任何机制约束执行者。/);
     await choose(page, madeAs(page), "fixed");
@@ -410,7 +416,7 @@ test("in Chinese: the select, the modes, the hints and the outcome", async () =>
   try {
     (await waitFor(() => done.document.querySelector(".collab-task-card"), "task card")).click();
     const line = await waitFor(() => done.document.querySelector(".collab-designation-outcome"), "zh outcome");
-    assert.equal(line.textContent, "指定模型：Claude Code · opus（优先，由你指定）。此刻给不了（outside its time window）：路由改选了 Codex nightly。");
+    assert.equal(line.textContent, "指定模型：Claude Code · opus（优先，由你指定）。此刻不可用（outside its time window）：已自动选择 Codex nightly。");
   } finally {
     done.close();
   }

@@ -62,7 +62,8 @@ const section = (designation = proposal(), ask = {}) => ({
   updatedAt: new Date().toISOString(), updatedTurnId: null, attachments: [], refs: {}, seen: null, history: false,
   body: { root: "body", elements: { body: { type: "BriefBody", props: {}, children: [] } } },
   ask: {
-    question: "Designate Claude Code · opus for YN-9's next executor?", state: "open",
+    // As Core requires it: naming the model and the mode.
+    question: `Give ${designation?.taskId}'s next executor ${designation?.model ?? "Claude Code"}, ${designation?.mode}?`, state: "open",
     reply: { options: [{ id: "approve", label: "Sure" }, { id: "decline", label: "Nah" }] },
     designation, ...ask,
   },
@@ -116,8 +117,9 @@ test("a designation Ask shows the proposal whole, and its two choices as Core ta
   assert.deepEqual(Object.keys(facts), ["task", "candidate", "mode", "unavailable", "why", "until", "policy"]);
   assert.deepEqual(facts.task, ["Task", "YN-9"]);
   assert.deepEqual(facts.candidate, ["Model", "Claude Code · opus · candidate c-opus"]);
-  assert.deepEqual(facts.mode, ["Mode", "Required"]);
-  assert.match(facts.unavailable[1], /^The dispatch is refused and nothing is used\..*Core rebuilds it once, then blocks the task\.$/);
+  assert.deepEqual(facts.mode, ["Mode", "Required: if unavailable, stop the dispatch"]);
+  assert.equal(facts.unavailable[0], "If this model is unavailable");
+  assert.match(facts.unavailable[1], /^The dispatch is stopped and the approval isn't used\..*Core rebuilds it once, then blocks the task\.$/);
   assert.deepEqual(facts.why, ["Why", "The export format is a design decision; it needs the strongest model."]);
   assert.equal(facts.until[0], "Valid until");
   assert.match(facts.until[1], /\(in 20 h\)$/);
@@ -136,9 +138,11 @@ test("a designation Ask shows the proposal whole, and its two choices as Core ta
   assert.equal(page.document.querySelector(".home-designation-expired"), null);
   // A preferred one says what preferred leads to.
   page.render(section(proposal({ mode: "preferred", model: undefined })));
-  assert.deepEqual(page.facts().mode, ["Mode", "Preferred"]);
+  assert.deepEqual(page.facts().mode, ["Mode", "Preferred: if unavailable, choose automatically"]);
   assert.deepEqual(page.facts().candidate, ["Model", "Claude Code · its default model · candidate c-opus"]);
-  assert.match(page.facts().unavailable[1], /^Routing chooses as it would without one; the task shows where the executor went and why\.$/);
+  // Where the executor went is on the task only through routing: one made without it keeps this only in its materials.
+  assert.match(page.facts().unavailable[1],
+    /^Routing chooses as it would without one\. Where it chooses another, the task names it and why; an executor made without routing in the end keeps the designation only in its dispatch materials\.$/);
   assert.deepEqual(page.posts, [], "showing it sends nothing");
   assert.deepEqual(page.errors, []);
 });
@@ -228,9 +232,15 @@ test("in Chinese", async (t) => {
   const facts = page.facts();
   assert.deepEqual(facts.task, ["任务", "YN-9"]);
   assert.deepEqual(facts.candidate, ["模型", "Claude Code · opus · 候选 c-opus"]);
-  assert.deepEqual(facts.mode, ["模式", "必须"]);
+  assert.deepEqual(facts.mode, ["模式", "必须：不可用时停止派发"]);
   assert.deepEqual(facts.policy, ["路由策略", "第 7 版"]);
-  assert.match(facts.unavailable[1], /^不派发，批准也不消耗。/);
+  assert.equal(facts.unavailable[0], "模型不可用时");
+  assert.match(facts.unavailable[1], /^停止派发，批准也不消耗。已排队的执行者之后不可用，就不启动/);
+  assert.doesNotMatch(page.document.body.textContent, /给不了/);
+  page.render(section(proposal({ mode: "preferred" })));
+  assert.deepEqual(page.facts().mode, ["模式", "优先：不可用时自动选择"]);
+  assert.match(page.facts().unavailable[1], /^按没有指定时的路由自动选择。.*最终未经路由创建的执行者，这条指定只记在它的派发材料里。$/);
+  page.render(section());
   const choices = page.pickText();
   assert.match(choices[0][1], /^批准这次指定/);
   assert.match(choices[1][1], /^拒绝：不指定/);

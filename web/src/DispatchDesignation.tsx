@@ -12,13 +12,13 @@ export const designationText = strings({
   field: "Model for this dispatch",
   automatic: "Automatic: routing's order",
   notTaking: (kind: string) => `doesn't take ${kind} work`,
-  modeLegend: "If it can't be given",
+  modeLegend: "If this model is unavailable",
   modes: {
-    preferred: ["Preferred: else routing as usual", "If it can't be given now, routing chooses as it would without one. The task shows where the executor went and why."],
-    required: ["Required: this model or none", "If it can't be given now, nothing is dispatched and you're told why. An executor queued for it that can't be given it any more doesn't start: Core rebuilds it once, then blocks the task."],
+    preferred: ["Preferred: if unavailable, choose automatically", "If it's unavailable now, routing chooses as it would without one. Where routing chooses another, the task names it and why; an executor made without routing in the end keeps the designation only in its dispatch materials."],
+    required: ["Required: if unavailable, stop the dispatch", "If it's unavailable now, nothing is dispatched and you're told why. An executor queued for it that can't have it any more doesn't start: Core rebuilds it once, then blocks the task."],
   } as Record<DesignationMode, [string, string]>,
   once: "For this dispatch only: routing's order and every other dispatch stay as they are. Core checks it as any candidate: its key or account, quota, time window, machine and permission level.",
-  tierMismatch: (kind: string) => `This template asks for ${kind} work, which this candidate doesn't take, so routing won't give it: preferred falls back, required isn't dispatched.`,
+  tierMismatch: (kind: string) => `This template asks for ${kind} work, which this candidate doesn't take, so routing won't give it: preferred chooses automatically, required stops the dispatch.`,
   routingOff: "Routing is off, so this dispatch can't be given a model of its own: new executors start with their templates' own settings.",
   fixed: (label: string, harness: string) => `${label} is fixed to ${harness} and isn't routed, so no model can be designated for it.`,
   noCandidate: "Routing has no enabled candidate to designate.",
@@ -31,37 +31,37 @@ export const designationText = strings({
   byUser: "by you",
   byLead: (key: string) => `proposed by a lead, approved by you on Home${key ? ` (${key})` : ""}`,
   designated: "Given to this executor.",
-  fellChosen: (why: string, name: string) => `Not given now (${why}): routing chose ${name} instead.`,
-  fellWaiting: (why: string) => `Not given now (${why}): the executor waits for a candidate, this one first.`,
-  fellUnrouted: (why: string) => `Not given now (${why}): the executor was made without routing.`,
-  stopped: (why: string) => `Can't be given any more (${why}). A required model takes no other, so the executor doesn't start: Core rebuilds it once, and if that fails too, blocks the task and tells its dispatcher.`,
+  fellChosen: (why: string, name: string) => `Unavailable now (${why}): routing chose ${name} instead.`,
+  fellWaiting: (why: string) => `Unavailable now (${why}): the executor waits for a candidate, this one first.`,
+  fellRouted: (why: string) => `Unavailable now (${why}): routing chose as it would without one.`,
+  stopped: (why: string) => `Unavailable now (${why}). A required model takes no other, so the executor doesn't start: Core rebuilds it once, and if that fails too, blocks the task and tells its dispatcher.`,
   unreadYet: "Routing hasn't read it yet.",
 }, {
   field: "本次派发的模型",
   automatic: "自动：按路由顺序",
-  notTaking: (kind) => `不接「${kind}」活`,
-  modeLegend: "给不了时",
+  notTaking: (kind) => `不接${kind}`,
+  modeLegend: "模型不可用时",
   modes: {
-    preferred: ["优先：给不了就照常路由", "此刻给不了，就按没有指定时的路由来选。任务上会显示执行者实际去了哪里、为什么。"],
-    required: ["必须：只用这个模型", "此刻给不了，就不派发，并告诉你原因。已排队的执行者之后给不了，就不启动：Core 重建一次，仍不行就把任务标为受阻。"],
+    preferred: ["优先：不可用时自动选择", "此刻不可用，就按没有指定时的路由自动选择。路由改选别的候选时，任务上会写明改选了谁、为什么；最终未经路由创建的执行者，这条指定只记在它的派发材料里。"],
+    required: ["必须：不可用时停止派发", "此刻不可用，就不派发，并告诉你原因。已排队的执行者之后不可用，就不启动：Core 重建一次，仍不行就把任务标为受阻。"],
   },
   once: "只用于这次派发：路由顺序和其他派发都不变。Core 会像核对其他候选一样核对它：密钥或账号、额度、时段、机器和权限。",
-  tierMismatch: (kind) => `这个模板要「${kind}」活，这个候选不接，路由不会给它：优先会退回自动路由，必须则不派发。`,
+  tierMismatch: (kind) => `这个模板要${kind}，这个候选不接，路由不会给它：优先会自动选择别的，必须则停止派发。`,
   routingOff: "路由关着，这次派发不能单独指定模型：新执行者按模板自己的设置启动。",
   fixed: (label, harness) => `「${label}」固定用 ${harness}，不经过路由，所以不能为它指定模型。`,
   noCandidate: "路由里没有启用的候选可以指定。",
   unread: (error) => `无法读取路由，这里不能指定模型：${error}`,
-  tierKind: { strong: "强", fast: "快" },
+  tierKind: { strong: "强档", fast: "快档" },
   outcomeTitle: "指定模型",
   defaultModel: "它的默认模型",
   modeWord: { preferred: "优先", required: "必须" },
   byUser: "由你指定",
   byLead: (key) => `负责人提议、你在 Home 批准${key ? `（${key}）` : ""}`,
   designated: "已给这个执行者。",
-  fellChosen: (why, name) => `此刻给不了（${why}）：路由改选了 ${name}。`,
-  fellWaiting: (why) => `此刻给不了（${why}）：执行者在等候选，先看这个。`,
-  fellUnrouted: (why) => `此刻给不了（${why}）：执行者按未经路由的方式创建。`,
-  stopped: (why) => `已经给不了（${why}）。必须指定不换别的候选，所以执行者不启动：Core 重建一次，仍不行就把任务标为受阻并告诉派发者。`,
+  fellChosen: (why, name) => `此刻不可用（${why}）：已自动选择 ${name}。`,
+  fellWaiting: (why) => `此刻不可用（${why}）：执行者在等候选，先看这个。`,
+  fellRouted: (why) => `此刻不可用（${why}）：已按没有指定时的路由自动选择。`,
+  stopped: (why) => `此刻不可用（${why}）。必须这个模型，不换别的候选，所以执行者不启动：Core 重建一次，仍不行就把任务标为受阻并告诉派发者。`,
   unreadYet: "路由还没读到它。",
 });
 
@@ -152,7 +152,9 @@ export function DesignationField({ policy, error, template, generalLabel, value,
 }
 
 /** What became of a dispatch's designation, from its executor's route: which model and how, whose, and whether it was
- * given, fell back (and where the executor went) or stopped, with why. Nothing for a route without one. */
+ * given, fell back (and where the executor went) or stopped, with why. Nothing for a route without one, which is also
+ * what an executor made without routing has: its designation is only in its dispatch materials (Core's
+ * `route.designation` needs a route), so nothing here says where it went. */
 export function DesignationOutcome({ route }: { route: unknown }) {
   const language = useLanguage();
   const d = designationOf(route);
@@ -178,7 +180,7 @@ export function designationLine(route: unknown, language: Language): string {
   };
   const became = d.outcome === "designated" ? t.designated
     : d.outcome === "stopped" ? t.stopped(why)
-    : d.outcome === "fellBack" ? d.chosen ? t.fellChosen(why, nameOfChosen(d.chosen)) : d.waiting ? t.fellWaiting(why) : t.fellUnrouted(why)
+    : d.outcome === "fellBack" ? d.chosen ? t.fellChosen(why, nameOfChosen(d.chosen)) : d.waiting ? t.fellWaiting(why) : t.fellRouted(why)
     : t.unreadYet;
   return `${what}${language === "zh-Hans" ? "" : " "}${became}`;
 }

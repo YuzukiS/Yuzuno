@@ -41,6 +41,7 @@ import { DeliveryRow } from "./RequestDelivery";
 import { NoteText } from "./NoteText";
 import { ReplyAbout } from "./ReplyAbout";
 import type { Section } from "./types";
+import { answeredByChoice, designationReplyText } from "./DesignationProposal";
 import "./project-talk.css";
 import "./request-blocks.css";
 
@@ -380,7 +381,8 @@ export function When({ at, stale = false }: { at: string | null | undefined; sta
  * the user's confirmation, or confirmed by them, then when they confirmed it.
  */
 function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null }) {
-  const t = blockText(useLanguage());
+  const language = useLanguage();
+  const t = blockText(language);
   const agents = useContext(CardAgents);
   const name = (who: Who | null, fallback: string) => (who ? agents.get(who.agentId)?.name || who.name : "") || fallback;
   let text: ReactNode;
@@ -411,7 +413,7 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
       meta = <When at={fact.at} />;
       break;
     case "replied":
-      text = t.fact.replied(fact.reply);
+      text = t.fact.replied(fact.designation ? designationReplyText(fact.designation, language) : fact.reply);
       {
         const who = name(fact.who, fact.task);
         // What comes next, once the reply is with its Agent; until then, where it is (R-84 ②).
@@ -508,7 +510,7 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
         <span>{t.answeredAsk(
           (section.ask?.check ? section.check?.question ?? th.checkAsk(section.version) : section.ask?.question || section.title)
             + (section.ask?.about ? ` · ${th.conclusionOn(section.ask.about.version)}` : ""),
-          withoutFormIds(section.ask?.replyText ?? "").trim(),
+          withoutFormIds((section.ask ? answeredByChoice(section.ask, language) : section.ask)?.replyText ?? "").trim(),
         )}</span>
       </button>
       {open && (

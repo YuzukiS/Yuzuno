@@ -35,8 +35,8 @@ import { useReportOpen } from "./report/report-open";
 import { reportText } from "./report/report-text";
 import type { AskNote, Section } from "./types";
 import { CleanupApprovalNote, cleanupOptionView, useCleanupApproval } from "./cleanup-approval";
-import { proposalExpired, proposalOf } from "../designation";
-import { proposalText } from "./DesignationProposal";
+import { proposalOf } from "../designation";
+import { answeredByChoice, proposalText, useProposalExpired } from "./DesignationProposal";
 import { Tip, TipText } from "../Tip";
 
 type ReplyContext = {
@@ -806,10 +806,10 @@ export function AskReply({
   // in the user's language.
   type Pick = { id: string; label: string; shown: string; detail?: string; side?: "a" | "b"; recommended: boolean; off?: boolean };
   // A lead's designation (R-112 M9): its two replies said as Core takes them, whatever the lead labelled them, and an
-  // approve that could no longer be used (its time is up) not offered as if it could.
+  // approve that could no longer be used (its time is up, here too while the page stays open) not offered as if it could.
   const designation = proposalOf(ask);
   const pt = proposalText(language);
-  const expired = !!designation && proposalExpired(designation, Date.now());
+  const { expired, recheck: expiredNow } = useProposalExpired(designation);
   const picks: Pick[] = [
     ...(reply.options ?? []).map((option) => {
       if (designation && (option.id === "approve" || option.id === "decline")) {
@@ -848,6 +848,9 @@ export function AskReply({
   // The decision, the user's words and what they attached, as one reply; only what was sent leaves the draft.
   const sendPick = async () => {
     if (!picked || held || replyTooLong(words)) return;
+    // Its time up since it was drawn (a timer may come late, a tab sleep): no approve goes. Core would refuse to use
+    // it, but a reply sent would read as approved. Sending one again that already went is `sendAgain`, never this.
+    if (designation && picked.id === "approve" && expiredNow()) return;
     const text = words.trim();
     const shown = text ? `${picked.shown}\n\n${text}` : picked.shown;
     const sent = { text, choice: picked.id, shown, ...attached };
@@ -904,6 +907,8 @@ export function AskReply({
     ...(sentNote && !(ask.notes ?? []).some((n) => n.text === sentNote.text.trim() && n.version === sentNote.version) ? [sentNote] : []),
     ...(ask.notes ?? []),
   ];
+  // The reply as Core keeps it; a designation's by the id chosen, in Core's meaning, never the lead's label for it.
+  const shownReply = designation ? answeredByChoice(ask, language).replyText : ask.replyText;
   // On the answer card, the reply is on its face: only a draft kept since is said here.
   if (replied && face && delivered === 0)
     return draft?.text.trim() ? <p className="home-note">{t.askDraftAfterReply}</p> : null;
@@ -915,7 +920,7 @@ export function AskReply({
           <strong>{inRow ? t.yourReply.trim() : t.repliedWaiting(ask.state === "replied" ? section.owner.name : targetName)}</strong>
           {/* A decision answered is a conclusion on the version it was asked on (R-107), never moved to a newer one. */}
           {ask.about && <small className="home-ask-conclusion">{t.conclusionOn(ask.about.version)}</small>}
-          {(ask.replyText || sentText) && <p>{withoutFormIds(ask.replyText || sentText)}</p>}
+          {(shownReply || sentText) && <p>{withoutFormIds(shownReply || sentText)}</p>}
           <ImageAttachments
             images={(ask.replyText ? ask.replyImages ?? [] : sentImages).map((id) => ({ id }))}
             imageUrl={(id, thumb) => homeImageUrl(context.projectId, id, thumb)}
@@ -1101,6 +1106,9 @@ export function AskReply({
             </fieldset>
           )}
           {designation && <p className="home-note home-designation-words">{pt.wordsWithChoice}</p>}
+          {designation && expired && draft?.pick === "approve" && (
+            <p className="home-note home-designation-lapsed" role="alert">{pt.lapsed}</p>
+          )}
           {form && carried && !pending && (
             <p className="home-note home-ask-carried" role="status">{t.askAnswersCarried(section.version)}</p>
           )}

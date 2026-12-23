@@ -23,7 +23,7 @@ import { DataAsOf } from "./DataAsOf";
 import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
-import { DesignationProposal } from "./DesignationProposal";
+import { answeredByChoice, DesignationProposal } from "./DesignationProposal";
 import { proposalOf } from "../designation";
 import type { Section } from "./types";
 import { isBriefSpec } from "./brief/brief-catalog";
@@ -487,11 +487,14 @@ export const SectionCard = memo(function SectionCard({
     const bodyId = `${domId}-body`;
     const answerId = `${domId}-answer`;
     const recordId = `${domId}-record`;
+    // A lead's designation (R-112 M9): its reply said by the id chosen, in Core's meaning, wherever it shows (the line,
+    // the record, the other option, the copied answer), never by the lead's own labels; the user's words as they are.
+    const answered = answeredByChoice(section.ask!, language);
     // A form's answers without the line of IDs Core reads them by, then the user's words (YN-213).
-    const replyText = withoutFormIds(section.ask?.replyText ?? "").trim();
+    const replyText = withoutFormIds(answered.replyText ?? "").trim();
     // R-29's answer card (YN-223, the design the user settled): the question as the user answered it, its note,
     // then their reply as they gave it, from the snapshot Core kept with it; an earlier reply as it was sent.
-    const shownAnswer = answerShown(section.ask!, replyText);
+    const shownAnswer = answerShown(answered, replyText);
     const question = questionParts(shownAnswer.question);
     const snapshot = shownAnswer.snapshot;
     const copied = snapshot ? answerText(snapshot, replyWords.notAnswered) : replyText;

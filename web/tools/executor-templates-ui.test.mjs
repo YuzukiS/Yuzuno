@@ -951,13 +951,13 @@ test("R-112 M7 in Chinese: routing off, and words that say 只读", async () => 
   page.window.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
   page.window.renderTemplates();
   await until(() => rows(page).length === 1, "the list");
-  assert.match(row(page, "只读调查").querySelector(".settings-list-sub").textContent, /^跟随路由 · 强活 · 自动审批 · /);
+  assert.match(row(page, "只读调查").querySelector(".settings-list-sub").textContent, /^跟随路由 · 强档 · 自动审批 · /);
   await openTemplate(page, "只读调查");
   await until(() => holdsOf(page).conditional?.[0]?.includes("现在关着"), "routing read");
   const titles = [...page.document.querySelectorAll(".executor-template-holds dt")].map((dt) => dt.textContent);
   assert.deepEqual(titles, ["系统执行", "按条件生效", "文字约定，不检查"]);
   assert.equal(holdsOf(page).conditional[0], "运行环境、模型和账号：路由开着时按路由顺序选（现在关着：用新 Agent 的默认）。");
-  assert.equal(holdsOf(page).conditional[1], "活的种类（强活）：路由开着时，只给接这类活的候选。");
+  assert.equal(holdsOf(page).conditional[1], "档位（强档）：路由开着时，只给接这一档的候选。");
   assert.match(page.document.querySelector(".executor-template-words").textContent, /^它的文字写着「只读」，但权限不是「只读」：这只是请求，没有任何机制约束执行者。/);
   assert.match(page.document.querySelector(".executor-template").textContent, /一行字，负责人据此选模板。执行者的派发材料里也有它，派发邮件正文里没有。Core 不据此检查什么。/);
   assert.deepEqual(page.errors, []);

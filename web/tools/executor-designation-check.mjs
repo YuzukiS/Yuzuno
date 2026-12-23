@@ -5,7 +5,10 @@
 //    required) sent with it; no control where none can be sent (a fixed template, routing off);
 //  - a task's executor says what became of its designation: fell back and where, or stopped and why;
 //  - Home: a lead's designation Ask shown whole, its two choices as Core takes them, words alone approving nothing,
-//    an expired one not approvable, an approval and a decline each sent as their own id.
+//    an expired one not approvable, an approval and a decline each sent as their own id; one whose time runs out while
+//    the page is open (the page's clock moved by Playwright) takes its approve back and sends none, the send reading
+//    the clock itself; answered, its record says the choice by its id, as Core's real reply snapshot keeps the lead's
+//    labels (here the wrong way round, and alike), with the user's words and what an edit after it means.
 // In English on a desktop and in Chinese on a phone, each surface fitting its width. Screenshots and report.json go
 // to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/executor-designation-check.mjs
@@ -91,21 +94,40 @@ const resetTasks = () => {
 // Home: a lead's designation Ask for YN-9, an expired one for YN-8, and one already approved.
 const owner = { agentId: "lead", name: "Dev Lead", state: "active" };
 const body = (text) => ({ root: "body", elements: { body: { type: "BriefBody", props: {}, children: ["text"] }, text: { type: "Markdown", props: { text } } } });
-const designationAsk = (key, taskId, patch = {}, ask = {}) => ({
-  key, kind: "ask", title: `A model for ${taskId}`, version: 2, owner, updatedAt: iso(-20 * 60_000), updatedTurnId: null,
-  attachments: [], refs: {}, seen: null, history: false, body: body("The design needs the strongest model we have."),
-  ask: { question: `Designate Claude Code · opus for ${taskId}'s next executor?`, state: "open",
-    reply: { options: [{ id: "approve", label: "Approve" }, { id: "decline", label: "Decline" }] },
-    designation: { taskId, candidateId: "c-opus", harness: "claude", model: "opus", policyVersion: 7, mode: "required",
-      reason: "The format is a design decision that later work depends on.", expiresAt: iso(20 * HOUR), ...patch }, ...ask },
-});
+// The lead's own words, as Core requires them: the question names the model and the mode (designation.rs). Its two
+// options' labels are the lead's too: Core gives meaning only to their ids, so here they are the wrong way round for
+// YN-9 and alike for YN-8.
+const question = (zh, taskId, mode) => zh
+  ? `给 ${taskId} 的下一个执行者指定 opus（${mode === "required" ? "必须" : "优先"}）？${mode === "required" ? "不可用时不派发。" : "不可用时照常路由。"}`
+  : `Give ${taskId}'s next executor opus, ${mode}? ${mode === "required" ? "If it isn't available, nothing is dispatched." : "If it isn't available, routing chooses."}`;
+const designationAsk = (zh, key, taskId, labels, patch = {}, ask = {}) => {
+  const designation = { taskId, candidateId: "c-opus", harness: "claude", model: "opus", policyVersion: 7, mode: "required",
+    reason: "The format is a design decision that later work depends on.", expiresAt: iso(20 * HOUR), ...patch };
+  return {
+    key, kind: "ask", title: `A model for ${taskId}`, version: 2, owner, updatedAt: iso(-20 * 60_000), updatedTurnId: null,
+    attachments: [], refs: {}, seen: null, history: false, body: body("The design needs the strongest model we have."),
+    ask: { question: question(zh, taskId, designation.mode), state: "open",
+      reply: { options: [{ id: "approve", label: labels[0] }, { id: "decline", label: labels[1] }] }, designation, ...ask },
+  };
+};
+/** A reply as Core keeps it (home.rs `snapshot`, `reply_text`): the options and the choice as the lead labelled them,
+ * the user's words apart, and its text `label: words`. */
+const replied = (section, choiceId, text, at = new Date().toISOString()) => {
+  const options = section.ask.reply.options;
+  const choice = options.find((o) => o.id === choiceId);
+  return { ...section.ask, state: "replied", repliedAt: at, replyText: text ? `${choice.label}: ${text}` : choice.label,
+    replySnapshot: { format: 1, projectName: "Sample app", sectionKind: "ask", title: section.title, question: section.ask.question,
+      options, choice, text: text || null, form: null } };
+};
 let sections;
-const resetSections = () => {
+const resetSections = (zh) => {
+  const inverted = zh ? ["拒绝", "批准"] : ["Decline", "Approve"];
   sections = [
-    designationAsk("yn-9/model", "YN-9"),
-    designationAsk("yn-8/model", "YN-8", { mode: "preferred", expiresAt: iso(-2 * HOUR) }),
-    designationAsk("yn-7/model", "YN-7", { mode: "preferred" }, { state: "replied", repliedAt: iso(-10 * 60_000), replyText: "Approve this designation" }),
+    designationAsk(zh, "yn-9/model", "YN-9", inverted),
+    designationAsk(zh, "yn-8/model", "YN-8", ["OK", "OK"], { mode: "preferred", expiresAt: iso(-2 * HOUR) }),
+    designationAsk(zh, "yn-7/model", "YN-7", inverted, { mode: "preferred" }),
   ];
+  sections[2].ask = replied(sections[2], "approve", "", iso(-10 * 60_000));
 };
 const home = () => ({
   generatedAt: new Date().toISOString(), order: ["p1"],
@@ -135,9 +157,7 @@ async function serve(route) {
     const sent = JSON.parse(request.postData() || "{}");
     report.writes.push({ method, path, body: sent });
     const section = sections.find((s) => s.key === sent.key);
-    const label = { approve: "Approve this designation", decline: "Decline: no designation" }[sent.choice];
-    if (sent.intent !== "note")
-      section.ask = { ...section.ask, state: "replied", repliedAt: new Date().toISOString(), replyText: sent.text ? `${label}: ${sent.text}` : label };
+    if (sent.intent !== "note") section.ask = replied(section, sent.choice, sent.text);
     return route.fulfill({ json: { input: { text: sent.text, clientMessageId: sent.clientMessageId }, status: "accepted", turnId: "lead-t2", error: null } });
   }
   if (method !== "GET" && path.startsWith("/api/collaboration/")) {
@@ -202,9 +222,11 @@ const VIEWS = {
   phone: { width: 390, height: 844, touch: true, locale: "zh-CN", language: "zh-Hans",
     names: { tasks: "任务与消息", give: "交给 Agent", newExecutor: "新建执行者", settings: "设置与更新", search: "执行者", editor: "执行者模板", send: "创建并发送" } },
 };
-async function open(view) {
+async function open(view, { clock = false } = {}) {
   const context = await browser.newContext({ viewport: { width: view.width, height: view.height }, hasTouch: view.touch, isMobile: view.touch,
     locale: view.locale, timezoneId: "Asia/Shanghai", reducedMotion: "reduce" });
+  // The page's own clock, to move as a page left open would find it (it runs on from now meanwhile).
+  if (clock) await context.clock.install({ time: new Date() });
   await context.addInitScript((language) => {
     window.EventSource = class { constructor() { setTimeout(() => this.onopen?.(), 50); } close() {} };
     if (!localStorage.getItem("yuzuno.appearance")) localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "light", fontSize: 16, palette: "garden" }));
@@ -285,7 +307,7 @@ try {
   for (const [name, view] of Object.entries(VIEWS)) {
     const zh = view.language === "zh-Hans";
     resetTasks();
-    resetSections();
+    resetSections(zh);
     routingOn = true;
     const mark = report.writes.length;
 
@@ -315,18 +337,25 @@ try {
     let { form, picker } = await dispatchForm(page, view);
     await picker.selectOption("builder");
     const facts = form.locator(".collab-template-facts-line");
-    assert.equal(await facts.textContent(), zh ? "跟随路由 · 快活 · 通过 PR" : "Follows routing · Fast work · Pull request");
+    assert.equal(await facts.textContent(), zh ? "跟随路由 · 快档 · 通过 PR" : "Follows routing · Fast work · Pull request");
     const model = form.locator(".collab-designation select");
     await model.waitFor({ timeout: 10_000 });
     assert.deepEqual(await model.locator("option").allTextContents(), zh
-      ? ["自动：按路由顺序", "Claude Code · opus（不接「快」活）", "Codex nightly · gpt-5.5"]
+      ? ["自动：按路由顺序", "Claude Code · opus（不接快档）", "Codex nightly · gpt-5.5"]
       : ["Automatic: routing's order", "Claude Code · opus (doesn't take fast work)", "Codex nightly · gpt-5.5"]);
     assert.equal(await model.inputValue(), "", "automatic by default");
     await shot(form, `${name}-3-dispatch-automatic`);
     await model.selectOption("c-codex");
     await form.locator(".collab-designation-modes").waitFor();
     assert.equal(await form.locator('.collab-designation-mode[data-mode="preferred"] input').isChecked(), true, "preferred by default");
+    const modes = await form.locator(".collab-designation-mode").evaluateAll((els) => els.map((el) => el.querySelector("strong").textContent));
+    assert.deepEqual(modes, zh ? ["优先：不可用时自动选择", "必须：不可用时停止派发"]
+      : ["Preferred: if unavailable, choose automatically", "Required: if unavailable, stop the dispatch"]);
+    assert.equal(await form.locator(".collab-designation-modes legend").textContent(), zh ? "模型不可用时" : "If this model is unavailable");
+    assert.doesNotMatch(await form.textContent(), zh ? /给不了|快活|强活|The task shows/ : /can't be given|The task shows where/);
     await shot(form, `${name}-4-dispatch-preferred`);
+    // The model and its two modes alone, readable on a phone.
+    await shot(form.locator(".collab-designation"), `${name}-4b-dispatch-modes`);
     await form.locator('.collab-designation-mode[data-mode="required"]').click();
     assert.equal(await form.locator('.collab-designation-mode[data-mode="required"] input').isChecked(), true);
     await model.selectOption("c-opus");
@@ -369,7 +398,7 @@ try {
     await picker.selectOption("builder");
     await form.locator('[data-designation="routingOff"]').waitFor({ timeout: 10_000 });
     assert.equal(await form.locator(".collab-designation select").count(), 0);
-    assert.match(await form.locator(".collab-template-facts-line").textContent(), zh ? /快活（只是告知）/ : /Fast work \(told only\)/);
+    assert.match(await form.locator(".collab-template-facts-line").textContent(), zh ? /快档（只是告知）/ : /Fast work \(told only\)/);
     await shot(form, `${name}-7-dispatch-routing-off`);
     await form.getByRole("button", { name: view.names.send }).click();
     await page.waitForFunction(() => !document.querySelector(".collab-dispatch-from"), null, { timeout: 10_000 });
@@ -384,17 +413,19 @@ try {
     let outcome = detail.locator(".collab-designation-outcome");
     await outcome.waitFor({ timeout: 10_000 });
     assert.equal(await outcome.getAttribute("data-outcome"), "fellBack");
-    assert.match(await outcome.textContent(), zh ? /路由改选了 Codex nightly/ : /routing chose Codex nightly instead\./);
-    await shot(detail, `${name}-8-outcome-fell-back`);
+    assert.match(await outcome.textContent(), zh ? /此刻不可用（its weekly quota is below 10%）：已自动选择 Codex nightly。/ : /Unavailable now \(its weekly quota is below 10%\): routing chose Codex nightly instead\./);
+    if (!zh) await shot(detail, `${name}-8-outcome-fell-back`);
+    await shot(outcome, `${name}-8b-outcome-fell-back-line`);
     await page.context().close();
     page = await open(view);
     detail = await openTask(page, view, "YN-9");
     outcome = detail.locator('.collab-designation-outcome[data-outcome="stopped"]');
     await outcome.waitFor({ timeout: 10_000 });
     assert.match(await outcome.textContent(), zh ? /负责人提议、你在 Home 批准（yn-9\/model）/ : /proposed by a lead, approved by you on Home \(yn-9\/model\)/);
-    assert.match(await outcome.textContent(), zh ? /已经给不了（its key was removed）/ : /Can't be given any more \(its key was removed\)/);
+    assert.match(await outcome.textContent(), zh ? /此刻不可用（its key was removed）。必须这个模型，不换别的候选/ : /Unavailable now \(its key was removed\)\. A required model takes no other/);
     assert.deepEqual(await fits(detail), { box: true, wider: [] });
-    await shot(detail, `${name}-9-outcome-stopped`);
+    if (!zh) await shot(detail, `${name}-9-outcome-stopped`);
+    await shot(outcome, `${name}-9b-outcome-stopped-line`);
     check(`${name}: a task says where its designated executor went, or that it stopped and why`);
     await page.context().close();
 
@@ -406,7 +437,11 @@ try {
     assert.deepEqual(facts9, ["task", "candidate", "mode", "unavailable", "why", "until", "policy"]);
     const options = await ask.locator(".home-ask-decision input[type=radio]").evaluateAll((els) => els.map((el) => [el.value, el.closest("label").textContent.trim().slice(0, 24), el.disabled]));
     assert.deepEqual(options.map(([id, , off]) => [id, off]), [["approve", false], ["decline", false]]);
+    // The lead labelled approve “Decline”: the choices say what Core does with each id.
     assert.match(options[0][1], zh ? /^批准这次指定/ : /^Approve this designation/);
+    assert.match(options[1][1], zh ? /^拒绝：不指定/ : /^Decline: no designation/);
+    assert.equal(await ask.locator('[data-fact="mode"] dd').textContent(), zh ? "必须：不可用时停止派发" : "Required: if unavailable, stop the dispatch");
+    assert.equal(await ask.locator('[data-fact="unavailable"] dt').textContent(), zh ? "模型不可用时" : "If this model is unavailable");
     // Words alone approve nothing.
     await ask.locator(".home-ask-words [data-composer-input]").click();
     await page.keyboard.insertText(zh ? "可以，用 opus。" : "Fine, use opus.");
@@ -414,6 +449,9 @@ try {
     assert.equal(await primary.isDisabled(), true, "words alone send nothing");
     assert.deepEqual(await fits(ask), { box: true, wider: [] });
     await shot(ask, `${name}-10-home-ask`);
+    // Split for a phone: the proposal's facts (task, model, mode, what it leads to, why, until, policy), then the choices.
+    await shot(ask.locator(".home-designation"), `${name}-10a-home-ask-facts`);
+    await shot(ask.locator(".home-ask-decision"), `${name}-10b-home-ask-choices`);
     await ask.locator(".home-ask-decision input[value=approve]").check();
     assert.equal(await primary.isDisabled(), false);
     await primary.click();
@@ -425,24 +463,81 @@ try {
     const expired = card(page, "yn-8/model");
     await expired.locator(".home-designation-expired").waitFor({ timeout: 10_000 });
     assert.equal(await expired.locator(".home-ask-decision input[value=approve]").isDisabled(), true, "an expired approval isn't offered");
-    await shot(expired, `${name}-11-home-expired`);
+    await shot(expired.locator(".home-ask-decision"), `${name}-11-home-expired`);
     await expired.locator(".home-ask-decision input[value=decline]").check();
     await expired.locator(".home-ask-decision .home-ask-actions .primary-button").click();
     await answeredOn(page, "yn-8/model");
     assert.equal(writesTo("/api/projects/p1/brief/reply").at(-1).body.choice, "decline");
     check(`${name}: an expired designation can't be approved, only declined`);
 
-    // Answered, an Ask is an answer card on its Project's page; its record (one toggle) keeps the proposal's facts.
+    // Answered, an Ask is an answer card on its Project's page: its line, then its record (one toggle), say the choice
+    // by its id, whatever the lead labelled it, with the user's words; the record keeps the proposal's facts.
     await page.goto(`https://${HOST}/#/home?w=ws-designation&p=p1`);
-    for (const [key, shotName] of [["yn-9/model", "12-project-approved"], ["yn-8/model", "13-project-declined"]]) {
+    const said = {
+      approve: zh ? "批准这次指定" : "Approve this designation", decline: zh ? "拒绝：不指定" : "Decline: no designation",
+      choice: zh ? "你的选择" : "Your choice", note: zh ? "你的补充" : "Your note",
+    };
+    for (const [key, chose, other, words, shotName] of [
+      ["yn-9/model", said.approve, said.decline, zh ? "可以，用 opus。" : "Fine, use opus.", "12-project-approved"],
+      ["yn-8/model", said.decline, said.approve, null, "13-project-declined"],
+    ]) {
       const answered = await answerCard(page, key);
+      assert.equal((await answered.locator(".home-answer-line .home-answer-value > :first-child").textContent()).trim(), chose, `${key}: its line`);
+      await shot(answered, `${name}-${shotName}-line`);
       await answered.locator(".home-answer-toggle").click({ timeout: 10_000 });
       await answered.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
+      const fields = Object.fromEntries(await answered.locator(".home-answer-fields > div").evaluateAll((rows) =>
+        rows.map((row) => [row.querySelector("dt").textContent.trim(), row.querySelector("dd").textContent.trim()])));
+      assert.equal(fields[said.choice], chose, `${key}: the record's choice, by its id`);
+      assert.equal(fields[said.note], words ?? undefined, `${key}: the user's words as written`);
+      assert.deepEqual(await answered.locator(".home-answer-others li > :last-child").allTextContents(), [other], `${key}: the other option`);
       assert.equal(await answered.locator(".home-designation-expired").count(), 0, "no expiry warning on an answered Ask");
+      assert.match(await answered.locator(".home-designation-answered").textContent(), zh ? /对旧版的批准就不能再用/ : /an approval of the earlier version can't be used/);
       assert.deepEqual(await fits(answered), { box: true, wider: [] });
-      await shot(answered, `${name}-${shotName}`);
+      await shot(answered.locator(".home-answer-record"), `${name}-${shotName}-record`);
+      await shot(answered.locator(".home-designation"), `${name}-${shotName}-facts`);
     }
-    check(`${name}: an answered designation Ask, approved or declined, keeps its facts in its record`);
+    check(`${name}: an answered designation Ask says its choice by id (the lead's labels inverted, then alike), the user's words, and keeps its facts`);
+    await page.context().close();
+
+    // ---- 5. Left open past its time: the approve picked is taken back; the send reads the clock itself.
+    resetSections(zh);
+    const lapsedMark = writesTo("/api/projects/p1/brief/reply").length;
+    page = await open(view, { clock: true });
+    await goHome(page);
+    let open9 = card(page, "yn-9/model");
+    await open9.locator(".home-ask-decision input[value=approve]").check();
+    const send9 = open9.locator(".home-ask-decision .home-ask-actions .primary-button");
+    assert.equal(await send9.isDisabled(), false);
+    // Its time runs out with the page open: the page's timers fire as they would.
+    await page.clock.fastForward("21:00:00");
+    await open9.locator(".home-designation-lapsed").waitFor({ timeout: 10_000 });
+    assert.equal(await open9.locator(".home-ask-decision input[value=approve]").isDisabled(), true);
+    assert.equal(await open9.locator(".home-ask-decision input[value=approve]").isChecked(), false, "the approve picked is taken back");
+    assert.equal(await send9.isDisabled(), true, "nothing to send");
+    assert.match(await open9.locator(".home-designation-lapsed").textContent(), zh ? /你的批准没有发送/ : /your approval wasn't sent/);
+    assert.match(await open9.locator('[data-fact="until"] dd').textContent(), zh ? /（已过期）$/ : /\(expired\)$/);
+    await shot(open9.locator(".home-ask-decision"), `${name}-14-home-lapsed-on-page`);
+    assert.equal(writesTo("/api/projects/p1/brief/reply").length, lapsedMark, "no approve sent");
+    // Decline still goes.
+    await open9.locator(".home-ask-decision input[value=decline]").check();
+    await send9.click();
+    await answeredOn(page, "yn-9/model");
+    assert.equal(writesTo("/api/projects/p1/brief/reply").at(-1).body.choice, "decline");
+    await page.context().close();
+    // The page's clock moved on without its timers (a tab waking): the send itself reads it, and sends no approve.
+    resetSections(zh);
+    page = await open(view, { clock: true });
+    await goHome(page);
+    open9 = card(page, "yn-9/model");
+    await open9.locator(".home-ask-decision input[value=approve]").check();
+    const before = writesTo("/api/projects/p1/brief/reply").length;
+    await page.clock.setSystemTime(new Date(Date.now() + 21 * HOUR));
+    await open9.locator(".home-ask-decision .home-ask-actions .primary-button").click();
+    await open9.locator(".home-designation-lapsed").waitFor({ timeout: 10_000 });
+    assert.equal(writesTo("/api/projects/p1/brief/reply").length, before, "the send read the clock: no approve went");
+    assert.equal(await open9.locator(".home-ask-decision input[value=approve]").isDisabled(), true);
+    check(`${name}: left open past its time, a picked approve is taken back and not sent, by timer or at the send; decline still goes`);
     await page.context().close();
 
     report.writes.slice(mark).forEach((w) => (w.view = name));

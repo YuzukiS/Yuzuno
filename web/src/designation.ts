@@ -44,10 +44,10 @@ export type DesignationRecord = {
   /** Absent until routing read it. */
   outcome: "designated" | "fellBack" | "stopped" | null;
   reason: string | null;
-  /** A fallback's: the candidate routing chose instead (by id), a wait for one, or made without routing. */
+  /** A fallback's: the candidate routing chose instead (by id), or a wait for one. One made without routing at all has
+   * no route (dispatch.rs `route`: its designation is kept only in its dispatch materials), so no record here says so. */
   chosen: string | null;
   waiting: boolean;
-  unrouted: boolean;
 };
 
 const text = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
@@ -83,7 +83,6 @@ export function designationOf(route: unknown): DesignationRecord | null {
     reason: text(d.reason) ? d.reason : null,
     chosen: text(d.chosen) ? d.chosen : null,
     waiting: d.waiting === true,
-    unrouted: d.unrouted === true,
   };
 }
 
@@ -126,4 +125,36 @@ export function executorInput(templateId: string, designation: DesignationInput 
   const executor: Record<string, unknown> = templateId ? { templateId } : {};
   if (designation && designation.candidateId) executor.designation = { candidateId: designation.candidateId, mode: designation.mode };
   return executor;
+}
+
+/** A reply's snapshot as Core keeps it (home.rs `snapshot`): the options and the choice with the labels the Ask's
+ * author gave them, and the user's own words. */
+type KeptReply = { options: { id: string; label: string }[] | null; choice: { id: string; label: string } | null; text: string | null };
+type AnsweredAsk = { designation?: unknown; replySnapshot?: KeptReply; replyText?: string | null };
+export type DesignationReplyId = "approve" | "decline";
+/** What the user chose on a designation Ask, by its id as Core took it, with their own words; null for any other Ask,
+ * or one whose reply kept no such choice. Never read from a label: the lead may have labelled the two either way. */
+export function designationReply(ask: AnsweredAsk | null | undefined): { choice: DesignationReplyId; text: string | null } | null {
+  if (!ask || !proposalOf(ask)) return null;
+  const id = ask.replySnapshot?.choice?.id;
+  if (id !== "approve" && id !== "decline") return null;
+  return { choice: id, text: ask.replySnapshot?.text?.trim() || null };
+}
+/** An answered designation Ask as Home shows it (R-112 M9): its two replies labelled by id in Core's meaning, in the
+ * kept options, the choice and the reply's text (Core's `label: words`, joined by `join`), the user's words as they
+ * wrote them. Any other Ask is returned as it is. */
+export function relabelAnswer<A extends AnsweredAsk>(ask: A, labels: Record<DesignationReplyId, string>, join = ": "): A {
+  const kept = ask.replySnapshot;
+  if (!kept || !proposalOf(ask)) return ask;
+  const label = (o: { id: string; label: string }) => (o.id === "approve" || o.id === "decline" ? labels[o.id] : o.label);
+  const said = designationReply(ask);
+  return {
+    ...ask,
+    replySnapshot: {
+      ...kept,
+      options: kept.options ? kept.options.map((o) => ({ ...o, label: label(o) })) : kept.options,
+      choice: kept.choice ? { ...kept.choice, label: label(kept.choice) } : kept.choice,
+    },
+    replyText: said ? [labels[said.choice], said.text].filter(Boolean).join(join) : ask.replyText,
+  } as A;
 }
