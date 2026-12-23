@@ -753,7 +753,7 @@ Every other Agent and level starts as the table says.
 
 #### Read only (YN-74)
 
-`read-only` is for an executor that reads and proposes and changes nothing itself, such as a [workspace cleanup](workspace-cleanup.md)'s. It has no shell, except one in Codex's read-only sandbox. It has no tool that writes a file, starts no Job and has no network. Every harness keeps it.
+`read-only` is for an executor that reads and proposes and changes nothing itself, such as a [workspace cleanup](workspace-cleanup.md)'s. It has no shell, except one in Codex's read-only sandbox. It has no tool that writes a file, starts no Job and has no network. Every harness but dsh keeps it.
 
 **Yuzuno's own tools.** The executor may call only these:
 - `cleanup_inventory`, `cleanup_plan_submit`, `cleanup_plan_get`, `cleanup_apply`;

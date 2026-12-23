@@ -108,7 +108,8 @@ pub struct Template {
     /// A fixed dsh template's: off, low, high or max (dsh_agent::EFFORTS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
-    /// Its permission level (permission_levels): `ask`, `auto` or `full`.
+    /// Its permission level (permission_levels): `ask`, `auto`, `full` or
+    /// `read-only`.
     /// Unset is each harness's default for new Agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_level: Option<String>,
