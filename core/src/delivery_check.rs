@@ -9,10 +9,11 @@
 //! name leaves this module, and no Git error text either.
 //!
 //! Bounded as Core's other Git reads (build_output.rs): no hooks, fsmonitor
-//! or optional locks, no configured filter driver, external diff or textconv
-//! (as codex_diff.rs disables them), variables that point Git elsewhere
-//! unset; one time budget for the whole read and a cap on each answer. A read
-//! that fails, runs out of time or is cut is unknown, with its reason.
+//! or optional locks (so the checkout's index is never rewritten), no
+//! configured filter driver (as codex_diff.rs disables them), variables that
+//! point Git elsewhere unset; one time budget for the whole read and a cap on
+//! each answer. A read that fails, runs out of time or is cut is unknown,
+//! with its reason.
 use crate::{build_output, workspace::Workspace};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -163,9 +164,13 @@ async fn git(dir: &Path, config: &[String], args: &[&str], limit: usize) -> Resu
 }
 
 /// The commit the checkout at `dir` is at, and its tracked paths, relative
-/// to its top, that differ from `since` (from that commit when None) in the
-/// work tree or the index: commits since then included, untracked and
-/// ignored files not. Err: why it could not be read.
+/// to its top, changed since `since` (since that commit when None): in a
+/// commit since then, or in the work tree or the index now. Untracked and
+/// ignored files are not. Err: why it could not be read.
+///
+/// The work tree is read with `git status`, which keeps to
+/// GIT_OPTIONAL_LOCKS=0 and so never rewrites the checkout's index; `git
+/// diff` refreshes the index of a file whose time changed even then.
 pub(crate) async fn changed(dir: &Path, since: Option<&str>, limits: &Limits) -> Result<(String, Vec<Vec<u8>>), &'static str> {
     if !dir.is_absolute() || !dir.is_dir() {
         return Err("folder_missing");
@@ -179,9 +184,30 @@ pub(crate) async fn changed(dir: &Path, since: Option<&str>, limits: &Limits) ->
         let head = Some(String::from_utf8_lossy(&head.stdout).trim().to_owned())
             .filter(|h| head.code == Some(0) && is_sha(h))
             .ok_or("no_commit")?;
-        // Every filter driver is disabled before the diff, which may hash
-        // work tree files.
-        let filters = git(dir, &[], &["config", "--null", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"], limits.bytes).await?;
+        let mut paths: Vec<Vec<u8>> = Vec::new();
+        if let Some(since) = since.filter(|since| *since != head) {
+            if !is_sha(since) {
+                return Err("commit_unreadable");
+            }
+            let commit = format!("{since}^{{commit}}");
+            if git(dir, &[], &["rev-parse", "--verify", "--quiet", &commit], 128).await?.code != Some(0) {
+                return Err("commit_unreadable");
+            }
+            let commits = git(dir, &[], &["diff-tree", "-r", "-z", "--name-only", "--no-renames", "--no-commit-id",
+                since, &head, "--"], limits.bytes).await?;
+            if commits.more {
+                return Err("too_large");
+            }
+            if commits.code != Some(0) {
+                return Err("commit_unreadable");
+            }
+            paths.extend(commits.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec));
+        }
+        // Every filter driver is disabled before the status, which may hash
+        // work tree files. The list has its own bound: a host's own drivers
+        // (Git LFS sets two) are no part of a read's answer.
+        let filters = git(dir, &[], &["config", "--null", "--name-only", "--get-regexp", r"^filter\..*\.(clean|process)$"],
+            build_output::GIT_BYTES).await?;
         // `--get-regexp` exits 1 when no key matches.
         if !matches!(filters.code, Some(0 | 1)) || filters.more {
             return Err("filter_config");
@@ -193,16 +219,26 @@ pub(crate) async fn changed(dir: &Path, since: Option<&str>, limits: &Limits) ->
         drivers.dedup();
         let config: Vec<String> = drivers.iter()
             .flat_map(|d| [format!("{d}.clean="), format!("{d}.process="), format!("{d}.required=false")]).collect();
-        let from = since.unwrap_or(&head);
-        let diff = git(dir, &config, &["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv",
-            "--ignore-submodules=all", "--no-relative", from, "--"], limits.bytes).await?;
-        if diff.more {
+        let status = git(dir, &config, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames",
+            "--ignore-submodules=all"], limits.bytes).await?;
+        if status.more {
             return Err("too_large");
         }
-        if diff.code != Some(0) {
-            return Err(if since.is_some() { "commit_unreadable" } else { "git_failed" });
+        if status.code != Some(0) {
+            return Err("git_failed");
         }
-        let paths = diff.stdout.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect();
+        // Each entry is `XY path`; a copy or rename (which --no-renames
+        // leaves out) would add its source as the next field.
+        let mut fields = status.stdout.split(|b| *b == 0).filter(|f| !f.is_empty());
+        while let Some(entry) = fields.next() {
+            let path = entry.get(3..).filter(|p| !p.is_empty()).ok_or("git_failed")?;
+            paths.push(path.to_vec());
+            if matches!(entry[0], b'R' | b'C') {
+                paths.extend(fields.next().map(<[u8]>::to_vec));
+            }
+        }
+        paths.sort();
+        paths.dedup();
         Ok((head, paths))
     };
     tokio::time::timeout(limits.time, read).await.map_err(|_| "timeout")?

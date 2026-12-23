@@ -51,9 +51,11 @@ async fn a_read_lists_the_tracked_files_changed_since_a_commit() {
     assert_eq!(names(&paths), ["a.txt", "n.txt", "results/r.txt"]);
     write(&repo, "b.txt", "committed\n");
     git(&repo, &["commit", "-q", "-m", "b", "b.txt"]);
+    let index = std::fs::read(repo.join(".git/index")).unwrap();
     let (now, paths) = changed(&repo, Some(&head), &LIMITS).await.unwrap();
     assert_ne!(now, head);
     assert_eq!(names(&paths), ["a.txt", "b.txt", "n.txt", "results/r.txt"], "a commit since then counts too");
+    assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index, "a read writes nothing in the checkout");
     assert!(evidence(b"results/r.txt") && evidence(b".tmp/x") && !evidence(b"src/results/x"), "evidence is at the top only");
     assert_eq!(digest(b"a.txt").len(), 64);
 }
@@ -76,6 +78,8 @@ async fn a_read_that_cannot_finish_says_why_and_names_nothing() {
     git(&empty, &["init", "-q"]);
     assert_eq!(changed(&empty, None, &LIMITS).await.unwrap_err(), "no_commit");
     assert_eq!(changed(&repo, Some(&"0".repeat(40)), &LIMITS).await.unwrap_err(), "commit_unreadable");
+    assert_eq!(changed(&repo, Some("--output=x"), &LIMITS).await.unwrap_err(), "commit_unreadable", "only a commit name reaches Git");
+    assert!(!repo.join("x").exists());
     for n in 0..4 {
         write(&repo, &format!("many-{n}.txt"), "x\n");
     }
@@ -102,16 +106,17 @@ async fn a_read_runs_no_helper_the_checkout_configures() {
     git(&repo, &["commit", "-q", "-m", "attributes"]);
     git(&repo, &["config", "filter.mark.clean", &format!("sh -c 'touch {}; cat'", mark.display())]);
     git(&repo, &["config", "core.fsmonitor", &hook.to_string_lossy()]);
-    // The same content with a new time: Git hashes the file to compare it.
-    let file = repo.join("a.txt");
-    let text = std::fs::read(&file).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(&file, text).unwrap();
+    // The same content with another time: Git hashes the file to compare it.
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    std::fs::File::options().write(true).open(repo.join("a.txt")).unwrap().set_modified(old).unwrap();
+    let index = std::fs::read(repo.join(".git/index")).unwrap();
     let (_, paths) = changed(&repo, None, &LIMITS).await.unwrap();
     assert!(paths.is_empty(), "{:?}", names(&paths));
     assert!(!mark.exists(), "the filter driver did not run");
     assert!(!hooked.exists(), "the fsmonitor hook did not run");
-    // The control: Git's own diff runs the driver here.
+    assert_eq!(std::fs::read(repo.join(".git/index")).unwrap(), index, "the read rewrote no index");
+    // The control: Git's own diff runs the driver here, the file's time
+    // still differing from the index's.
     let out = std::process::Command::new("git").arg("-C").arg(&repo).args(["-c", "core.fsmonitor=false", "diff", "--name-only", "HEAD"])
         .output().unwrap();
     assert!(out.status.success());

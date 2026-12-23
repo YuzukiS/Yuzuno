@@ -357,8 +357,8 @@ records (see [An executor's session](#an-executors-session)).
     caller gives, and only on this Core's host: for an executor on another
     machine only the PRs are compared. The read runs before the result is
     written, within Core's other Git reads' limits (8 s in all, 64 KiB per
-    answer), with no hooks, fsmonitor, filter drivers, external diff or
-    textconv, and the check names no file or folder.
+    answer), with no hooks, fsmonitor or filter drivers; it never rewrites
+    the folder's Git index, and the check names no file or folder.
   - `pr`: a result that ends the work with no PR for the dispatch (none
     linked since it, and none of the task's open) differs. A `doing` result
     is an intermediate one, whose PR may come later.
