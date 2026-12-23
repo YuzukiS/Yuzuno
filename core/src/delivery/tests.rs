@@ -433,7 +433,11 @@ with (root/'requests').open('a') as f:f.write(ep+'\n')
 if ep in ('repositories/7','repos/o/r'):
  data={'id':7,'full_name':'o/r'}
 elif ep=='repos/o/r/pulls/1':
- data={'number':1,'base':{'repo':{'id':7},'sha':'a'*40},'head':{'sha':head},'state':'open','merged':False}
+ data={'number':1,'title':'Fixture PR','base':{'repo':{'id':7},'sha':'a'*40},'head':{'sha':head},'state':'open','merged':False}
+elif ep.startswith('repos/o/r/commits/') and ep.split('?')[0].endswith('/check-runs'):
+ data={'total_count':0,'check_runs':[]}
+elif ep.startswith('repos/o/r/commits/') and ep.split('?')[0].endswith('/status'):
+ data={'sha':ep.split('/')[4],'total_count':0,'statuses':[]}
 elif ep.startswith('repos/o/r/actions/runs?'):
  data={'total_count':1,'workflow_runs':[{'id':123,'workflow_id':8,'run_attempt':1,'head_sha':'b'*40,'name':'Checks','repository':{'id':7},'event':'pull_request','status':'completed','conclusion':'success'}]}
 else:

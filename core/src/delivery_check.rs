@@ -43,25 +43,15 @@ const UNSET: [&str; 16] = [
 ];
 
 /// What the runtime read for `operation`, for the store (null: nothing to
-/// read). A retry of a call Core already answered reads nothing: its receipt
-/// answers it.
+/// read). Only a result naming its dispatch, or a dispatch to an Agent, can
+/// have a folder to read: any other call takes no step to the store here. A
+/// retry of a call Core already answered reads nothing: its receipt answers
+/// it.
 pub(crate) async fn observe(ws: &Arc<Workspace>, actor: Option<&str>, operation: &str, input: &Value) -> Value {
-    if !matches!(operation, "task_submit_result" | "task_dispatch") {
-        return Value::Null;
-    }
-    if let Some(request) = input["requestId"].as_str().map(str::to_owned) {
-        let (who, call) = (actor.map(str::to_owned), operation.to_owned());
-        if let Ok(Some(_)) = ws.stored(move |s| s.answered_input(who.as_deref(), &call, &request)).await {
-            return Value::Null;
-        }
-    }
-    let read = if operation == "task_dispatch" {
-        match input["toAgentId"].as_str() {
-            Some(agent) => at_dispatch(ws, agent).await,
-            None => return Value::Null,
-        }
-    } else {
-        at_result(ws, input).await
+    let read = match operation {
+        "task_dispatch" if input["toAgentId"].is_string() => at_dispatch(ws, actor, input).await,
+        "task_submit_result" if input["taskId"].is_string() && input["dispatchId"].is_string() => at_result(ws, actor, input).await,
+        _ => return Value::Null,
     };
     read.unwrap_or_else(|error| {
         // The check is advice: a failed lookup leaves it unknown, never the call failed.
@@ -70,11 +60,23 @@ pub(crate) async fn observe(ws: &Arc<Workspace>, actor: Option<&str>, operation:
     })
 }
 
+/// Whether Core already answered this call (a lookup that fails is taken
+/// for no).
+fn answered(store: &crate::store::Store, actor: Option<&str>, operation: &str, input: &Value) -> bool {
+    input["requestId"].as_str().is_some_and(|request| matches!(store.answered_input(actor, operation, request), Ok(Some(_))))
+}
+
 /// The folder of `agent`, an executor of a template that delivers no
 /// repository change, as it is when it is dispatched work.
-async fn at_dispatch(ws: &Arc<Workspace>, agent: &str) -> anyhow::Result<Value> {
-    let id = agent.to_owned();
-    let target = ws.stored(move |s| crate::collaboration_store::delivery_check::dispatch_target(s, &*s.db.read()?, &id)).await?;
+async fn at_dispatch(ws: &Arc<Workspace>, actor: Option<&str>, input: &Value) -> anyhow::Result<Value> {
+    let Some(agent) = input["toAgentId"].as_str() else { return Ok(Value::Null) };
+    let (who, given, id) = (actor.map(str::to_owned), input.clone(), agent.to_owned());
+    let target = ws.stored(move |s| {
+        if answered(s, who.as_deref(), "task_dispatch", &given) {
+            return Ok(None);
+        }
+        crate::collaboration_store::delivery_check::dispatch_target(s, &*s.db.read()?, &id)
+    }).await?;
     let Some(folder) = target else { return Ok(Value::Null) };
     let worktree = match folder {
         None => json!({"state":"not_checked","reason":"another_machine"}),
@@ -91,9 +93,14 @@ async fn at_dispatch(ws: &Arc<Workspace>, agent: &str) -> anyhow::Result<Value> 
 }
 
 /// The folder of a result's executor, against what its dispatch kept.
-async fn at_result(ws: &Arc<Workspace>, input: &Value) -> anyhow::Result<Value> {
-    let given = input.clone();
-    let target = ws.stored(move |s| crate::collaboration_store::delivery_check::result_target(s, &*s.db.read()?, &given)).await?;
+async fn at_result(ws: &Arc<Workspace>, actor: Option<&str>, input: &Value) -> anyhow::Result<Value> {
+    let (who, given) = (actor.map(str::to_owned), input.clone());
+    let target = ws.stored(move |s| {
+        if answered(s, who.as_deref(), "task_submit_result", &given) {
+            return Ok(None);
+        }
+        crate::collaboration_store::delivery_check::result_target(s, &*s.db.read()?, &given)
+    }).await?;
     let Some(target) = target else { return Ok(Value::Null) };
     let kept = target.baseline.as_ref().map(|b| &b["worktree"]);
     let worktree = match (&target.folder, kept) {
