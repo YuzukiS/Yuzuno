@@ -2,7 +2,8 @@
 //! (YN-296 slice 1b, lead decision 15581 §2–3).
 //!
 //! - **A draft reads nothing.** `draft` and `redraft` check a definition
-//!   (spec.rs) and keep it as a new version; an Agent may do only this.
+//!   (spec.rs) and keep it as a new version; an Agent may do only this, with
+//!   its tool `widget_draft` (tools.rs), which checks it the same way.
 //! - **The user enables exactly what they were offered.** `offer` says what a
 //!   version would reach today: its digest, its host, and each key slot with
 //!   the version of the key in it (the account). `enable` takes the offer

@@ -11,8 +11,8 @@ use std::{
 };
 
 const DATABASE: &str = "workspace.sqlite";
-const TABLES: [&str; 7] =
-    ["widget_grants", "widget_history", "widget_progress", "widget_runs", "widget_snapshots", "widget_versions", "widgets"];
+const TABLES: [&str; 8] = ["widget_draft_requests", "widget_grants", "widget_history", "widget_progress", "widget_runs",
+    "widget_snapshots", "widget_versions", "widgets"];
 /// A synthetic key, as slice 1b keeps one in the Workspace's secrets folder.
 const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
 
@@ -483,6 +483,21 @@ fn a_backup_holds_every_enabled_widget_paused_drafts_as_drafts_and_no_key() {
     assert_eq!(enabled, 0);
 }
 
+/// A Workspace of a Core before the Agent's draft tool (PR3) gains its
+/// table, and keeps its widgets as they were.
+#[test]
+fn a_workspace_from_before_the_draft_tool_gains_its_table_and_keeps_its_widgets() {
+    let root = tempfile::tempdir().unwrap();
+    let store_ = open(&root.path().join("ws"));
+    let db = store_.db.write().unwrap();
+    let (id, first) = store::create(&db, "user", &weather("Weather")).unwrap();
+    db.execute_batch("DROP TABLE widget_draft_requests").unwrap();
+    super::migrate(&db).unwrap();
+    assert_eq!(count(&db, "widget_draft_requests"), 0);
+    assert_eq!(store::version(&db, &id, 1).unwrap(), Some(first));
+    assert_eq!(store::widget(&db, &id).unwrap().unwrap().state, State::Draft);
+}
+
 #[test]
 fn a_backup_from_before_widgets_restores_and_gains_the_tables() {
     let root = tempfile::tempdir().unwrap();
@@ -540,7 +555,7 @@ fn the_tables_have_no_column_for_a_key_or_a_private_address_switch() {
     let root = tempfile::tempdir().unwrap();
     let store_ = open(&root.path().join("ws"));
     let db = store_.db.read().unwrap();
-    let expected: [(&str, &[&str]); 7] = [
+    let expected: [(&str, &[&str]); 8] = [
         ("widgets", &["id", "state", "paused_reason", "paused_by", "grant_id", "epoch", "next_due", "retry_at", "failures",
             "last_error", "last_error_at", "created_by", "created_at", "updated_at"]),
         ("widget_versions", &["widget_id", "version", "spec", "hash", "author", "created_at"]),
@@ -550,6 +565,7 @@ fn the_tables_have_no_column_for_a_key_or_a_private_address_switch() {
         ("widget_snapshots", &["grant_id", "run_id", "observed_at", "body"]),
         ("widget_history", &["grant_id", "slot", "observed_at", "value"]),
         ("widget_progress", &["grant_id", "done_through"]),
+        ("widget_draft_requests", &["agent_id", "request_id", "target", "hash", "widget_id", "version", "created_at"]),
     ];
     for (table, names) in expected {
         assert_eq!(columns(&db, table), names, "{table}: no column for a key, its value or an allowPrivate switch");

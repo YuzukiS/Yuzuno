@@ -32,18 +32,18 @@ use std::{
 };
 use tower::ServiceExt;
 
-const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
+pub(super) const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
 /// A synthetic key of digits only, which a source can echo as a JSON number.
 const NUMERIC: &str = "73019284656121";
-const WEATHER: &str = "weather.example.test";
-const PRICES: &str = "prices.example.test";
+pub(super) const WEATHER: &str = "weather.example.test";
+pub(super) const PRICES: &str = "prices.example.test";
 
-fn weather(title: &str, minutes: u32) -> Value {
+pub(super) fn weather(title: &str, minutes: u32) -> Value {
     weather_at(title, minutes, "/v1/now")
 }
 
 /// A weather widget reading `path`: another request to the same host.
-fn weather_at(title: &str, minutes: u32, path: &str) -> Value {
+pub(super) fn weather_at(title: &str, minutes: u32, path: &str) -> Value {
     json!({"spec":1,"title":title,"intervalMinutes":minutes,"size":"small",
         "source":{"type":"http","url":format!("https://weather.example.test{path}"),"headers":{},"secretHeaders":{}},
         "display":{"metrics":[{"label":"Now","path":"/current/temp","unit":"°C"}],"history":{"path":"/current/temp","label":"Now"}}})
@@ -53,7 +53,7 @@ fn temp(value: f64) -> Value {
     json!({"current":{"temp":value}})
 }
 
-fn price(title: &str) -> Value {
+pub(super) fn price(title: &str) -> Value {
     json!({"spec":1,"title":title,"intervalMinutes":15,"size":"wide",
         "source":{"type":"http","url":"https://prices.example.test/v3/simple","headers":{},"secretHeaders":{"x-api-key":"prices-demo"}},
         "display":{"metrics":[{"label":"Coin","path":"/coin/usd"}],"history":{"path":"/coin/usd","label":"Coin"}}})
@@ -74,10 +74,10 @@ enum Mode {
     Late { status: u16, retry_after: Option<String>, ms: u64 },
 }
 
-struct Lab {
+pub(super) struct Lab {
     dir: tempfile::TempDir,
-    ws: Arc<Workspace>,
-    server: stand_in::Server,
+    pub(super) ws: Arc<Workspace>,
+    pub(super) server: stand_in::Server,
     mode: Arc<Mutex<Mode>>,
 }
 
@@ -97,7 +97,7 @@ fn workspace(dir: &Path, server: &stand_in::Server) -> Arc<Workspace> {
     ws
 }
 
-fn lab() -> Lab {
+pub(super) fn lab() -> Lab {
     let dir = tempfile::tempdir().unwrap();
     let mode = Arc::new(Mutex::new(Mode::Ok(good())));
     let answering = mode.clone();
@@ -136,7 +136,7 @@ impl Lab {
         *self.mode.lock().unwrap() = mode;
     }
 
-    fn requests(&self) -> usize {
+    pub(super) fn requests(&self) -> usize {
         self.server.requests().len()
     }
 
@@ -144,28 +144,28 @@ impl Lab {
         Keys::of(&self.ws.data_dir)
     }
 
-    async fn draft(&self, spec: Value) -> String {
+    pub(super) async fn draft(&self, spec: Value) -> String {
         self.ws.stored(move |store| Ok(authorize::draft(&*store.db.write()?, "user", &spec)?.0)).await.unwrap()
     }
 
     /// The user enables version 1 as Home offers it.
-    async fn enable(&self, id: &str) -> anyhow::Result<store::Grant> {
+    pub(super) async fn enable(&self, id: &str) -> anyhow::Result<store::Grant> {
         let (keys, wid) = (self.keys(), id.to_owned());
         let offer = self.ws.stored(move |store| authorize::offer(&*store.db.read()?, &keys, &wid, 1)).await?;
         schedule::enable(&self.ws, id, offer.version, offer.hash, offer.targets, offer.account).await
     }
 
-    async fn widget(&self, id: &str) -> store::Widget {
+    pub(super) async fn widget(&self, id: &str) -> store::Widget {
         let id = id.to_owned();
         self.ws.stored(move |store| Ok(store::widget(&*store.db.read()?, &id)?.unwrap())).await.unwrap()
     }
 
-    async fn snapshot(&self, id: &str) -> Option<store::Snapshot> {
+    pub(super) async fn snapshot(&self, id: &str) -> Option<store::Snapshot> {
         let id = id.to_owned();
         self.ws.stored(move |store| store::snapshot(&*store.db.read()?, &id)).await.unwrap()
     }
 
-    async fn history(&self, id: &str) -> Vec<f64> {
+    pub(super) async fn history(&self, id: &str) -> Vec<f64> {
         let id = id.to_owned();
         self.ws.stored(move |store| store::history(&*store.db.read()?, &id)).await.unwrap().iter().map(|point| point.value).collect()
     }
@@ -188,12 +188,12 @@ impl Lab {
         (there, go)
     }
 
-    async fn tick(&self, now: DateTime<Utc>) -> Vec<store::Run> {
+    pub(super) async fn tick(&self, now: DateTime<Utc>) -> Vec<store::Run> {
         schedule::tick(&self.ws, now, false).await.unwrap().started
     }
 
     /// Waits for the run of a widget going to end.
-    async fn settle(&self, id: &str) {
+    pub(super) async fn settle(&self, id: &str) {
         for _ in 0..500 {
             if self.ws.widgets.going(id).is_none() {
                 return;

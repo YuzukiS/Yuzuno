@@ -977,3 +977,41 @@ async fn an_account_added_shows_in_the_trial_and_is_granted_by_enabling_again() 
     assert_eq!(lab.tick(Utc::now()).await[0].status, RunStatus::Ok);
     assert_eq!(labels(&lab.snapshot(&id).await.unwrap()), ["Claude #1", "Claude #2", "Claude #3", "Codex", "Home work", "Home other"]);
 }
+
+/// YN-296 PR3 (lead comment 15759): an Agent's usage draft asks the reader
+/// for nothing and runs nothing, and what widget_get answers of the user's
+/// usage widget names none of its accounts, folders, keys or readings.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_usage_draft_reads_nothing_and_widget_get_names_no_account() {
+    let Some(lab) = Usage::new().await else { return };
+    let (agent, show) = (Some("agent-usage-a"), ["claude", "codex", "deepseek"]);
+    let drafted = lab.ws.collaboration_call(agent, "widget_draft", json!({"requestId":"u1","spec":usage("Usage", 5, &show)}))
+        .await.unwrap();
+    assert_eq!(drafted["needs"], json!({"hosts":[],"secretSlots":[],"requestsPerDay":288,"shows":show}));
+    assert_eq!(lab.pass(true).await, Counts::default(), "a draft asks the reader for nothing");
+    assert!(lab.tick(Utc::now()).await.is_empty(), "and runs nothing");
+    let standing = lab.ws.stored(|store| super::standing(&*store.db.read()?)).await.unwrap();
+    assert!(standing.cswap.is_empty() && standing.codex.is_empty() && standing.balances.is_empty(), "{standing:?}");
+    // The user's own usage widget, tried, enabled and read.
+    let id = lab.draft(usage("Mine", 5, &show)).await;
+    schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    lab.pass(false).await;
+    let grant = lab.enable(&id).await.unwrap();
+    assert_eq!(lab.tick(Utc::now()).await[0].status, RunStatus::Ok);
+    let mut answers = vec![drafted.clone()];
+    for input in [json!({}), json!({"widgetId": id}), json!({"widgetId": id, "version": 1}),
+        json!({"widgetId": drafted["widgetId"], "version": 1})] {
+        answers.push(lab.ws.collaboration_call(agent, "widget_get", input).await.unwrap());
+    }
+    assert_eq!((answers[2]["widget"]["state"].clone(), answers[2]["widget"]["kind"].clone()), (json!("active"), json!("quota")));
+    assert!(answers[3]["version"]["specHidden"].is_string() && answers[4]["version"]["spec"].is_object(), "{answers:?}");
+    let root = lab.root().display().to_string();
+    let accounts: Vec<&str> = grant.account.split(',').filter_map(|part| part.split_once(':').map(|(_, account)| account)).collect();
+    assert_eq!(accounts.len(), 6, "{}", grant.account);
+    for answer in answers.iter().map(Value::to_string) {
+        for absent in ["example.com", KEY_A, KEY_B, OP_REFERENCE, "ds-a", "ds-b", "ds-op", root.as_str(), "Home work", "Claude #"]
+            .into_iter().chain(accounts.iter().copied()) {
+            assert!(!answer.contains(absent), "{absent} is not in {answer}");
+        }
+    }
+}

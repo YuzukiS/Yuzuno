@@ -98,6 +98,16 @@ CREATE TABLE IF NOT EXISTS widget_history(
 CREATE TABLE IF NOT EXISTS widget_progress(
   grant_id TEXT PRIMARY KEY REFERENCES widget_grants(id) ON DELETE CASCADE,
   done_through TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS widget_draft_requests(
+  agent_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  target TEXT,
+  hash TEXT NOT NULL CHECK(length(hash) = 64),
+  widget_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(agent_id, request_id)
 );";
 
 /// The tables, made when missing; a Workspace that has them is left as it is.
@@ -304,13 +314,19 @@ pub(crate) fn digest(spec: &Value) -> String {
 
 /// A new widget, a draft, with `spec` as its version 1.
 pub(crate) fn create(db: &Connection, author: &str, spec: &Value) -> Result<(String, Version)> {
+    let tx = db.unchecked_transaction()?;
+    let created = create_in(&tx, author, spec)?;
+    tx.commit()?;
+    Ok(created)
+}
+
+/// `create`, in a transaction the caller holds and commits.
+pub(crate) fn create_in(tx: &Connection, author: &str, spec: &Value) -> Result<(String, Version)> {
     ensure!(spec.is_object(), "invalid_input: a widget definition is a JSON object");
     let (id, at) = (format!("w-{}", uuid::Uuid::new_v4()), now());
-    let tx = db.unchecked_transaction()?;
     tx.execute("INSERT INTO widgets(id,state,created_by,created_at,updated_at) VALUES(?1,'draft',?2,?3,?3)",
         params![id, author, at])?;
-    let version = insert_version(&tx, &id, 1, author, spec, &at)?;
-    tx.commit()?;
+    let version = insert_version(tx, &id, 1, author, spec, &at)?;
     Ok((id, version))
 }
 
@@ -318,17 +334,60 @@ pub(crate) fn create(db: &Connection, author: &str, spec: &Value) -> Result<(Str
 /// a widget's enabled version keeps running meanwhile. A definition equal to
 /// its latest version is that version.
 pub(crate) fn add_version(db: &Connection, widget_id: &str, author: &str, spec: &Value) -> Result<Version> {
-    ensure!(spec.is_object(), "invalid_input: a widget definition is a JSON object");
     let tx = db.unchecked_transaction()?;
-    let latest = latest_version(&tx, widget_id)?.with_context(|| format!("not_found: no widget {widget_id}"))?;
-    if latest.hash == digest(spec) {
-        return Ok(latest);
-    }
-    let at = now();
-    let version = insert_version(&tx, widget_id, latest.version + 1, author, spec, &at)?;
-    tx.execute("UPDATE widgets SET updated_at=?2 WHERE id=?1", params![widget_id, at])?;
+    let (version, _) = add_version_in(&tx, widget_id, author, spec)?;
     tx.commit()?;
     Ok(version)
+}
+
+/// `add_version`, in a transaction the caller holds and commits; true when
+/// the version is new.
+pub(crate) fn add_version_in(tx: &Connection, widget_id: &str, author: &str, spec: &Value) -> Result<(Version, bool)> {
+    ensure!(spec.is_object(), "invalid_input: a widget definition is a JSON object");
+    let latest = latest_version(tx, widget_id)?.with_context(|| format!("not_found: no widget {widget_id}"))?;
+    if latest.hash == digest(spec) {
+        return Ok((latest, false));
+    }
+    let at = now();
+    let version = insert_version(tx, widget_id, latest.version + 1, author, spec, &at)?;
+    tx.execute("UPDATE widgets SET updated_at=?2 WHERE id=?1", params![widget_id, at])?;
+    Ok((version, true))
+}
+
+/// What an Agent's draft request kept (tools.rs): the widget it named, if
+/// any, the digest of the definition it gave, and the version it answered.
+#[derive(Debug)]
+pub(crate) struct DraftRequest {
+    pub(crate) target: Option<String>,
+    pub(crate) hash: String,
+    pub(crate) widget_id: String,
+    pub(crate) version: i64,
+}
+
+/// The draft request `request` of Agent `agent`, if it made one. The row
+/// stays when its widget is deleted, so a late retry never drafts it again.
+pub(crate) fn draft_request(db: &Connection, agent: &str, request: &str) -> Result<Option<DraftRequest>> {
+    Ok(db.query_row("SELECT target,hash,widget_id,version FROM widget_draft_requests WHERE agent_id=?1 AND request_id=?2",
+        params![agent, request], |row| Ok(DraftRequest { target: row.get(0)?, hash: row.get(1)?, widget_id: row.get(2)?, version: row.get(3)? }))
+        .optional()?)
+}
+
+pub(crate) fn record_draft_request(db: &Connection, agent: &str, request: &str, kept: &DraftRequest) -> Result<()> {
+    db.execute("INSERT INTO widget_draft_requests(agent_id,request_id,target,hash,widget_id,version,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![agent, request, kept.target, kept.hash, kept.widget_id, kept.version, now()])?;
+    Ok(())
+}
+
+/// How many widgets were never enabled.
+pub(crate) fn draft_count(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT COUNT(*) FROM widgets WHERE state='draft'", [], |row| row.get(0))?)
+}
+
+/// A widget's versions after the one it is enabled with (all of a draft's):
+/// those the user has not enabled.
+pub(crate) fn versions_after(db: &Connection, widget_id: &str, enabled: Option<i64>) -> Result<i64> {
+    Ok(db.query_row("SELECT COUNT(*) FROM widget_versions WHERE widget_id=?1 AND version>?2", params![widget_id, enabled.unwrap_or(0)],
+        |row| row.get(0))?)
 }
 
 fn insert_version(db: &Connection, widget_id: &str, version: i64, author: &str, spec: &Value, at: &str) -> Result<Version> {
@@ -698,6 +757,14 @@ fn version_row(row: &Row) -> rusqlite::Result<Version> {
 pub(crate) fn version(db: &Connection, widget_id: &str, version: i64) -> Result<Option<Version>> {
     Ok(db.query_row("SELECT version,spec,hash,author,created_at FROM widget_versions WHERE widget_id=?1 AND version=?2",
         params![widget_id, version], version_row).optional()?)
+}
+
+/// A widget's versions, newest first, at most `limit`.
+pub(crate) fn versions(db: &Connection, widget_id: &str, limit: i64) -> Result<Vec<Version>> {
+    let mut query = db.prepare(
+        "SELECT version,spec,hash,author,created_at FROM widget_versions WHERE widget_id=?1 ORDER BY version DESC LIMIT ?2")?;
+    let rows = query.query_map(params![widget_id, limit], version_row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn latest_version(db: &Connection, widget_id: &str) -> Result<Option<Version>> {

@@ -16,11 +16,12 @@ pub const TOOL: &str = "yuzuno_guide";
 
 const SKILL: &str = include_str!("../../.agents/skills/yuzuno/SKILL.md");
 /// The skill's reference files, as SKILL.md links them.
-const REFERENCES: [(&str, &str); 4] = [
+const REFERENCES: [(&str, &str); 5] = [
     ("jobs.md", include_str!("../../.agents/skills/yuzuno/references/jobs.md")),
     ("delivery.md", include_str!("../../.agents/skills/yuzuno/references/delivery.md")),
     ("rewind.md", include_str!("../../.agents/skills/yuzuno/references/rewind.md")),
     ("maintenance.md", include_str!("../../.agents/skills/yuzuno/references/maintenance.md")),
+    ("widgets.md", include_str!("../../.agents/skills/yuzuno/references/widgets.md")),
 ];
 
 struct Topic {
@@ -32,7 +33,7 @@ struct Topic {
     reference: Option<&'static str>,
 }
 
-const TOPICS: [Topic; 9] = [
+const TOPICS: [Topic; 10] = [
     Topic { name: "overview", covers: "What Core enforces and what this guide is for; the topics.", section: None, reference: None },
     Topic { name: "tasks", covers: "Taking a task: dispatchId, what is a task and what is execution.", section: Some("Taking a task"), reference: None },
     Topic { name: "jobs", covers: "Direct command or Job: Jobs, GPUs, pauses, checkpoint stops, remote machines, runs of stages and provenance exports.", section: Some("Direct command or Job"), reference: Some("jobs.md") },
@@ -41,6 +42,7 @@ const TOPICS: [Topic; 9] = [
     Topic { name: "results", covers: "Showing a table, chart, metrics or sources in a reply's yuzuno-ui block, with each component's props.", section: Some("Showing a result"), reference: None },
     Topic { name: "brief", covers: "Keeping the Project Brief: capabilities, sections, layout, attachments, asks and cards that refresh themselves.", section: Some("Keeping the Project Brief"), reference: None },
     Topic { name: "rewind", covers: "Conversation rewind and file restore.", section: None, reference: Some("rewind.md") },
+    Topic { name: "widgets", covers: "Home widgets: drafting one, what the user enables, the definition format and examples.", section: None, reference: Some("widgets.md") },
     Topic { name: "maintenance", covers: "When tools and instructions disagree, when changes reach a session, and changing this guide.", section: Some("When the tools disagree with your instructions"), reference: Some("maintenance.md") },
 ];
 
@@ -108,7 +110,7 @@ pub fn tool_definition() -> Value {
     let names: Vec<&str> = TOPICS.iter().map(|topic| topic.name).collect();
     json!({"name":TOOL,
         "description":"How to work in this Yuzuno Workspace, written for the connected Core's release: tasks, Jobs and runs of stages, \
-            asynchronous results, delivery, results, the Project Brief, rewind and maintenance. Omit topic for the overview and the list \
+            asynchronous results, delivery, results, the Project Brief, Home widgets, rewind and maintenance. Omit topic for the overview and the list \
             of topics. The answer names this Core's release and the guide's revision. Each tool's own schema stays the authority for its parameters.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":[],"properties":{
             "topic":{"type":"string","enum":names,"description":"One topic of the guide; omit for the overview."}}}})
@@ -377,6 +379,7 @@ mod tests {
             ("results", "## Showing a result", "- Table {"),
             ("brief", "## Keeping the Project Brief", "brief_guide"),
             ("rewind", "# ", "rewind"),
+            ("widgets", "# Home widgets", "widget_draft"),
             ("maintenance", "## When the tools disagree", "## When changes take effect"),
         ] {
             let answer = answer(&json!({"topic":topic})).unwrap();
