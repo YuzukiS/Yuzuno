@@ -1,0 +1,334 @@
+// YN-296: Home's background widgets in Chromium, on a production build, with a
+// stand-in Core answering the widget routes as core/src/widgets/routes.rs does
+// (widget-core-fake.mjs; no Core, no network source, no real key or account).
+// Usage, weather and price widgets as Home shows them, with a draft, a stale
+// one and one paused for a refused key; a draft reviewed, tried once and
+// enabled; My widgets organized by keyboard; Settings → Home widgets. At 1440
+// light English, 1440 dark Chinese, 390 light Chinese and 390 dark English:
+// nothing wider than its box, a phone's targets 40 px, no key in the page or
+// its storage, no request to a source and none to Core but the widget reads
+// and the user's own actions; an older Core leaves Home as it was.
+//   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-widgets-check.mjs
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { extname, join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+import { PRICES, WEATHER, priceSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
+
+assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
+const dist = resolve(process.env.YUZUNO_UI_DIST);
+assert.notEqual(dist, resolve("dist"));
+assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
+const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
+await mkdir(output, { recursive: true });
+const report = { task: "YN-296", checks: [], screenshots: [], writes: [], unexpected: [], fallback: [], errors: [] };
+const check = (name, extra = {}) => { report.checks.push({ name, ...extra }); console.log(`PASS ${name}`); };
+const HOST = "yuzuno-home-widgets.test";
+// Synthetic only, long and unusual, so a page holding one is found by a text search.
+const SECRET = "sk-fixture-yn296-WRITE-ONLY-4c1e9a";
+const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
+const agent = { id: "agent-1", name: "Mori", status: "idle", harness: "codex", cwd: "/fixture", model: "gpt-6", projectId: "p1", color: "sage",
+  createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0, lastSeq: 1, reviewedSeq: 1, goal: "", connectionState: "connected" };
+const projects = [{ id: "p1", name: "atlas-notes", defaultDirs: { local: "/fixture" }, createdAt: "", updatedAt: "" }];
+const home = () => ({ generatedAt: ago(0), order: ["p1"], needsYou: [], projects: [{ project: { id: "p1", name: "atlas-notes" },
+  agents: { working: 0, idle: 1, waiting: 0, error: 0, offline: 0, total: 1 }, errors: [], pending: [], jobs: [], missing: [], unseen: 0,
+  brief: { version: 1, history: [], sections: [] } }] });
+const machineLoad = () => ({ at: ago(0), cpu: { cores: 8, totalPct: 20, jobsPct: 5, agentsPct: null, otherPct: null },
+  memory: { totalMiB: 32768, usedMiB: 9000, availableMiB: 23768, jobsMiB: 0, agentsMiB: null }, gpus: null, jobs: [] });
+const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
+
+/** Every kind of card: usage, weather with a day's history, price, a draft, a stale one and one a refused key paused. */
+function seeded() {
+  const core = widgetCore();
+  core.state.sources.set(WEATHER, { json: { current: { temp: 6.5 } } });
+  core.state.sources.set(PRICES, { json: { coin: { usd: 101.5 } } });
+  core.state.sources.set("pollen.example.test", { fail: "auth_401" });
+  core.handle("PUT", "/widget-keys/prices-demo", { value: "sk-fixture-prices-kept-in-core", host: PRICES });
+  core.handle("PUT", "/widget-keys/pollen-demo", { value: "sk-fixture-pollen-kept-in-core", host: "pollen.example.test" });
+  core.state.usage = { read: true, left: { claude: 62, codex: 48 }, accounts: [
+    { scope: "claude", label: "Claude · account 1", account: "claude:fp-0a1b" },
+    { scope: "codex", label: "Codex · Work", account: "codex:work:fp-2c3d" },
+  ] };
+  const on = (id, spec, history) => {
+    core.draft(id, spec, { author: "agent-1", createdAt: Date.now() - 86_400_000 });
+    const offer = core.handle("GET", `/widgets/${id}/versions/1`).body.offer;
+    core.handle("POST", `/widgets/${id}/enable`, { version: 1, hash: offer.hash, targets: offer.targets, account: offer.account });
+    const widget = core.state.widgets.get(id);
+    if (history) widget.history = history.map((value, i) => ({ slot: `h${i}`, observedAt: ago((history.length - i) * spec.intervalMinutes), value }));
+    core.run(widget);
+    return widget;
+  };
+  on("usage", usageSpec());
+  on("weather", weatherSpec(), [4.1, 4.4, 4.0, 4.8, 5.2, 5.9, 6.1, 6.0, 6.3]);
+  on("price", priceSpec(), [98.2, 99.0, 100.4, 99.7, 100.9, 101.2]);
+  const harbour = on("harbour", weatherSpec({ title: "Harbour wind", intervalMinutes: 20,
+    display: { metrics: [{ label: "Wind", path: "/current/temp", unit: "m/s", decimals: 1 }] } }));
+  harbour.snapshot.observedAt = ago(190);
+  on("pollen", priceSpec({ title: "Pollen", intervalMinutes: 60, size: "small",
+    source: { type: "http", url: "https://pollen.example.test/v2/today", headers: {}, secretHeaders: { "x-api-key": "pollen-demo" } },
+    display: { metrics: [{ label: "Pollen", path: "/level" }] } }));
+  core.draft("commute", weatherSpec({ title: "Commute weather", intervalMinutes: 30,
+    source: { type: "http", url: `https://${WEATHER}/v1/now?lat=1&lon=1`, headers: {}, secretHeaders: {} } }), { author: "agent-1" });
+  return core;
+}
+
+const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
+const words = {
+  en: { review: "Review", tryOnce: "Try once", enable: "Enable version 1", organize: "Organize", done: "Done", expired: "(expired)",
+    authPaused: "Paused: the source refused the key (HTTP 401).", setKey: "Set key", on: "“Commute weather” is on.", moveUp: "Move Pollen up",
+    section: "Home widgets", replace: "Replace", saved: "Key saved in prices-demo. Nothing resumed or enabled with it.", settingsHome: "Home",
+    usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause" },
+  zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
+    authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
+    section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
+    usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停" },
+};
+
+async function run({ width, height, theme, lang, old = false }) {
+  const phone = width < 600;
+  const tag = `${width}-${theme}-${lang}${old ? "-old-core" : ""}`;
+  const w = words[lang];
+  const core = seeded();
+  const requests = [];
+  const context = await browser.newContext({ viewport: { width, height }, locale: lang === "zh" ? "zh-CN" : "en-US", timezoneId: "Asia/Shanghai",
+    reducedMotion: "reduce", colorScheme: theme, ...(phone ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) });
+  await context.addInitScript(({ theme, lang }) => {
+    window.EventSource = class { close() {} };
+    localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme, agentOrder: "list" }));
+    localStorage.setItem("yuzuno.language", JSON.stringify({ language: lang === "zh" ? "zh-Hans" : "en" }));
+  }, { theme, lang });
+  await context.route("**/*", async (r) => {
+    const request = r.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
+    if (url.hostname !== HOST) { report.unexpected.push(`${tag} ${request.url()}`); return r.abort(); }
+    const raw = request.postData() ?? "";
+    const body = raw ? JSON.parse(raw) : undefined;
+    requests.push({ method, path });
+    if (method !== "GET") report.writes.push({ tag, method, path, body: /widget-keys/.test(path) ? { host: body?.host, value: "(written)" } : body });
+    if (raw.includes(SECRET) && !(method === "PUT" && /^\/api\/widget-keys\/[a-z0-9-]+$/.test(path))) report.errors.push(`${tag}: a key sent to ${method} ${path}`);
+    if (request.url().includes(SECRET)) report.errors.push(`${tag}: a key in a URL`);
+    const json = (value, status = 200) => r.fulfill({ status, json: value });
+    if (/^\/api\/widget(s|-keys)\b/.test(path)) {
+      if (old) return r.fulfill({ status: 404, contentType: "text/html", body: "<!doctype html><title>Yuzuno</title>" });
+      const answer = core.handle(method, path.slice(4), body);
+      return answer ? json(answer.body, answer.status) : r.fulfill({ status: 404, contentType: "text/html", body: "<!doctype html>" });
+    }
+    if (method === "POST" && path === "/api/collaboration/github_repositories") return json({ repositories: [], links: [] });
+    if (method !== "GET") return json({ error: "not answered by this fixture" }, 500);
+    const fixed = {
+      "/api/workspace": { workspace: { id: "ws-widgets" }, agents: [agent], projects, runtime: { connected: true }, defaultCwd: "/fixture" },
+      "/api/agents/agent-1": { agent, pending: [], messageReceipts: [], artifacts: [], turns: [] }, "/api/agents/agent-1/reading": { handoff: null },
+      "/api/home": home(), "/api/machine-load": machineLoad(), "/api/machines": { machines: [] }, "/api/updates": unmanagedUpdates,
+      "/api/jobs/budget": idleJobsBudget, "/api/jobs": noJobs, "/api/jobs/live": noLiveJobs, "/api/ci": noCiRuns, "/api/ci/live": noCiRuns,
+      "/api/reviews": noReviews, "/api/waits/live": { agents: {} },
+      // Settings → Home's own editor, beside Home widgets (settings-shell-check's answer).
+      "/api/home/presentation": { style: "default", note: "", agentText: null },
+      "/api/brief-refreshes": { limits: { version: 1, minHours: 1, maxActive: 10, pauseAfterFailures: 3, ranges: { minHours: [1, 24], maxActive: [1, 50], pauseAfterFailures: [1, 10] } },
+        total: { cards: 0, active: 0, weeklyRuns: 0 }, items: [] },
+    }[path];
+    if (fixed) return json(fixed);
+    if (path.startsWith("/api/")) {
+      // Not this check's: answered empty, and listed, so a page that needs it is found here, not as a crash.
+      if (!report.fallback.includes(path)) report.fallback.push(path);
+      return json({});
+    }
+    const file = resolve(dist, `.${path === "/" ? "/index.html" : path}`);
+    assert.ok(file.startsWith(dist + "/"));
+    try { await r.fulfill({ body: await readFile(file), contentType: types[extname(file)] }); } catch { await r.fulfill({ status: 404, body: "" }); }
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (error) => report.errors.push(`${tag}: ${error.message}`));
+  const consoleLines = [];
+  page.on("console", (message) => {
+    consoleLines.push(message.text());
+    if (message.type() === "error" && !/Failed to load resource/.test(message.text())) report.errors.push(`${tag} console: ${message.text()}`);
+  });
+  const press = (locator) => (phone ? locator.tap() : locator.click());
+  const shot = async (name, target = page) => {
+    await page.mouse.move(0, 0);
+    const file = join(output, `${tag}-${name}.png`);
+    await target.screenshot({ path: file });
+    report.screenshots.push({ name: `${tag}-${name}`, sha256: createHash("sha256").update(await readFile(file)).digest("hex") });
+  };
+  const card = (id) => page.locator(`.home-view [data-bg-widget="${id}"]`);
+  const dialog = page.locator(".home-bg-review");
+  /** Nothing in `selector` wider than its box. */
+  const fits = (selector) => page.evaluate((selector) => [...document.querySelectorAll(selector)].flatMap((el) => [el, ...el.querySelectorAll("*")])
+    .filter((el) => el.offsetParent && getComputedStyle(el).overflowX !== "auto" && el.scrollWidth > el.clientWidth + 1 && !["CODE", "PRE", "svg"].includes(el.tagName)
+      && el.clientWidth > 0 && !el.closest("pre, details:not([open]), .recharts-wrapper, .brief-chart")
+      // The shared Modal's close button sits 8 px into the dialog's padding by design (styles.css `.modal-heading > .icon-button`).
+      && !el.classList.contains("modal-heading")
+      // Read by a screen reader only, one pixel by design (styles.css `.sr-only`).
+      && !el.closest(".sr-only"))
+    .map((el) => `${el.tagName.toLowerCase()}.${(el.getAttribute("class") ?? "").split(" ")[0]} ${el.scrollWidth}>${el.clientWidth}`), selector);
+  const sideways = () => page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth));
+  /** Every control a finger presses is 40 px tall at least. */
+  const short = (selector) => page.evaluate((selector) => [...document.querySelectorAll(`${selector} button, ${selector} input:not([type=checkbox]), ${selector} select`)]
+    .filter((c) => c.offsetParent).map((c) => ({ name: c.getAttribute("aria-label") || c.textContent.trim(), h: Math.round(c.getBoundingClientRect().height) }))
+    .filter((c) => c.h < 40), selector);
+  const clean = async (when) => {
+    assert.ok(!(await page.content()).includes(SECRET), `${tag} ${when}: the page holds the key`);
+    const kept = await page.evaluate(() => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage), location.href,
+      [...document.querySelectorAll("input")].map((i) => i.value + (i.getAttribute("value") ?? ""))]));
+    assert.ok(!kept.includes(SECRET), `${tag} ${when}: storage, the URL or a field holds the key`);
+    assert.ok(!consoleLines.some((line) => line.includes(SECRET)), `${tag} ${when}: the console holds the key`);
+  };
+  try {
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    await page.locator(".home-view .home-panel, .home-view [data-project-row]").first().waitFor({ timeout: 20_000 });
+    if (old) {
+      await page.waitForTimeout(800);
+      assert.equal(await page.locator(".home-view [data-bg-widget]").count(), 0);
+      // Nothing put on show, Home has no My widgets column (R-70), as before widgets; its projects are drawn.
+      assert.equal(await page.locator(".home-view .home-widget-column").count(), 0, `${tag}: no column of widgets Core lacks`);
+      assert.ok(await page.locator(".home-view .home-panel, .home-view [data-project-row]").count(), `${tag}: Home's projects drawn`);
+      // Asked once each, and not again: an older Core is not asked in a loop.
+      assert.deepEqual(requests.filter((q) => /^\/api\/widget/.test(q.path)).map((q) => `${q.method} ${q.path}`).sort(),
+        ["GET /api/widget-keys", "GET /api/widgets"], `${tag}: the widget routes asked once`);
+      assert.equal(await sideways(), 0);
+      await shot("home");
+      check(`${tag}: an older Core without widget routes leaves Home as it was`);
+      return;
+    }
+    await page.waitForFunction(() => document.querySelectorAll(".home-view [data-bg-widget]").length === 6, null, { timeout: 15_000 });
+    const column = page.locator(".home-widget-column");
+    // Each card as Home shows it.
+    assert.match(await card("weather").innerText(), /6\.5/);
+    assert.equal(await card("weather").locator(".home-bg-line .recharts-wrapper, .home-bg-line svg").count() > 0, true, `${tag}: weather draws its history`);
+    assert.match(await card("usage").innerText(), new RegExp(w.usage.replace(/[()·]/g, ".")));
+    assert.match(await card("harbour").innerText(), new RegExp(w.expired.replace(/[()（）]/g, ".")));
+    assert.ok((await card("pollen").innerText()).includes(w.authPaused), `${tag}: the refused key, said`);
+    assert.equal(await card("commute").getAttribute("data-state"), "draft");
+    assert.equal(await card("commute").locator(".home-bg-data").count(), 0, `${tag}: a draft shows no data`);
+    const sizes = await page.locator(".home-widget-slot[data-widget^='bg:']").evaluateAll((list) => Object.fromEntries(list.map((s) => [s.dataset.widget, s.dataset.widgetSize])));
+    assert.deepEqual(sizes, { "bg:usage": "wide", "bg:weather": "small", "bg:price": "wide", "bg:harbour": "small", "bg:pollen": "small", "bg:commute": "small" });
+    assert.deepEqual(await fits(".home-widget-column"), [], `${tag}: nothing in My widgets wider than its box`);
+    assert.equal(await sideways(), 0, `${tag}: Home doesn't scroll sideways`);
+    if (phone) assert.deepEqual(await short(".home-widget-column .home-bg-widget"), [], `${tag}: the cards' targets are 40 px`);
+    await column.scrollIntoViewIfNeeded();
+    await shot("home");
+    if (phone) {
+      // Home scrolls inside its own pane: the whole column, in a viewport as tall as it, then the phone's again.
+      const tall = Math.ceil(await column.evaluate((el) => el.scrollHeight)) + height;
+      await page.setViewportSize({ width, height: Math.min(tall, 6000) });
+      await column.scrollIntoViewIfNeeded();
+      await shot("widgets", column);
+      await page.setViewportSize({ width, height });
+    }
+    check(`${tag}: usage, weather and price cards, a draft, an expired and a paused one`, { sizes });
+
+    // No polling: nothing read again while nothing changed.
+    const reads = requests.filter((q) => q.path === "/api/widgets").length;
+    await page.waitForTimeout(2500);
+    assert.equal(requests.filter((q) => q.path === "/api/widgets").length, reads, `${tag}: no polling of the widgets`);
+    assert.ok(!requests.some((q) => q.method !== "GET" && /widget/.test(q.path)), `${tag}: nothing written without the user`);
+    check(`${tag}: the page reads the widgets once and asks no source`);
+
+    // The keyboard: More opens, Escape closes it back on its button; Refresh now goes by Enter.
+    if (!phone) {
+      const more = card("weather").getByRole("button", { name: w.more });
+      await more.focus();
+      await page.keyboard.press("Enter");
+      await card("weather").locator(".home-summary-more-list").getByRole("button", { name: w.pause }).waitFor();
+      await page.keyboard.press("Escape");
+      assert.equal(await more.evaluate((el) => document.activeElement === el), true, `${tag}: Escape gives focus back to More`);
+      await card("weather").locator(".home-bg-refresh").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector('[data-bg-widget="weather"] .home-bg-note'), null, { timeout: 5000 });
+      assert.ok(report.writes.some((x) => x.tag === tag && x.path === "/api/widgets/weather/refresh"));
+      check(`${tag}: More and Refresh now by keyboard`);
+    }
+
+    // A draft: its review, one trial, and enabling that version.
+    await card("commute").scrollIntoViewIfNeeded();
+    await press(card("commute").getByRole("button", { name: w.review, exact: true }));
+    await dialog.locator(".home-bg-facts").waitFor();
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the review fits`);
+    if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: the review's buttons are 40 px`);
+    assert.equal(await dialog.getByRole("button", { name: w.enable }).isDisabled(), true, `${tag}: no enable before a trial`);
+    await shot("review");
+    await press(dialog.getByRole("button", { name: w.tryOnce }));
+    await dialog.locator(".home-bg-trial-view").waitFor();
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.enable);
+    if (!phone) assert.equal(await page.evaluate((label) => document.activeElement?.textContent.trim() === label, w.enable), true, `${tag}: focus moves to Enable after a good trial`);
+    await dialog.locator(".home-bg-trial").scrollIntoViewIfNeeded();
+    await shot("trial");
+    await press(dialog.getByRole("button", { name: w.enable }));
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.querySelector('[data-bg-widget="commute"]')?.dataset.state === "active");
+    const enabled = report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/commute/enable");
+    assert.equal(enabled.length, 1);
+    assert.deepEqual(Object.keys(enabled[0].body).sort(), ["account", "hash", "targets", "version"]);
+    assert.deepEqual(enabled[0].body.targets, [WEATHER]);
+    check(`${tag}: a draft tried once and enabled as offered`, { enable: enabled[0].body });
+
+    // Organize: a background widget moved by keyboard, its size from its definition.
+    const open = page.locator(".home-widget-organize, .home-widgets-open").first();
+    await open.scrollIntoViewIfNeeded();
+    await press(open);
+    const organize = page.locator(".home-organize");
+    await organize.waitFor();
+    const order = () => page.locator(".home-widget-grid .home-widget-slot").evaluateAll((list) => list.map((s) => s.dataset.widget));
+    const before = await order();
+    const up = organize.getByRole("button", { name: w.moveUp });
+    if (phone) await up.tap(); else { await up.focus(); await page.keyboard.press("Enter"); }
+    await page.waitForFunction((was) => JSON.stringify([...document.querySelectorAll(".home-widget-grid .home-widget-slot")].map((s) => s.dataset.widget)) !== was, JSON.stringify(before));
+    const after = await order();
+    assert.equal(after.indexOf("bg:pollen"), before.indexOf("bg:pollen") - 1, `${tag}: Pollen moved up one`);
+    await shot("organize");
+    await press(organize.getByRole("button", { name: w.done }));
+    check(`${tag}: a background widget organized like any other`, { before, after });
+
+    // Settings → Home → Home widgets: a key replaced, written only.
+    await page.locator(".workspace-settings").first().click();
+    const settings = page.locator(".modal.settings-modal");
+    await settings.locator(".settings-center").waitFor({ timeout: 10_000 });
+    if (phone) {
+      const back = settings.locator(".settings-back");
+      if (await back.count()) await press(back);
+    }
+    await press(settings.locator("#settings-tab-home"));
+    const section = settings.locator(".widget-settings");
+    await section.locator(".widget-limits").waitFor({ timeout: 10_000 });
+    const row = section.locator('.widget-key-row[data-slot="prices-demo"]');
+    await row.scrollIntoViewIfNeeded();
+    await press(row.getByRole("button", { name: w.replace, exact: true }));
+    await row.locator('input[type="password"]').fill(SECRET);
+    await press(row.locator('button[type="submit"]'));
+    await section.getByText(w.saved).waitFor();
+    assert.deepEqual(await fits(".widget-settings"), [], `${tag}: Settings → Home widgets fits`);
+    if (phone) assert.deepEqual(await short(".widget-settings .widget-keys"), [], `${tag}: the key rows' targets are 40 px`);
+    await clean("after a key is written");
+    await row.scrollIntoViewIfNeeded();
+    await shot("settings");
+    await section.locator(".widget-limits").scrollIntoViewIfNeeded();
+    await shot("settings-limits");
+    assert.ok(!report.writes.some((x) => x.tag === tag && /\/(resume|enable)$/.test(x.path) && x.path !== "/api/widgets/commute/enable"), `${tag}: a key resumed nothing`);
+    check(`${tag}: Settings → Home widgets writes a key once and resumes nothing`);
+  } catch (error) {
+    report.errors.push(`${tag}: ${error.stack ?? error}`);
+    await shot("failure").catch(() => {});
+  } finally {
+    await context.close();
+  }
+}
+
+try {
+  for (const viewport of [
+    { width: 1440, height: 900, theme: "light", lang: "en" },
+    { width: 1440, height: 900, theme: "dark", lang: "zh" },
+    { width: 390, height: 844, theme: "light", lang: "zh" },
+    { width: 390, height: 844, theme: "dark", lang: "en" },
+    { width: 1440, height: 900, theme: "light", lang: "en", old: true },
+  ]) await run(viewport);
+} finally {
+  await browser.close();
+  await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2));
+}
+if (report.errors.length || report.unexpected.length) {
+  console.error(JSON.stringify({ errors: report.errors, unexpected: report.unexpected }, null, 2));
+  process.exit(1);
+}
+console.log(`OK ${report.checks.length} checks, ${report.screenshots.length} screenshots`);
