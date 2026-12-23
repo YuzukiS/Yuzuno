@@ -46,7 +46,11 @@
 //!   a step's failure is named after it (`http_500@geo`). Every request,
 //!   after any wait for its turn, and every use of a cached value is checked
 //!   right before (guard.rs): a run whose widget was paused, enabled again
-//!   or deleted, or whose key was set again, sends nothing more. A spec 2
+//!   or deleted, or whose key was set again, sends nothing more. A run that
+//!   read with its grant's keys, of spec 1 too, writes its answer only while
+//!   each of them is still the version granted, checked under the database
+//!   writer with the keys held steady to the write (guard.rs `written`):
+//!   one set again or removed meanwhile pauses the widget for its key. A spec 2
 //!   run is bounded by the user's run limits (limits.rs `RunLimits`): its
 //!   steps, its time and its answers' bytes together. Reads of the same
 //!   request share only its answer: each run keeps its own values of it. A
@@ -619,31 +623,66 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         }))))
     })
     .await;
-    let (outcome, then, points) = match prepared {
+    // `sent`: it read with its grant's keys (not a usage widget's readings).
+    let (outcome, then, points, sent) = match prepared {
         Err(error) => {
             eprintln!("Home widget {}: {error:#}", run.widget_id);
             let (outcome, then) = core_error();
-            (outcome, then, 0)
+            (outcome, then, 0, false)
         }
         // Paused, enabled again or restored since it started: nothing is sent.
-        Ok((false, _)) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0),
+        Ok((false, _)) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default(), 0, false),
         // No later run could read it either: it pauses now, sending nothing,
         // and keeps its last good snapshot. The pause is written only while
         // the widget is still under this run's grant and epoch (store.rs `commit`).
         Ok((true, Ready::Unsupported)) => {
             eprintln!("Home widget {}: its definition is one a later Core reads, not this one; paused", run.widget_id);
-            (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) }, 0)
+            let then = Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) };
+            (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, then, 0, false)
         }
         Ok((true, Ready::Run(prepared))) => {
             let points = prepared.limits.history_points as usize;
+            let sent = matches!(prepared.reads, Reads::Request(Ok(_)));
             let (outcome, then) = read_and_map(ws, run, *prepared).await;
-            (outcome, then, points)
+            (outcome, then, points, sent)
         }
     };
     ws.widgets.gap("commit").await;
-    let run_id = run.id.clone();
-    ws.stored(move |store| store::commit(&*store.db.write()?, &run_id, outcome, points, &then)).await?;
+    let (run_id, widget_id, grant_id, epoch) = (run.id.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+    let keys = Keys::of(&ws.data_dir);
+    ws.stored(move |store| {
+        let db = store.db.write()?;
+        if !sent {
+            return store::commit(&db, &run_id, outcome, points, &then);
+        }
+        // Lock order: the database writer, then the key file's (secrets.rs
+        // `Keys::steady`), each taken without a wait for the network; a key
+        // change takes the key file's alone.
+        keys.steady(|keys| {
+            let (outcome, then) = checked_write(guard::written(&db, keys, &widget_id, &grant_id, epoch), outcome, then);
+            store::commit(&db, &run_id, outcome, points, &then)
+        })
+    })
+    .await?;
     Ok(())
+}
+
+/// What a run that read with its grant's keys writes, as `check` (guard.rs
+/// `written`) finds the keys: what it ended with, while they are the
+/// versions granted. Else it writes nothing it read: the widget pauses for
+/// its key, as when a step finds it (`secret_changed`, `secret_missing`),
+/// not as an ordinary failure that is tried again. A run that ended
+/// cancelled, or paused for a key already, keeps its own reason.
+fn checked_write(check: Result<(), Stop>, outcome: Outcome, then: Then) -> (Outcome, Then) {
+    let kept = matches!(outcome, Outcome::Cancelled { .. }) || matches!(then.failure, Some(OnFailure::Pause(Paused::Auth)));
+    match check {
+        Ok(()) | Err(Stop::Superseded) => (outcome, then),
+        _ if kept => (outcome, then),
+        Err(Stop::Key(failure)) => {
+            (Outcome::Failed { reason: failure.code() }, Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Auth)) })
+        }
+        Err(Stop::Core) => core_error(),
+    }
 }
 
 /// A failure Core itself had before reading: tried again after a minute.

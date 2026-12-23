@@ -138,6 +138,17 @@ impl Keys {
         }))).collect())
     }
 
+    /// Runs `check` while no key of this Core is set or removed: a change
+    /// (`put`, `remove`) waits for it, so what `check` reads of the keys
+    /// (`get`) holds until it returns, and a change made before it is what
+    /// it reads. Lock order: a caller holding the database writer takes this
+    /// after it (schedule.rs, a run's write); a change never takes the
+    /// database, and `check` takes no key change.
+    pub(crate) fn steady<T>(&self, check: impl FnOnce(&Self) -> T) -> T {
+        let _held = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        check(self)
+    }
+
     fn change<T>(&self, apply: impl FnOnce(&mut Contents) -> Result<T>) -> Result<T> {
         let _held = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut contents = self.read()?;

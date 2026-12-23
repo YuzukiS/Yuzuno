@@ -15,6 +15,13 @@
 //!   Otherwise the run stops there: no later request is sent and nothing is
 //!   written. A request a run shares sends nothing for it; its next step,
 //!   or its write (store.rs `commit`), checks again.
+//! - **The write guard** (`written`, design r2 §3.5, the write). A run's
+//!   answer is written only while every key of its grant is still the
+//!   version granted: a key set again or removed while its last request was
+//!   under way leaves the snapshot, the history and the slots done as they
+//!   were, and the widget pauses for its key. It is read under the database
+//!   writer, with the keys held steady to the write (secrets.rs
+//!   `Keys::steady`), so no key changes between the check and the write.
 //! - **The trial guard** (`trial`). A trial reads with the keys Core
 //!   checked before its first request (authorize.rs `trial`): each step
 //!   checks that the version is still there (not deleted) and that every key
@@ -67,6 +74,22 @@ pub(crate) fn run(db: &Connection, keys: &Keys, widget_id: &str, grant_id: &str,
         return Err(Stop::Key(Failure::DestinationRefused));
     }
     keys_as(keys, slots, &grant.account)
+}
+
+/// The write guard: while widget `widget_id` is still active under
+/// `grant_id` at `epoch`, as `db`, the writer, has it now, every key the
+/// grant names is still the version it names. A run the widget left passes:
+/// its write is discarded (store.rs `commit`) and changes nothing of the
+/// widget's state since.
+pub(crate) fn written(db: &Connection, keys: &Keys, widget_id: &str, grant_id: &str, epoch: i64) -> Result<(), Stop> {
+    let widget = store::widget(db, widget_id).map_err(|_| Stop::Core)?;
+    let granted = widget.as_ref().and_then(|widget| {
+        widget.grant.as_ref().filter(|grant| widget.state == State::Active && grant.id == grant_id && widget.epoch == epoch)
+    });
+    match granted {
+        Some(grant) => keys_as(keys, &BTreeSet::new(), &grant.account),
+        None => Ok(()),
+    }
 }
 
 /// The trial guard: version `version` of widget `widget_id` is still there,

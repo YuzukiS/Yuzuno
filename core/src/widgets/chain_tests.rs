@@ -869,6 +869,75 @@ async fn c12_an_earlier_steps_key_set_again_stops_a_runs_later_step_that_sends_a
     }
 }
 
+/// The lead's review of #1227 (15987; design r2 §3.5, the write): a run's
+/// answer is written only while every key of its grant is still the version
+/// granted. Held where it writes (`commit`), its last request sent and
+/// answered, a key of the grant set again or removed meanwhile (the
+/// source's, or one only the first step sends) leaves the snapshot, the
+/// history and the slots done as they were, and pauses the widget for its
+/// key. A key of a slot the grant does not name changes nothing: the run
+/// writes as always.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_a_key_set_again_or_removed_before_a_run_writes_leaves_what_it_showed_and_pauses_it() {
+    let lab = lab().await;
+    let cases: [(Option<&str>, &str, bool, Option<&str>); 4] = [
+        (Some("forecast-key"), "forecast-key", false, Some("secret_changed")),
+        (None, "weather-key", false, Some("secret_changed")),
+        (Some("forecast-key"), "forecast-key", true, Some("secret_missing")),
+        (None, "other-key", false, None),
+    ];
+    for (source_key, slot, removed, paused) in cases {
+        let case = format!("{slot} {}", if removed { "removed" } else { "set again" });
+        lab.set_key("weather-demo-key-one");
+        lab.keys().put("forecast-key", WEATHER, Secret::new("forecast-demo-key-one".into())).unwrap();
+        lab.reply(GEO, Reply::Ok(geo()));
+        lab.reply(FORECAST, Reply::Ok(forecast(6.5)));
+        let id = lab.draft(keyed_first(source_key)).await;
+        let grant = lab.enable(&id, 1).await.unwrap();
+        let t = Utc::now();
+        lab.run(t).await;
+        let (shown, done) = (lab.snapshot(&id).await.unwrap(), lab.done_through(&grant.id).await);
+        assert_eq!((lab.history(&id).await, done.is_some()), (vec![6.5], true), "{case}");
+
+        lab.reply(FORECAST, Reply::Ok(forecast(7.0)));
+        let forecasts = lab.count(FORECAST);
+        let (there, go) = lab.hold_at("commit");
+        lab.tick(t + Span::minutes(30)).await;
+        there.await.unwrap();
+        assert_eq!(lab.count(FORECAST), forecasts + 1, "{case}: its source was answered");
+        if removed {
+            lab.keys().remove(slot).unwrap();
+        } else {
+            lab.keys().put(slot, WEATHER, Secret::new("weather-demo-key-two".into())).unwrap();
+        }
+        go.send(()).unwrap();
+        lab.settle(&id).await;
+        let widget = lab.widget(&id).await;
+        match paused {
+            Some(reason) => {
+                assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Auth), Some(reason)),
+                    "{case}");
+                assert_eq!(lab.snapshot(&id).await.as_ref(), Some(&shown), "{case}: what it showed stays");
+                assert_eq!(lab.history(&id).await, [6.5], "{case}");
+                assert_eq!(lab.done_through(&grant.id).await, done, "{case}: no slot is done by it");
+            }
+            None => {
+                assert_eq!((widget.state, widget.last_error), (State::Active, None), "{case}");
+                assert_eq!(lab.history(&id).await, [6.5, 7.0], "{case}");
+                assert!(lab.done_through(&grant.id).await > done, "{case}");
+            }
+        }
+        schedule::delete(&lab.ws, &id).await.unwrap();
+    }
+}
+
+impl Lab {
+    async fn done_through(&self, grant_id: &str) -> Option<String> {
+        let grant_id = grant_id.to_owned();
+        self.ws.stored(move |store| store::done_through(&*store.db.read()?, &grant_id)).await.unwrap()
+    }
+}
+
 // ---- A later Core's definition with a transform (design r2 §8, 2-4's way back).
 
 impl Lab {
