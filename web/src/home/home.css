@@ -39,6 +39,13 @@
   /* The whole pane; the layout below follows its width, not the window's. */
   container: home / inline-size;
 }
+/* While a selecting drag holds its words (selection-hold.ts, YN-299), that
+   hold keeps them in place; the browser's anchoring waits, so one change is
+   never corrected twice. */
+.home-view.is-holding-selection,
+.home-report.is-holding-selection {
+  overflow-anchor: none;
+}
 /* One column (YN-86 §2.1): what needs you, answered here, only while
    something does; then the projects, each the way to its page
    (project-list.css, R-70); then My widgets, Yuzuno's own watch over its

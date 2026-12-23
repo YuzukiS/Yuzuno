@@ -16,6 +16,7 @@ import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadE
 import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
+import { useSelectionHold } from "./selection-hold";
 import { ProjectHome } from "./ProjectHome";
 import { ProjectTalk, type TalkArrival, type TalkCommand } from "./ProjectTalk";
 import { RefreshHome } from "./home-tools";
@@ -253,6 +254,8 @@ export function Home({
   const view = useRef<HTMLDivElement>(null);
   const phone = usePhone();
   useSurfaceIn(view, "home", "medium", !phone);
+  // A selecting drag's words stay under the pointer while Home lays out again (YN-299).
+  useSelectionHold();
   const [errorState, setErrorState] = useState<(HomeError & { workspaceId: string }) | null>(null);
   const error = errorState?.workspaceId === workspaceId ? errorState : null;
   // The error floats over the top of what is below it, which stays where it was as it comes and goes; it fades in

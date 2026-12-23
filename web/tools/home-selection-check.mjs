@@ -8,6 +8,9 @@
 // changes, the new text shows and nothing stale is copied. Updates are never held: a card changed while text is
 // selected shows its new words at once, a cleared selection stays cleared, and typing, clicks and switching projects
 // work as before. Controls: the first look's words and the conversation (React text) and no read at all.
+// Then, each on a page of its own, the page's order changes (a request comes in, the next one moves to Needs you)
+// or the selected card's own time or state does, while the button is down and after: the words under a still
+// pointer stay under it, and where the selected words themselves leave or change, that is what is checked.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-selection-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -68,7 +71,9 @@ const WORDS = {
 const SELF_ADDED = "（这张卡刚刚改写了一句。）";
 
 /** The pages' sections and requests in `state`: `other` (the unrelated card's version), `above` (the top card's
- * length), `self` (the selected status card's own words changed). */
+ * length), `self` (the selected status card's own words changed); for the order cases `t80` and `t81` (when R-80's
+ * and R-81's cards were written), `v81` (R-81's card's version), `status81` (its task's state), `insert` (R-85 came
+ * in) and `ask80` (an open Ask on R-80's task). */
 function data(state) {
   let ids = 900;
   const summary = (text, children = [], extra = {}) => ({ root: "body", elements: {
@@ -87,14 +92,23 @@ function data(state) {
     summary(`${WORDS.other}${state.other ? ` 第 ${state.other} 次更新。` : ""}`), {
       version: 2 + state.other, status: { asOf: at(50), validFor: 14_400, stale: false }, card: bind("YN-82", "列宽", "e82") });
   const s80 = section("yn-80", "status", "R-80 · 导出页进展", 30, ownerOf("e80"), summary(WORDS.progress, [["plan", plan]], { progress: "plan" }), {
-    status: { asOf: at(30), validFor: 14_400, stale: false }, card: bind("YN-80", "导出页", "e80") });
+    version: 2 + (state.t80 ? 1 : 0), updatedAt: state.t80 ?? at(30),
+    status: { asOf: state.t80 ?? at(30), validFor: 14_400, stale: false }, card: bind("YN-80", "导出页", "e80") });
   const s81 = section("yn-81", "status", "R-81 · 采样调查", 20, ownerOf("e81"), summary(`${WORDS.status}${SELF_ADDED.repeat(state.self)}`), {
-    version: 2 + state.self, status: { asOf: at(20), validFor: 14_400, stale: false }, card: bind("YN-81", "采样调查", "e81") });
+    version: 2 + state.self + state.v81, updatedAt: state.t81 ?? at(20),
+    status: { asOf: state.t81 ?? at(20), validFor: 14_400, stale: false }, card: bind("YN-81", "采样调查", "e81", state.status81 ?? "doing") });
+  // A new request, once `insert` is set (the order cases).
+  const s85 = section("yn-85", "status", "R-85 · 新插入的请求", 0, lead, summary("新插入的请求，排在进行中的最上面。"), {
+    updatedAt: state.insert ?? at(0), status: { asOf: state.insert ?? at(0), validFor: 14_400, stale: false }, card: bind("YN-85", "新请求", "l") });
   const r83 = section("yn-83", "report", "R-83 · 新排法的结论", 120, lead, summary(WORDS.report), { card: bind("YN-83", "新排法", "l", "review") });
   // The top block's card, longer once `above` is set.
   const s84 = section("yn-84", "status", "R-84 · 顶部的卡", 5, lead,
     summary(state.above ? `顶部卡的新内容。${"这一句让它变高。".repeat(12 * state.above)}` : "顶部卡的内容。"), {
       version: 2 + state.above, status: { asOf: at(5), validFor: 14_400, stale: false }, card: bind("YN-84", "顶部", "l") });
+  // An open Ask on R-80's task, once `ask80` is set: R-80 goes to Needs you, from under R-81 to above it.
+  const ask80 = section("yn-80/pick", "ask", "导出页先做哪一步？", 0, ownerOf("e80"), summary("导出页先做分页还是列宽？"), {
+    updatedAt: state.ask80 ?? at(0), card: bind("YN-80", "导出页", "e80"),
+    ask: { question: "导出页先做哪一步？", state: "open", reply: { options: [{ id: "a", label: "分页" }, { id: "b", label: "列宽" }], freeText: false } } });
   // An open Ask, on the whole of Home in Needs you.
   const ask = section("layout/pick", "ask", "默认用哪种排法？", 15, lead, summary(WORDS.ask), {
     ask: { question: "默认用哪种排法？", state: "open", reply: { options: [{ id: "a", label: "甲方案" }, { id: "b", label: "乙方案" }], freeText: true } } });
@@ -113,14 +127,16 @@ function data(state) {
       task: { id: "YN-80", status: "doing", archived: false, progress: WORDS.progress, progressAt: at(25), blocker: null } })], {
       notes: [{ n: 1, note: WORDS.reply, by: desk, at: at(2999), replyTo: null }],
     }),
-    request(81, 900, "检查旧版的高负载", [card(s81, "YN-81", "e81")], { notes: [{ n: 1, note: WORDS.reply, by: desk, at: at(899), replyTo: null }] }),
+    request(81, 900, "检查旧版的高负载", [card(s81, "YN-81", "e81", { task: { id: "YN-81", status: state.status81 ?? "doing", archived: false, progress: null,
+      progressAt: null, blocker: state.status81 === "blocked" ? "等一台更慢的机器。" : null } })], { notes: [{ n: 1, note: WORDS.reply, by: desk, at: at(899), replyTo: null }] }),
+    ...(state.insert ? [{ ...request(85, 0, "新插入的请求", [card(s85, "YN-85", "l")]), createdAt: state.insert }] : []),
     request(82, 1300, "列宽实测", [card(s82, "YN-82", "e82")]),
     request(83, 1500, "比较两种排法", [card(r83, "YN-83", "l", { result: { id: "res-83", status: "review", reportedAt: at(120) },
       deliverables: { resultId: "res-83", reportedAt: at(120), items: [reportItem(r83)] },
       task: { id: "YN-83", status: "review", archived: false, progress: null, progressAt: null, blocker: null } })], { state: "ended" }),
   ];
   return {
-    sections: { "p-dev": [s84, s80, s81, s82, r83, ask], "p-lab": [lab] },
+    sections: { "p-dev": [s84, s80, s81, s82, r83, ask, ...(state.insert ? [s85] : []), ...(state.ask80 ? [ask80] : [])], "p-lab": [lab] },
     needsYou: [{ kind: "ask", projectId: "p-dev", agentId: "l", agentName: "Dev Lead", sectionKey: ask.key, title: ask.title, since: at(15) }],
     requests: { requests, hasMore: false, kept: [], installedRelease: { releaseId: "core-20261220-abcdef0", version: "core.44", gitSha: "a".repeat(40) },
       mergedAfterInstalled: 0 },
@@ -141,7 +157,8 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 
 /** A page on the production build whose API this answers from `session.state`. */
 async function open(run) {
-  const session = { state: { other: 0, above: 0, self: 0 }, reads: { home: 0, requests: 0 } };
+  const session = { state: { other: 0, above: 0, self: 0, t80: null, t81: null, v81: 0, status81: null, insert: null, ask80: null },
+    reads: { home: 0, requests: 0 } };
   const context = await browser.newContext({
     viewport: run.viewport, locale: "zh-CN", timezoneId: "UTC", deviceScaleFactor: 1,
     ...(run.touch ? { isMobile: true, hasTouch: true } : {}),
@@ -226,7 +243,7 @@ function watch() {
   const selection = getSelection();
   const range = selection.rangeCount ? selection.getRangeAt(0) : null;
   const scroller = document.querySelector(".home-view") ?? document.scrollingElement;
-  const start = { anchor: selection.anchorNode, focus: selection.focusNode, text: selection.toString(),
+  const start = { anchor: selection.anchorNode, anchorOffset: selection.anchorOffset, focus: selection.focusNode, text: selection.toString(),
     top: range?.getBoundingClientRect().top ?? null, scroll: scroller?.scrollTop ?? null };
   const log = { selectionchange: 0, focusin: [], scroll: 0, removedHolding: 0, removed: 0, added: 0, characterData: 0, ghosts: 0, samples: [] };
   const holds = (node) => node && (node === start.anchor || node === start.focus || node.contains?.(start.anchor) || node.contains?.(start.focus));
@@ -265,6 +282,10 @@ function watch() {
       during: start.text,
       after: s.toString(),
       anchorConnected: !!start.anchor?.isConnected,
+      // The selection still starts where it started (for a drag, where the mouse went down).
+      anchorKept: s.anchorNode === start.anchor && s.anchorOffset === start.anchorOffset,
+      startScroll: start.scroll === null ? null : Math.round(start.scroll),
+      holding: !!document.querySelector(".is-holding-selection"),
       focusConnected: !!start.focus?.isConnected,
       moved: r && start.top !== null ? Math.round(r.getBoundingClientRect().top - start.top) : null,
       scrolled: scroller && start.scroll !== null ? Math.round(scroller.scrollTop - start.scroll) : null,
@@ -285,44 +306,56 @@ async function reveal(page, scope, from) {
   await page.waitForTimeout(300);
 }
 
-/** Where `from` starts and `to` ends in `scope`'s text: a point to press and one to release, and the text nodes. */
+/** In the page: where `word` starts (or, `end`, its last character) in `root`'s text, if it is in sight: one clipped
+ * away (under a card's line clamp) has something else drawn at its place, where a drag would end instead (the
+ * narrow card's time label, the lead's 15935). */
+function sightOf() {
+  window.__sight = (root, word, end) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const i = node.data.indexOf(word);
+      if (i < 0) continue;
+      const range = document.createRange();
+      const offset = end ? i + word.length - 1 : i;
+      range.setStart(node, offset);
+      range.setEnd(node, offset + 1);
+      const box = range.getClientRects()[0];
+      if (!box) return null;
+      const point = { x: end ? box.right - 1 : box.left + 1, y: box.top + box.height / 2 };
+      const hit = document.caretRangeFromPoint(point.x, point.y);
+      return hit?.startContainer === node ? { ...point, node, offset: end ? offset + 1 : offset } : null;
+    }
+    return null;
+  };
+}
+
+/** Where `from` starts and `to` ends in `scope`'s text, each in sight: a point to press and one to release. `to` may
+ * name several words, the first in sight taken (a narrow card clamps the farther one away). */
 async function points(page, scope, from, to) {
+  await page.evaluate(sightOf);
   return page.evaluate(({ scope, from, to }) => {
     const root = document.querySelector(scope);
     if (!root) return null;
-    const find = (word, end) => {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const i = node.data.indexOf(word);
-        if (i < 0) continue;
-        const range = document.createRange();
-        const offset = end ? i + word.length - 1 : i;
-        range.setStart(node, offset);
-        range.setEnd(node, offset + 1);
-        const box = range.getClientRects()[0];
-        if (!box) return null;
-        return { x: end ? box.right - 1 : box.left + 1, y: box.top + box.height / 2 };
-      }
-      return null;
-    };
-    const a = find(from, false), b = find(to, true);
-    return a && b ? { a, b } : null;
+    const a = window.__sight(root, from, false);
+    for (const word of [to].flat()) {
+      const b = window.__sight(root, word, true);
+      if (a && b) return { a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, to: word };
+    }
+    return null;
   }, { scope, from, to });
 }
 
-/** The range from `from` to the end of `to` in `scope`, set as the phone's selection handles leave it. */
+/** The range from `from` to the end of `to` in `scope` (the first of its words in sight), set as the phone's
+ * selection handles leave it. */
 async function handles(page, scope, from, to) {
+  await page.evaluate(sightOf);
   return page.evaluate(({ scope, from, to }) => {
     const root = document.querySelector(scope);
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let a = null, b = null;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!a && node.data.includes(from)) a = [node, node.data.indexOf(from)];
-      if (a && node.data.includes(to)) b = [node, node.data.indexOf(to) + to.length];
-      if (a && b) break;
-    }
+    if (!root) return false;
+    const a = window.__sight(root, from, false);
+    const b = [to].flat().map((word) => window.__sight(root, word, true)).find(Boolean);
     if (!a || !b) return false;
-    getSelection().setBaseAndExtent(a[0], a[1], b[0], b[1]);
+    getSelection().setBaseAndExtent(a.node, a.offset, b.node, b.offset);
     return true;
   }, { scope, from, to });
 }
@@ -399,7 +432,7 @@ const TARGETS = [
     open: toHome },
   { where: "look", page: "project", markdown: false, scope: '[data-request-block="81"] .request-look', from: "旧版的高负载", to: "峰值低了三成",
     open: toProject("p-dev") },
-  { where: "card", page: "project", markdown: true, scope: '[data-request-block="81"] .request-block-body', from: "旧版的高负载", to: "【状态乙】",
+  { where: "card", page: "project", markdown: true, scope: '[data-request-block="81"] .request-block-body', from: "旧版的高负载", to: ["【状态乙】", "平均值基本持平"],
     open: unfold(81, "cards") },
   { where: "thread", page: "project", markdown: false, scope: '[data-request-block="80"] .request-block-body', from: "合成数据上复现", to: "【回复乙】",
     open: unfold(80, "thread") },
@@ -413,6 +446,40 @@ const RUNS = [
   { name: "phone-390", viewport: { width: 390, height: 844 }, touch: true },
 ];
 
+// The lead's 15927 and 15935: the page's order, or the selected card's own time or state, changes while the selected
+// words stay the same; each case on a page of its own, as Home keeps its order for a visit. `order` is what the page's
+// order does: `held` (ProjectHome.tsx useHeldBlocks), `moves80` (R-80, under R-81, goes to Needs you above it) or
+// `inserts85` (R-85 comes in above the requests in progress). While the button is down the pointer stays where it
+// was until the page has changed, then goes on to where the words were: they have to be there still.
+const nowIso = () => new Date().toISOString();
+const ORDER_TRIGGERS = {
+  // R-80, under the selected request, has the newest card: the order is kept for the visit.
+  "held-sort": { order: "held", fire: brief, change: (state) => { state.t80 = nowIso(); } },
+  "adjacent-to-needs": { order: "moves80", fire: brief, change: (state) => { state.ask80 = nowIso(); } },
+  insert: { order: "inserts85", fire: brief, change: (state) => { state.insert = nowIso(); } },
+  // The selected card's new version with the same words.
+  "self-version-time": { order: "held", fire: brief, change: (state) => { state.v81++; state.t81 = nowIso(); } },
+  // Only the selected card's time.
+  "self-time": { order: "held", fire: brief, change: (state) => { state.t81 = nowIso(); } },
+  // Only its task's state: blocked, with what it waits for; the card's state grows above its words.
+  "self-status": { order: "held", fire: brief, change: (state) => { state.status81 = "blocked"; } },
+};
+// `expect` names a case whose selected words really change: `leaves` (a blocked request's first look shows what it
+// waits for in place of its status), `label` (the selection takes in the card's time label, which is new).
+const ORDER_TARGETS = [
+  { where: "card", scope: '[data-request-block="81"] .request-block-body', from: "旧版的高负载", to: ["【状态乙】", "平均值基本持平"],
+    open: unfold(81, "cards") },
+  { where: "look", scope: '[data-request-block="81"] .request-look', from: "旧版的高负载", to: "峰值低了三成", expect: { "self-status": "leaves" } },
+  { where: "card-time", scope: '[data-request-block="81"] .request-block-body', from: "旧版的高负载", to: "数据截至", open: unfold(81, "cards"),
+    triggers: ["self-time"], expect: { "self-time": "label" } },
+];
+const ORDER_HOLDS = {
+  held: (b, a) => JSON.stringify(b) === JSON.stringify(a),
+  moves80: (b, a) => b.indexOf(80) > b.indexOf(81) && a.indexOf(80) >= 0 && a.indexOf(80) < a.indexOf(81),
+  inserts85: (b, a) => !b.includes(85) && a.includes(85) && a.indexOf(85) < a.indexOf(81),
+};
+const order = (page) => page.evaluate(() => [...document.querySelectorAll("[data-request-block]")].map((el) => Number(el.dataset.requestBlock)));
+
 const fail = (entry, why) => {
   entry.fail = [...(entry.fail ?? []), why];
   report.failures.push(`${entry.run} ${entry.where} ${entry.trigger}/${entry.phase}: ${why}`);
@@ -420,10 +487,9 @@ const fail = (entry, why) => {
 
 /** One selection, one way Home reads again, in one phase: what was selected and copied, against the same selection
  * made with no read at all. */
-async function selectCase(page, session, run, target, name, phase, baseline) {
+async function selectCase(page, session, run, target, name, phase, baseline, trigger = TRIGGERS[name]) {
   await clear(page);
   await reveal(page, target.scope, target.from);
-  const trigger = TRIGGERS[name];
   const reads = { ...session.reads };
   const go = async () => {
     trigger?.change?.(session.state);
@@ -471,7 +537,7 @@ try {
       const none = await selectCase(page, session, run, target, "none", "after", null);
       assert.ok(!none.missing, `${run.name} ${target.where}: its words are found`);
       const baseline = none.after;
-      assert.ok(baseline.startsWith(target.from.slice(0, 2)) && baseline.length >= target.from.length + target.to.length,
+      assert.ok(baseline.startsWith(target.from.slice(0, 2)) && baseline.length >= target.from.length + Math.min(...[target.to].flat().map((w) => w.length)),
         `${run.name} ${target.where}: the drag selects across its words (${JSON.stringify(baseline)})`);
       report.cases.push({ run: run.name, where: target.where, trigger: "none", phase: "after", ...none, facts });
       const phases = run.mouse ? ["after", "during"] : ["after"];
@@ -501,6 +567,7 @@ try {
     if (run.follow) await followThrough(page, session, run);
     await context.close();
   }
+  await orderCases();
 } finally {
   await browser.close();
   await writeFile(join(output, "home-selection-check.json"), `${JSON.stringify(report, null, 2)}\n`);
@@ -508,7 +575,65 @@ try {
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
 assert.deepEqual(report.failures, [], "every selection stays as it was made");
-console.log(`home-selection-check: ${report.cases.length} cases, ${report.follow.length} follow-through checks`);
+const orders = report.cases.filter((c) => c.order);
+for (const name of Object.keys(ORDER_TRIGGERS)) {
+  const seen = [...new Set(orders.filter((c) => c.trigger === name).map((c) => `${c.orderBefore.join(",")} -> ${c.orderAfter.join(",")}`))];
+  console.log(`order ${name}: ${seen.join(" | ")}`);
+}
+console.log(`home-selection-check: ${report.cases.length} cases (${orders.length} of order), ${report.follow.length} follow-through checks`);
+
+/** Each order case on a page of its own: the selection made with no read, then the same with the change. */
+async function orderCases() {
+  for (const run of RUNS) for (const target of ORDER_TARGETS) for (const [name, trigger] of Object.entries(ORDER_TRIGGERS)) {
+    if (target.triggers && !target.triggers.includes(name)) continue;
+    for (const phase of run.mouse ? ["after", "during"] : ["after"]) {
+      const { context, page, session } = await open(run);
+      try {
+        await toProject("p-dev")(page);
+        if (target.open) await target.open(page);
+        const none = await selectCase(page, session, run, target, "none", "after", null, null);
+        const baseline = none.after;
+        assert.ok(!none.missing && baseline?.startsWith(target.from.slice(0, 2)), `${run.name} ${target.where}: the selection with no read (${JSON.stringify(none)})`);
+        const before = await order(page);
+        const result = await selectCase(page, session, run, target, name, phase, baseline, trigger);
+        const after = await order(page);
+        const lookShows = await page.locator('[data-request-block="81"] .request-look').evaluate((el) => el.innerText.includes("旧版的高负载")).catch(() => null);
+        const expect = target.expect?.[name] ?? "same";
+        const entry = { order: true, run: run.name, where: target.where, trigger: name, phase, expect, baseline, orderBefore: before, orderAfter: after,
+          lookShows, ...result };
+        report.cases.push(entry);
+        if (result.missing) fail(entry, "its words are no longer found");
+        else if (expect === "leaves") {
+          // Its words leave the first look: nothing of them stays selected or copied; released, nothing is selected.
+          if (lookShows !== false) fail(entry, "the selected words are still in the first look");
+          if (entry.after.includes(target.from)) fail(entry, `old words still selected: ${JSON.stringify(entry.after)}`);
+          if (entry.copied !== entry.after) fail(entry, `copied ${JSON.stringify(entry.copied)}, selected ${JSON.stringify(entry.after)}`);
+          if (phase === "after" && entry.after !== "") fail(entry, `selected ${JSON.stringify(entry.after)} after its words left`);
+        } else {
+          // `label`, released before it changed: the part of the selection in the label's new text is gone (the DOM
+          // moves a point in replaced text to its start); the card's words before it stay selected.
+          const cut = baseline.lastIndexOf("数据截至");
+          const want = expect === "label" && phase === "after" ? baseline.slice(0, cut) : baseline;
+          if (expect === "label" && cut <= 0) fail(entry, `the selection does not reach the label: ${JSON.stringify(baseline)}`);
+          if (entry.after !== want) fail(entry, `selected ${JSON.stringify(entry.after)}, not ${JSON.stringify(want)}`);
+          if (entry.copied !== want) fail(entry, `copied ${JSON.stringify(entry.copied)}`);
+          if (!entry.anchorKept) fail(entry, "the selection no longer starts where it started");
+          if (phase === "after" && entry.removedHolding) fail(entry, "the selected text's nodes were replaced");
+        }
+        if (entry.holding) fail(entry, "the page still holds after the release");
+        if (entry.reads && entry.reads.home + entry.reads.requests === 0) fail(entry, "Home did not read again");
+        if (!ORDER_HOLDS[trigger.order](before, after)) fail(entry, `order ${before.join(",")} -> ${after.join(",")}, not ${trigger.order}`);
+        console.log(`${entry.fail ? "FAIL" : "PASS"} ${run.name} ${target.where} ${name}/${phase} [${expect}]: order ${before.join(",")} -> ${after.join(",")} ` +
+          `after=${JSON.stringify((entry.after ?? "").slice(0, 16))}…${JSON.stringify((entry.after ?? "").slice(-6))} copied=${entry.copied === entry.after ? "=after" : JSON.stringify((entry.copied ?? "").slice(0, 16))} ` +
+          `anchorKept=${entry.anchorKept} replaced=${entry.removedHolding} moved=${entry.moved} scrolled=${entry.scrolled} startScroll=${entry.startScroll} ` +
+          `lookShows=${lookShows} reads=${JSON.stringify(entry.reads)}`);
+        if (entry.fail) await page.screenshot({ path: join(output, `order-${run.name}-${target.where}-${name}-${phase}.png`) });
+      } finally {
+        await context.close();
+      }
+    }
+  }
+}
 
 /** Updates are never held, a cleared selection stays cleared, the selected words' own change shows, and typing,
  * clicks, the keyboard and switching projects work as before. */
@@ -638,6 +763,28 @@ async function followThrough(page, session, run) {
       await page.keyboard.press("Escape");
     } else step("typing in a follow-up keeps its words and its focus through a read", { field: null }, false);
   } else step("typing in a follow-up keeps its words and its focus through a read", { follow: 0 }, false);
+  // While the button is down the page holds the words under it (selection-hold.ts) against the page's own changes
+  // only: a wheel scroll stands, leaving the window ends the hold, and released the browser's anchoring is back.
+  await unfold(81, "cards")(page);
+  await clear(page);
+  await reveal(page, card.scope, card.from);
+  const spot = await points(page, card.scope, card.from, card.to);
+  const view = page.locator(".home-view");
+  await page.mouse.move(spot.a.x, spot.a.y);
+  await page.mouse.down();
+  await page.mouse.move((spot.a.x + spot.b.x) / 2, (spot.a.y + spot.b.y) / 2, { steps: 6 });
+  const holding = () => page.evaluate(() => !!document.querySelector(".home-view.is-holding-selection"));
+  const pressed = await holding();
+  const top = await view.evaluate((el) => el.scrollTop);
+  await page.mouse.wheel(0, 120);
+  await page.waitForTimeout(500);
+  const wheeled = Math.round((await view.evaluate((el) => el.scrollTop)) - top);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const blurred = await holding();
+  await page.mouse.up();
+  facts = { pressed, wheeled, blurred, released: await holding(), anchoring: await view.evaluate((el) => getComputedStyle(el).overflowAnchor) };
+  step("a drag holds the page while pressed; a wheel scroll stands, leaving the window ends it, released the anchoring is back", facts,
+    pressed && wheeled > 40 && !blurred && !facts.released && facts.anchoring === "auto");
   // Switching to another project and back shows each one's own words.
   await toProject("p-lab")(page);
   const lab = await page.locator(".home-view").evaluate((el) => el.innerText.includes("【实验甲】"));
