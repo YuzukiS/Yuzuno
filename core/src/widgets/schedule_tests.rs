@@ -22,7 +22,7 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use chrono::{DateTime, Duration as Span, Utc};
+use chrono::{DateTime, Duration as Span, Timelike as _, Utc};
 use serde_json::{json, Value};
 use std::{
     net::SocketAddr,
@@ -39,9 +39,18 @@ const WEATHER: &str = "weather.example.test";
 const PRICES: &str = "prices.example.test";
 
 fn weather(title: &str, minutes: u32) -> Value {
+    weather_at(title, minutes, "/v1/now")
+}
+
+/// A weather widget reading `path`: another request to the same host.
+fn weather_at(title: &str, minutes: u32, path: &str) -> Value {
     json!({"spec":1,"title":title,"intervalMinutes":minutes,"size":"small",
-        "source":{"type":"http","url":"https://weather.example.test/v1/now","headers":{},"secretHeaders":{}},
+        "source":{"type":"http","url":format!("https://weather.example.test{path}"),"headers":{},"secretHeaders":{}},
         "display":{"metrics":[{"label":"Now","path":"/current/temp","unit":"°C"}],"history":{"path":"/current/temp","label":"Now"}}})
+}
+
+fn temp(value: f64) -> Value {
+    json!({"current":{"temp":value}})
 }
 
 fn price(title: &str) -> Value {
@@ -61,6 +70,8 @@ enum Mode {
     Status(u16),
     Limited(u64),
     Slow(Value, u64),
+    /// `status`, with a Retry-After if any, `ms` after the request came.
+    Late { status: u16, retry_after: Option<String>, ms: u64 },
 }
 
 struct Lab {
@@ -95,6 +106,13 @@ fn lab() -> Lab {
         Mode::Status(status) => Answer::status(status),
         Mode::Limited(seconds) => Answer::status(429).header("Retry-After", seconds.to_string()),
         Mode::Slow(body, ms) => Answer { wait: Duration::from_millis(ms), ..Answer::ok(body.to_string()) },
+        Mode::Late { status, retry_after, ms } => {
+            let answer = Answer { wait: Duration::from_millis(ms), ..Answer::status(status) };
+            match retry_after {
+                Some(value) => answer.header("Retry-After", value),
+                None => answer,
+            }
+        }
     });
     let ws = workspace(dir.path(), &server);
     Lab { dir, ws, server, mode }
@@ -106,6 +124,11 @@ fn code(error: &anyhow::Error) -> String {
 
 fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+}
+
+/// Waits until the clock reads `then`.
+async fn until(then: DateTime<Utc>) {
+    tokio::time::sleep((then - Utc::now()).to_std().unwrap_or_default()).await;
 }
 
 impl Lab {
@@ -154,6 +177,15 @@ impl Lab {
 
     async fn sql(&self, statement: &'static str, values: Vec<String>) {
         self.ws.stored(move |store| Ok(store.db.write()?.execute(statement, rusqlite::params_from_iter(values))?)).await.unwrap();
+    }
+
+    /// Holds Core at `at` (schedule.rs `Service::gap`): the first answer says it
+    /// got there, the second lets it go on.
+    fn hold_at(&self, at: &'static str) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (reached, there) = tokio::sync::oneshot::channel();
+        let (go, wait) = tokio::sync::oneshot::channel();
+        self.ws.widgets.gaps.lock().unwrap().insert(at, schedule::Gap { reached, go: wait });
+        (there, go)
     }
 
     async fn tick(&self, now: DateTime<Utc>) -> Vec<store::Run> {
@@ -589,4 +621,225 @@ async fn every_widget_route_refuses_an_agent_credential_and_no_answer_holds_a_ke
     for answer in &answers {
         assert!(!answer.contains(CANARY), "no key in {answer}");
     }
+}
+
+// Lead comment 15681 §1: a wait or a backoff counts from when the answer
+// came, not from when the read was asked for, and is one time for every read
+// of the request: a run, a refresh, a read shared with another widget and a
+// trial. The answers here come late, as from a slow source or after a wait
+// for the host.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wait_a_late_answer_asks_for_counts_from_the_answer_for_every_read_of_its_request() {
+    let lab = lab();
+    let one = lab.draft(weather("One", 30)).await;
+    lab.enable(&one).await.unwrap();
+    let two = lab.draft(weather("Two", 30)).await;
+    lab.enable(&two).await.unwrap();
+    lab.answer(Mode::Late { status: 429, retry_after: Some("2".into()), ms: 1500 });
+    let asked = Utc::now();
+    assert_eq!(schedule::refresh_now(&lab.ws, &one).await.unwrap().how, "started");
+    lab.settle(&one).await;
+    let w = lab.widget(&one).await;
+    assert_eq!(w.last_error.as_deref(), Some("rate_limited_429"));
+    let wait_until = at(w.retry_at.as_deref().unwrap());
+    // 1.5 s for the answer, then the 2 s it asked for.
+    assert!(wait_until - asked >= Span::milliseconds(3400) && wait_until - asked <= Span::seconds(5), "{}", wait_until - asked);
+    // Past the 2 s from the ask, before the 2 s from the answer: nothing is sent.
+    until(asked + Span::milliseconds(2600)).await;
+    assert!(Utc::now() < wait_until);
+    for id in [&one, &two] {
+        assert_eq!(code(&schedule::refresh_now(&lab.ws, id).await.unwrap_err()), "rate_limited", "{id}");
+    }
+    assert_eq!(code(&schedule::trial(&lab.ws, &two, 1).await.unwrap_err()), "rate_limited");
+    // The other widget's own run is due: it is held to the same time, unsent.
+    let started = lab.tick(Utc::now()).await;
+    assert_eq!(started.iter().map(|run| run.widget_id.as_str()).collect::<Vec<_>>(), [two.as_str()]);
+    lab.settle(&two).await;
+    assert_eq!(lab.widget(&two).await.retry_at, w.retry_at, "one wait for the request");
+    assert_eq!(lab.requests(), 1, "nothing goes before the wait");
+    // After it, the request is read again.
+    until(wait_until + Span::milliseconds(200)).await;
+    lab.answer(Mode::Ok(good()));
+    assert_eq!(schedule::refresh_now(&lab.ws, &one).await.unwrap().how, "started");
+    lab.settle(&one).await;
+    assert_eq!(lab.requests(), 2);
+    assert!(lab.snapshot(&one).await.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_date_a_late_503_asks_to_wait_until_is_kept_to_and_reading_resumes_after_it() {
+    let lab = lab();
+    let id = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&id).await.unwrap();
+    let asked = Utc::now();
+    let date = (asked + Span::seconds(4)).with_nanosecond(0).unwrap();
+    lab.answer(Mode::Late { status: 503, retry_after: Some(date.to_rfc2822()), ms: 1500 });
+    assert_eq!(schedule::refresh_now(&lab.ws, &id).await.unwrap().how, "started");
+    lab.settle(&id).await;
+    let w = lab.widget(&id).await;
+    assert_eq!(w.last_error.as_deref(), Some("rate_limited_503"));
+    let wait_until = at(w.retry_at.as_deref().unwrap());
+    assert!((wait_until - date).num_milliseconds().abs() < 300, "waits until {wait_until}, asked for {date}");
+    // Well after the date less the time the answer took: still nothing sent.
+    until(date - Span::milliseconds(700)).await;
+    assert_eq!(code(&schedule::refresh_now(&lab.ws, &id).await.unwrap_err()), "rate_limited");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1).await.unwrap_err()), "rate_limited");
+    assert!(lab.tick(Utc::now()).await.is_empty());
+    assert_eq!(lab.requests(), 1);
+    until(date + Span::milliseconds(200)).await;
+    lab.answer(Mode::Ok(good()));
+    assert_eq!(schedule::refresh_now(&lab.ws, &id).await.unwrap().how, "started");
+    lab.settle(&id).await;
+    assert_eq!(lab.requests(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backoff_counts_from_the_answer_not_from_the_wait_for_the_host_or_the_source() {
+    let lab = lab();
+    // Two requests to one host, which is read once at a time (perHostConcurrency 1).
+    let one = lab.draft(weather_at("One", 30, "/v1/now")).await;
+    lab.enable(&one).await.unwrap();
+    let two = lab.draft(weather_at("Two", 30, "/v1/later")).await;
+    lab.enable(&two).await.unwrap();
+    lab.answer(Mode::Late { status: 500, retry_after: None, ms: 1000 });
+    let asked = Utc::now();
+    assert_eq!(lab.tick(asked).await.len(), 2);
+    lab.settle(&one).await;
+    lab.settle(&two).await;
+    assert_eq!(lab.requests(), 2);
+    let mut waits = Vec::new();
+    for id in [&one, &two] {
+        let w = lab.widget(id).await;
+        assert_eq!(w.last_error.as_deref(), Some("http_500"));
+        waits.push(at(w.retry_at.as_deref().unwrap()) - asked - Span::minutes(30));
+    }
+    waits.sort();
+    // The first answer came after 1 s; the second waited 1 s for the host, then 1 s more.
+    assert!(waits[0] >= Span::milliseconds(900) && waits[1] >= Span::milliseconds(1900), "{waits:?}");
+    assert!(waits[1] <= Span::seconds(5), "{waits:?}");
+}
+
+// Review c64b21f6 P3: a retry that runs when it is due is a scheduled read;
+// only slots a Core asleep or stopped did not look at count as missed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_on_time_is_a_scheduled_read_and_only_a_core_asleep_counts_missed_slots() {
+    let lab = lab();
+    let id = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&id).await.unwrap();
+    lab.answer(Mode::Status(500));
+    assert_eq!(lab.tick(Utc::now()).await.len(), 1);
+    lab.settle(&id).await;
+    // Due again after one interval's backoff: read as a scheduled slot, nothing missed.
+    let retry = at(lab.widget(&id).await.retry_at.as_deref().unwrap());
+    let started = lab.tick(retry).await;
+    assert_eq!((started.len(), started[0].trigger, started[0].missed), (1, Trigger::Schedule, 0));
+    lab.settle(&id).await;
+    // A Core asleep two hours past the next retry makes it up once, counting the slots it missed.
+    lab.answer(Mode::Ok(good()));
+    let retry = at(lab.widget(&id).await.retry_at.as_deref().unwrap());
+    let started = lab.tick(retry + Span::hours(2)).await;
+    assert_eq!((started.len(), started[0].trigger, started[0].missed), (1, Trigger::Catchup, 4));
+    lab.settle(&id).await;
+    assert_eq!(lab.history(&id).await, [6.5]);
+}
+
+// Lead comment 15681 §2: an enable or a pause stops only the run it
+// replaced. A run that starts between its change and its stop (a look, a
+// refresh, a resume) goes on to its end, and an earlier start never takes
+// the place of a later one. Core is held at each step (`Lab::hold_at`).
+
+#[tokio::test(flavor = "multi_thread")]
+async fn enabling_again_stops_only_the_run_it_replaced_and_a_refresh_in_between_runs_to_its_end() {
+    let lab = lab();
+    let id = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&id).await.unwrap();
+    lab.answer(Mode::Slow(temp(1.0), 600));
+    let old = lab.tick(Utc::now()).await.remove(0);
+    // The user enables it again; Core is held after the change, before the stop.
+    let (keys, wid) = (lab.keys(), id.clone());
+    let offer = lab.ws.stored(move |store| authorize::offer(&*store.db.read()?, &keys, &wid, 1)).await.unwrap();
+    let (there, go) = lab.hold_at("enable");
+    let (ws, wid) = (lab.ws.clone(), id.clone());
+    let enabling = tokio::spawn(async move { schedule::enable(&ws, &wid, offer.version, offer.hash, offer.targets, offer.account).await });
+    there.await.unwrap();
+    // The run replaced ends by itself meanwhile, writing nothing; then the user refreshes.
+    lab.settle(&id).await;
+    assert!(lab.snapshot(&id).await.is_none());
+    lab.answer(Mode::Slow(temp(2.0), 600));
+    let Refreshed { run_id, how } = schedule::refresh_now(&lab.ws, &id).await.unwrap();
+    assert_eq!(how, "started");
+    go.send(()).unwrap();
+    enabling.await.unwrap().unwrap();
+    assert_eq!(lab.ws.widgets.going(&id), Some(run_id.clone()), "the refresh under the new grant goes on");
+    lab.settle(&id).await;
+    let runs = lab.runs(&id).await;
+    let status = |run: &str| runs.iter().find(|r| r.id == run).map(|r| r.status);
+    assert_eq!((status(&run_id), status(&old.id)), (Some(RunStatus::Ok), Some(RunStatus::Cancelled)));
+    assert_eq!(lab.history(&id).await, [2.0], "nothing of the run replaced");
+    // The next slot starts.
+    let next = schedule::slot_of(Utc::now(), 30) + Span::minutes(30) + Span::seconds(1);
+    assert_eq!(lab.tick(next).await.len(), 1);
+    lab.settle(&id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pausing_then_resuming_at_once_keeps_the_new_run_and_writes_nothing_of_the_old() {
+    let lab = lab();
+    let id = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&id).await.unwrap();
+    lab.answer(Mode::Slow(temp(1.0), 600));
+    let old = lab.tick(Utc::now()).await.remove(0);
+    let (there, go) = lab.hold_at("pause");
+    let (ws, wid) = (lab.ws.clone(), id.clone());
+    let pausing = tokio::spawn(async move { schedule::pause(&ws, &wid).await });
+    there.await.unwrap();
+    // Between the pause and its stop, the run paused ends by itself, writing
+    // nothing; the user resumes and the widget is due.
+    lab.settle(&id).await;
+    assert!(lab.snapshot(&id).await.is_none());
+    assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+    lab.answer(Mode::Slow(temp(2.0), 600));
+    let new = lab.tick(Utc::now()).await.remove(0);
+    go.send(()).unwrap();
+    assert!(pausing.await.unwrap().unwrap());
+    assert_eq!(lab.widget(&id).await.state, State::Active);
+    assert_eq!(lab.ws.widgets.going(&id), Some(new.id.clone()), "the run after the resume goes on");
+    lab.settle(&id).await;
+    let runs = lab.runs(&id).await;
+    let status = |run: &str| runs.iter().find(|r| r.id == run).map(|r| r.status);
+    assert_eq!((status(&new.id), status(&old.id)), (Some(RunStatus::Ok), Some(RunStatus::Cancelled)));
+    assert_eq!(lab.history(&id).await, [2.0], "nothing of the run paused");
+    let next = schedule::slot_of(Utc::now(), 30) + Span::minutes(30) + Span::seconds(1);
+    assert_eq!(lab.tick(next).await.len(), 1);
+    lab.settle(&id).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_started_before_a_pause_never_takes_the_place_of_the_run_after_the_resume() {
+    let lab = lab();
+    let id = lab.draft(weather("Weather", 30)).await;
+    lab.enable(&id).await.unwrap();
+    lab.answer(Mode::Slow(temp(1.0), 1500));
+    // A look starts a run, and is held before it sets it going.
+    let (there, go) = lab.hold_at("launch");
+    let ws = lab.ws.clone();
+    let looking = tokio::spawn(async move { schedule::tick(&ws, Utc::now(), false).await.map(|ticked| ticked.started) });
+    there.await.unwrap();
+    // Meanwhile the user pauses and resumes, and the next look starts its own run.
+    assert!(schedule::pause(&lab.ws, &id).await.unwrap());
+    assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+    lab.answer(Mode::Slow(temp(2.0), 800));
+    let new = lab.tick(Utc::now()).await.remove(0);
+    go.send(()).unwrap();
+    let old = looking.await.unwrap().unwrap().remove(0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(lab.ws.widgets.going(&id), Some(new.id.clone()), "the earlier start does not take its place");
+    assert_eq!(schedule::refresh_now(&lab.ws, &id).await.unwrap(), Refreshed { run_id: new.id.clone(), how: "joined" });
+    lab.settle(&id).await;
+    let runs = lab.runs(&id).await;
+    let status = |run: &str| runs.iter().find(|r| r.id == run).map(|r| r.status);
+    assert_eq!((status(&new.id), status(&old.id)), (Some(RunStatus::Ok), Some(RunStatus::Cancelled)));
+    assert_eq!(lab.history(&id).await, [2.0]);
+    assert_eq!(lab.requests(), 1, "the earlier start sent nothing");
 }
