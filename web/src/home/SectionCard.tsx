@@ -24,6 +24,7 @@ import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
 import { DesignationProposal } from "./DesignationProposal";
+import { proposalOf } from "../designation";
 import type { Section } from "./types";
 import { isBriefSpec } from "./brief/brief-catalog";
 import { pinnable, PinsContext } from "./widget-layout";
@@ -502,9 +503,11 @@ export const SectionCard = memo(function SectionCard({
     const files = section.ask?.replyFiles ?? [];
     // The Ask's own explanation, in the record after the answer, so a card read only shows it too (the lead's 12496).
     const hasBody = bodyShown(section.body);
+    // A lead's designation (R-112 M9): what was approved or declined stays readable in the record.
+    const designation = !!proposalOf(section.ask);
     const hasRecord =
       !!snapshot?.form || line.notes > 0 || others.length > 0 || images.length > 0 || files.length > 0 || updatedSinceReply ||
-      hasBody || lineLong;
+      hasBody || lineLong || designation;
     const showRecord = recordOpen && hasRecord;
     const copyButton = copied ? (
       <button type="button" className={`home-reply-action home-answer-copy${answerCopy === "copied" ? " done" : ""}`} onClick={() => copyAnswer(copied)}>
@@ -646,6 +649,8 @@ export const SectionCard = memo(function SectionCard({
             </section>
           )}
           </div>
+          {/* A designation's proposal as answered: the task, model, mode, why, until when and the policy's version. */}
+          {showRecord && designation && <DesignationProposal section={section} />}
           {/* The Ask's own explanation, after the answer and apart from it: as answered, or, changed by its owner since
               the reply, said so (the lead's 12496). */}
           {showRecord && (hasBody || updatedSinceReply) && (

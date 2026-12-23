@@ -258,6 +258,12 @@ async function dispatchForm(page, view) {
   return { form, picker };
 }
 const card = (page, key) => page.locator(`[data-section-key="${key}"]`).first();
+/** Once its reply is taken, an Ask has no open decision anywhere on Home, and is an answer card. */
+async function answeredOn(page, key) {
+  await page.waitForFunction((key) => ![...document.querySelectorAll("[data-section-key]")]
+    .some((el) => el.dataset.sectionKey === key && el.querySelector(".home-ask-decision")), key, { timeout: 10_000 });
+  await page.locator(`[data-section-key="${key}"].is-answer`).first().waitFor({ timeout: 10_000 });
+}
 async function goHome(page) {
   await page.locator(".toolbar-nav .catchup-nav").first().click({ timeout: 10_000 });
   await card(page, "yn-9/model").waitFor({ timeout: 10_000 });
@@ -400,7 +406,7 @@ try {
     await ask.locator(".home-ask-decision input[value=approve]").check();
     assert.equal(await primary.isDisabled(), false);
     await primary.click();
-    await ask.locator(".home-ask-replied, .home-answer-reply").first().waitFor({ timeout: 10_000 });
+    await answeredOn(page, "yn-9/model");
     const approved = writesTo("/api/projects/p1/brief/reply").at(-1).body;
     assert.deepEqual([approved.key, approved.choice, approved.askVersion, approved.text], ["yn-9/model", "approve", 2, zh ? "可以，用 opus。" : "Fine, use opus."]);
     check(`${name}: a designation Ask shows its facts; words alone approve nothing; approve sends its own id with the words`);
@@ -411,15 +417,22 @@ try {
     await shot(expired, `${name}-11-home-expired`);
     await expired.locator(".home-ask-decision input[value=decline]").check();
     await expired.locator(".home-ask-decision .home-ask-actions .primary-button").click();
-    await expired.locator(".home-ask-replied, .home-answer-reply").first().waitFor({ timeout: 10_000 });
+    await answeredOn(page, "yn-8/model");
     assert.equal(writesTo("/api/projects/p1/brief/reply").at(-1).body.choice, "decline");
     check(`${name}: an expired designation can't be approved, only declined`);
 
-    const answered = card(page, "yn-7/model");
-    await answered.locator("details.home-replied-details summary").first().click();
-    await answered.locator(".home-designation").waitFor({ timeout: 10_000 });
+    // Answered, an Ask is a short answer card; its record (one toggle) keeps the proposal's facts.
+    const answered = page.locator('[data-section-key="yn-7/model"].is-answer').first();
+    await answered.locator(".home-answer-toggle").click({ timeout: 10_000 });
+    await answered.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
+    assert.equal(await answered.locator(".home-designation-expired").count(), 0, "no expiry warning on an answered Ask");
+    assert.deepEqual(await fits(answered), { box: true, wider: [] });
     await shot(answered, `${name}-12-home-approved`);
-    check(`${name}: an answered designation Ask keeps its facts under the answer`);
+    const declined = page.locator('[data-section-key="yn-8/model"].is-answer').first();
+    await declined.locator(".home-answer-toggle").click({ timeout: 10_000 });
+    await declined.locator(".home-designation .home-designation-facts").waitFor({ timeout: 10_000 });
+    await shot(declined, `${name}-13-home-declined`);
+    check(`${name}: an answered designation Ask, approved or declined, keeps its facts in its record`);
     await page.context().close();
 
     report.writes.slice(mark).forEach((w) => (w.view = name));
