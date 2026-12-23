@@ -248,7 +248,7 @@ impl Reader {
 
     async fn exchange(&self, plan: &Plan) -> Result<Reading, Failure> {
         let addresses = self.resolve(&plan.host).await?;
-        let pinned = Pinned { authority: plan.host.authority().into(), addresses: addresses.into(), dial: self.dial() };
+        let pinned = Pinned { host: plan.host.clone().into(), addresses: addresses.into(), dial: self.dial() };
         let connector = crate::https::connector(self.roots(), pinned).map_err(|_| Failure::Connect)?;
         // No idle connection outlives the read: the next one checks again.
         let client: Client<_, Empty<Bytes>> = Client::builder(TokioExecutor::new()).pool_max_idle_per_host(0).build(connector);
@@ -362,11 +362,20 @@ fn refused(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
+/// Whether the client asks to connect to the planned host on port 443. The
+/// URI's host is parsed as drafting parses it (address.rs), so an address
+/// matches however the URL writes it (`[2606:4700:4700:0::1111]` is
+/// `[2606:4700:4700::1111]`), and a name matches in any case.
+pub(super) fn connects_to(uri: &Uri, planned: &Host) -> bool {
+    uri.port_u16().is_none_or(|port| port == address::PORT)
+        && uri.host().and_then(|host| address::host(host).ok()).as_ref() == Some(planned)
+}
+
 /// Connects only to the addresses checked for the planned host, in order,
 /// and only for that host and port.
 #[derive(Clone)]
 struct Pinned {
-    authority: Arc<str>,
+    host: Arc<Host>,
     addresses: Arc<[SocketAddr]>,
     /// A test's stand-in, dialled instead of each checked address.
     dial: Option<SocketAddr>,
@@ -384,8 +393,7 @@ impl tower::Service<Uri> for Pinned {
     fn call(&mut self, uri: Uri) -> Self::Future {
         let this = self.clone();
         Box::pin(async move {
-            let host = uri.host().map(str::to_ascii_lowercase);
-            if host.as_deref() != Some(&*this.authority) || uri.port_u16().is_some_and(|port| port != address::PORT) {
+            if !connects_to(&uri, &this.host) {
                 return Err(io::Error::other(Refused));
             }
             let mut last = io::Error::from(io::ErrorKind::NotConnected);

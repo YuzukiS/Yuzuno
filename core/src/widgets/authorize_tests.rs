@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use std::{fs, net::SocketAddr, path::Path, time::Duration};
 
 const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
+/// A synthetic key of digits only, which a source can echo as a JSON number.
+const NUMERIC: &str = "73019284656121";
 const PRICES: &str = "prices.example.test";
 
 fn price(title: &str) -> Value {
@@ -29,6 +31,18 @@ fn weather() -> Value {
     json!({"spec":1,"title":"Weather","intervalMinutes":30,"size":"small",
         "source":{"type":"http","url":"https://weather.example.test/v1/now","headers":{},"secretHeaders":{}},
         "display":{"metrics":[{"label":"Now","path":"/current/temp","unit":"°C","decimals":1}]}})
+}
+
+fn reader(server: &stand_in::Server) -> Reader {
+    Reader {
+        timeout: Duration::from_secs(5),
+        max_bytes: 4096,
+        test: Some(TestNet {
+            names: [(PRICES.to_string(), vec!["11.22.33.44".parse().unwrap()])].into(),
+            dial: SocketAddr::from(([127, 0, 0, 1], server.port)),
+            root: server.root(),
+        }),
+    }
 }
 
 fn open(dir: &Path) -> Store {
@@ -208,15 +222,7 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
     let server = stand_in::serve_as(&[PRICES], |_, _| {
         Answer::ok(format!(r#"{{"coin":{{"usd":101.5}},"echo":"{CANARY}"}}"#)).header("X-Echo", CANARY)
     });
-    let reader = Reader {
-        timeout: Duration::from_secs(5),
-        max_bytes: 4096,
-        test: Some(TestNet {
-            names: [(PRICES.to_string(), vec!["11.22.33.44".parse().unwrap()])].into(),
-            dial: SocketAddr::from(([127, 0, 0, 1], server.port)),
-            root: server.root(),
-        }),
-    };
+    let reader = reader(&server);
     let store_ = open(dir.path());
     let keys = Keys::of(dir.path());
     let mut errors = Vec::new();
@@ -272,6 +278,66 @@ async fn no_definition_error_or_stored_row_holds_a_key() {
         }
     }
     assert_eq!(holding, ["secrets/widget-keys.json"], "the database and its journal hold no key");
+}
+
+/// A source that echoes a key of digits as a JSON number: neither the trial
+/// nor a refresh shows it, the snapshot does not keep it, and a metric or
+/// history value read at its place is no number, so it is never one.
+#[tokio::test]
+async fn a_key_echoed_as_a_number_is_never_shown_kept_or_made_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let n: u64 = NUMERIC.parse().unwrap();
+    let server = stand_in::serve_as(&[PRICES], move |_, _| Answer::ok(format!(
+        r#"{{"coin":{{"usd":101.5}},"echo":{NUMERIC},"deep":{{"list":[1,{NUMERIC},{{"again":{NUMERIC}}}]}},"near":{}}}"#, n + 1)));
+    let reader = reader(&server);
+    let expected = json!({"coin": {"usd": 101.5}, "echo": "[redacted]", "deep": {"list": [1, "[redacted]", {"again": "[redacted]"}]},
+        "near": n + 1});
+    let store_ = open(dir.path());
+    let keys = Keys::of(dir.path());
+    keys.put("prices-demo", PRICES, Secret::new(NUMERIC.into())).unwrap();
+    let mut echoing = price("Echo");
+    echoing["display"]["metrics"] = json!([{"label": "Coin", "path": "/coin/usd"}, {"label": "Echo", "path": "/deep/list/1"}]);
+    echoing["display"]["history"] = json!({"path": "/echo", "label": "Echo"});
+    let (id, trial) = {
+        let db = store_.db.write().unwrap();
+        let (id, _) = authorize::draft(&db, "agent-a", &echoing).unwrap();
+        let trial = authorize::trial(&db, &keys, &id, 1).unwrap();
+        (id, trial)
+    };
+    assert_eq!(reader.read(&trial).await.unwrap().body, expected, "the trial");
+
+    let (run, plan) = {
+        let db = store_.db.write().unwrap();
+        enable(&db, &keys, &id);
+        let run = store::start_run(&db, &id, "2026-12-22T10:00:00Z", Trigger::Schedule, 0).unwrap().unwrap();
+        (run, authorize::refresh(&db, &keys, &store::widget(&db, &id).unwrap().unwrap()).unwrap())
+    };
+    let read = reader.read(&plan).await.unwrap();
+    assert_eq!(read.body, expected, "a refresh");
+    // As a run maps an answer (slice 1c): a metric and the history value are
+    // the numbers at their pointers.
+    let spec = super::spec::parse(&echoing).unwrap();
+    let metrics: Vec<Option<f64>> = spec.display.metrics.iter().map(|m| read.body.pointer(&m.path).and_then(Value::as_f64)).collect();
+    assert_eq!(metrics, [Some(101.5), None], "the echoed key is no metric");
+    let point = read.body.pointer(&spec.display.history.as_ref().unwrap().path).and_then(Value::as_f64);
+    assert_eq!(point, None, "nor a history value");
+    {
+        let db = store_.db.write().unwrap();
+        store::finish_run(&db, &run.id, Outcome::Ok { observed_at: read.observed_at.clone(), body: read.body.clone(), point }, 288)
+            .unwrap();
+        assert_eq!(store::snapshot(&db, &id).unwrap().unwrap().body, expected);
+        assert!(store::history(&db, &id).unwrap().is_empty());
+        let kept: i64 = db.query_row("SELECT COUNT(*) FROM widget_history WHERE value=?1", [n as f64], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 0);
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    }
+    let mut holding = Vec::new();
+    for file in walk(dir.path()) {
+        if fs::read(&file).unwrap().windows(NUMERIC.len()).any(|w| w == NUMERIC.as_bytes()) {
+            holding.push(file.strip_prefix(dir.path()).unwrap().display().to_string());
+        }
+    }
+    assert_eq!(holding, ["secrets/widget-keys.json"]);
 }
 
 fn walk(dir: &Path) -> Vec<std::path::PathBuf> {

@@ -23,6 +23,8 @@ use std::{
 };
 
 const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
+/// A synthetic key of digits only, which a source can echo as a JSON number.
+const NUMERIC: &str = "73019284656121";
 /// A public address the test network dials the stand-in at.
 const PUBLIC: &str = "11.22.33.44";
 const PRICES: &str = "prices.example.test";
@@ -136,6 +138,82 @@ fn redaction_replaces_every_key_sent_and_the_token_inside_it() {
     let mut untouched = json!({"a": "Bearer"});
     Redactor::of([]).json(&mut untouched);
     assert_eq!(untouched, json!({"a": "Bearer"}));
+}
+
+/// A key of digits echoed as a JSON number is replaced wherever it is, as an
+/// integer or a float; every other number, and every other type, stays.
+#[test]
+fn a_key_echoed_as_a_number_is_redacted_and_other_numbers_stay() {
+    let n: u64 = NUMERIC.parse().unwrap();
+    for key in [NUMERIC.to_string(), format!("Bearer {NUMERIC}")] {
+        let key = Secret::new(key);
+        let mut answer = json!({"echo": n, "float": n as f64, "deep": {"list": [1, n, {"again": n}]}, "near": n + 1, "times": n * 10,
+            "zero": 0, "price": 101.5, "flag": true, "none": null, "text": format!("{NUMERIC} as text"), NUMERIC: n});
+        Redactor::of([&key]).json(&mut answer);
+        assert_eq!(answer, json!({"echo": "[redacted]", "float": "[redacted]", "deep": {"list": [1, "[redacted]", {"again": "[redacted]"}]},
+            "near": n + 1, "times": n * 10, "zero": 0, "price": 101.5, "flag": true, "none": null, "text": "[redacted] as text",
+            "[redacted]": "[redacted]"}), "{key:?}");
+    }
+    let negative = Secret::new(format!("-{NUMERIC}"));
+    let mut answer = json!({"echo": -(n as i64), "positive": n});
+    Redactor::of([&negative]).json(&mut answer);
+    assert_eq!(answer, json!({"echo": "[redacted]", "positive": n}));
+}
+
+#[tokio::test]
+async fn a_key_a_source_echoes_as_a_number_never_comes_back_from_a_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let keys = Keys::of(dir.path());
+    keys.put("prices-demo", PRICES, Secret::new(NUMERIC.into())).unwrap();
+    let n: u64 = NUMERIC.parse().unwrap();
+    let server = stand_in::serve_as(&[PRICES], move |_, _| Answer::ok(format!(
+        r#"{{"coin":{{"usd":101.5}},"echo":{NUMERIC},"deep":[{{"k":{NUMERIC}.0}},[{NUMERIC}]],"near":{}}}"#, n + 1)));
+    let plan = fetch::plan(&source("https://prices.example.test/now", Some("prices-demo")),
+        &keys.get(&slots(&["prices-demo"])).unwrap()).unwrap();
+    let reading = reader(&server, &[(PRICES, PUBLIC)]).read(&plan).await.unwrap();
+    assert_eq!(reading.body, json!({"coin": {"usd": 101.5}, "echo": "[redacted]", "deep": [{"k": "[redacted]"}, ["[redacted]"]],
+        "near": n + 1}));
+    assert!(!reading.body.to_string().contains(NUMERIC), "{}", reading.body);
+}
+
+/// An IPv6 address is one address however the URL writes it: the read
+/// reaches what drafting checked, and only a public address.
+#[tokio::test]
+async fn an_ipv6_address_reads_as_drafted_however_it_is_written() {
+    let server = stand_in::serve_as(&["2606:4700:4700::1111"], |_, _| Answer::ok(r#"{"ok":1}"#));
+    let reader = reader(&server, &[]);
+    let written = ["https://[2606:4700:4700::1111]/q", "https://[2606:4700:4700:0:0:0:0:1111]/q", "https://[2606:4700:4700:0::1111]:443/q",
+        "https://[2606:4700:4700:0000:0000:0000:0000:1111]/q"];
+    for url in written {
+        let (_, host) = super::address::url(url).unwrap();
+        assert_eq!(host.authority(), "[2606:4700:4700::1111]", "{url}");
+        let plan = fetch::plan(&source(url, None), &BTreeMap::new()).unwrap();
+        assert_eq!(plan.targets(), ["[2606:4700:4700::1111]"], "{url}");
+        assert_eq!(reader.read(&plan).await.map(|r| r.body), Ok(json!({"ok": 1})), "{url}");
+    }
+    assert_eq!(server.requests().len(), written.len());
+    for url in ["https://[0:0:0:0:0:0:0:1]/", "https://[fd00:0::1]/", "https://[0:0:0:0:0:ffff:7f00:1]/", "https://[2001:db8:0::1]/"] {
+        assert_eq!(fetch::plan(&source(url, None), &BTreeMap::new()).unwrap_err(), Failure::DestinationRefused, "{url}");
+    }
+}
+
+#[test]
+fn the_connection_is_only_for_the_planned_host_and_port() {
+    use super::address::Host;
+    let six = Host::Ip("2606:4700:4700::1111".parse().unwrap());
+    let name = Host::Name(PRICES.into());
+    for (uri, host, same) in [
+        ("https://[2606:4700:4700:0::1111]/q", &six, true),
+        ("https://[2606:4700:4700:0:0:0:0:1111]:443/q", &six, true),
+        ("https://[2606:4700:4700::1112]/q", &six, false),
+        ("https://[2606:4700:4700::1111]:8443/q", &six, false),
+        ("https://Prices.Example.Test/now", &name, true),
+        ("https://other.example.test/now", &name, false),
+        ("https://prices.example.test:444/now", &name, false),
+        ("https://11.22.33.44/now", &name, false),
+    ] {
+        assert_eq!(fetch::connects_to(&uri.parse().unwrap(), host), same, "{uri}");
+    }
 }
 
 #[tokio::test]

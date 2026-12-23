@@ -17,7 +17,8 @@
 //!   times. A key goes into no definition, grant, run, snapshot, history,
 //!   error text or backup (workspace_backup::EXCLUDED holds `secrets`), and
 //!   what a source answers has every key it was sent replaced by
-//!   `[redacted]` before anything keeps or shows it (`Redactor`).
+//!   `[redacted]` before anything keeps or shows it (`Redactor`): in text,
+//!   in an object's key, and as a JSON number when the key is one.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::{address, spec};
 use crate::routing_keys::Secret;
@@ -230,9 +231,16 @@ fn checked(value: Secret) -> Result<String> {
 }
 
 /// Replaces every key a read sent, and each long word of one (the token
-/// after `Bearer `), wherever an answer repeats it.
+/// after `Bearer `), wherever an answer repeats it: inside any string or
+/// object key, and as a whole JSON number when the key is written as one (a
+/// key of digits echoed as `73019284656121` or `73019284656121.0`). The
+/// replacement is the string `[redacted]`, so a value that was a key is no
+/// number any more: no metric or history value can be read from it. Other
+/// numbers and types stay as they are.
 pub(crate) struct Redactor {
     needles: Vec<String>,
+    /// The needles that read as a JSON number.
+    numbers: Vec<serde_json::Number>,
 }
 
 impl Redactor {
@@ -245,7 +253,19 @@ impl Redactor {
         }
         needles.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         needles.dedup();
-        Self { needles }
+        let numbers = needles.iter().filter_map(|needle| match serde_json::from_str::<Value>(needle) {
+            Ok(Value::Number(number)) => Some(number),
+            _ => None,
+        }).collect();
+        Self { needles, numbers }
+    }
+
+    /// Whether `number` is a key written as a number: the same number, or the
+    /// same value as a float (past 2^53 that can also be a neighbour, which
+    /// is redacted with it).
+    fn is_key(&self, number: &serde_json::Number) -> bool {
+        self.numbers.iter().any(|key| key == number
+            || matches!((key.as_f64(), number.as_f64()), (Some(a), Some(b)) if a == b))
     }
 
     pub(crate) fn text(&self, text: &str) -> String {
@@ -265,6 +285,7 @@ impl Redactor {
         }
         match value {
             Value::String(text) => *text = self.text(text),
+            Value::Number(number) if self.is_key(number) => *value = Value::String(REDACTED.into()),
             Value::Array(items) => items.iter_mut().for_each(|item| self.json(item)),
             Value::Object(map) => {
                 let entries = std::mem::take(map);

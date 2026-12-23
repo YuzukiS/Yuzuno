@@ -77,8 +77,8 @@ pub(crate) fn serve(answer: impl Fn(&str, u16) -> Answer + Send + Sync + 'static
     serve_as(&[], answer)
 }
 
-/// `serve`, with a certificate that also covers the host `names` (a Home
-/// widget's synthetic hosts, YN-296).
+/// `serve`, with a certificate that also covers the host `names`, each a
+/// name or an IP address (a Home widget's synthetic hosts, YN-296).
 pub(crate) fn serve_as(names: &[&str], answer: impl Fn(&str, u16) -> Answer + Send + Sync + 'static) -> Server {
     let (root, key) = certificate(names);
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
@@ -210,7 +210,11 @@ fn certificate(names: &[&str]) -> (CertificateDer<'static>, PrivateKeyDer<'stati
     let validity = der(0x30, &[der(0x17, b"000101000000Z"), der(0x17, b"491231235959Z")].concat());
     let public = der(0x30, &[der(0x30, &[EC_PUBLIC_KEY, PRIME256V1].concat()), der(0x03, &[&[0], pair.public_key().as_ref()].concat())].concat());
     let mut alt = vec![der(0x87, &[127, 0, 0, 1]), der(0x82, b"localhost")];
-    alt.extend(names.iter().map(|name| der(0x82, name.as_bytes())));
+    alt.extend(names.iter().map(|name| match name.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => der(0x87, &ip.octets()),
+        Ok(std::net::IpAddr::V6(ip)) => der(0x87, &ip.octets()),
+        Err(_) => der(0x82, name.as_bytes()),
+    }));
     let names = der(0x30, &alt.concat());
     let extensions = der(0xa3, &der(0x30, &der(0x30, &[SUBJECT_ALT_NAME, &der(0x04, &names)].concat())));
     let version_and_serial: &[u8] = &[0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01];
