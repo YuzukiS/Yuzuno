@@ -11,7 +11,8 @@ use std::{
 };
 
 const DATABASE: &str = "workspace.sqlite";
-const TABLES: [&str; 6] = ["widget_grants", "widget_history", "widget_runs", "widget_snapshots", "widget_versions", "widgets"];
+const TABLES: [&str; 7] =
+    ["widget_grants", "widget_history", "widget_progress", "widget_runs", "widget_snapshots", "widget_versions", "widgets"];
 /// A synthetic key, as slice 1b keeps one in the Workspace's secrets folder.
 const CANARY: &str = "sk-test-CANARY-5f1c0d9e7b2a4c8e";
 
@@ -539,7 +540,7 @@ fn the_tables_have_no_column_for_a_key_or_a_private_address_switch() {
     let root = tempfile::tempdir().unwrap();
     let store_ = open(&root.path().join("ws"));
     let db = store_.db.read().unwrap();
-    let expected: [(&str, &[&str]); 6] = [
+    let expected: [(&str, &[&str]); 7] = [
         ("widgets", &["id", "state", "paused_reason", "paused_by", "grant_id", "epoch", "next_due", "retry_at", "failures",
             "last_error", "last_error_at", "created_by", "created_at", "updated_at"]),
         ("widget_versions", &["widget_id", "version", "spec", "hash", "author", "created_at"]),
@@ -548,6 +549,7 @@ fn the_tables_have_no_column_for_a_key_or_a_private_address_switch() {
             "finished_at"]),
         ("widget_snapshots", &["grant_id", "run_id", "observed_at", "body"]),
         ("widget_history", &["grant_id", "slot", "observed_at", "value"]),
+        ("widget_progress", &["grant_id", "done_through"]),
     ];
     for (table, names) in expected {
         assert_eq!(columns(&db, table), names, "{table}: no column for a key, its value or an allowPrivate switch");

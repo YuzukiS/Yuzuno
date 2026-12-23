@@ -19,9 +19,8 @@
 //!   refuses a key other than the grant's (`secret_changed`).
 //!
 //! Trial, enable, resume and refresh are the user's and Core's alone: the
-//! routes and the scheduler that reach them (slice 1c) refuse an Agent, and
-//! no MCP tool calls them.
-#![cfg_attr(not(test), allow(dead_code))]
+//! routes that reach them refuse an Agent's credential (routes.rs), the
+//! scheduler is Core's (schedule.rs), and no MCP tool calls them.
 use super::{
     fetch::{self, Failure, Plan},
     secrets::{Keys, SlotView},

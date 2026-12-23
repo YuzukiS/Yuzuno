@@ -7,7 +7,6 @@
 //! refusal starts with a fixed code (design §5.2): `spec_invalid`,
 //! `spec_version`, `title`, `interval`, `size`, `source`, `url`, `scheme`,
 //! `destination`, `header`, `secret_slot`, `display`, `attribution`.
-#![cfg_attr(not(test), allow(dead_code))]
 use super::address;
 use anyhow::{anyhow, bail, ensure, Result};
 use axum::http::{HeaderName, HeaderValue};
