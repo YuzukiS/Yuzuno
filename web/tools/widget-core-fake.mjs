@@ -256,8 +256,10 @@ export function widgetCore({ clock = () => Date.now() } = {}) {
       }
       const answer = read(spec);
       if (answer.usage) {
-        const accounts = state.usage.accounts.filter((a) => spec.source.show.includes(a.scope));
-        return { body: { ok: true, observedAt: at(now()), answer: { accounts }, snapshot: answer.usage } };
+        // quota_source.rs `trial`: the offer it would be granted now, or the code of why there is none.
+        const made = offer(widget, stored.version);
+        if (made.error) return { body: { ok: false, error: made.error } };
+        return { body: { ok: true, observedAt: at(now()), answer: { accounts: made.accounts }, snapshot: answer.usage } };
       }
       if (answer.fail) {
         const out = { ok: false, error: answer.fail };

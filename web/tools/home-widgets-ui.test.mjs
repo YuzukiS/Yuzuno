@@ -76,6 +76,7 @@ const panel = () => ({
 function mount(core, { old = false, language } = {}) {
   const errors = [];
   const requests = [];
+  const holds = [];
   const virtualConsole = new VirtualConsole();
   virtualConsole.on("jsdomError", (error) => errors.push(error.message));
   virtualConsole.on("error", (...args) => errors.push(args.map(String).join(" ")));
@@ -102,6 +103,12 @@ function mount(core, { old = false, language } = {}) {
       // An older Core: the page's own HTML, as 404, for a path it has no route for.
       if (old) return reply(404, "<!doctype html><title>Yuzuno</title>");
       const answer = core.handle(method, api, body);
+      // A held answer: Core answered as things stood then, and the page hears it only once the test releases it.
+      const held = holds.find((h) => !h.taken && h.method === method && where.split("?")[0].endsWith(h.tail));
+      if (held) {
+        held.taken = true;
+        await held.gate;
+      }
       return answer ? reply(answer.status, answer.body) : reply(404, "<!doctype html>");
     }
     if (where === "/api/home") return reply(200, { generatedAt: new Date().toISOString(), order: ["p1"], needsYou: [], projects: [panel()] });
@@ -120,7 +127,17 @@ function mount(core, { old = false, language } = {}) {
     button: (label, within = document) => [...within.querySelectorAll("button")].find((b) => words(b) === label || b.getAttribute("aria-label") === label),
     widgetRequests: () => requests.filter((r) => /\/api\/widget(s|-keys)\b/.test(r.url)),
     sent: (method, tail) => requests.filter((r) => r.method === method && r.url.endsWith(tail)),
-    close: () => window.close(),
+    /** Holds the next answer to `method …tail` until `release()`; `taken` once the page has asked. */
+    hold: (method, tail) => {
+      const h = { method, tail, taken: false };
+      h.gate = new Promise((resolve) => (h.release = resolve));
+      holds.push(h);
+      return h;
+    },
+    close: () => {
+      for (const h of holds) h.release?.();
+      window.close();
+    },
   };
   return page;
 }
@@ -406,6 +423,235 @@ test("a usage trial the reader hasn't read yet says so and waits before another"
   const again = [...page.dialog().querySelectorAll("button")].find((b) => /^Try once · \d+ s$/.test(words(b)));
   assert.ok(again?.disabled, "Try once counts down");
   assert.ok(page.button("Enable version 1", page.dialog()).disabled);
+  assert.deepEqual(page.errors, []);
+});
+
+// A usage group's confirmation is for the accounts the user saw, exactly (lead comment 15790): two accounts as the
+// reader names them, and two others under the same scopes, labels and count.
+const ACCOUNTS_A = [
+  { scope: "claude", label: "Claude · account A", account: "claude:fp-a" },
+  { scope: "codex", label: "Codex · work", account: "codex:home-1:fp-b" },
+];
+const ACCOUNTS_B = [
+  { scope: "claude", label: "Claude · account A", account: "claude:fp-c" },
+  { scope: "codex", label: "Codex · work", account: "codex:home-1:fp-d" },
+];
+const joined = (accounts) => accounts.map((a) => a.account).sort().join(",");
+const RECHECK = /The accounts changed after you confirmed them\. Check them again to enable this widget\./;
+/** A usage draft's review over a Core whose clock the test moves on (`later`, past a trial's 10 s cooldown). */
+async function usageReview(t, accounts) {
+  const clock = { now: Date.now() };
+  const core = widgetCore({ clock: () => clock.now });
+  core.state.usage = { read: true, left: { claude: 62, codex: 48 }, accounts };
+  core.draft("usage", usageSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("usage"), "the usage draft", page)).click();
+  await until(() => page.dialog()?.querySelector(".home-bg-accounts"), "the accounts", page);
+  return { core, page, later: () => (clock.now += 11_000) };
+}
+const groupBox = (page) => page.dialog()?.querySelector(".home-bg-group input") ?? null;
+const enableIn = (page) => page.button("Enable version 1", page.dialog());
+const enables = (page) => page.sent("POST", "/api/widgets/usage/enable");
+const ready = (page) => { const b = enableIn(page); return b && !b.disabled && b; };
+/** Try once, and wait for the trial's answer and the read of the version after it. */
+async function tryAndRead(page, id = "usage") {
+  const trials = page.sent("POST", "/trial").length;
+  const reads = page.sent("GET", `/api/widgets/${id}/versions/1`).length;
+  (await until(() => { const b = page.button("Try once", page.dialog()); return b && !b.disabled && b; }, "Try once", page)).click();
+  await until(() => page.sent("POST", "/trial").length > trials && page.sent("GET", `/api/widgets/${id}/versions/1`).length > reads
+    && !page.dialog().querySelector(".home-bg-trial .spin"), "the trial and the read after it", page);
+  await tick(80);
+}
+
+test("a group confirmed before its trial stands for those accounts only: others under the same names and count are confirmed again", async (t) => {
+  const { core, page } = await usageReview(t, ACCOUNTS_A);
+  groupBox(page).click();
+  assert.ok(groupBox(page).checked);
+  // The reader has other accounts now, under the same scopes and labels (signed in again elsewhere).
+  core.state.usage.accounts = ACCOUNTS_B;
+  await tryAndRead(page);
+  assert.match(words(page.dialog().querySelector(".home-bg-trial-view")), /Claude week left\s*62\s*%/);
+  enableIn(page).click();
+  await tick(60);
+  assert.deepEqual(enables(page).map((r) => r.body.account), [], "no enable before the group shown now is confirmed");
+  assert.ok(enableIn(page).disabled);
+  assert.equal(groupBox(page).checked, false, "the confirmation of the accounts before is gone");
+  assert.match(words(page.dialog()), RECHECK);
+  assert.doesNotMatch(words(page.dialog()), /fp-|home-1/, "no account's own name is shown");
+  groupBox(page).click();
+  assert.doesNotMatch(words(page.dialog()), RECHECK);
+  const enable = await until(() => ready(page), "enable once confirmed", page);
+  enable.click();
+  enable.click();
+  await until(() => !page.dialog(), "closed", page);
+  assert.deepEqual(enables(page).map((r) => r.body), [{ version: 1, hash: core.state.widgets.get("usage").versions[0].hash,
+    targets: ["quota:claude", "quota:codex"], account: joined(ACCOUNTS_B) }], "one enable, of the group confirmed");
+  assert.deepEqual(page.errors, []);
+});
+
+for (const [change, next] of [
+  ["added", [...ACCOUNTS_A, { scope: "claude", label: "Claude · account C", account: "claude:fp-e" }]],
+  ["removed", ACCOUNTS_A.slice(0, 1)],
+]) {
+  test(`an account ${change} after the group was confirmed and tried: confirmed again, then enabled as it is now`, async (t) => {
+    const { core, page, later } = await usageReview(t, ACCOUNTS_A);
+    await tryAndRead(page);
+    groupBox(page).click();
+    await until(() => ready(page), "enable", page);
+    core.state.usage.accounts = next;
+    later();
+    await tryAndRead(page);
+    enableIn(page).click();
+    await tick(60);
+    assert.equal(enables(page).length, 0, "no enable before the changed group is confirmed");
+    assert.equal(groupBox(page).checked, false);
+    assert.deepEqual([...page.dialog().querySelectorAll(".home-bg-accounts li")].map(words), next.map((a) => `${a.scope} ${a.label}`));
+    assert.match(words(page.dialog()), RECHECK);
+    groupBox(page).click();
+    (await until(() => ready(page), "enable once confirmed", page)).click();
+    await until(() => !page.dialog(), "closed", page);
+    assert.deepEqual(enables(page).map((r) => r.body.account), [joined(next)]);
+    assert.deepEqual(page.errors, []);
+  });
+}
+
+test("accounts gone a while and back: the confirmation made before they were gone counts no more", async (t) => {
+  const { core, page, later } = await usageReview(t, ACCOUNTS_A);
+  groupBox(page).click();
+  await tryAndRead(page);
+  await until(() => ready(page), "enable", page);
+  core.state.usage.accounts = [];
+  later();
+  await tryAndRead(page);
+  assert.match(words(page.dialog()), /Can't be enabled now: /);
+  assert.equal(groupBox(page), null, "no group to confirm");
+  assert.ok(enableIn(page).disabled);
+  core.state.usage.accounts = ACCOUNTS_A;
+  later();
+  await tryAndRead(page);
+  await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
+  enableIn(page).click();
+  await tick(60);
+  assert.equal(enables(page).length, 0, "no enable on a confirmation made before the accounts were gone");
+  assert.equal(groupBox(page).checked, false);
+  assert.match(words(page.dialog()), RECHECK);
+  groupBox(page).click();
+  (await until(() => ready(page), "enable once confirmed", page)).click();
+  await until(() => !page.dialog(), "closed", page);
+  assert.deepEqual(enables(page).map((r) => r.body.account), [joined(ACCOUNTS_A)]);
+  assert.deepEqual(page.errors, []);
+});
+
+test("the same accounts read again keep the group confirmed, a trial in the cooldown keeps the one before, and Enable sends once", async (t) => {
+  const { core, page, later } = await usageReview(t, ACCOUNTS_A);
+  groupBox(page).click();
+  await tryAndRead(page);
+  await until(() => ready(page), "enable without confirming again", page);
+  assert.ok(groupBox(page).checked);
+  // Within the cooldown: refused, and the trial before stands for the same group.
+  page.button("Try once", page.dialog()).click();
+  await until(() => /it was just tried\. Try again in \d+ s\./.test(words(page.dialog())), "the cooldown", page);
+  assert.ok(page.dialog().querySelector(".home-bg-trial-view"));
+  assert.ok(ready(page), "still enables the same group");
+  later();
+  await until(() => page.button("Try once", page.dialog()) && !page.button("Try once", page.dialog()).disabled, "the wait over", page, 15_000);
+  await tryAndRead(page);
+  assert.ok(groupBox(page).checked, "a later trial of the same accounts keeps it");
+  assert.doesNotMatch(words(page.dialog()), RECHECK);
+  const enable = await until(() => ready(page), "enable", page);
+  enable.click();
+  enable.click();
+  enable.click();
+  await until(() => !page.dialog(), "closed", page);
+  assert.deepEqual(enables(page).map((r) => r.body.account), [joined(ACCOUNTS_A)]);
+  assert.equal(core.state.widgets.get("usage").state, "active");
+  assert.deepEqual(page.errors, []);
+});
+
+test("while a trial or the read after it is under way Enable sends nothing, a late trial counts for what it read, and enabling holds the trial", async (t) => {
+  const { core, page, later } = await usageReview(t, ACCOUNTS_A);
+  groupBox(page).click();
+  await tryAndRead(page);
+  await until(() => ready(page), "enable after a good trial", page);
+  // A second trial, answered under A but heard late, the accounts changing meanwhile.
+  later();
+  const trial = page.hold("POST", "/api/widgets/usage/versions/1/trial");
+  const enable = enableIn(page);
+  page.button("Try once", page.dialog()).click();
+  // Clicked at once, before the page has drawn the trial under way.
+  for (let i = 0; i < 3; i++) enable.click();
+  await until(() => trial.taken, "the trial asked", page);
+  await tick(40);
+  assert.equal(enables(page).length, 0, "no enable as the trial starts");
+  for (let i = 0; i < 3; i++) enable.click();
+  await tick(40);
+  assert.equal(enables(page).length, 0, "no enable while a trial is under way");
+  assert.equal(page.sent("POST", "/trial").length, 2);
+  core.state.usage.accounts = ACCOUNTS_B;
+  const read = page.hold("GET", "/api/widgets/usage/versions/1");
+  trial.release();
+  await until(() => read.taken, "the read after the trial", page);
+  await tick(40);
+  for (let i = 0; i < 3; i++) enableIn(page).click();
+  await tick(40);
+  assert.equal(enables(page).length, 0, "no enable while the version is read again");
+  read.release();
+  await until(() => RECHECK.test(words(page.dialog())), "the group to confirm again", page);
+  assert.equal(page.dialog().querySelector(".home-bg-trial-view"), null, "the trial of the accounts before is not shown as this group's");
+  assert.match(words(page.dialog()), /What it reads changed after this trial\. Try it once more to see what it shows now\./);
+  groupBox(page).click();
+  await tick(40);
+  assert.ok(enableIn(page).disabled, "a trial of the group shown now first");
+  later();
+  await tryAndRead(page);
+  const confirmed = await until(() => ready(page), "enable", page);
+  const enabling = page.hold("POST", "/api/widgets/usage/enable");
+  const trials = page.sent("POST", "/trial").length;
+  confirmed.click();
+  page.button("Try once", page.dialog()).click();
+  confirmed.click();
+  await until(() => enabling.taken, "the enable asked", page);
+  await tick(40);
+  page.button("Try once", page.dialog()).click();
+  await tick(40);
+  assert.equal(page.sent("POST", "/trial").length, trials, "no trial while enabling");
+  assert.ok(page.button("Try once", page.dialog()).disabled);
+  enabling.release();
+  await until(() => !page.dialog(), "closed", page);
+  assert.deepEqual(enables(page).map((r) => r.body.account), [joined(ACCOUNTS_B)], "one enable, of the group confirmed");
+  assert.deepEqual(page.errors, []);
+});
+
+test("a key set again while its trial is under way: once the version reads again the trial counts no more, and Enable waits for a new one", async (t) => {
+  const clock = { now: Date.now() };
+  const core = widgetCore({ clock: () => clock.now });
+  sources(core);
+  setKey(core, "prices-demo", PRICES, CANARY);
+  core.draft("price", priceSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("price"), "the draft", page)).click();
+  await until(() => page.button("Try once", page.dialog() ?? page.document) && !page.button("Try once", page.dialog()).disabled, "try once", page);
+  const trial = page.hold("POST", "/api/widgets/price/versions/1/trial");
+  page.button("Try once", page.dialog()).click();
+  page.button("Enable version 1", page.dialog()).click();
+  await until(() => trial.taken, "the trial asked", page);
+  // Settings, another window: the key is set again before the trial is heard.
+  setKey(core, "prices-demo", PRICES, CANARY2);
+  trial.release();
+  await until(() => /What it reads changed after this trial\. Try it once more to see what it shows now\./.test(words(page.dialog())), "the trial set aside", page);
+  page.button("Enable version 1", page.dialog()).click();
+  await tick(60);
+  assert.equal(page.sent("POST", "/api/widgets/price/enable").length, 0, "no enable on a trial made with the key before");
+  clock.now += 11_000;
+  await tryAndRead(page, "price");
+  (await until(() => { const b = page.button("Enable version 1", page.dialog()); return b && !b.disabled && b; }, "enable", page)).click();
+  await until(() => !page.dialog(), "closed", page);
+  const sent = page.sent("POST", "/api/widgets/price/enable");
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.account, `prices-demo@${core.state.keys.get("prices-demo").keyVersion}`);
+  keyStaysOut(page, CANARY, CANARY2);
   assert.deepEqual(page.errors, []);
 });
 

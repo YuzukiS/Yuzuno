@@ -1,8 +1,9 @@
 /**
  * The review before a version of a background widget is enabled (YN-296,
- * design §7, lead comments 15581 §2 and 15781): the user sees which widget
- * and version it is, its digest, what it reads, where it sends it, how often
- * and as which key or accounts; tries it once; and enables that exact offer.
+ * design §7, lead comments 15581 §2, 15781 and 15790): the user sees which
+ * widget and version it is, its digest, what it reads, where it sends it, how
+ * often and as which key or accounts; tries it once; and enables that exact
+ * offer.
  *
  * - The offer is Core's (`GET …/versions/{v}`): the hosts it reaches and each
  *   key's version, or a usage widget's whole group of accounts. Enable sends
@@ -12,7 +13,11 @@
  * - A trial (`POST …/trial`) goes to this page only and is kept nowhere. Enable
  *   waits for a trial of this version under this offer that showed something.
  * - A usage widget shows a whole group of accounts: the user confirms the group
- *   it lists, as Core grants it; there is no choosing one by one.
+ *   it lists, as Core grants it; there is no choosing one by one. The
+ *   confirmation is of that scope exactly (`Scope`): once the version reads
+ *   with other accounts, or none, it is cleared and asked for again.
+ * - One trial or enable at a time, and neither while the version is read
+ *   again: Enable sends only the offer drawn, settled, with it enabled.
  * - A key is typed into its own write only (`PUT /api/widget-keys/{slot}`),
  *   bound to the version's host. Setting one resumes and enables nothing: it
  *   only changes what the offer names, which the user then tries and enables.
@@ -56,17 +61,39 @@ const ANSWER_SHOWN = 4000;
 
 type Read =
   | { status: "reading" }
-  | { status: "failed"; error: string }
-  | { status: "ready"; version: WidgetVersion; running: WidgetVersion | null; limits: WidgetLimits | null; keys: KeySlot[] };
-/** A trial and the offer it was made under: enabling another offer needs another trial. A usage widget's is the
- * accounts its trial showed, as Core names them in the offer (sorted, joined by commas). */
-type Tried = { result: WidgetTrial; account: string; targets: string | null; hash: string };
-
-const offerKey = (offer: WidgetOffer | undefined) => (offer ? { account: offer.account, targets: offer.targets.join("\n"), hash: offer.hash } : null);
-/** Whether a trial was made under this offer exactly: its digest and accounts, and an HTTPS read's hosts. */
-const under = (tried: Tried | null, offer: WidgetOffer | undefined): tried is Tried =>
-  !!tried && !!offer && tried.hash === offer.hash && tried.account === offer.account && (tried.targets === null || tried.targets === offer.targets.join("\n"));
-/** The accounts a usage widget's trial showed, as its offer names them. */
+  | { status: "failed"; code: string | null; message: string }
+  | { status: "ready"; key: string; version: WidgetVersion; running: WidgetVersion | null; limits: WidgetLimits | null; keys: KeySlot[] };
+/**
+ * What enabling grants, exactly, as Core's offer names it: the widget, its version and digest, the targets, and the
+ * keys it sends or the accounts it shows (by Core's names for them, never their labels or how many). The user's
+ * confirmation of a usage widget's group is of one of these and stands for that one only. Null without an offer, or
+ * when the accounts it grants (`account`) and those it lists (`accounts`) are not the same ones.
+ */
+type Scope = string;
+function scopeOf(widgetId: string, version: number, offer: WidgetOffer | undefined): Scope | null {
+  if (!offer || offer.version !== version) return null;
+  const accounts = offerAccounts(offer);
+  return accounts === null ? null : JSON.stringify([widgetId, version, offer.hash, offer.targets, offer.account, accounts]);
+}
+/** The accounts an offer grants, sorted: a usage offer's list must name the same ones. */
+function offerAccounts(offer: WidgetOffer): string | null {
+  const granted = offer.account.split(",").filter(Boolean).sort().join(",");
+  if (!offer.accounts) return granted;
+  return offer.accounts.map((item) => item.account).sort().join(",") === granted ? granted : null;
+}
+/**
+ * A trial and what it was a trial of. An HTTPS read's is the offer it was asked under (`scope`), and the version is
+ * read again after it: a key set again meanwhile makes that offer another. A usage widget's is the accounts its
+ * answer showed, by Core's names (`accounts`). Enabling another scope needs another trial.
+ */
+type Tried = { result: WidgetTrial; widgetId: string; version: number; hash: string; scope: Scope | null; accounts: string | null };
+/** Whether a trial was made under this offer exactly. */
+function under(tried: Tried | null, widgetId: string, version: number, offer: WidgetOffer | undefined): tried is Tried {
+  if (!tried || !offer || tried.widgetId !== widgetId || tried.version !== version || offer.version !== version || tried.hash !== offer.hash) return false;
+  if (tried.scope !== null) return tried.scope === scopeOf(widgetId, version, offer);
+  return !!tried.accounts && tried.accounts === offerAccounts(offer);
+}
+/** The accounts a usage widget's trial showed, by Core's names, sorted. */
 function trialAccounts(result: WidgetTrial): string {
   const listed = (result.answer as { accounts?: { account?: unknown }[] } | undefined)?.accounts;
   return Array.isArray(listed) ? listed.map((item) => String(item?.account ?? "")).filter(Boolean).sort().join(",") : "";
@@ -95,17 +122,25 @@ export function WidgetReview({
   const [tried, setTried] = useState<Tried | null>(null);
   const [trying, setTrying] = useState(false);
   const [trialError, setTrialError] = useState("");
+  // A trial set aside because what it was a trial of no longer stands.
+  const [trialStale, setTrialStale] = useState(false);
   const [waitUntil, setWaitUntil] = useState(0);
   const [, setTick] = useState(0);
-  const [group, setGroup] = useState(false);
+  // The scope the user confirmed a usage widget's group for; another scope is not confirmed.
+  const [confirmed, setConfirmed] = useState<Scope | null>(null);
+  const [recheck, setRecheck] = useState(false);
   const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const enableButton = useRef<HTMLButtonElement>(null);
+  // One trial or enable at a time, also for clicks made before the page has drawn the first one under way.
+  const busy = useRef<"trial" | "enable" | null>(null);
   const reread = useCallback(() => setReads((n) => n + 1), []);
 
   // The version running now, to compare with; read again only when that changes, not on each read of the list.
   const running = widget.enabled && widget.enabled.version !== version ? widget.enabled.version : null;
+  // The read the page wants now: until the read made for it is in, Enable and Try once wait.
+  const readKey = JSON.stringify([widget.id, version, running, reads]);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -116,17 +151,15 @@ export function WidgetReview({
       readKeys(signal).catch(() => []),
     ]).then(
       ([shown, before, limits, keys]) => {
-        if (signal.aborted) return;
-        setRead({ status: "ready", version: shown, running: before, limits, keys });
-        // A trial under another offer than this one is no trial of it.
-        setTried((last) => (under(last, shown.offer) ? last : last && !shown.offer ? last : null));
+        if (!signal.aborted) setRead({ status: "ready", key: readKey, version: shown, running: before, limits, keys });
       },
       (failure) => {
-        if (!signal.aborted) setRead({ status: "failed", error: failure instanceof WidgetRefused ? t.reason(failure.code) : String(failure?.message ?? failure) });
+        if (!signal.aborted)
+          setRead({ status: "failed", code: failure instanceof WidgetRefused ? failure.code : null, message: String(failure?.message ?? failure) });
       },
     );
     return () => controller.abort();
-  }, [widget.id, running, version, reads, t]);
+  }, [widget.id, running, version, readKey]);
 
   // A wait Core asked for counts down on the button.
   useEffect(() => {
@@ -139,6 +172,7 @@ export function WidgetReview({
   }, [waitUntil]);
 
   const ready = read.status === "ready" ? read : null;
+  const settled = !!ready && ready.key === readKey;
   const shown = ready?.version;
   const spec = shown?.spec;
   const offer = shown?.offer;
@@ -147,34 +181,55 @@ export function WidgetReview({
   const title = spec?.title || widget.title || widget.id;
   const wait = Math.max(0, Math.ceil((waitUntil - Date.now()) / 1000));
   const belowMin = !!ready?.limits && !!spec && spec.intervalMinutes < ready.limits.minIntervalMinutes;
-  const trialOk = !!tried?.result.ok && !!tried.result.snapshot && !tried.result.error && under(tried, offer);
+  const scope = scopeOf(widget.id, version, offer);
+  const groupOk = !usage || (!!scope && confirmed === scope);
+  // A trial of this version that still fits what is offered now. One that read nothing enables nothing and stands as
+  // what happened, as does one without an offer (a usage widget's first trial may be what makes one possible).
+  const fits = !!tried && tried.widgetId === widget.id && tried.version === version
+    && (!offer || !tried.result.ok || under(tried, widget.id, version, offer));
+  const trialOk = !!tried?.result.ok && !!tried.result.snapshot && !tried.result.error && under(tried, widget.id, version, offer);
   const accounts = offer?.accounts ?? [];
-  const canEnable = !!offer && trialOk && (!usage || group) && !belowMin && !enabling;
+  const canEnable = !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin;
+
+  // Once the version is read as it is now, a confirmation or a trial of another scope counts no more: it is
+  // cleared, not kept for when that scope comes back, and the page says what to do again.
+  useEffect(() => {
+    if (confirmed === null || confirmed === scope || !settled) return;
+    setConfirmed(null);
+    setRecheck(true);
+  }, [confirmed, scope, settled]);
+  useEffect(() => {
+    if (!tried || fits || !settled) return;
+    setTried(null);
+    setTrialStale(true);
+  }, [tried, fits, settled]);
+
   const focusEnable = useRef(false);
   useEffect(() => {
-    if (!focusEnable.current || trying) return;
+    if (!focusEnable.current || trying || !settled) return;
     // Once: to Enable when the trial made it possible, else nowhere (a usage widget's group is confirmed first).
     focusEnable.current = false;
     if (canEnable) enableButton.current?.focus();
-  }, [tried, trying, canEnable]);
+  }, [tried, trying, settled, canEnable]);
 
   async function tryOnce() {
-    if (!offer && !usage) return;
+    if (busy.current || !settled || (!offer && !usage)) return;
+    busy.current = "trial";
     setTrying(true);
     setTrialError("");
+    setTrialStale(false);
     setNotice("");
-    const asked = offerKey(offer);
+    const asked = { widgetId: widget.id, version, hash: shown?.hash ?? "", scope: usage ? null : scopeOf(widget.id, version, offer) };
     try {
       const result = await tryVersion(widget.id, version);
-      // A usage widget's trial says the accounts it showed; an HTTPS read's, the offer it was made under.
-      setTried(usage ? { result, account: trialAccounts(result), targets: null, hash: shown?.hash ?? "" }
-        : { result, account: asked?.account ?? "", targets: asked?.targets ?? "", hash: asked?.hash ?? "" });
+      setTried({ ...asked, result, accounts: usage ? trialAccounts(result) : null });
       if (result.reading) setWaitUntil(Date.now() + 10_000);
       // A source that asked to wait: Core refuses another read before then, so the button waits too.
       if (result.retryAt && Date.parse(result.retryAt) > Date.now()) setWaitUntil(Date.parse(result.retryAt));
-      // A usage widget's first trial may be what made its offer possible: read it now.
-      if (usage) reread();
-      // A good trial: Enable is next, once it is drawn enabled (an effect below; a disabled button takes no focus).
+      // Read the version again: a usage widget's first trial may be what made its offer possible, and what an HTTPS
+      // trial was made with stands only if the offer is the same after it.
+      if (usage || result.ok) reread();
+      // A good trial: Enable is next, once it is drawn enabled (an effect above; a disabled button takes no focus).
       focusEnable.current = !!(result.ok && result.snapshot && !result.error);
     } catch (failure) {
       // A wait refused this trial, not the one before it: that one stands for the same offer.
@@ -194,12 +249,15 @@ export function WidgetReview({
         if (REREAD.has(failure.code)) reread();
       } else setTrialError(t.trialFailed(String((failure as Error)?.message ?? failure)));
     } finally {
+      busy.current = null;
       setTrying(false);
     }
   }
 
   async function enable() {
-    if (!offer || !canEnable) return;
+    // The offer drawn with Enable enabled: the one the trial and the confirmation are of.
+    if (busy.current || !offer || !canEnable) return;
+    busy.current = "enable";
     setEnabling(true);
     setError("");
     setNotice("");
@@ -210,14 +268,15 @@ export function WidgetReview({
       onClose();
     } catch (failure) {
       if (failure instanceof WidgetRefused && REREAD.has(failure.code)) {
-        // What the user saw no longer stands: read it again, and try it again under what it is now.
+        // What the user saw no longer stands: read it again, and try and confirm it again under what it is now.
         setTried(null);
-        setGroup(false);
+        setConfirmed(null);
         setNotice(t.reread);
         reread();
         onChanged();
       } else setError(`${t.errorPrefix}${failure instanceof WidgetRefused ? t.reason(failure.code) : String((failure as Error)?.message ?? failure)}`);
     } finally {
+      busy.current = null;
       setEnabling(false);
     }
   }
@@ -246,7 +305,7 @@ export function WidgetReview({
           <LoaderCircle size={13} className="spin" /> {t.loadingVersion}
         </p>
       )}
-      {read.status === "failed" && <p className="inline-error" role="alert">{read.error}</p>}
+      {read.status === "failed" && <p className="inline-error" role="alert">{read.code ? t.reason(read.code) : read.message}</p>}
       {shown && spec && (
         <>
           <p className="home-bg-review-sub">{t.reviewSub(author, shown.version, shortHash(shown.hash), absolute(shown.createdAt, time))}</p>
@@ -329,9 +388,19 @@ export function WidgetReview({
                     ))}
                   </ul>
                   <label className="home-bg-group">
-                    <input type="checkbox" checked={group} onChange={(event) => setGroup(event.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={groupOk}
+                      disabled={!scope || enabling}
+                      onChange={(event) => {
+                        // For this scope only: what is listed now, as Core names it.
+                        setConfirmed(event.target.checked ? scope : null);
+                        if (event.target.checked) setRecheck(false);
+                      }}
+                    />
                     {t.accountsConfirm(accounts.length)}
                   </label>
+                  {recheck && !groupOk && <p className="home-bg-warn" role="status">{t.accountsRecheck}</p>}
                 </dd>
               </>
             )}
@@ -382,7 +451,7 @@ export function WidgetReview({
                 <LoaderCircle size={13} className="spin" />{" "}
                 {usage ? t.tryingUsage : t.trying(host ?? "", ready?.limits?.requestTimeoutSeconds ?? 15)}
               </p>
-            ) : tried ? (
+            ) : tried && fits ? (
               tried.result.ok && trialBody && !tried.result.error ? (
                 <>
                   <div className="home-bg-trial-view">
@@ -409,6 +478,8 @@ export function WidgetReview({
                   {tried.result.retryAt ? ` ${t.trialWait(absolute(tried.result.retryAt, time))}` : ""}
                 </p>
               )
+            ) : trialStale ? (
+              <p className="home-bg-warn">{t.trialStale}</p>
             ) : (
               <p className="home-note">{t.needTrial}</p>
             )}
@@ -420,7 +491,12 @@ export function WidgetReview({
             <button type="button" className="quiet-button" onClick={onClose}>
               {widget.enabled && widget.enabled.version !== version ? t.keepRunning(widget.enabled.version) : t.close}
             </button>
-            <button type="button" className="secondary-button" disabled={trying || wait > 0 || (!offer && !usage)} onClick={() => void tryOnce()}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={trying || enabling || !settled || wait > 0 || (!offer && !usage)}
+              onClick={() => void tryOnce()}
+            >
               {trying && <LoaderCircle size={13} className="spin" />} {wait > 0 ? `${t.tryOnce} · ${wait} s` : t.tryOnce}
             </button>
             <button ref={enableButton} type="button" className="primary-button" disabled={!canEnable} onClick={() => void enable()}>

@@ -79,11 +79,14 @@ const words = {
   en: { review: "Review", tryOnce: "Try once", enable: "Enable version 1", organize: "Organize", done: "Done", expired: "(expired)",
     authPaused: "Paused: the source refused the key (HTTP 401).", setKey: "Set key", on: "“Commute weather” is on.", moveUp: "Move Pollen up",
     section: "Home widgets", replace: "Replace", saved: "Key saved in prices-demo. Nothing resumed or enabled with it.", settingsHome: "Home",
-    usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause" },
+    usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause",
+    reviewV2: "Review version 2", enableV2: "Enable version 2",
+    recheck: "The accounts changed after you confirmed them. Check them again to enable this widget." },
   zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
     authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
     section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
-    usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停" },
+    usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停",
+    reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。" },
 };
 
 async function run({ width, height, theme, lang, old = false }) {
@@ -307,6 +310,38 @@ async function run({ width, height, theme, lang, old = false }) {
     await shot("settings-limits");
     assert.ok(!report.writes.some((x) => x.tag === tag && /\/(resume|enable)$/.test(x.path) && x.path !== "/api/widgets/commute/enable"), `${tag}: a key resumed nothing`);
     check(`${tag}: Settings → Home widgets writes a key once and resumes nothing`);
+
+    // A usage group confirmed, then other accounts under the same scopes, names and count: the confirmation is cleared
+    // and asked for again, Enable sends nothing until then, and once only after (lead comment 15790).
+    core.draft("usage", usageSpec({ intervalMinutes: 10 }), { author: "agent-1" });
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    const waiting = card("usage").getByRole("button", { name: w.reviewV2, exact: true });
+    await waiting.waitFor({ timeout: 20_000 });
+    await waiting.scrollIntoViewIfNeeded();
+    await press(waiting);
+    await dialog.locator(".home-bg-accounts").waitFor();
+    const group = dialog.locator(".home-bg-group input");
+    await group.check();
+    core.state.usage.accounts = core.state.usage.accounts.map((a) => ({ ...a, account: `${a.account}-again` }));
+    await press(dialog.getByRole("button", { name: w.tryOnce }));
+    await dialog.getByText(w.recheck).waitFor({ timeout: 10_000 });
+    await dialog.locator(".home-bg-trial-view").waitFor();
+    assert.equal(await group.isChecked(), false, `${tag}: the confirmation of the accounts before is cleared`);
+    const enableV2 = dialog.getByRole("button", { name: w.enableV2 });
+    assert.equal(await enableV2.isDisabled(), true, `${tag}: no enable before the group is confirmed again`);
+    assert.ok(!(await dialog.innerText()).includes("fp-"), `${tag}: no account's own name shown`);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the review fits with the notice`);
+    await dialog.locator(".home-bg-accounts").scrollIntoViewIfNeeded();
+    await shot("recheck");
+    const usageEnables = () => report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/usage/enable");
+    assert.equal(usageEnables().length, 0, `${tag}: nothing enabled before the group is confirmed again`);
+    await group.check();
+    await press(enableV2);
+    await dialog.waitFor({ state: "detached" });
+    const granted = core.state.usage.accounts.map((a) => a.account).sort().join(",");
+    assert.deepEqual(usageEnables().map((x) => [x.body.version, x.body.account]), [[2, granted]], `${tag}: one enable, of the group confirmed`);
+    check(`${tag}: a usage group confirmed for other accounts is confirmed again, then enabled once as shown`, { enable: usageEnables()[0].body });
   } catch (error) {
     report.errors.push(`${tag}: ${error.stack ?? error}`);
     await shot("failure").catch(() => {});
