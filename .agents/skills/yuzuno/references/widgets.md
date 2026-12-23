@@ -1,17 +1,17 @@
 # Home widgets
 
-A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host and shows the fields the definition maps, or shows what the quota reader already reads. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
+A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host, or a few such GETs in a row on one host (spec 2), and shows the fields the definition maps, or shows what the quota reader already reads. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
 
 These tools come with the Core release that has them. A session without `widget_draft` cannot draft a widget.
 
 ## What you do and what the user does
 
 - **You draft.** `widget_draft` keeps a definition as a draft, or with `widgetId` as a widget's new version. A definition equal to your own latest version of that widget is that version. After a version the user or another Agent wrote, each draft is a new version of yours, whatever it holds. A draft reads nothing: Core sends no request and does not ask the quota reader. A widget's enabled version keeps running until the user enables the new one.
-- **The user enables.** On Home the user previews the draft, tries it once and enables that exact version. Enabling authorizes that version's digest, its host and the key in each slot as it is then. A new version, or a key set again, waits until the user enables the widget again.
+- **The user enables.** On Home the user previews the draft, tries it once and enables that exact version. Enabling authorizes that version's digest, its hosts, the key in each slot as it is then and, for spec 2, each step's flow. A spec 2 version is enabled only after a trial of it that read every step, from a page that showed every step. A new version, or a key set again, waits until the user enables the widget again.
 - **You cannot** try, enable, pause, resume, refresh or delete a widget, or set its keys, and you never read what a widget shows. Ask the user for any of these. The widget routes refuse an Agent's credential.
 - **Read-only Agents** have neither tool.
 
-After a draft, tell the user what it is, that it waits on Home, and what enabling it would reach. The answer's `needs` has it: the hosts, the key slots and the reads a day.
+After a draft, tell the user what it is, that it waits on Home, and what enabling it would reach. The answer's `needs` has it: the hosts, the key slots and the reads a day, and for spec 2 each step with the query parameters it sends and how many requests it makes.
 
 ## Writing a definition
 
@@ -20,7 +20,26 @@ After a draft, tell the user what it is, that it waits on Home, and what enablin
 - **Source `quota`.** `show` lists `claude`, `codex` and `deepseek`, each at most once, and the display is `{"quota": "weekLeft"}`. It has no URL, headers or keys. It reads no more often than the quota reader, every 5 minutes. Enabling it grants every account Core lists in those scopes at that moment, a DeepSeek key kept in 1Password never among them. The user confirms that whole list and does not pick accounts one by one. An account added later is neither read nor shown for the widget until the user enables a version again.
 - **Display.** `metrics` are 1 to 6 values. Each has a `label` and a JSON Pointer `path` into the answer, with an optional `unit` and `decimals`. `history` keeps one value's recent points. `line` draws `x` against `y`.
 - **Personal values.** A location or an account in a URL is the user's: use what the user asked for, and nothing from elsewhere.
-- **Reading widgets.** `widget_get` shows each widget's state and codes, and each version's author and `needs`. It shows a version's definition and digest only if you wrote it.
+- **Reading widgets.** `widget_get` shows each widget's state and codes, and each version's author and `needs`. It shows a version's definition, its digest and its steps' paths only if you wrote it. Its list says which specs this Core reads (`capabilities.specs`).
+
+## Reads chained on one host (spec 2)
+
+Some values take two reads: a city's coordinates, then the weather there. Spec 2 is spec 1 with these:
+
+- **`inputs`.** Up to 8 values the definition holds, by name (`a-z`, `0-9`, `_`): `{"type": "text", "value": "Berlin"}` (at most `maxLength` bytes, 64 unless given, at most 128), or a `number` or an `integer`.
+- **`before`.** Up to 4 steps read in order before the `source`. Each has an `id` (`a-z`, `0-9`, `-`; not `source` or `history`), an `http` `source` of its own, and `keep`: 1 to 8 values it keeps of its answer, each a JSON Pointer `path` with a `type` (`number` or `integer`, with an optional `min` and `max`; or `text`, with an optional `maxLength`). `cacheMinutes` (5 to 10080) keeps them that long between scheduled runs. Nothing else of a step's answer is kept.
+- **Placeholders.** A later step's URL takes an input or a kept value only as a query parameter's whole value: `name={city}`, `latitude={geo.lat}`. Never in the host, the path, a parameter's name, part of a value or a header (`url`, `header`). A value is sent percent-encoded, so it never changes the URL's shape.
+- **Same host only** (`flow`). A kept value goes only to a step on the very host it came from, through any steps between. Two hosts both granted are never a way to pass a value between them. An input may go to any step.
+- **Every value kept is sent** (`unused_step`), and the longest the URL could be once written is at most 2048 bytes (`url_too_long`).
+- **No code runs.** A `transform` is refused. What Home shows comes from the source's answer through `display`, as in spec 1.
+- **Each run is bounded** by the user's run limits: at most 3 reads unless the user allows up to 5, 45 seconds and 2 MiB in all. A step's failure is named after it, such as `http_500@geo`.
+- **The user tries every step.** Home shows each step's host, path and parameters, and the requests it makes; a trial reads each step once, and only a trial that read every step enables the version. You cannot try or enable it.
+
+A definition that would send a value elsewhere is refused when you draft it, for example a coordinate found on `geo.example.com` sent to `api.weather.example.com`:
+
+```text
+flow: geo.lat comes from geo.example.com and is never sent to api.weather.example.com: a value goes back only to the host it came from, even when both hosts are granted
+```
 
 ## Examples
 
@@ -68,3 +87,27 @@ Subscription usage, as the quota reader reads it every 5 minutes:
 ```
 
 A usage widget sends no request of its own. Its `requestsPerDay` is the quota reader's reads of each account a day while the widget is on.
+
+Weather by city, reading the city's coordinates once a day and the weather at them every 30 minutes, both on one host:
+
+```json
+{"spec": 2, "title": "Weather by city", "intervalMinutes": 30, "size": "small",
+ "inputs": {"city": {"type": "text", "value": "Berlin"}},
+ "before": [{"id": "geo",
+             "source": {"type": "http", "url": "https://api.weather.example.com/v1/search?name={city}&count=1"},
+             "keep": {"lat": {"path": "/results/0/latitude", "type": "number", "min": -90, "max": 90},
+                      "lon": {"path": "/results/0/longitude", "type": "number", "min": -180, "max": 180}},
+             "cacheMinutes": 1440}],
+ "source": {"type": "http", "url": "https://api.weather.example.com/v1/forecast?latitude={geo.lat}&longitude={geo.lon}&current=temperature_2m"},
+ "display": {"metrics": [{"label": "Now", "path": "/current/temperature_2m", "unit": "°C", "decimals": 1}]}}
+```
+
+```json
+{"hosts": ["api.weather.example.com"], "secretSlots": [], "requestsPerDay": 96,
+ "steps": [{"id": "geo", "host": "api.weather.example.com", "path": "/v1/search", "secretSlots": [], "sends": ["name", "count"], "cacheMinutes": 1440},
+           {"id": "source", "host": "api.weather.example.com", "path": "/v1/forecast", "secretSlots": [], "sends": ["latitude", "longitude", "current"]}],
+ "requests": {"scheduledExpected": 49, "scheduledMax": 96, "perTrial": 2, "perRefresh": 2},
+ "transform": null}
+```
+
+Its `requests` are a day on schedule while the coordinates are cached (about), and while they are not (at most), then for each trial and each refresh the user asks for, which read every step.

@@ -325,7 +325,7 @@ async fn an_agents_draft_reads_nothing_and_leaves_the_enabled_version_as_it_was(
     // Only the user's enable switches it to the Agent's version.
     let (keys, wid) = (Keys::of(&lab.ws.data_dir), id.clone());
     let offer = lab.ws.stored(move |store| super::authorize::offer(&*store.db.read()?, &keys, &wid, 2)).await.unwrap();
-    schedule::enable(&lab.ws, &id, offer.version, offer.hash, offer.targets, offer.account).await.unwrap();
+    schedule::enable(&lab.ws, &id, offer.version, offer.hash, offer.targets, offer.account, None, None).await.unwrap();
     lab.tick(Utc::now() + Span::minutes(62)).await;
     lab.settle(&id).await;
     assert!(lab.server.requests().last().unwrap().starts_with("GET /v2/agent-path "));
@@ -502,7 +502,7 @@ async fn the_guides_examples_draft_as_the_guide_says() {
     let guide = include_str!("../../../.agents/skills/yuzuno/references/widgets.md");
     let blocks: Vec<Value> = guide.split("```json\n").skip(1).map(|rest| serde_json::from_str(rest.split("```").next().unwrap()).unwrap())
         .collect();
-    assert_eq!(blocks.len(), 6, "weather, price and usage, each with its needs");
+    assert_eq!(blocks.len(), 8, "weather, price, usage and weather by city, each with its needs");
     let lab = agents_lab();
     for (n, pair) in blocks.chunks(2).enumerate() {
         let (definition, needs) = (&pair[0], &pair[1]);

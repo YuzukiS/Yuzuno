@@ -1,23 +1,37 @@
 //! What the user authorizes, and the check before every step that reads
-//! (YN-296 slice 1b, lead decision 15581 §2–3).
+//! (YN-296 slice 1b, lead decision 15581 §2–3; spec 2 in design r2 §5,
+//! PR 2-1).
 //!
 //! - **A draft reads nothing.** `draft` and `redraft` check a definition
 //!   (spec.rs) and keep it as a new version; an Agent may do only this, with
 //!   its tool `widget_draft` (tools.rs), which checks it the same way.
 //! - **The user enables exactly what they were offered.** `offer` says what a
-//!   version would reach today: its digest, its host, and each key slot with
-//!   the version of the key in it (the account). `enable` takes the offer
-//!   back as the user approved it and refuses (`offer_changed`) when any of
-//!   it is no longer so, for example a key set again since.
-//! - **Resuming never widens a grant.** `resume` checks the version's read
+//!   version would reach today: its digest, its hosts, each key slot with
+//!   the version of the key in it (the account), and each read in order with
+//!   what it sends and from where, digested as its `flowDigest`. `enable`
+//!   takes the offer back as the user approved it and refuses
+//!   (`offer_changed`) when any of it is no longer so, for example a key set
+//!   again since.
+//! - **A spec 2 version is tried before it is enabled** (design r2 §5.2–5.3).
+//!   Its trial names the offer the page shows, and Core checks it against
+//!   the offer now before it resolves a name or sends a request: a page that
+//!   names none (an older page's `{}`) is refused (`needs_newer_page`), and
+//!   one whose offer is no longer so is refused with the offer now
+//!   (`offer_changed`, `OfferChanged`). Enabling it takes the ID of a trial
+//!   of this very offer that read every step (guard.rs `TrialBook`), once. A
+//!   spec 1 version is tried and enabled as it always was; a `flowDigest`
+//!   given with it must be its own.
+//! - **Resuming never widens a grant.** `resume` checks the version's reads
 //!   again with the keys as they are now, and resumes only when that is the
 //!   grant exactly; a key missing, bound elsewhere or set again since leaves
 //!   the widget paused, and the user enables it again, choosing it. A key
 //!   set again resumes nothing by itself, here or in any other widget.
-//! - **Every read is checked the same way.** `trial` (the user's one read of
-//!   a version, kept nowhere), `offer`, `resume` and `refresh` (a run under
-//!   the grant) all plan their read through fetch.rs `plan`; `refresh` also
-//!   refuses a key other than the grant's (`secret_changed`).
+//! - **Every read is checked the same way.** `trial`, `offer`, `resume` and
+//!   `refresh` (a run under the grant) all plan their reads through fetch.rs
+//!   `plan`, each step with the keys of its own slots bound to its own host;
+//!   `refresh` also refuses a key other than the grant's (`secret_changed`).
+//!   Each step is planned again with the values the steps before it kept
+//!   (`Chain::plan`), and checked again right before it is sent (guard.rs).
 //!
 //! - **A usage widget's account is its accounts** (quota_source.rs, PR2):
 //!   its offer names every account in the scopes it shows, and resuming
@@ -28,16 +42,18 @@
 //! routes that reach them refuse an Agent's credential (routes.rs), the
 //! scheduler is Core's (schedule.rs), and no MCP tool calls them.
 use super::{
+    chain::{self, Fault, Inputs, Values},
     fetch::{self, Failure, Plan},
+    guard::{Refusal, Scope, TrialBook},
     quota_source::{self, AccountView},
-    secrets::{Keys, SlotView},
+    secrets::{Key, Keys, SlotView},
     spec::{self, Spec},
     store::{self, Authorization, Grant, State, Version, Widget},
 };
 use anyhow::{bail, ensure, Context as _, Result};
-use serde::Serialize;
-use serde_json::Value;
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What enabling one version authorizes, as the user is shown it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -54,14 +70,78 @@ pub(crate) struct Offer {
     /// A usage widget's accounts, as the user is shown them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) accounts: Vec<AccountView>,
-    /// For a usage widget, the reader's reads of each account a day while it is on.
+    /// Its scheduled requests a day at most; for a usage widget, the
+    /// reader's reads of each account a day while it is on.
     pub(crate) requests_per_day: u32,
+    /// Each read, in order, the source last: its host and path, what it
+    /// sends and from where, what it keeps and for how long. None for a
+    /// usage widget, which sends nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) steps: Vec<chain::StepView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) requests: Option<chain::Requests>,
+    /// The code a version runs on what it read: never any in this Core.
+    pub(crate) transform: Option<Value>,
+    /// The digest of `{targets, account, steps, transform}`: what a trial
+    /// and an enable of a spec 2 version name.
+    pub(crate) flow_digest: String,
 }
 
 impl Offer {
     pub(crate) fn authorization(&self) -> Authorization<'_> {
         Authorization { version: self.version, hash: &self.hash, targets: &self.targets, account: &self.account }
     }
+
+    /// What a trial of it reads and an enable of it authorizes.
+    pub(crate) fn scope(&self, widget_id: &str) -> Scope {
+        Scope {
+            widget: widget_id.into(),
+            version: self.version,
+            hash: self.hash.clone(),
+            targets: self.targets.clone(),
+            account: self.account.clone(),
+            flow_digest: self.flow_digest.clone(),
+        }
+    }
+}
+
+fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView]) -> String {
+    store::digest(&json!({"targets": targets, "account": account, "steps": steps, "transform": null}))
+}
+
+/// A refusal of a trial or an enable whose offer is no longer so, with the
+/// offer now: a page shows it again (design r2 §5.2). Readable as the
+/// error's cause (`downcast_ref`); its text is the refusal's.
+#[derive(Debug)]
+pub(crate) struct OfferChanged(pub(crate) Box<Offer>);
+
+impl std::fmt::Display for OfferChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("offer_changed")
+    }
+}
+
+impl std::error::Error for OfferChanged {}
+
+fn offer_changed(offer: Offer, widget_id: &str, what: &str) -> anyhow::Error {
+    let version = offer.version;
+    anyhow::Error::new(OfferChanged(Box::new(offer))).context(format!(
+        "offer_changed: version {version} of widget {widget_id} would now reach other hosts, keys or steps than {what}; read its \
+         offer again and try it again"))
+}
+
+/// The offer a newer page's trial of a spec 2 version names (design r2
+/// §5.2). Every field but `runCode` is needed; `runCode` confirms the code a
+/// version runs, and a version this Core reads runs none.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Asked {
+    hash: Option<String>,
+    targets: Option<Vec<String>>,
+    account: Option<String>,
+    flow_digest: Option<String>,
+    #[serde(default)]
+    run_code: Option<Value>,
 }
 
 /// A new widget from a checked definition: a draft, which reads nothing.
@@ -80,10 +160,15 @@ pub(crate) fn redraft(db: &rusqlite::Connection, widget_id: &str, author: &str, 
 /// code when a slot it names has no key (`secret_missing`) or the key is
 /// bound to another host (`secret_host_mismatch`).
 pub(crate) fn offer(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64) -> Result<Offer> {
+    offered(db, keys, widget_id, version).map(|(offer, _)| offer)
+}
+
+fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64) -> Result<(Offer, Spec)> {
     let (version, spec) = checked(db, widget_id, version)?;
     if spec.is_quota() {
         let offered = quota_source::offer(db, &keys.routing(), &spec)?;
-        return Ok(Offer {
+        let flow_digest = flow_digest(&offered.targets, &offered.account, &[]);
+        let offer = Offer {
             version: version.version,
             hash: version.hash,
             targets: offered.targets,
@@ -91,32 +176,70 @@ pub(crate) fn offer(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, ver
             slots: Vec::new(),
             accounts: offered.accounts,
             requests_per_day: quota_source::READS_PER_DAY,
-        });
+            steps: Vec::new(),
+            requests: None,
+            transform: None,
+            flow_digest,
+        };
+        return Ok((offer, spec));
     }
-    let plan = planned(keys, &spec)?;
+    let chain = planned(keys, &spec)?;
     let needs = spec.needs()?;
     let slots = keys.list()?.into_iter().filter(|slot| needs.slots.contains(&slot.slot)).collect();
-    Ok(Offer {
+    let offer = Offer {
         version: version.version,
         hash: version.hash,
-        targets: plan.targets(),
-        account: plan.account,
+        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps),
+        targets: chain.targets,
+        account: chain.account,
         slots,
         accounts: Vec::new(),
         requests_per_day: needs.requests_per_day,
-    })
+        steps: needs.steps,
+        requests: Some(needs.requests),
+        transform: None,
+    };
+    Ok((offer, spec))
 }
 
 /// The user enables a version as they were offered it: refused unless the
-/// offer stands as it was (`hash_mismatch`, `offer_changed`).
-pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, approved: &Authorization) -> Result<Grant> {
-    let offer = offer(db, keys, widget_id, approved.version)?;
+/// offer stands as it was (`hash_mismatch`, `offer_changed`). A spec 2
+/// version needs its `flowDigest` and the ID of a trial of this very offer
+/// (`needs_newer_page`, `trial_missing`, `trial_expired`, `trial_used`,
+/// `offer_changed`), which it takes once: of two enables with one ID, one
+/// succeeds.
+pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, trials: &TrialBook, widget_id: &str, approved: &Authorization,
+    flow_digest: Option<&str>, trial_id: Option<&str>) -> Result<Grant> {
+    let (offer, spec) = offered(db, keys, widget_id, approved.version)?;
     ensure!(offer.hash == approved.hash,
         "hash_mismatch: version {} of widget {widget_id} is not the definition the user was shown", approved.version);
     ensure!(offer.targets == approved.targets && offer.account == approved.account,
         "offer_changed: version {} of widget {widget_id} would now reach other hosts or keys than the user was shown; offer it again",
         approved.version);
-    store::enable(db, widget_id, approved)
+    if spec.spec < 2 {
+        if flow_digest.is_some_and(|flow| flow != offer.flow_digest) {
+            return Err(offer_changed(offer, widget_id, "the page showed"));
+        }
+        return store::enable(db, widget_id, approved);
+    }
+    let (Some(flow), Some(trial_id)) = (flow_digest, trial_id) else {
+        bail!("needs_newer_page: version {} of widget {widget_id} is spec 2; this page cannot show all it reads, so it cannot \
+               enable it. Reload Home", approved.version)
+    };
+    if flow != offer.flow_digest {
+        return Err(offer_changed(offer, widget_id, "the page showed"));
+    }
+    match trials.claim(trial_id, &offer.scope(widget_id)) {
+        Ok(()) => {}
+        Err(Refusal::Changed) => return Err(offer_changed(offer, widget_id, "the trial read")),
+        Err(refusal) => bail!("{}: version {} of widget {widget_id} is enabled with the ID of a trial of it that read every \
+            step, within 30 minutes, once; try it again", match refusal {
+                Refusal::Missing => "trial_missing",
+                Refusal::Expired => "trial_expired",
+                _ => "trial_used",
+            }, approved.version),
+    }
+    store::enable(db, widget_id, approved).inspect_err(|_| trials.release(trial_id))
 }
 
 /// The user resumes a paused widget under its grant, when its read checks
@@ -145,28 +268,112 @@ pub(crate) fn resume(db: &rusqlite::Connection, keys: &Keys, widget_id: &str) ->
     store::resume(db, widget_id, &now.authorization())
 }
 
-/// The user's trial of a version: the read it would make, planned with the
-/// keys as they are. Its answer goes back to the user alone and is kept
-/// nowhere.
-pub(crate) fn trial(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64) -> Result<Plan> {
-    let (_, spec) = checked(db, widget_id, version)?;
-    planned(keys, &spec)
+/// What a trial reads, checked before its first request.
+pub(crate) struct Tried {
+    pub(crate) spec: Spec,
+    pub(crate) chain: Chain,
+    /// For a spec 2 version, the offer the page named, as it stands now: a
+    /// trial of it that reads every step gives an ID that enables it.
+    pub(crate) scope: Option<Scope>,
 }
 
-/// A run's read of an active widget, under its grant: refused when a key is
+/// The user's trial of a version, checked before anything is resolved or
+/// sent (`asked`), its reads then planned with the keys as they are. A usage
+/// widget is refused (`source_refused`): it sends no request, and its trial
+/// reads the quota reader once `asked` has checked it. Its answers go back
+/// to the user alone and are kept nowhere.
+pub(crate) fn trial(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64, asked: Option<&Value>) -> Result<Tried> {
+    let (spec, scope) = self::asked(db, keys, widget_id, version, asked)?;
+    Ok(Tried { chain: planned(keys, &spec)?, spec, scope })
+}
+
+/// The version a trial reads and, for spec 2, the offer it may read under:
+/// `asked`, the trial's body, names the offer the page shows, which must be
+/// the offer now (design r2 §5.2).
+pub(crate) fn asked(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64, asked: Option<&Value>)
+    -> Result<(Spec, Option<Scope>)> {
+    let (_, spec) = checked(db, widget_id, version)?;
+    if spec.spec < 2 {
+        return Ok((spec, None));
+    }
+    let asked = match asked {
+        None | Some(Value::Null) => Asked::default(),
+        Some(body) => Asked::deserialize(body).map_err(|_| anyhow::anyhow!(
+            "invalid_input: a trial names the offer it shows: {{hash, targets, account, flowDigest, runCode}}"))?,
+    };
+    let (Some(hash), Some(targets), Some(account), Some(flow)) = (&asked.hash, &asked.targets, &asked.account, &asked.flow_digest)
+    else {
+        bail!("needs_newer_page: version {version} of widget {widget_id} is spec 2; this page cannot show all it reads, so it \
+               cannot try it. Reload Home");
+    };
+    let (offer, _) = offered(db, keys, widget_id, version)?;
+    let named = *hash == offer.hash && *targets == offer.targets && *account == offer.account && *flow == offer.flow_digest;
+    if !named || asked.run_code.is_some() {
+        return Err(offer_changed(offer, widget_id, "the page showed"));
+    }
+    let scope = offer.scope(widget_id);
+    Ok((spec, Some(scope)))
+}
+
+/// A run's reads of an active widget, under its grant: refused when a key is
 /// missing, bound elsewhere, or not the one the widget was enabled with.
-pub(crate) fn refresh(db: &rusqlite::Connection, keys: &Keys, widget: &Widget) -> Result<Plan> {
+pub(crate) fn refresh(db: &rusqlite::Connection, keys: &Keys, widget: &Widget) -> Result<Chain> {
     ensure!(widget.state == State::Active, "not_active: widget {} is not running", widget.id);
     let grant = widget.grant.as_ref().with_context(|| format!("not_enabled: widget {} has no grant", widget.id))?;
     let (_, spec) = checked(db, &widget.id, grant.version)?;
-    let plan = planned(keys, &spec)?;
-    if plan.account != grant.account {
-        return Err(changed(&widget.id, grant, &plan.account));
+    let chain = planned(keys, &spec)?;
+    if chain.account != grant.account {
+        return Err(changed(&widget.id, grant, &chain.account));
     }
-    if plan.targets() != grant.targets {
+    if chain.targets != grant.targets {
         return Err(refusal(Failure::DestinationRefused, format!("widget {} would reach other hosts than its grant", widget.id)));
     }
-    Ok(plan)
+    Ok(chain)
+}
+
+/// A definition's reads with the keys they send, checked: each step is
+/// planned again as the values before it are kept (`plan`). No Debug: it
+/// holds keys.
+pub(crate) struct Chain {
+    pub(crate) reads: Vec<chain::Read>,
+    inputs: Inputs,
+    /// As `Offer::account`.
+    pub(crate) account: String,
+    targets: Vec<String>,
+    keys: BTreeMap<String, Key>,
+    /// Spec 2: bounded by the user's run limits (limits.rs `RunLimits`).
+    pub(crate) chained: bool,
+}
+
+impl Chain {
+    /// The hosts it reaches, as a grant names them.
+    #[cfg(test)]
+    pub(crate) fn targets(&self) -> Vec<String> {
+        self.targets.clone()
+    }
+
+    /// Read `step`'s request, with the values `kept` before it and the keys
+    /// checked when the chain was planned: refused as any read is (fetch.rs
+    /// `plan`), and when its URL would take a value it may not
+    /// (chain.rs `Template::url`).
+    pub(crate) fn plan(&self, step: usize, kept: &Values) -> Result<Plan, Fault> {
+        let read = &self.reads[step];
+        let url = read.template.url(&self.inputs, kept)?;
+        fetch::plan(&read.at(url), &self.keys).map_err(Fault::Read)
+    }
+
+    /// The requests of the steps whose URL takes no kept value: what it
+    /// sends whatever the steps before keep.
+    pub(crate) fn fixed_requests(&self) -> Vec<String> {
+        (0..self.reads.len()).filter(|step| !self.reads[*step].takes_kept())
+            .filter_map(|step| self.plan(step, &Values::new()).ok()).map(|plan| plan.dedup).collect()
+    }
+
+    /// Its first read, as a test sends it.
+    #[cfg(test)]
+    pub(crate) fn first(&self) -> Plan {
+        self.plan(0, &Values::new()).expect("a first read that takes no kept value")
+    }
 }
 
 /// A stored version, checked as a draft is checked today.
@@ -177,24 +384,34 @@ fn checked(db: &rusqlite::Connection, widget_id: &str, version: i64) -> Result<(
     Ok((stored, spec))
 }
 
-/// The read of a definition with the keys as they are now; a refusal names
-/// the slots, never a key.
-fn planned(keys: &Keys, spec: &Spec) -> Result<Plan> {
+/// The reads of a definition with the keys as they are now, each checked as
+/// it will be sent, with `0` for each value a URL takes; a refusal names the
+/// slots, never a key.
+fn planned(keys: &Keys, spec: &Spec) -> Result<Chain> {
     if spec.is_quota() {
         return Err(refusal(Failure::SourceRefused, "a usage widget sends no request: it shows the quota reader's readings"));
     }
     let needs = spec.needs()?;
+    let reads = chain::reads(spec)?;
     let found = keys.get(&needs.slots)?;
     let missing: Vec<&str> = needs.slots.iter().filter(|slot| !found.contains_key(*slot)).map(String::as_str).collect();
     if !missing.is_empty() {
         return Err(refusal(Failure::SecretMissing, format!("no key in slot {}; the user sets it", missing.join(", "))));
     }
-    let elsewhere: Vec<&str> = found.iter().filter(|(_, key)| key.host != needs.host).map(|(slot, _)| slot.as_str()).collect();
-    if !elsewhere.is_empty() {
-        return Err(refusal(Failure::SecretHostMismatch,
-            format!("the key in slot {} is bound to another host than {}; it is never sent there", elsewhere.join(", "), needs.host)));
+    for read in &reads {
+        let elsewhere: BTreeSet<String> = read.slots().into_iter().filter(|slot| found[slot].host != read.host()).collect();
+        if !elsewhere.is_empty() {
+            return Err(refusal(Failure::SecretHostMismatch, format!("the key in slot {} is bound to another host than {}; it is \
+                never sent there", elsewhere.into_iter().collect::<Vec<_>>().join(", "), read.host())));
+        }
+        fetch::plan(&read.at(read.template.sample()), &found)
+            .map_err(|failure| refusal(failure, "the read was refused before it was sent"))?;
     }
-    fetch::plan(&spec.source, &found).map_err(|failure| refusal(failure, "the read was refused before it was sent"))
+    // Ordered as fetch.rs `plan` orders it, so a grant of spec 1 is the account it always was.
+    let mut account: Vec<String> = found.iter().map(|(slot, key)| format!("{slot}@{}", key.key_version)).collect();
+    account.sort();
+    let account = account.join(",");
+    Ok(Chain { reads, inputs: chain::inputs(spec), account, targets: needs.hosts, keys: found, chained: spec.spec >= 2 })
 }
 
 fn changed(widget_id: &str, grant: &Grant, now: &str) -> anyhow::Error {

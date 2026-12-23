@@ -1,7 +1,9 @@
 //! The limits the user sets for Home widgets (design §9), kept in
 //! `workspace_meta` under `widgets.limits` beside the card refresh's own
 //! (project_brief/refresh_writes.rs `save_limits`): the defaults until the
-//! user saves some, each saved against the version the page read.
+//! user saves some, each saved against the version the page read. A chain's
+//! run limits (spec 2, design r2 §6.4) are kept apart, under
+//! `widgets.runLimits` (`RunLimits`).
 use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
@@ -111,6 +113,90 @@ pub(crate) fn save(db: &Connection, input: Limits) -> Result<Limits> {
     let saved = Limits { version: current.version + 1, ..input };
     tx.execute("INSERT INTO workspace_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         params![KEY, serde_json::to_string(&saved)?])?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+const RUN_KEY: &str = "widgets.runLimits";
+
+/// A chain's limits for each run (design r2 §3.3, §6.4), kept apart from
+/// `widgets.limits` under `widgets.runLimits` with a version of its own, so
+/// a Core or a page that knows only one of them never resets the other. A
+/// spec 1 read is one request, as it always was: these bound spec 2 runs.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RunLimits {
+    pub(crate) version: i64,
+    /// Reads a run makes at most, its source included, each one request.
+    pub(crate) max_steps: u32,
+    /// A whole run, every step's wait and read included.
+    pub(crate) run_timeout_seconds: u32,
+    /// Every step's answer together.
+    #[serde(rename = "maxRunKiB")]
+    pub(crate) max_run_kib: u32,
+}
+
+impl Default for RunLimits {
+    fn default() -> Self {
+        Self { version: 0, max_steps: 3, run_timeout_seconds: 45, max_run_kib: 2048 }
+    }
+}
+
+impl RunLimits {
+    fn ranges(&self) -> [(&'static str, u32, RangeInclusive<u32>); 3] {
+        [
+            ("maxSteps", self.max_steps, 1..=super::chain::MAX_STEPS as u32),
+            ("runTimeoutSeconds", self.run_timeout_seconds, 10..=180),
+            ("maxRunKiB", self.max_run_kib, 256..=16384),
+        ]
+    }
+
+    fn check(&self) -> Result<()> {
+        for (name, value, range) in self.ranges() {
+            ensure!(range.contains(&value), "invalid_input: {name} is a whole number from {} to {}", range.start(), range.end());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        Duration::from_secs(self.run_timeout_seconds.into())
+    }
+
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_run_kib as usize * 1024
+    }
+}
+
+/// The run limits saved, or the defaults. Fields a later Core saved beside
+/// them are let be; a value out of its range gives the defaults.
+pub(crate) fn run_limits(db: &Connection) -> Result<RunLimits> {
+    let stored: Option<String> = db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [RUN_KEY], |row| row.get(0)).optional()?;
+    let known = |text: &str| -> Option<RunLimits> {
+        let mut object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).ok()?;
+        object.retain(|name, _| ["version", "maxSteps", "runTimeoutSeconds", "maxRunKiB"].contains(&name.as_str()));
+        serde_json::from_value(serde_json::Value::Object(object)).ok()
+    };
+    Ok(stored.as_deref().and_then(known).filter(|limits| limits.check().is_ok()).unwrap_or_default())
+}
+
+/// Saves the user's run limits against the version the page read
+/// (`version_conflict` otherwise), keeping any field a later Core saved.
+pub(crate) fn save_run_limits(db: &Connection, input: RunLimits) -> Result<RunLimits> {
+    let tx = db.unchecked_transaction()?;
+    let current = run_limits(&tx)?;
+    if current.version != input.version {
+        bail!("version_conflict: the run limits changed since the page read them (version {} now, not {})", current.version,
+            input.version);
+    }
+    input.check()?;
+    let saved = RunLimits { version: current.version + 1, ..input };
+    let stored: Option<String> = tx.query_row("SELECT value FROM workspace_meta WHERE key=?1", [RUN_KEY], |row| row.get(0)).optional()?;
+    let mut object = stored.and_then(|text| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()).unwrap_or_default();
+    if let serde_json::Value::Object(fields) = serde_json::to_value(saved)? {
+        object.extend(fields);
+    }
+    tx.execute("INSERT INTO workspace_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![RUN_KEY, serde_json::to_string(&object)?])?;
     tx.commit()?;
     Ok(saved)
 }

@@ -152,7 +152,7 @@ impl Lab {
     pub(super) async fn enable(&self, id: &str) -> anyhow::Result<store::Grant> {
         let (keys, wid) = (self.keys(), id.to_owned());
         let offer = self.ws.stored(move |store| authorize::offer(&*store.db.read()?, &keys, &wid, 1)).await?;
-        schedule::enable(&self.ws, id, offer.version, offer.hash, offer.targets, offer.account).await
+        schedule::enable(&self.ws, id, offer.version, offer.hash, offer.targets, offer.account, None, None).await
     }
 
     pub(super) async fn widget(&self, id: &str) -> store::Widget {
@@ -378,7 +378,7 @@ async fn a_wait_the_source_asks_for_holds_runs_refreshes_and_trials() {
     assert!(wait > Span::milliseconds(500) && wait <= Span::seconds(2), "{wait}");
     assert_eq!(code(&schedule::refresh_now(&lab.ws, &id).await.unwrap_err()), "rate_limited");
     assert!(lab.tick(Utc::now()).await.is_empty());
-    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1).await.unwrap_err()), "rate_limited");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1, None).await.unwrap_err()), "rate_limited");
     assert_eq!(lab.requests(), 1, "nothing goes before the wait");
     // Once it has passed, the slot is read again.
     lab.answer(Mode::Ok(good()));
@@ -519,11 +519,11 @@ async fn a_key_echoed_as_a_number_fails_the_read_as_a_type_and_is_never_a_value_
     assert!(lab.snapshot(&id).await.is_none());
     assert!(lab.history(&id).await.is_empty());
     // The user's trial shows the answer redacted, and no value from it.
-    let tried = schedule::trial(&lab.ws, &id, 1).await.unwrap();
+    let tried = schedule::trial(&lab.ws, &id, 1, None).await.unwrap();
     assert!(tried.ok);
     assert_eq!(tried.answer, Some(json!({"coin":{"usd":"[redacted]"},"echo":"[redacted]"})));
     assert_eq!((tried.snapshot, tried.error.as_deref()), (None, Some("mapping_type")));
-    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1).await.unwrap_err()), "cooldown", "a trial again at once is refused");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1, None).await.unwrap_err()), "cooldown", "a trial again at once is refused");
     // An ordinary number beside it is a value as before.
     lab.answer(Mode::Ok(json!({"coin":{"usd":73019284656122_u64}})));
     lab.tick(Utc::now() + Span::days(1)).await;
@@ -563,6 +563,7 @@ async fn every_widget_route_refuses_an_agent_credential_and_no_answer_holds_a_ke
     let lab = lab();
     let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
     let routes = [("GET", "/api/widgets"), ("POST", "/api/widgets"), ("GET", "/api/widgets/limits"), ("PUT", "/api/widgets/limits"),
+        ("GET", "/api/widgets/run-limits"), ("PUT", "/api/widgets/run-limits"),
         ("DELETE", "/api/widgets/w-x"), ("POST", "/api/widgets/w-x/versions"), ("GET", "/api/widgets/w-x/versions/1"),
         ("POST", "/api/widgets/w-x/versions/1/trial"), ("POST", "/api/widgets/w-x/enable"), ("POST", "/api/widgets/w-x/pause"),
         ("POST", "/api/widgets/w-x/resume"), ("POST", "/api/widgets/w-x/refresh"), ("GET", "/api/widget-keys"),
@@ -651,7 +652,7 @@ async fn a_wait_a_late_answer_asks_for_counts_from_the_answer_for_every_read_of_
     for id in [&one, &two] {
         assert_eq!(code(&schedule::refresh_now(&lab.ws, id).await.unwrap_err()), "rate_limited", "{id}");
     }
-    assert_eq!(code(&schedule::trial(&lab.ws, &two, 1).await.unwrap_err()), "rate_limited");
+    assert_eq!(code(&schedule::trial(&lab.ws, &two, 1, None).await.unwrap_err()), "rate_limited");
     // The other widget's own run is due: it is held to the same time, unsent.
     let started = lab.tick(Utc::now()).await;
     assert_eq!(started.iter().map(|run| run.widget_id.as_str()).collect::<Vec<_>>(), [two.as_str()]);
@@ -684,7 +685,7 @@ async fn the_date_a_late_503_asks_to_wait_until_is_kept_to_and_reading_resumes_a
     // Well after the date less the time the answer took: still nothing sent.
     until(date - Span::milliseconds(700)).await;
     assert_eq!(code(&schedule::refresh_now(&lab.ws, &id).await.unwrap_err()), "rate_limited");
-    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1).await.unwrap_err()), "rate_limited");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, 1, None).await.unwrap_err()), "rate_limited");
     assert!(lab.tick(Utc::now()).await.is_empty());
     assert_eq!(lab.requests(), 1);
     until(date + Span::milliseconds(200)).await;
@@ -761,7 +762,7 @@ async fn enabling_again_stops_only_the_run_it_replaced_and_a_refresh_in_between_
     let offer = lab.ws.stored(move |store| authorize::offer(&*store.db.read()?, &keys, &wid, 1)).await.unwrap();
     let (there, go) = lab.hold_at("enable");
     let (ws, wid) = (lab.ws.clone(), id.clone());
-    let enabling = tokio::spawn(async move { schedule::enable(&ws, &wid, offer.version, offer.hash, offer.targets, offer.account).await });
+    let enabling = tokio::spawn(async move { schedule::enable(&ws, &wid, offer.version, offer.hash, offer.targets, offer.account, None, None).await });
     there.await.unwrap();
     // The run replaced ends by itself meanwhile, writing nothing; then the user refreshes.
     lab.settle(&id).await;
@@ -844,10 +845,10 @@ async fn a_run_started_before_a_pause_never_takes_the_place_of_the_run_after_the
     assert_eq!(lab.requests(), 1, "the earlier start sent nothing");
 }
 
-/// A synthetic definition of spec 2, which this Core does not read: a step
+/// A synthetic definition of spec 3, which this Core does not read: a step
 /// before its source, whose value the source's query takes.
 fn later_spec() -> Value {
-    json!({"spec":2,"title":"Weather by city","intervalMinutes":30,"size":"small",
+    json!({"spec":3,"title":"Weather by city","intervalMinutes":30,"size":"small",
         "inputs":{"city":{"label":"City","value":"Zürich"}},
         "before":[{"id":"geo","url":"https://weather.example.test/v1/geocode?name={city}","keep":{"lat":"/results/0/lat"}}],
         "source":{"type":"http","url":"https://weather.example.test/v1/forecast?lat={geo.lat}","headers":{},"secretHeaders":{}},
@@ -929,7 +930,7 @@ async fn a_definition_of_a_later_spec_pauses_at_once_sends_nothing_and_is_not_re
 
     // Resuming is refused and changes nothing; a trial and a refresh send nothing.
     assert_eq!(code(&schedule::resume(&lab.ws, &id).await.unwrap_err()), "spec_version");
-    assert_eq!(code(&schedule::trial(&lab.ws, &id, later).await.unwrap_err()), "spec_version");
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, later, None).await.unwrap_err()), "spec_version");
     assert_eq!(code(&schedule::refresh_now(&lab.ws, &id).await.unwrap_err()), "not_active");
     let w = lab.widget(&id).await;
     assert_eq!((w.state, w.paused, w.epoch, w.failures), (State::Paused, Some(Paused::Failing), before.epoch + 1, 1));

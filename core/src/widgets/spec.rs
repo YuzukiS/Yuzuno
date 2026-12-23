@@ -1,5 +1,12 @@
-//! A Home widget's definition, spec version 1 (YN-296 design §5, slice 1b):
-//! what it reads, how often, and which of the answer's values it shows.
+//! A Home widget's definition (YN-296 design §5, slice 1b; spec 2 in design
+//! r2 §2, PR 2-1): what it reads, how often, and which of the answer's
+//! values it shows.
+//!
+//! Spec 2 is spec 1 with `inputs` (values the definition holds) and steps
+//! read `before` the source, whose kept values a later step's query takes on
+//! the same host (chain.rs). It runs no code: a `transform` is refused. A
+//! spec 1 definition names none of these, and its text and digest are as
+//! they always were.
 //!
 //! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
 //! reader (`quota`): a usage widget names the scopes it shows (`claude`,
@@ -13,15 +20,20 @@
 //! (secrets.rs), and a key goes only in a header, never in the URL. Every
 //! refusal starts with a fixed code (design §5.2): `spec_invalid`,
 //! `spec_version`, `title`, `interval`, `size`, `source`, `url`, `scheme`,
-//! `destination`, `header`, `secret_slot`, `display`, `attribution`.
-use super::address;
-use anyhow::{anyhow, bail, ensure, Result};
+//! `destination`, `header`, `secret_slot`, `display`, `attribution`; and for
+//! spec 2 (design r2 §2.2) `inputs`, `steps`, `keep`, `cache`, `reference`,
+//! `flow`, `url_too_long`, `unused_step`, `transform`.
+use super::{address, chain};
+use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use axum::http::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const SPEC: u32 = 1;
+/// The specs this Core reads, oldest first.
+pub(crate) const SPECS: [u32; 2] = [1, 2];
+/// The newest spec this Core reads.
+pub(crate) const LATEST: u32 = SPECS[SPECS.len() - 1];
 const MAX_TITLE: usize = 80;
 const MINUTES_PER_DAY: u32 = 1440;
 const MAX_INTERVAL: u32 = MINUTES_PER_DAY;
@@ -34,6 +46,17 @@ const MAX_UNIT: usize = 16;
 const MAX_DECIMALS: u8 = 6;
 const MAX_POINTER: usize = 256;
 const MAX_ATTRIBUTION: usize = 120;
+const MAX_INPUTS: usize = 8;
+const MAX_STEP_KEEPS: usize = 8;
+const MAX_KEEPS: usize = 16;
+/// A text value's longest, and its longest unless the definition says.
+const MAX_TEXT: u32 = 128;
+const DEFAULT_TEXT: u32 = 64;
+/// A step's kept values are cached at least as long as the shortest
+/// interval's default (limits.rs `minIntervalMinutes`), at most a week.
+const CACHE_MINUTES: std::ops::RangeInclusive<u32> = 5..=10080;
+/// Names a step takes none of: the source's, and the history's.
+const RESERVED_STEPS: [&str; 2] = [chain::SOURCE, "history"];
 /// What a usage widget may show, in the order it shows them.
 pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
 /// The shortest interval of a usage widget: the quota reader's own (quota.rs `EVERY`).
@@ -56,6 +79,50 @@ pub(crate) struct Spec {
     pub(crate) display: Display,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) attribution: Option<Attribution>,
+    /// Spec 2: values the definition holds, which a step's query may take.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) inputs: BTreeMap<String, Input>,
+    /// Spec 2: the steps read before the source, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) before: Vec<Step>,
+}
+
+/// A value the definition holds: a text, a number or an integer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Input {
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    pub(crate) value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_length: Option<u32>,
+}
+
+/// A read before the source: an `http` source of its own, the values it
+/// keeps of its answer, and how long they are cached.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Step {
+    pub(crate) id: String,
+    pub(crate) source: Source,
+    pub(crate) keep: BTreeMap<String, Keep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_minutes: Option<u32>,
+}
+
+/// A value a step keeps: the JSON Pointer it is at, its type and its range.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Keep {
+    pub(crate) path: String,
+    #[serde(rename = "type")]
+    pub(crate) kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) min: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max: Option<serde_json::Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) max_length: Option<u32>,
 }
 
 /// An HTTPS GET (`http`): `secretHeaders` maps a header to a key slot. Or
@@ -128,16 +195,20 @@ pub(crate) struct Attribution {
 /// What a version reaches, shown to the user before they enable it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Needs {
-    /// The one host it reads from, as a key is bound to it.
-    pub(crate) host: String,
+    /// The hosts it reads from, as keys are bound to them, in order.
+    pub(crate) hosts: Vec<String>,
     /// Each slot whose key it sends, by name.
     pub(crate) slots: BTreeSet<String>,
+    /// Each read, in order, the source last.
+    pub(crate) steps: Vec<chain::StepView>,
+    pub(crate) requests: chain::Requests,
+    /// Its scheduled requests a day at most (`requests.scheduledMax`).
     pub(crate) requests_per_day: u32,
 }
 
 /// A definition of a later spec than this Core reads, as a newer Core may
 /// have kept and enabled before a rollback (design r2 §6.5). Only a whole
-/// number above `SPEC` is one: any other `spec` is refused as it is, also
+/// number above `LATEST` is one: any other `spec` is refused as it is, also
 /// `spec_version`, but is not a newer definition. Readable as the error of
 /// `parse` (`anyhow::Error::is`); its text is a `spec_version` refusal.
 #[derive(Debug)]
@@ -145,7 +216,7 @@ pub(crate) struct Unsupported(pub(crate) u64);
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "spec_version: this Core reads widget definitions of spec {SPEC}, not spec {}", self.0)
+        write!(f, "spec_version: this Core reads widget definitions of spec {}, not spec {}", specs(), self.0)
     }
 }
 
@@ -154,10 +225,17 @@ impl std::error::Error for Unsupported {}
 /// A definition, checked whole. The first refusal found is answered.
 pub(crate) fn parse(value: &Value) -> Result<Spec> {
     ensure!(value.is_object(), "spec_invalid: a widget definition is a JSON object");
-    match value.get("spec").and_then(Value::as_u64) {
-        Some(version) if version == u64::from(SPEC) => {}
-        Some(version) if version > u64::from(SPEC) => return Err(Unsupported(version).into()),
-        _ => bail!("spec_version: this Core reads widget definitions of spec {SPEC}"),
+    let version = match value.get("spec").and_then(Value::as_u64) {
+        Some(version) if SPECS.iter().any(|spec| u64::from(*spec) == version) => version,
+        Some(version) if version > u64::from(LATEST) => return Err(Unsupported(version).into()),
+        _ => bail!("spec_version: this Core reads widget definitions of spec {}", specs()),
+    };
+    ensure!(value.get("transform").is_none(),
+        "transform: this Core runs no code for a widget; a definition shows what its source answers through display");
+    if version == 1 {
+        for field in ["inputs", "before"] {
+            ensure!(value.get(field).is_none(), "spec_invalid: a spec 1 definition has no {field}; reads chained on one host are spec 2");
+        }
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
         Some("http" | "quota") => {}
@@ -173,7 +251,7 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
 
 impl Spec {
     fn check(&self) -> Result<()> {
-        ensure!(self.spec == SPEC, "spec_version: this Core reads widget definitions of spec {SPEC}");
+        ensure!(SPECS.contains(&self.spec), "spec_version: this Core reads widget definitions of spec {}", specs());
         let title = self.title.chars().count();
         ensure!((1..=MAX_TITLE).contains(&title) && !self.title.chars().any(char::is_control) && self.title.trim() == self.title,
             "title: a title is 1 to {MAX_TITLE} characters, with no control characters or spaces at its ends");
@@ -181,7 +259,10 @@ impl Spec {
         ensure!(["small", "wide", "large"].contains(&self.size.as_str()), "size: size is small, wide or large");
         ensure!(!self.is_quota() || self.interval_minutes >= QUOTA_MINUTES,
             "interval: a usage widget reads every {QUOTA_MINUTES} minutes or more, as often as the quota reader reads at most");
-        self.source.check()?;
+        if self.spec == 1 || self.is_quota() {
+            self.source.check()?;
+        }
+        self.check_chain()?;
         self.display.check(self.is_quota())?;
         if let Some(attribution) = &self.attribution {
             let length = attribution.text.chars().count();
@@ -200,14 +281,163 @@ impl Spec {
         self.source.kind == "quota"
     }
 
-    /// What enabling this version lets it reach.
+    /// What enabling this version lets it reach: every read, in order.
     pub(crate) fn needs(&self) -> Result<Needs> {
-        let (_, host) = address::url(&self.source.url)?;
+        let reads = chain::reads(self)?;
+        let hosts: BTreeSet<String> = reads.iter().map(|read| read.host().to_owned()).collect();
+        let requests = chain::requests(self.interval_minutes, &reads);
         Ok(Needs {
-            host: host.authority(),
-            slots: self.source.secret_headers.values().cloned().collect(),
-            requests_per_day: MINUTES_PER_DAY.div_ceil(self.interval_minutes),
+            hosts: hosts.into_iter().collect(),
+            slots: reads.iter().flat_map(chain::Read::slots).collect(),
+            steps: reads.iter().map(|read| chain::view(read, &self.inputs)).collect(),
+            requests,
+            requests_per_day: requests.scheduled_max,
         })
+    }
+
+    /// Spec 2's own rules (design r2 §2.2): its inputs and steps, where each
+    /// placeholder may be and what it may take, and that every value kept is
+    /// taken, by a step on the host it came from.
+    fn check_chain(&self) -> Result<()> {
+        // A spec 1 URL is read as written; parse refused its having either.
+        if self.spec == 1 {
+            return Ok(());
+        }
+        if self.is_quota() {
+            ensure!(self.inputs.is_empty() && self.before.is_empty(),
+                "source: a usage widget shows the quota reader's readings: it has no inputs and no steps before its source");
+            return Ok(());
+        }
+        ensure!(self.inputs.len() <= MAX_INPUTS, "inputs: at most {MAX_INPUTS} inputs");
+        for (name, input) in &self.inputs {
+            ensure!(chain::value_name(name), "inputs: an input is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+            input.check(name)?;
+        }
+        ensure!(self.before.len() < chain::MAX_STEPS, "steps: at most {} steps before the source", chain::MAX_STEPS - 1);
+        let mut ids = BTreeSet::new();
+        for step in &self.before {
+            ensure!(chain::step_id(&step.id) && !RESERVED_STEPS.contains(&step.id.as_str()) && !self.inputs.contains_key(&step.id)
+                && ids.insert(step.id.as_str()),
+                "steps: a step's id is 1 to 16 of a-z, 0-9 and -, starting with a letter, its own, and neither an input's name, \
+                 source nor history");
+            ensure!((1..=MAX_STEP_KEEPS).contains(&step.keep.len()), "keep: step {} keeps 1 to {MAX_STEP_KEEPS} values", step.id);
+            for (name, keep) in &step.keep {
+                ensure!(chain::value_name(name), "keep: a kept value is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+                keep.check(&step.id, name)?;
+            }
+            ensure!(step.cache_minutes.is_none_or(|minutes| CACHE_MINUTES.contains(&minutes)),
+                "cache: step {}'s cacheMinutes is a whole number from {} to {}", step.id, CACHE_MINUTES.start(), CACHE_MINUTES.end());
+        }
+        let kept: usize = self.before.iter().map(|step| step.keep.len()).sum();
+        ensure!(kept <= MAX_KEEPS, "keep: a definition keeps at most {MAX_KEEPS} values in all");
+        let reads = chain::reads(self)?;
+        let mut taken = BTreeSet::new();
+        for (i, read) in reads.iter().enumerate() {
+            for (name, value) in &read.source.headers {
+                ensure!(!value.contains(['{', '}']), "header: {name}'s value is fixed; a value goes only in a query parameter");
+            }
+            let mut most = read.template.literal_len();
+            for from in read.template.origins() {
+                most += match from {
+                    chain::Origin::Input(name) => {
+                        self.inputs.get(name).with_context(|| format!("reference: {{{name}}} in step {} names no input", read.id))?.most()
+                    }
+                    chain::Origin::Kept { step, field } => {
+                        let (earlier, keep) = reads[..i].iter()
+                            .find_map(|earlier| (earlier.id == *step).then(|| earlier.keep.get(field).map(|keep| (earlier, keep))).flatten())
+                            .with_context(|| format!("reference: {{{step}.{field}}} in step {} is no value a step before it keeps", read.id))?;
+                        ensure!(earlier.host() == read.host(),
+                            "flow: {step}.{field} comes from {} and is never sent to {}: a value goes back only to the host it came from, \
+                             even when both hosts are granted", earlier.host(), read.host());
+                        taken.insert(format!("{step}.{field}"));
+                        keep.most()
+                    }
+                };
+            }
+            ensure!(most <= address::MAX_URL,
+                "url_too_long: step {}'s URL could be {most} bytes once its values are written; a URL is at most {} bytes", read.id,
+                address::MAX_URL);
+        }
+        for step in &self.before {
+            for field in step.keep.keys() {
+                ensure!(taken.contains(&format!("{}.{field}", step.id)),
+                    "unused_step: {}.{field} is kept but no later step takes it; keep only what a later step sends", step.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The specs this Core reads, as a refusal names them.
+fn specs() -> String {
+    SPECS.iter().map(u32::to_string).collect::<Vec<_>>().join(" and ")
+}
+
+impl Input {
+    fn check(&self, name: &str) -> Result<()> {
+        match (self.kind.as_str(), &self.value) {
+            ("text", Value::String(text)) => {
+                let max = self.max_length.unwrap_or(DEFAULT_TEXT);
+                ensure!((1..=MAX_TEXT).contains(&max), "inputs: {name}'s maxLength is 1 to {MAX_TEXT} bytes");
+                ensure!(text.len() <= max as usize && !text.chars().any(char::is_control),
+                    "inputs: {name} is at most {max} bytes of text, with no control characters");
+            }
+            ("integer", value) => ensure!(self.max_length.is_none() && value.as_i64().is_some(),
+                "inputs: {name} is an integer (a whole JSON number)"),
+            ("number", value) => ensure!(self.max_length.is_none() && value.is_number() && self.typed_text().is_some(),
+                "inputs: {name} is a finite number written in at most 32 characters"),
+            _ => bail!("inputs: {name} is {{\"type\": \"text\"|\"number\"|\"integer\", \"value\": …}} with a value of its type"),
+        }
+        Ok(())
+    }
+
+    fn typed_text(&self) -> Option<String> {
+        let value = self.value.as_f64().filter(|value| value.is_finite())?;
+        Some(value.to_string()).filter(|text| text.len() <= 32)
+    }
+
+    /// As a URL takes it.
+    pub(crate) fn typed(&self) -> chain::Typed {
+        match (self.kind.as_str(), &self.value) {
+            ("integer", value) => chain::Typed::Integer(value.as_i64().unwrap_or_default()),
+            ("number", value) => chain::Typed::Number(value.as_f64().unwrap_or_default()),
+            (_, value) => chain::Typed::Text(value.as_str().unwrap_or_default().to_owned()),
+        }
+    }
+
+    fn most(&self) -> usize {
+        chain::most(&self.kind, self.max_length.unwrap_or(DEFAULT_TEXT) as usize)
+    }
+}
+
+impl Keep {
+    fn check(&self, step: &str, name: &str) -> Result<()> {
+        pointer(&self.path, "keep")?;
+        let whole = |number: &Option<serde_json::Number>| number.as_ref().is_none_or(|n| n.as_i64().is_some());
+        let finite = |number: &Option<serde_json::Number>| number.as_ref().is_none_or(|n| n.as_f64().is_some_and(f64::is_finite));
+        let ordered = match (&self.min, &self.max) {
+            (Some(min), Some(max)) => min.as_f64() <= max.as_f64(),
+            _ => true,
+        };
+        match self.kind.as_str() {
+            "number" => ensure!(self.max_length.is_none() && finite(&self.min) && finite(&self.max) && ordered,
+                "keep: {step}.{name} is a number, with a finite min and max if any, min no more than max"),
+            "integer" => ensure!(self.max_length.is_none() && whole(&self.min) && whole(&self.max) && ordered,
+                "keep: {step}.{name} is an integer, with a whole min and max if any, min no more than max"),
+            "text" => ensure!(self.min.is_none() && self.max.is_none() && self.max_length.is_none_or(|max| (1..=MAX_TEXT).contains(&max)),
+                "keep: {step}.{name} is a text of maxLength 1 to {MAX_TEXT} bytes, with no min or max"),
+            _ => bail!("keep: {step}.{name}'s type is number, integer or text"),
+        }
+        Ok(())
+    }
+
+    /// A kept text's longest, in bytes.
+    pub(crate) fn text_max(&self) -> usize {
+        self.max_length.unwrap_or(DEFAULT_TEXT) as usize
+    }
+
+    fn most(&self) -> usize {
+        chain::most(&self.kind, self.text_max())
     }
 }
 
@@ -278,19 +508,19 @@ impl Display {
         ensure!((1..=MAX_METRICS).contains(&self.metrics.len()), "display: 1 to {MAX_METRICS} metrics");
         for metric in &self.metrics {
             label(&metric.label)?;
-            pointer(&metric.path)?;
+            pointer(&metric.path, "display")?;
             unit(metric.unit.as_deref())?;
             ensure!(metric.decimals.is_none_or(|d| d <= MAX_DECIMALS), "display: decimals is 0 to {MAX_DECIMALS}");
         }
         if let Some(line) = &self.line {
             label(&line.label)?;
-            pointer(&line.x)?;
-            pointer(&line.y)?;
+            pointer(&line.x, "display")?;
+            pointer(&line.y, "display")?;
             unit(line.unit.as_deref())?;
         }
         if let Some(history) = &self.history {
             label(&history.label)?;
-            pointer(&history.path)?;
+            pointer(&history.path, "display")?;
         }
         Ok(())
     }
@@ -310,11 +540,11 @@ fn unit(text: Option<&str>) -> Result<()> {
 }
 
 /// An RFC 6901 JSON Pointer: empty, or `/`-separated tokens where `~` is
-/// only `~0` or `~1`.
-fn pointer(path: &str) -> Result<()> {
+/// only `~0` or `~1`. Refused with `code`.
+fn pointer(path: &str, code: &str) -> Result<()> {
     let escapes = path.split('~').skip(1).all(|after| after.starts_with('0') || after.starts_with('1'));
     ensure!(path.len() <= MAX_POINTER && (path.is_empty() || path.starts_with('/')) && escapes
         && !path.chars().any(char::is_control),
-        "display: {path:?} is not a JSON Pointer (RFC 6901) of at most {MAX_POINTER} bytes");
+        "{code}: {path:?} is not a JSON Pointer (RFC 6901) of at most {MAX_POINTER} bytes");
     Ok(())
 }
