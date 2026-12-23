@@ -6,7 +6,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { uiTestBundle } from "./ui-test-bundle.mjs";
-import { readTip } from "./tip-dom.mjs";
+import { closeTip, hoverTip, readTip, shownTip, tipLines } from "./tip-dom.mjs";
+import { slimRow } from "./slim-row.mjs";
 
 // T-43 rail v11 (the user's answers to design/ask-rail-readability): an
 // executor's row in the built app, against a fixture Core. Line one is its
@@ -297,6 +298,135 @@ test("the row's card says the template and what routing gave it, a key by its id
     assert.ok(g.includes("Template: none") && g.includes("Not routed at its dispatch"), g.join(" | "));
     assert.ok(g.includes("Agent g · Core host"), g.join(" | "));
     for (const lines of [k, v, g]) assert.doesNotMatch(lines.join("\n"), /@|sk-/, "never an email or a key");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// YN-300: an archived executor's row as Core's slim list gives it (slim-row.mjs): its route chosen, its credential left
+// out. Its full row says the account; the slim one only what it runs, and never the host's login in its place.
+const ROUTED = { kind: "chosen", candidate: "c-cx", harness: "codex", model: "openai/gpt-demo", effort: "high", tier: "fast", tierSource: "template" };
+const archivedRouted = (id, route) => executor(id, `YN-${id} · Design first`, "archived", { closedAt: at(30), releasedAt: at(30), releasedBy: "user" },
+  { dispatchedAt: at(120), since: at(30), route, tempDir: { path: "/synthetic/tmp/x" } });
+const archivedFull = archivedRouted("h", { ...ROUTED, credential: { kind: "codexHome", id: "home-2" } });
+const archivedSlim = slimRow(archivedRouted("i", { ...ROUTED, credential: { kind: "codexHome", id: "home-2" } }));
+const SLIM_ROUTE = "Route: Codex · gpt-demo · high · fast work (template)";
+const recovered = (p) => !!p.doc.querySelector(".app-recovery");
+const accountSaid = /this host's login|主机的登录|claude-swap|API key|Codex account|Codex 账号|@/;
+/**
+ * A row's card opened as `how` opens it (focus: the keyboard; hover: a mouse
+ * resting on the row), its lines read and the card closed again. First, that
+ * the page is still drawn: a card that can't be drawn takes the whole page to
+ * its recovery screen.
+ */
+async function cardBy(p, id, how = "focus") {
+  const link = p.row(id)?.querySelector(".agent-select");
+  assert.ok(link, `${id}: its row is listed`);
+  if (how === "focus") {
+    p.doc.dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    link.focus();
+  } else link.dispatchEvent(new p.w.PointerEvent("pointermove", { bubbles: true, pointerType: "mouse" }));
+  await waitFor(() => shownTip(p.w) || recovered(p), `${id}: its card opens at a ${how}, or the page fails`, 3);
+  assert.equal(recovered(p), false, `${id}: the page stays at a ${how} on its row, not its recovery screen`);
+  if (how === "hover") return hoverTip(p.w, link);
+  const lines = tipLines(shownTip(p.w));
+  await closeTip(p.w, link);
+  return lines;
+}
+const routeOf = (lines) => lines.filter((line) => line.startsWith("Route:") || line.startsWith("路由：") || /^Not routed|^未经路由|^派发时没有经过路由/.test(line));
+
+test("an archived executor's full row: its card says its route with its account (YN-300, the control)", async () => {
+  const p = await mount({ extra: [archivedFull] });
+  try {
+    await waitFor(() => p.row("h"), "the archived executor, in the open fold");
+    const lines = await cardBy(p, "h");
+    assert.deepEqual(routeOf(lines), ["Route: Codex · gpt-demo · high · Codex account home-2 · fast work (template)"], lines.join(" | "));
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("an archived executor's slim row, its account left out, opens its card at a keyboard focus and at a hover: what it runs, no account, the page kept (YN-300)", async () => {
+  const p = await mount({ extra: [archivedSlim] });
+  try {
+    await waitFor(() => p.row("i"), "the archived executor's slim row, in the open fold");
+    const reads = () => p.calls.filter((c) => c.url.includes("/api/agents/i")).length;
+    for (const how of ["focus", "hover"]) {
+      const lines = await cardBy(p, "i", how);
+      assert.deepEqual(routeOf(lines), [SLIM_ROUTE], `${how}: ${lines.join(" | ")}`);
+      assert.doesNotMatch(lines.join("\n"), accountSaid, `${how}: no account it doesn't have, and never the host's login`);
+      assert.ok(lines.includes("Template: Design first") && lines.includes("Dispatched by you"), `${how}: the rest as before: ${lines.join(" | ")}`);
+    }
+    assert.equal(reads(), 0, "its card reads nothing: no full row, no account");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// What Core's route says, whole or not (YN-300): each row's card, and the route line it says (none: no line).
+const routes = [
+  // The four credentials as Core gives them, a claude-swap account's number unknown too.
+  ["d1", { ...ROUTED, credential: { kind: "login" } }, "Route: Codex · gpt-demo · high · this host's login · fast work (template)"],
+  ["d2", { ...ROUTED, harness: "claude", model: "opus", credential: { kind: "pool", account: { fingerprint: "0f1e2d3c4b5a6978", number: null } } },
+    "Route: Claude Code · opus · high · claude-swap · 0f1e2d3c · fast work (template)"],
+  ["d3", { ...ROUTED, credential: { kind: "codexHome", id: "home-2" } }, "Route: Codex · gpt-demo · high · Codex account home-2 · fast work (template)"],
+  ["d4", { ...ROUTED, harness: "opencode", credential: { kind: "apiKey", keyId: "deepseek-main" } }, "Route: OpenCode · gpt-demo · high · API key deepseek-main · fast work (template)"],
+  // Its credential missing, null, of a kind this page doesn't know, or without what names it: what it runs, no account.
+  ...[null, {}, "login", { kind: "oauth", id: "acct-9" }, { kind: "apiKey" }, { kind: "apiKey", keyId: 7 }, { kind: "codexHome", id: "" }, { kind: "pool" },
+    { kind: "pool", account: null }, { kind: "pool", account: { number: 2 } }, { kind: "pool", account: { fingerprint: 42, number: 1 } },
+    { kind: "pool", account: { fingerprint: "someone@example.com", number: 3 } }]
+    .map((credential, n) => [`c${n}`, { ...ROUTED, credential }, SLIM_ROUTE]),
+  // A claude-swap account whose number isn't one: by its fingerprint alone.
+  ["p1", { ...ROUTED, harness: "claude", model: "opus", credential: { kind: "pool", account: { fingerprint: "0f1e2d3c4b5a6978", number: "2" } } },
+    "Route: Claude Code · opus · high · claude-swap · 0f1e2d3c · fast work (template)"],
+  // What it runs, as far as Core knew it: no harness (its Agent's record gone), a model that isn't a name.
+  ["m1", { kind: "chosen", candidate: "c-x", harness: null, model: "", credential: { kind: "login" } }, "Route: this host's login"],
+  ["m2", { kind: "chosen", candidate: "c-x", harness: "claude", model: 7, credential: null }, "Route: Claude Code"],
+  // Not routed without why; waiting with a time that isn't one; a kind this page doesn't know; a route that isn't one.
+  ["u1", { kind: "unrouted", tier: "fast", tierSource: "lead" }, "Not routed · fast work (lead)"],
+  // A reason or a harness named as what every object has, without a tier: said as any other value it doesn't know.
+  ["u2", { kind: "unrouted", why: "__proto__" }, "Not routed: __proto__"],
+  ["u3", { kind: "unrouted", why: "constructor" }, "Not routed: constructor"],
+  ["h1", { kind: "chosen", candidate: "c-x", harness: "constructor", model: "gpt-demo", credential: { kind: "login" } }, "Route: constructor · gpt-demo · this host's login"],
+  ["h2", { kind: "chosen", candidate: "c-x", harness: "__proto__", model: "gpt-demo" }, "Route: __proto__ · gpt-demo"],
+  ["w1", { kind: "waiting", earliest: 12345 }, "Route: waiting for a candidate"],
+  ["k1", { kind: "split", harness: "codex", model: "gpt-demo", credential: { kind: "login" } }, null],
+  ["k2", "chosen", null],
+];
+
+test("a route Core could not describe whole, or of a kind this page doesn't know, never breaks the card nor says an account it doesn't have (YN-300)", async () => {
+  const rows = routes.map(([id, route]) => executor(id, `Agent ${id}`, "running", {}, { route }));
+  const p = await mount({ extra: rows });
+  try {
+    await waitFor(() => routes.every(([id]) => p.row(id)), "every row");
+    for (const [id, , said] of routes) {
+      const lines = await cardBy(p, id);
+      assert.deepEqual(routeOf(lines), said ? [said] : [], `${id}: ${lines.join(" | ")}`);
+      if (!said?.includes("this host's login")) assert.doesNotMatch(lines.join("\n"), /this host's login/, `${id}: never the host's login in an account's place`);
+      assert.doesNotMatch(lines.join("\n"), /@/, `${id}: never an email`);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("in Chinese the slim row's card says what it runs, without an account (YN-300)", async () => {
+  const p = await mount({ extra: [archivedSlim, executor("u1", "Agent u1", "running", {}, { route: { kind: "unrouted" } }),
+    executor("u2", "Agent u2", "running", {}, { route: { kind: "unrouted", why: "__proto__" } }),
+    executor("h1", "Agent h1", "running", {}, { route: { kind: "chosen", candidate: "c-x", harness: "constructor", model: "gpt-demo", credential: { kind: "login" } } })],
+    storage: { "yuzuno.language": JSON.stringify({ language: "zh-Hans" }) } });
+  try {
+    await waitFor(() => p.row("i") && p.row("u1") && p.row("u2") && p.row("h1"), "the rows");
+    const lines = await cardBy(p, "i");
+    assert.deepEqual(routeOf(lines), ["路由：Codex · gpt-demo · high · 快活（模板）"], lines.join(" | "));
+    assert.doesNotMatch(lines.join("\n"), accountSaid);
+    assert.deepEqual(routeOf(await cardBy(p, "u1")), ["未经路由"]);
+    assert.deepEqual(routeOf(await cardBy(p, "u2")), ["未经路由：__proto__"]);
+    assert.deepEqual(routeOf(await cardBy(p, "h1")), ["路由：constructor · gpt-demo · 主机的登录"]);
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
