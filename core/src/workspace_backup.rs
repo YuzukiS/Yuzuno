@@ -456,6 +456,18 @@ pub fn restore_with(backup: &Path, target: &Path, keep_out: Option<&Path>, ctl: 
             return Err(error).with_context(|| format!("Cannot put the Workspace at {}", target.display()));
         }
         sync_dir(&parent)?;
+        let mut notes = vec![
+            format!("The restored Workspace keeps the identity {} of the one backed up; do not run a Core on both at once.",
+                manifest.workspace_id),
+            "The Workspace's own MCP credentials were not in the backup; Core makes new ones when an Agent connects.".into(),
+            "Paths inside records and native histories still name the folder that was backed up; they are not rewritten.".into(),
+            "Native sessions, CLI accounts and working directories were not in the backup (notCovered).".into(),
+            "Home cards that refresh themselves are paused in the restored Workspace (restored from a backup); turn each on again on its card.".into(),
+        ];
+        if facts.tables.get("widgets").is_some_and(|rows| *rows > 0) {
+            notes.push("Home widgets that were on are paused in the restored Workspace (restored from a backup), and drafts are still drafts; \
+                resume each on Home.".into());
+        }
         Ok(Restored {
             restored_to: target.clone(),
             workspace_id: manifest.workspace_id.clone(),
@@ -464,14 +476,7 @@ pub fn restore_with(backup: &Path, target: &Path, keep_out: Option<&Path>, ctl: 
             bytes,
             excluded: manifest.excluded.clone(),
             not_covered: manifest.not_covered.clone(),
-            notes: vec![
-                format!("The restored Workspace keeps the identity {} of the one backed up; do not run a Core on both at once.",
-                    manifest.workspace_id),
-                "The Workspace's own MCP credentials were not in the backup; Core makes new ones when an Agent connects.".into(),
-                "Paths inside records and native histories still name the folder that was backed up; they are not rewritten.".into(),
-                "Native sessions, CLI accounts and working directories were not in the backup (notCovered).".into(),
-                "Home cards that refresh themselves are paused in the restored Workspace (restored from a backup); turn each on again on its card.".into(),
-            ],
+            notes,
         })
     })();
     if result.is_err() {
@@ -749,14 +754,15 @@ fn copy_snapshot(source: &Connection, path: &Path) -> Result<()> {
 
 /// Readies a database copy: one file with no write-ahead log beside it (Core
 /// turns WAL on when it opens it), the credentials removed and no trace of
-/// them left in its free pages, every Home card refresh paused (YN-113: a
-/// restored Workspace never refreshes beside this one), and the copy checked
-/// whole.
+/// them left in its free pages, every Home card refresh and every enabled
+/// Home widget paused (YN-113, YN-296: a restored Workspace never refreshes
+/// or reads beside this one), and the copy checked whole.
 fn finish_copy(path: &Path) -> Result<(Database, usize, String)> {
     let target = Connection::open(path)?;
     target.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON;")?;
     let removed = target.execute("DELETE FROM workspace_meta WHERE key GLOB ?1", [CREDENTIALS])?;
     crate::project_brief::refresh::pause_for_backup(&target)?;
+    crate::widgets::pause_for_backup(&target)?;
     target.execute_batch("VACUUM")?;
     let facts = facts(&target, Role::Workspace)?;
     target.close().map_err(|(_, error)| error)?;

@@ -161,6 +161,7 @@ pub mod workspace;
 pub mod workspace_listing;
 pub mod workspace_backup;
 mod web_push;
+mod widgets;
 
 pub mod delivery;
 pub mod disconnect;
