@@ -2150,6 +2150,63 @@ test("R-124 closed on its own is said so with Core's time, never as yours; one a
   }
 });
 
+test("R-124 closed on its own keeps the foot's Follow up, never Confirm done; the user's own, an older Core's and read-only as before", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const data = r124();
+    page.window.renderPage(data);
+    await tick();
+    page.window.calls.length = 0;
+    const foot = (n) => page.block(n).querySelector(".request-block-foot .request-block-follow");
+    const actions = (n) => [...page.block(n).querySelectorAll(".request-block-action")].map((b) => b.dataset.action);
+    for (const n of [41, 42, 44]) {
+      assert.ok(foot(n), `R-${n}: its foot's Follow up`);
+      assert.equal(page.text(foot(n)), lang === "en" ? "↩ Follow up" : "↩ 追问", `R-${n}`);
+      assert.equal(foot(n).getAttribute("aria-label"), lang === "en" ? `Follow up: R-${n}` : `追问：R-${n}`, `R-${n}`);
+      assert.deepEqual(actions(n), [], `R-${n}: no Confirm done`);
+      assert.equal(page.block(n).dataset.group, "done", `R-${n}`);
+    }
+    // The user's own confirmation, an older Core's done: no way in it did not have; still to confirm, its Follow up beside
+    // Confirm done, not twice.
+    for (const n of [45, 47]) assert.equal(foot(n), null, `R-${n}`);
+    for (const n of [43, 46, 49]) {
+      assert.equal(foot(n), null, `R-${n}`);
+      assert.deepEqual(actions(n), ["confirm", "follow"], `R-${n}`);
+    }
+    // Pressed, it asks the composer to follow that request up and nothing else: nothing confirmed, the block as it was.
+    foot(42).click();
+    await tick();
+    assert.deepEqual(page.calls(), [{ action: "follow", n: 42, key: null }]);
+    assert.equal(page.block(42).dataset.group, "done");
+    assert.equal(page.text(page.block(42).querySelector(".request-block-settle")), lang === "en" ? "Closed on its own" : "已自动结束");
+    // Followed up (Core keeps it on R-41, its answer taken back): in progress, the earlier round's closed mark gone; answered
+    // again as a question only, closed on its own again at that answer's time.
+    const r41 = data.requests.find((r) => r.n === 41);
+    const asked = { n: 1, text: "Per project too?", textBlocks: null, images: [], files: [], at: ago(5), messageId: "f41",
+      deliveredTo: [{ agentId: "d", delivery: "accepted" }] };
+    const reopened = { ...r41, state: "waiting", autoClosed: null, replies: [asked] };
+    const at41 = (r) => ({ ...data, requests: data.requests.map((one) => (one.n === 41 ? r : one)) });
+    page.window.renderPage(at41(reopened));
+    await tick();
+    assert.equal(page.block(41).dataset.group, "doing");
+    assert.equal(page.block(41).querySelector(".request-block-settle"), null);
+    assert.ok(foot(41), "its follow-up waits: Follow up as for any request going");
+    const again = { ...reopened, state: "done", autoClosed: { at: ago(2), kind: "answer" },
+      notes: [...r41.notes, { note: "Yes, per project too.", by: desk, at: ago(2), replyTo: [1], answerOnly: true }] };
+    page.window.renderPage(at41(again));
+    await tick();
+    assert.equal(page.block(41).dataset.group, "done");
+    assert.equal(page.text(page.block(41).querySelector(".request-block-settle")), lang === "en" ? "Closed on its own" : "已自动结束");
+    assert.equal(page.block(41).querySelector(".request-block-fact-meta time")?.getAttribute("datetime"), again.autoClosed.at);
+    assert.ok(foot(41));
+    // Read-only: no Follow up.
+    page.window.renderPage({ ...data, readOnly: true });
+    await tick();
+    for (const n of [41, 42, 44]) assert.equal(foot(n), null, `R-${n} read-only`);
+    assert.deepEqual(page.errors, []);
+  }
+});
+
 test("R-124 the request's trail keeps the user's confirmation at its time and Core's closing apart", async () => {
   const page = mount();
   const data = r124();

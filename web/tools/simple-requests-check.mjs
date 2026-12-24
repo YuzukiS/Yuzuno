@@ -8,7 +8,10 @@
 //    then a question answered as one, the same; the user's own confirmation, on this Core and an older one, as before;
 //    the same short answer still waiting for Confirm done (a setting Core did not take), an older Core's answered one,
 //    a follow-up that became work and an open Ask, as before;
-//  - each short answer once in its request's first look, the conversation keeping it; no sideways scroll.
+//  - each short answer once in its request's first look, the conversation keeping it; no sideways scroll;
+//  - one closed on its own followed up from its card's Follow up, pressed, cancelled, asked over a draft of the user's
+//    own and kept, then written and sent to its own request (a stub here, nothing else sent): in progress again, the
+//    closed mark gone; answered again as a question only, closed on its own again at that answer's time; Home as before.
 // Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT. EXPECT=red records the run without failing it.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/simple-requests-check.mjs
 import assert from "node:assert/strict";
@@ -28,7 +31,8 @@ const HOST = "localhost:47399";
 const PROJECT = "p-next";
 const NOW = Date.now();
 const at = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
-const report = { task: "YN-295", request: "R-124", fixture: "synthetic", expect: RED ? "red" : "green", runs: [], failures: [], unexpected: [], errors: [], posts: [] };
+const report = { task: "YN-295", request: "R-124", fixture: "synthetic", expect: RED ? "red" : "green", runs: [], failures: [], unexpected: [], errors: [], posts: [],
+  replies: [] };
 const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".png": "image/png", ".webmanifest": "application/manifest+json" };
 
 // ---- Synthetic records ----
@@ -217,13 +221,40 @@ async function check(run) {
   };
   const w = words[run.language];
   const d = fixtures();
+  const put = (n, change) => {
+    const i = d.requests.findIndex((r) => r.n === n);
+    d.requests[i] = change(d.requests[i]);
+    return d.requests[i];
+  };
+  // As Core shows a request once a follow-up to it is kept (progress.rs `settle`): with no card its answer taken back,
+  // waiting; with its cards ended, ended, the follow-up waiting for a reply. Closed on its own no longer (closing.rs
+  // reads it again on every read).
+  const reopen = (n, reply) => put(n, (was) => ({ ...was, replies: [...was.replies, reply], state: was.cards.length ? "ended" : "waiting", autoClosed: null }));
+  // The front desk's reply to follow-up #m answered as a question only: Core closes it on its own again, at that reply.
+  const answerOnly = (n, m, note) => {
+    const now = new Date().toISOString();
+    return put(n, (was) => ({ ...was, state: "done", deliveredAt: now, autoClosed: { at: now, kind: "answer" },
+      notes: [...was.notes, { n: was.notes.length + 1, note, by: desk, at: now, replyTo: [m], answerOnly: true }] }));
+  };
   const context = await browser.newContext({
     viewport: run.viewport, locale: run.language === "en" ? "en-US" : "zh-CN", timezoneId: "UTC", reducedMotion: "reduce", colorScheme: "light",
     ...(run.phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}),
   });
   await context.addInitScript((language) => {
     if (window !== window.top || location.protocol === "about:") return;
-    window.EventSource = class { close() {} };
+    // Core's live events, said here only when the check says Core would (a follow-up kept, a reply written).
+    window.__sources = [];
+    window.EventSource = class {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 0;
+        window.__sources.push(this);
+        setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0);
+      }
+      addEventListener() {}
+      close() { this.readyState = 2; }
+    };
+    window.__emit = (event) => { for (const source of window.__sources) if (source.readyState !== 2) source.onmessage?.({ data: JSON.stringify(event), lastEventId: "" }); };
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
   }, run.language);
   await context.route("**/*", async (route) => {
@@ -242,6 +273,23 @@ async function check(run) {
       if (/\/brief\/(seen|opened)$/.test(path)) return route.fulfill({ json: { ok: true, recorded: true } });
       if (/^\/api\/agents\/\w+\/review$/.test(path)) return route.fulfill({ json: { ok: true } });
       if (path === "/api/collaboration/github_repositories") return route.fulfill({ json: { repositories: [], links: [] } });
+      // The follow-up this check sends on purpose, to this stub only: Core keeps it on the request it names and, as for
+      // any follow-up after the work ended, takes the answer back (progress.rs `answered`: a reply newer than the note).
+      const follow = method === "POST" && path.match(new RegExp(`^/api/projects/${PROJECT}/requests/(\\d+)/replies$`));
+      if (follow) {
+        const sent = JSON.parse(request.postData() || "{}");
+        report.replies.push({ run: run.name, path, text: sent.text });
+        const n = Number(follow[1]);
+        const was = d.requests.find((r) => r.n === n);
+        if (!was) return route.fulfill({ status: 404, json: { error: "request_not_found" } });
+        let reply = was.replies.find((r) => r.messageId === sent.clientMessageId);
+        if (!reply) {
+          reply = { n: was.replies.length + 1, text: sent.text, textBlocks: null, images: [], files: [], at: new Date().toISOString(),
+            messageId: sent.clientMessageId, deliveredTo: [{ agentId: "lead", delivery: "accepted", name: "Dev Lead" }] };
+          reopen(n, reply);
+        }
+        return route.fulfill({ json: { reply: { n: reply.n }, receipts: [{ agentId: "lead", status: "accepted", clientMessageId: sent.clientMessageId }] } });
+      }
       report.posts.push({ run: run.name, method, path });
       return route.fulfill({ status: 500, json: { error: "not answered by this fixture" } });
     }
@@ -403,7 +451,195 @@ async function check(run) {
         report.failures.push({ run: run.name, name: "the closed mark's tip", error: "no settle mark on R-42" });
       }
     }
+    await followThrough();
   } finally {
     await context.close();
+  }
+
+  // ---- Following up one closed on its own (R-124: its result stays in its history, followed up whenever) ----
+  async function followThrough() {
+    const tap = (locator) => (run.phone ? locator.tap() : locator.click());
+    const block = (n) => page.locator(`[data-request-block="${n}"]`);
+    const foot = (n) => block(n).locator(".request-block-foot .request-block-follow");
+    const form = page.locator("form.project-talk-compose").first();
+    const field = form.locator("[data-composer-input]");
+    const quoting = form.locator(".project-talk-quoting");
+    const offer = form.locator(".project-talk-offer");
+    const composed = () => field.evaluate((el) => [...el.querySelectorAll(".cm-line")].map((line) => line.textContent).join("\n"));
+    const written = (text) => page.waitForFunction((text) => {
+      const el = document.querySelector("form.project-talk-compose [data-composer-input]");
+      return el && [...el.querySelectorAll(".cm-line")].map((line) => line.textContent).join("\n") === text;
+    }, text, { timeout: 10_000 });
+    const draft = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("yuzuno.project-talk-drafts.v1") || "{}"))[0] ?? null);
+    const sent = () => report.replies.filter((r) => r.run === run.name);
+    const until = async (done, what, timeout = 10_000) => {
+      for (const end = Date.now() + timeout; !done(); await new Promise((r) => setTimeout(r, 50))) assert.ok(Date.now() < end, `waited for ${what}`);
+    };
+    const expandAll = () => page.evaluate(() => {
+      for (const group of document.querySelectorAll("details.request-group:not([open])")) {
+        group.open = true;
+        group.dispatchEvent(new Event("toggle"));
+      }
+    });
+    const state = (n) => block(n).evaluate((el) => ({
+      group: el.closest(".request-group")?.dataset.group ?? el.dataset.group ?? null,
+      settle: el.querySelector(".request-block-settle")?.dataset.confirmation ?? null,
+      settleAt: el.querySelector(".request-block-fact-meta time")?.getAttribute("datetime") ?? null,
+      actions: [...el.querySelectorAll(".request-block-action")].map((b) => b.dataset.action),
+      follow: !!el.querySelector(".request-block-foot .request-block-follow"),
+      look: el.querySelector(".request-look")?.textContent.replace(/\s+/g, " ").trim() ?? "",
+    }));
+    const live = () => page.evaluate((id) => window.__emit({ type: "workspace.changed", scope: "requests", projectId: id }), PROJECT);
+    const en = run.language === "en";
+    const title = d.requests.find((r) => r.n === 41).title;
+    const ASK = en ? "Can the exports go into a folder per project?" : "导出的文件能按项目分文件夹吗？";
+    const OWN = en ? "Also, an import would help" : "另外想加一个导入功能";
+    const ANSWER = en ? "Yes: turn on Folder per project in Settings → Export." : "可以：在 设置 → 导出 打开「按项目分文件夹」。";
+
+    const ways = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll("[data-request-block]")].map((el) => [el.dataset.requestBlock, {
+      foot: !!el.querySelector(".request-block-foot .request-block-follow"),
+      text: el.querySelector(".request-block-foot .request-block-follow")?.textContent.trim() ?? null,
+      actions: [...el.querySelectorAll(".request-block-action")].map((b) => b.dataset.action),
+    }])));
+    result.facts.ways = ways;
+    expect("closed on its own: the foot's Follow up, no Confirm done; the user's own, an older Core's and the ones to confirm as before", () => {
+      for (const n of [41, 42, 44]) {
+        assert.equal(ways[n].text, en ? "↩ Follow up" : "↩ 追问", `R-${n}`);
+        assert.deepEqual(ways[n].actions, [], `R-${n}: nothing to confirm`);
+      }
+      for (const n of [45, 47]) assert.equal(ways[n].foot, false, `R-${n}`);
+      for (const n of expected.confirm) {
+        assert.equal(ways[n].foot, false, `R-${n}`);
+        assert.deepEqual(ways[n].actions, ["confirm", "follow"], `R-${n}`);
+      }
+    });
+    if (!ways[41]?.foot) {
+      report.failures.push({ run: run.name, name: "following up one closed on its own", error: "no Follow up on R-41's card" });
+      return;
+    }
+    try {
+      // 1. Pressed: the composer follows R-41 up, by its number and title; nothing sent, R-41 as it was.
+      const before = await state(41);
+      await foot(41).scrollIntoViewIfNeeded();
+      await tap(foot(41));
+      await quoting.waitFor({ timeout: 5_000 });
+      const pressed = { quoting: (await quoting.locator("span").first().textContent())?.trim(), draft: await draft(), state: await state(41), sent: sent().length };
+      result.facts.pressed = pressed;
+      expect("Follow up pressed: the composer follows R-41 up by its number and title; nothing sent, R-41 as it was", () => {
+        assert.equal(pressed.quoting, en ? `Follow-up to R-41 “${title}”` : `补充 R-41「${title}」`);
+        assert.equal(pressed.draft?.quote, 41);
+        assert.equal(pressed.sent, 0);
+        assert.deepEqual(pressed.state, before);
+      });
+      await shot("r41-follow-open");
+      // 2. Not a follow-up after all: nothing sent, R-41 as it was.
+      await tap(quoting.locator("button"));
+      await quoting.waitFor({ state: "detached", timeout: 5_000 });
+      const cancelled = { draft: await draft(), state: await state(41), sent: sent().length };
+      expect("cancelled: no longer a follow-up, nothing sent, R-41 as it was", () => {
+        assert.equal(cancelled.draft?.quote ?? null, null);
+        assert.equal(cancelled.sent, 0);
+        assert.deepEqual(cancelled.state, before);
+      });
+      // 3. The draft holds words of a new request: R-42's Follow up asks first; kept, nothing changes.
+      const before42 = await state(42);
+      await field.click();
+      await page.keyboard.type(OWN);
+      await written(OWN);
+      await foot(42).scrollIntoViewIfNeeded();
+      await tap(foot(42));
+      await offer.waitFor({ timeout: 5_000 });
+      const asked = { held: await offer.getAttribute("data-held"), text: await composed(), quoting: await quoting.count(), sent: sent().length };
+      result.facts.asked = asked;
+      expect("over a draft of the user's own, R-42's Follow up asks first and changes nothing", () => {
+        assert.deepEqual(asked, { held: "new", text: OWN, quoting: 0, sent: 0 });
+      });
+      await offer.scrollIntoViewIfNeeded();
+      await shot("r42-follow-asked");
+      await tap(offer.locator('[data-offer="keep"]'));
+      await offer.waitFor({ state: "detached", timeout: 5_000 });
+      const kept = { text: await composed(), draft: await draft(), state: await state(42), sent: sent().length };
+      expect("kept: the user's words as they were, a new request still, R-42 as it was, nothing sent", () => {
+        assert.equal(kept.text, OWN);
+        assert.equal(kept.draft?.quote ?? null, null);
+        assert.equal(kept.sent, 0);
+        assert.deepEqual(kept.state, before42);
+      });
+      await field.click();
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Backspace");
+      await written("");
+      // 4. Followed up and sent: to R-41 by its own number, its words.
+      await foot(41).scrollIntoViewIfNeeded();
+      await tap(foot(41));
+      await quoting.waitFor({ timeout: 5_000 });
+      await field.click();
+      await page.keyboard.type(ASK);
+      await written(ASK);
+      await shot("r41-follow-written");
+      await tap(form.locator(".project-talk-send"));
+      await until(() => sent().length > 0, "the follow-up sent");
+      await page.waitForFunction(() => document.querySelector("form.project-talk-compose")?.dataset.state !== "sending", null, { timeout: 10_000 });
+      // As Core says once it keeps a follow-up.
+      await live();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-request-block="41"]');
+        return el && !el.querySelector('.request-block-settle[data-confirmation="closed"]') && el.closest(".request-group")?.dataset.group === "doing";
+      }, null, { timeout: 10_000 }).catch(() => {});
+      await expandAll();
+      const reopened = { state: await state(41), sent: sent().map((r) => [r.path, r.text]),
+        blocks: await page.locator("[data-request-block]").evaluateAll((all) => all.map((el) => Number(el.dataset.requestBlock)).sort((a, b) => a - b)) };
+      result.facts.reopened = reopened;
+      expect("sent: one follow-up to R-41's own address with its words; R-41 in progress again, the earlier round's closed mark gone, no new request", () => {
+        assert.deepEqual(reopened.sent, [[`/api/projects/${PROJECT}/requests/41/replies`, ASK]]);
+        assert.equal(reopened.state.group, "doing");
+        assert.equal(reopened.state.settle, null);
+        assert.deepEqual(reopened.state.actions.filter((a) => a === "confirm"), []);
+        assert.ok(reopened.state.look.includes(ASK), reopened.state.look);
+        assert.deepEqual(reopened.blocks, [41, 42, 43, 44, 45, 46, 47, 48, 49, 50]);
+      });
+      await block(41).scrollIntoViewIfNeeded();
+      await shot("r41-followed", block(41));
+      // 5. The front desk answers it as a question only: Core closes it on its own again, at that answer.
+      const again = answerOnly(41, 1, ANSWER);
+      await live();
+      await page.waitForFunction((at) => document.querySelector('[data-request-block="41"] .request-block-fact-meta time')?.getAttribute("datetime") === at,
+        again.autoClosed.at, { timeout: 10_000 }).catch(() => {});
+      await expandAll();
+      const closed = await state(41);
+      result.facts.closedAgain = closed;
+      expect("answered again as a question: closed on its own again at that answer's time, not the first round's; its Follow up still there", () => {
+        assert.equal(closed.group, "done");
+        assert.equal(closed.settle, "closed");
+        assert.equal(closed.settleAt, again.autoClosed.at);
+        assert.notEqual(closed.settleAt, at(38));
+        assert.deepEqual(closed.actions, []);
+        assert.equal(closed.follow, true);
+        assert.equal(closed.look.split(ANSWER).length - 1, 1, closed.look);
+        assert.ok(closed.look.includes(ASK), "the follow-up stays");
+      });
+      await block(41).scrollIntoViewIfNeeded();
+      await shot("r41-closed-again", block(41));
+      expect("nothing else sent: no confirmation, no other request", () => {
+        assert.deepEqual(report.posts.filter((p) => p.run === run.name), []);
+        assert.equal(sent().length, 1);
+      });
+      // Whole Home again: R-41 neither in Needs you nor counted as the user's; the counts as before.
+      await page.goto(`http://${HOST}/#/home?w=ws-124`);
+      await page.locator(`[data-project-row="${PROJECT}"] .project-list-card[data-summary]`).waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(300);
+      const after = await page.evaluate((id) => ({
+        card: document.querySelector(`[data-project-row="${id}"] .project-list-card`)?.textContent.replace(/\s+/g, " ").trim() ?? "",
+        needs: [...new Set([...document.querySelectorAll(".home-needs-you [data-needs-you]")].map((el) => el.dataset.needsYou))],
+      }), PROJECT);
+      result.facts.homeAfter = after;
+      expect("the whole of Home after: the same counts and Needs you, R-41 in neither", () => {
+        assert.equal(after.card, result.facts.home.card);
+        assert.deepEqual([...after.needs].sort(), [...expected.needsYou].sort());
+      });
+    } catch (error) {
+      report.failures.push({ run: run.name, name: "following up one closed on its own", error: error.message.split("\n").slice(0, 4).join("\n") });
+      await shot("follow-failed");
+    }
   }
 }

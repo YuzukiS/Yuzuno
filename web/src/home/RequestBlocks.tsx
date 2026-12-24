@@ -749,7 +749,9 @@ export function RequestBlockView({
   const settleSaid = settle === "confirmed" || settle === "closed" || (settle === "waiting" && !look.delivery);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.delivery && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
-  const follow = action === "follow" && !common.readOnly;
+  // Closed on its own (R-124): its result stays in its history, and the user follows it up whenever they like, with the
+  // foot's Follow up into the composer as a request still going; nothing to confirm, its group and reminders as they are.
+  const follow = (action === "follow" || closed !== null) && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
   const factLine = factSaid || settleSaid ? (
     <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} settledAt={closed ? closed.at : request.confirmedAt} closed={closed}
