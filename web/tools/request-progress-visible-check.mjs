@@ -133,7 +133,9 @@ async function check(run) {
   };
   try {
     await page.goto(`http://${HOST}/#/home?w=ws-r68`);
-    const open = page.locator('[data-glance-project="p-dev"] .project-glance-open');
+    // Into the project from its row on Home (YN-254 lists projects by name; its glance card, which this check opened
+    // before, is gone, and the check failed waiting for it on main as on this branch).
+    const open = page.locator('[data-project-row="p-dev"] .project-list-open');
     await open.waitFor({ timeout: 15_000 });
     await press(open);
     await block(14).waitFor({ timeout: 15_000 });
