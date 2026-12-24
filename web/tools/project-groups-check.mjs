@@ -155,7 +155,10 @@ const layout = (page) =>
         height: Math.round(g.querySelector(".project-group-body").getBoundingClientRect().height),
         inert: g.querySelector(".project-group-body").inert,
       })),
-      flat: [...list.querySelectorAll(":scope > .agent-row")].map((r) => r.dataset.agentId),
+      // The Agents' own rows. A single Project's list starts with that Project's overview row (YN-86 §2.3), an
+      // `.agent-row` with no Agent; counted as one, it read as `undefined` before hana and sora, on main as here.
+      flat: [...list.querySelectorAll(":scope > .agent-row[data-agent-id]")].map((r) => r.dataset.agentId),
+      overview: list.querySelector(":scope > .project-overview-row")?.getAttribute("aria-label") ?? null,
     };
   });
 const group = (page, name) => page.locator(".agent-list > .project-group", { has: page.locator(".project-group-name", { hasText: new RegExp(`^${name}$`) }) });
@@ -329,7 +332,7 @@ try {
   await shot(page, "bands-light.png");
   await setStyle(page, "No grouping");
   seen = await layout(page);
-  assert.deepEqual([seen.groups.length, seen.flat], [0, ["mori", "hana", "kaze", "sora", "yuki", "ame"]]);
+  assert.deepEqual([seen.groups.length, seen.flat, seen.overview], [0, ["mori", "hana", "kaze", "sora", "yuki", "ame"], null]);
   await setStyle(page, "Headers");
   assert.equal((await layout(page)).groups.length, 3);
   check("Settings chooses cards, colour bands, no grouping (the list as before) or headings");
@@ -338,7 +341,7 @@ try {
   await page.locator(".workspace-scope").click();
   await page.getByRole("menuitemradio", { name: /^Paper notes/ }).click();
   seen = await layout(page);
-  assert.deepEqual([seen.groups.length, seen.flat], [0, ["hana", "sora"]]);
+  assert.deepEqual([seen.groups.length, seen.flat, seen.overview], [0, ["hana", "sora"], "Project overview: Paper notes"]);
   await page.locator(".workspace-scope").click();
   await page.getByRole("menuitemradio", { name: /^All projects/ }).click();
   await page.locator(".closed-entry").click();
