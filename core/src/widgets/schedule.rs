@@ -71,11 +71,16 @@
 //!   runner's code), keeping its last good snapshot, and a trial, an enable
 //!   and a resume are refused, while chains and fixed reads go on as ever.
 //!   Once its reads are done a run or a trial waits for one of the runner's
-//!   turns, and the run or trial guard is checked right before the runner
-//!   starts (runner.rs `Gate`), with the user's switch: a widget paused,
-//!   enabled again or deleted, a key set again, or transforms turned off
-//!   meanwhile starts nothing. A run stopped while its transform runs
-//!   kills the runner (runner.rs `Running`) and writes nothing. A trial
+//!   turns and the runner's file is read and checked; then the run or trial
+//!   guard and the user's switch are read together, in one read of the
+//!   database, and the runner starts with nothing awaited after that read
+//!   (runner.rs `Gate`): a widget paused, enabled again or deleted, a key
+//!   set again, or transforms turned off before it starts nothing. What
+//!   commits after that read is not this check's to stop: a pause or a
+//!   delete aborts the run, killing a runner it started, and a trial's
+//!   result is checked against its offer again (`trial`). A run stopped
+//!   while its transform runs kills the runner (runner.rs `Running`) and
+//!   writes nothing. A trial
 //!   runs the code once, only as its page confirmed it (authorize.rs
 //!   `Confirm`). Turning transforms off pauses every active widget whose
 //!   version runs one, stopping its run; turning them on resumes none
@@ -817,35 +822,41 @@ enum Ending {
     Stopped { stop: Stop, step: Option<String> },
 }
 
-/// The run guard for the step `read` of `run` (guard.rs `run`), read each
-/// time it is called.
-fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
-    let (ws, id, grant, epoch) = (ws.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
-    let (slots, host) = (read.slots(), read.host().to_owned());
+/// A run or trial guard (guard.rs) as one read of the database: what a
+/// `Check` asks each time it is called, and what a transform's gate asks
+/// with the user's switch in the same read.
+type Guard = Arc<dyn Fn(&rusqlite::Connection) -> Result<(), Stop> + Send + Sync>;
+
+/// `guard`, read each time the check is called.
+fn checked(ws: &Arc<Workspace>, guard: Guard) -> Check {
+    let ws = ws.clone();
     Arc::new(move || {
-        let (ws, id, grant, slots, host) = (ws.clone(), id.clone(), grant.clone(), slots.clone(), host.clone());
-        async move {
-            let keys = Keys::of(&ws.data_dir);
-            ws.stored(move |store| Ok(guard::run(&*store.db.read()?, &keys, &id, &grant, epoch, &slots, &host))).await
-                .unwrap_or(Err(Stop::Core))
-        }
-        .boxed()
+        let (ws, guard) = (ws.clone(), guard.clone());
+        async move { ws.stored(move |store| Ok(guard(&*store.db.read()?))).await.unwrap_or(Err(Stop::Core)) }.boxed()
     })
 }
 
-/// The trial guard for the step `read` (guard.rs `trial`), read each time it
-/// is called.
+/// The run guard for the step `read` of `run` (guard.rs `run`).
+fn run_guard(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Guard {
+    let (data_dir, id, grant, epoch) = (ws.data_dir.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+    let (slots, host) = (read.slots(), read.host().to_owned());
+    Arc::new(move |db| guard::run(db, &Keys::of(&data_dir), &id, &grant, epoch, &slots, &host))
+}
+
+/// The trial guard for the step `read` (guard.rs `trial`).
+fn trial_guard(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Guard {
+    let (data_dir, id, account, slots) = (ws.data_dir.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
+    Arc::new(move |db| guard::trial(db, &Keys::of(&data_dir), &id, version, &account, &slots))
+}
+
+/// The run guard for the step `read` of `run`, read each time it is called.
+fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
+    checked(ws, run_guard(ws, run, read))
+}
+
+/// The trial guard for the step `read`, read each time it is called.
 fn trial_check(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Check {
-    let (ws, id, account, slots) = (ws.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
-    Arc::new(move || {
-        let (ws, id, account, slots) = (ws.clone(), id.clone(), account.clone(), slots.clone());
-        async move {
-            let keys = Keys::of(&ws.data_dir);
-            ws.stored(move |store| Ok(guard::trial(&*store.db.read()?, &keys, &id, version, &account, &slots))).await
-                .unwrap_or(Err(Stop::Core))
-        }
-        .boxed()
-    })
+    checked(ws, trial_guard(ws, widget_id, version, account, read))
 }
 
 /// A run's reads, in order, under its grant (design r2 §3): each URL takes
@@ -981,9 +992,9 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
             }
         };
     };
-    let check = run_check(ws, run, &chain.reads[chain.reads.len() - 1]);
+    let guard = run_guard(ws, run, &chain.reads[chain.reads.len() - 1]);
     let taken = Taken { answer: &reading.body, kept: &kept, history: &history, points: limits.history_points as usize };
-    match transformed(ws, code, taken, previous.as_ref(), &run_limits, &chain.redactor(), check).await {
+    match transformed(ws, code, taken, previous.as_ref(), &run_limits, &chain.redactor(), guard).await {
         Transformed::Shown(_, mapped) => {
             (Outcome::Ok { observed_at: reading.observed_at, body: mapped.body, point: mapped.point }, Then { next_due: next_due(), failure: None })
         }
@@ -1024,11 +1035,13 @@ enum Transformed {
 }
 
 /// Runs `transform` on what a run or a trial read (transform.rs `input`)
-/// once the runner has a turn for it and `check`, the run or trial guard,
-/// lets it start (runner.rs `Gate`), and checks what it returned
-/// (transform.rs `shown`), each metric with its value in `previous`.
+/// once the runner has a turn for it and its file is checked, if `guard`,
+/// the run or trial guard, and the user's switch, read together in one read
+/// of the database, let it start then (runner.rs `Gate`); and checks what
+/// it returned (transform.rs `shown`), each metric with its value in
+/// `previous`.
 async fn transformed(ws: &Arc<Workspace>, transform: &Transform, taken: Taken<'_>, previous: Option<&Value>, run_limits: &RunLimits,
-    redactor: &Redactor, check: Check) -> Transformed {
+    redactor: &Redactor, guard: Guard) -> Transformed {
     let input = match transform::input(transform, taken.answer, taken.kept, taken.history, taken.points, run_limits.max_input_bytes()) {
         Ok(input) => input,
         Err(failed) => return Transformed::Failed(failed),
@@ -1039,13 +1052,19 @@ async fn transformed(ws: &Arc<Workspace>, transform: &Transform, taken: Taken<'_
     let gate: Gate<'static> = {
         let (stopped, ws) = (stopped.clone(), ws.clone());
         async move {
-            let shut = match check().await {
-                Err(stop) => Transformed::Stopped(stop),
-                // The user's switch as it is now: turned off since this run or trial began, it starts nothing.
-                Ok(()) => match ws.stored(|store| limits::run_limits(&*store.db.read()?)).await {
-                    Ok(run_limits) if run_limits.transforms_on() => return true,
-                    _ => Transformed::Failed(Failed::Off),
-                },
+            // The guard and the switch as they are now, in one read of the
+            // database; the runner starts with nothing awaited after it.
+            let now = ws.stored(move |store| {
+                let db = store.db.read()?;
+                Ok((guard(&db), limits::run_limits(&db).is_ok_and(|run_limits| run_limits.transforms_on())))
+            })
+            .await;
+            let shut = match now {
+                Ok((Err(stop), _)) => Transformed::Stopped(stop),
+                Ok((Ok(()), true)) => return true,
+                // Turned off since this run or trial began, or not read: it starts nothing.
+                Ok((Ok(()), false)) => Transformed::Failed(Failed::Off),
+                Err(_) => Transformed::Stopped(Stop::Core),
             };
             *stopped.lock().unwrap() = Some(shut);
             false
@@ -1345,9 +1364,9 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
                 });
             };
             // A trial reads under no grant: its transform has no history.
-            let (check, redactor) = (trial_check(ws, widget_id, version, account, read), chain.redactor());
+            let (guard, redactor) = (trial_guard(ws, widget_id, version, account, read), chain.redactor());
             let taken = Taken { answer: &reading.body, kept: &kept, history: &[], points: 0 };
-            let (snapshot, output, error, detail) = match transformed(ws, code, taken, None, run_limits, &redactor, check).await {
+            let (snapshot, output, error, detail) = match transformed(ws, code, taken, None, run_limits, &redactor, guard).await {
                 Transformed::Shown(output, mapped) => (Some(mapped.body), Some(output), None, None),
                 Transformed::Failed(failed) => (None, None, Some(failed.code().to_owned()), failed.detail(&redactor)),
                 Transformed::Stopped(Stop::Core) => return Ok(Trial::failed("core_error".into(), None, steps)),

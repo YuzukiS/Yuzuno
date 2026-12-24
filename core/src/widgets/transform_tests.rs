@@ -200,9 +200,11 @@ fn output(value: f64) -> String {
 
 /// One line of evidence for a managed Job's log (`--nocapture`): what a
 /// test counted, by its name.
+/// Prints a test's evidence on a line of its own, after `--nocapture`'s
+/// test name, for the Job's log: `record: {...}`.
 fn record(test: &str, mut fields: Value) {
     fields["test"] = json!(test);
-    println!("{fields}");
+    println!("\nrecord: {fields}");
 }
 
 fn code(error: &anyhow::Error) -> String {
@@ -1089,6 +1091,111 @@ async fn x7_a_widget_paused_while_its_transform_runs_stops_it_and_writes_nothing
     assert!(lab.history(&id).await.is_empty());
 }
 
+// ---- The last check before a start (lead's review, #16213, #16216): made
+// once the runner's file is read and checked, the guard and the switch in one
+// read of the database, with nothing awaited between it and the start. The
+// runner here is a file trusted by its digest that is no program, held once
+// it is checked (runner.rs `hold_once_checked`); `attempts` counts each time
+// the start was tried, failed ones too. With nothing changed, a trial and a
+// run reach the start and fail as `runner_launch` (the control); with a
+// change while held, none tries it.
+
+fn not_a_program(dir: &Path) -> Configured {
+    let path = dir.join("not-a-runner");
+    std::fs::write(&path, b"not a runner").unwrap();
+    Configured { path, sha256: format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(b"not a runner")) }
+}
+
+async fn checked_lab() -> (Lab, Arc<ProcessRunner>, tempfile::TempDir) {
+    let files = tempfile::tempdir().unwrap();
+    let process = Arc::new(ProcessRunner::new(Some(not_a_program(files.path()))));
+    let lab = lab_with(true, Some(process.clone())).await;
+    (lab, process, files)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trial_changed_while_the_runners_file_is_checked_tries_no_start() {
+    let (lab, process, _files) = checked_lab().await;
+    let id = lab.draft(coded()).await;
+    let try_held = |lab: &Lab, offer: Offer| {
+        let (there, go) = process.hold_once_checked();
+        let (ws, wid, body) = (lab.ws.clone(), id.clone(), scope(&offer, Some(&sha_of(&offer))));
+        (there, go, tokio::spawn(async move { schedule::trial(&ws, &wid, 1, Some(body)).await }))
+    };
+    // The control: nothing changed, it reaches the start, which fails.
+    let (there, go, trial) = try_held(&lab, lab.offer(&id, 1).await);
+    there.await.unwrap();
+    go.send(()).unwrap();
+    let tried = trial.await.unwrap().unwrap();
+    assert_eq!((tried.error.as_deref(), tried.trial_id.as_deref(), process.attempts()), (Some("runner_launch"), None, 1), "{tried:?}");
+    // A key set again.
+    let (there, go, trial) = try_held(&lab, lab.offer(&id, 1).await);
+    there.await.unwrap();
+    lab.set_key("prices-demo-key-two");
+    go.send(()).unwrap();
+    let tried = trial.await.unwrap().unwrap();
+    assert!(tried.stale && tried.trial_id.is_none() && tried.error.as_deref() != Some("runner_launch"), "{tried:?}");
+    // Transforms turned off.
+    let (there, go, trial) = try_held(&lab, lab.offer(&id, 1).await);
+    there.await.unwrap();
+    lab.run_limits(json!({"transforms": "off"})).await;
+    go.send(()).unwrap();
+    let tried = trial.await.unwrap().unwrap();
+    assert_eq!((tried.error.as_deref(), tried.trial_id.as_deref()), (Some("transforms_off"), None), "{tried:?}");
+    lab.run_limits(json!({"transforms": "on"})).await;
+    // Deleted.
+    let (there, go, trial) = try_held(&lab, lab.offer(&id, 1).await);
+    there.await.unwrap();
+    assert!(schedule::delete(&lab.ws, &id).await.unwrap());
+    go.send(()).unwrap();
+    let tried = trial.await.unwrap().unwrap();
+    assert!(tried.trial_id.is_none() && tried.error.as_deref() != Some("runner_launch"), "{tried:?}");
+    assert_eq!((lab.requests(), process.attempts(), process.launched()), (4, 1, 0), "each read once; the control's start alone tried");
+    record("checked_gap_trial", json!({"requests": lab.requests(), "attempts": process.attempts(), "launched": process.launched(),
+        "controlAttempts": 1}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_paused_or_whose_key_is_set_again_while_the_runners_file_is_checked_tries_no_start() {
+    let (lab, process, _files) = checked_lab().await;
+    let id = lab.draft(coded()).await;
+    lab.granted(&id, 1).await;
+    let mut now = Utc::now();
+    // The control: nothing changed, it reaches the start, which fails and pauses it.
+    let (there, go) = process.hold_once_checked();
+    assert_eq!(lab.tick(now).await.len(), 1);
+    there.await.unwrap();
+    go.send(()).unwrap();
+    lab.settle(&id).await;
+    let widget = lab.widget(&id).await;
+    assert_eq!((widget.state, widget.last_error.as_deref(), process.attempts()), (State::Paused, Some("runner_launch"), 1));
+    // Paused in the database alone: the run guard alone stops it.
+    assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+    now += Span::minutes(15);
+    let (there, go) = process.hold_once_checked();
+    assert_eq!(lab.tick(now).await.len(), 1);
+    there.await.unwrap();
+    lab.pause_quietly(&id).await;
+    go.send(()).unwrap();
+    lab.settle(&id).await;
+    let run = &lab.runs(&id).await[0];
+    assert_eq!((run.status, run.reason.as_deref()), (RunStatus::Cancelled, Some(store::PAUSED)));
+    // A key set again.
+    assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+    now += Span::minutes(15);
+    let (there, go) = process.hold_once_checked();
+    assert_eq!(lab.tick(now).await.len(), 1);
+    there.await.unwrap();
+    lab.set_key("prices-demo-key-two");
+    go.send(()).unwrap();
+    lab.settle(&id).await;
+    let widget = lab.widget(&id).await;
+    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Auth), Some("secret_changed")));
+    assert!(lab.snapshot(&id).await.is_none() && lab.history(&id).await.is_empty(), "nothing written");
+    assert_eq!((process.attempts(), process.launched()), (1, 0), "the control's start alone tried");
+    record("checked_gap_run", json!({"attempts": process.attempts(), "launched": process.launched(), "controlAttempts": 1}));
+}
+
 // ---- Agents draft code and read what it is; they never try or enable it.
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1134,6 +1241,43 @@ fn runners_alive(path: &Path) -> Vec<u32> {
             parent == Some(me) && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|exe| exe == path)
         })
         .collect()
+}
+
+/// What /proc says of `pid` now: its state letter and parent, or None once
+/// no process has it, not even a zombie (it was reaped). Only "no such
+/// file" or "no such process" (reaped while read) count as gone; any other
+/// failure to read fails the test rather than pass for reaped.
+fn proc_state(pid: u32) -> Option<(char, u32)> {
+    let path = format!("/proc/{pid}/stat");
+    match std::fs::read_to_string(&path) {
+        Ok(stat) => {
+            let mut rest = stat.rsplit_once(')').unwrap_or_else(|| panic!("{path}: {stat}")).1.split_whitespace();
+            let state = rest.next().and_then(|state| state.chars().next()).unwrap_or_else(|| panic!("{path}: {stat}"));
+            let parent = rest.next().and_then(|parent| parent.parse().ok()).unwrap_or_else(|| panic!("{path}: {stat}"));
+            Some((state, parent))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(rustix::io::Errno::SRCH.raw_os_error()) => None,
+        Err(error) => panic!("{path}: {error}"),
+    }
+}
+
+/// `pid` has ended: a zombie not yet reaped (Z, or X while it goes), or
+/// reaped.
+fn ended(pid: u32) -> bool {
+    proc_state(pid).is_none_or(|(state, _)| matches!(state, 'Z' | 'X'))
+}
+
+/// Waits until `pid` is reaped, at most `within` from `since`, and says
+/// when; past it, fails with the state and parent /proc last gave for it,
+/// so that a runner killed but never reaped is told from one never killed.
+async fn reaped(pid: u32, since: std::time::Instant, within: Duration) -> Duration {
+    loop {
+        let Some((state, parent)) = proc_state(pid) else { return since.elapsed() };
+        if since.elapsed() >= within {
+            panic!("{pid} not reaped {within:?} on: state {state}, parent {parent} (this test is {})", std::process::id());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 async fn real_lab() -> (Lab, Arc<ProcessRunner>, PathBuf) {
@@ -1234,11 +1378,14 @@ async fn real_x7_a_run_paused_while_its_runner_runs_kills_it_and_one_paused_befo
     let pid = runners_alive(&path)[0];
     let paused = std::time::Instant::now();
     assert!(schedule::pause(&lab.ws, &id).await.unwrap());
-    lab.until("its runner is gone", || runners_alive(&path).is_empty()).await;
+    lab.until("its runner ended", || ended(pid)).await;
     let gone = paused.elapsed();
+    // Killed, it is a zombie until the runtime reaps the dropped child
+    // (tokio waits for it once more on drop, then on the SIGCHLD).
+    let reaped_after = reaped(pid, paused, Duration::from_secs(2)).await;
     lab.settle(&id).await;
     assert!(gone < Duration::from_millis(500), "{gone:?}");
-    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "reaped, no zombie");
+    assert!(runners_alive(&path).is_empty());
     assert_eq!((lab.runs(&id).await[0].status, lab.snapshot(&id).await, lab.history(&id).await.len()), (RunStatus::Cancelled, None, 0));
     // Paused while its run waited for a turn: the guard starts nothing.
     assert!(schedule::resume(&lab.ws, &id).await.unwrap());
@@ -1252,10 +1399,15 @@ async fn real_x7_a_run_paused_while_its_runner_runs_kills_it_and_one_paused_befo
     go.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     lab.pause_quietly(&id).await;
+    let held = [first.pid(), second.pid()];
+    let dropped = std::time::Instant::now();
     drop((first, second));
     lab.settle(&id).await;
     assert_eq!(process.launched(), 3, "the two that held the turns, and the first run's");
-    lab.until("the runners that held the turns are gone", || runners_alive(&path).is_empty()).await;
+    for pid in held {
+        reaped(pid, dropped, Duration::from_secs(2)).await;
+    }
+    assert!(runners_alive(&path).is_empty());
     let run = &lab.runs(&id).await[0];
     assert_eq!((run.status, run.reason.as_deref()), (RunStatus::Cancelled, Some(store::PAUSED)));
     let waited = process.launched();
@@ -1269,7 +1421,7 @@ async fn real_x7_a_run_paused_while_its_runner_runs_kills_it_and_one_paused_befo
     lab.settle(&id).await;
     assert_eq!(process.launched(), 3);
     assert!(runners_alive(&path).is_empty());
-    record("real_x7", json!({"killedWithinMs": gone.as_secs_f64() * 1000.0, "reaped": true, "launchedRunning": 1,
+    record("real_x7", json!({"endedWithinMs": gone.as_secs_f64() * 1000.0, "reapedWithinMs": reaped_after.as_secs_f64() * 1000.0, "launchedRunning": 1,
         "launchedAfterWaitingForTurn": waited, "launchedAfterPausedBeforeStart": process.launched(), "alive": runners_alive(&path).len()}));
 }
 
