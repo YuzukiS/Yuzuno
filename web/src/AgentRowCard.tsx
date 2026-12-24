@@ -1,7 +1,7 @@
 import { clockMs, islandTime, type IslandView, type IslandWait } from "./agent-island";
 import { IslandRing, islandText, stayText, stayTone, WAIT_ICONS, waitText } from "./AgentIsland";
 import type { ExecutorView } from "./executor-display";
-import { lifecycleText, routeCredential, type ExecutorLifecycle, type ExecutorRoute } from "./executor-lifecycle";
+import { lifecycleText, type ExecutorLifecycle, type ExecutorRoute } from "./executor-lifecycle";
 import { modelShort } from "./executor-routing";
 import { harnessName } from "./executor-routing-text";
 import { shortFingerprint } from "./routing-keys";
@@ -11,10 +11,6 @@ import { strings, useLanguage, type Language } from "./i18n";
 import { useMinute } from "./live-executors";
 import type { Agent } from "./types";
 import "./agent-row-card.css";
-
-/** A table's own entry for `key`, else undefined: a code Core gives is data, never one of the names every object has
- * (`constructor`, `__proto__`; YN-300). */
-const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 
 // The card's own words (YN-44); the rest are the island's. What Agents and
 // Core wrote is shown as it came.
@@ -59,13 +55,12 @@ export const cardText = strings({
   templateNone: "Template: none",
   route: (what: string) => `Route: ${what}`,
   routeWaiting: (from: string | null) => (from ? `Route: waiting for a candidate · from ${from}` : "Route: waiting for a candidate"),
-  // `why` null: Core's answer didn't say why (YN-300).
-  unrouted: (why: string | null) => why === null ? "Not routed" : own({
+  unrouted: (why: string) => ({
     none: "Not routed at its dispatch",
     fixed: "Not routed: its template is fixed",
     routingOff: "Not routed: routing was turned off while it waited; started on the host's login",
     noCandidate: "Not routed: no candidate was left for it; started on the host's login",
-  }, why) ?? `Not routed: ${why}`,
+  } as Record<string, string>)[why] ?? `Not routed: ${why}`,
   credLogin: "this host's login",
   credKey: (id: string) => `API key ${id}`,
   credPool: (n: number | null, fingerprint: string) => (n != null ? `claude-swap #${n} · ${fingerprint}` : `claude-swap · ${fingerprint}`),
@@ -110,12 +105,12 @@ export const cardText = strings({
   templateNone: "模板：无",
   route: (what) => `路由：${what}`,
   routeWaiting: (from) => (from ? `路由：在等一个候选 · 最早 ${from}` : "路由：在等一个候选"),
-  unrouted: (why) => why === null ? "未经路由" : own({
+  unrouted: (why) => ({
     none: "派发时没有经过路由",
     fixed: "未经路由：模板固定了工具和模型",
     routingOff: "未经路由：等候选时路由被关了，按主机的登录启动",
     noCandidate: "未经路由：没有能给它的候选了，按主机的登录启动",
-  }, why) ?? `未经路由：${why}`,
+  } as Record<string, string>)[why] ?? `未经路由：${why}`,
   credLogin: "主机的登录",
   credKey: (id) => `API key ${id}`,
   credPool: (n, fingerprint) => (n != null ? `claude-swap #${n} · ${fingerprint}` : `claude-swap · ${fingerprint}`),
@@ -127,36 +122,21 @@ export const cardText = strings({
 /** A route's time as the card writes it: "04:00", in the user's clock format and time zone. */
 const routeAt = timeFormatter({ hour: "2-digit", minute: "2-digit" });
 
-const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
-
-/**
- * What routing gave an executor, in a line (YN-57 S4b): "Route: OpenCode ·
- * deepseek-flash · API key deepseek-main". The route as Core's answer gave
- * it, which need not be whole (YN-300): a released executor's slim row leaves
- * its account out, and a newer Core may say a kind this page doesn't know.
- * What it doesn't say is left out, never guessed (the host's login) nor read
- * from another row; a kind this page doesn't know is no line (null). A
- * reason or a harness this page has no words for is said as it came. The
- * line is text, or null: never another value.
- */
-export function routeLine(route: ExecutorRoute, language: Language, time?: TimeDisplay): string | null {
+/** What routing gave an executor, in a line (YN-57 S4b): "Route: OpenCode · deepseek-flash · API key deepseek-main". */
+export function routeLine(route: ExecutorRoute, language: Language, time?: TimeDisplay): string {
   const t = cardText(language);
   // YN-70: the kind of work it was dispatched for goes last, whatever routing did.
-  const tier = named(route.tier) ? t.tier(route.tier, route.tierSource) : null;
-  const line = (what: string) => (tier ? `${what} · ${tier}` : what);
-  if (route.kind === "unrouted") return line(t.unrouted(named(route.why) ? route.why : null));
+  const tier = route.tier ? ` · ${t.tier(route.tier, route.tierSource)}` : "";
+  if (route.kind === "unrouted") return t.unrouted(route.why) + tier;
   if (route.kind === "waiting") {
-    const at = named(route.earliest) ? Date.parse(route.earliest) : NaN;
-    return line(t.routeWaiting(Number.isFinite(at) ? routeAt(time).format(at) : null));
+    const at = route.earliest ? Date.parse(route.earliest) : NaN;
+    return t.routeWaiting(Number.isFinite(at) ? routeAt(time).format(at) : null) + tier;
   }
-  if (route.kind !== "chosen") return null;
-  const c = routeCredential(route.credential);
-  const credential = !c ? null : c.kind === "apiKey" ? t.credKey(c.keyId) : c.kind === "codexHome" ? t.credHome(c.id)
+  const c = route.credential;
+  const credential = c.kind === "apiKey" ? t.credKey(c.keyId) : c.kind === "codexHome" ? t.credHome(c.id)
     : c.kind === "pool" ? t.credPool(c.account.number, shortFingerprint(c.account.fingerprint)) : t.credLogin;
-  const harness = named(route.harness) ? own(harnessName, route.harness) ?? route.harness : null;
-  const parts = [harness, named(route.model) ? modelShort(route.model) : null, named(route.effort) ? route.effort : null, credential, tier];
-  const what = parts.filter(Boolean).join(" · ");
-  return what ? t.route(what) : null;
+  return t.route([harnessName[route.harness as keyof typeof harnessName] ?? route.harness, modelShort(route.model ?? ""), route.effort, credential]
+    .filter(Boolean).join(" · ")) + tier;
 }
 
 /** Since when, as the card says it: "on its task for 1h12m", "waiting
@@ -236,8 +216,7 @@ export function AgentRowCard({ agent, island, executor, lifecycle, machine, badg
     // The template it was made from, and what routing gave it (YN-57 S4b): never a key's value or an email.
     const template = lifecycle.template;
     if (template) facts.push(template.id === "" ? t.templateNone : t.template(template.label || template.id));
-    const route = lifecycle.route ? routeLine(lifecycle.route, language, time) : null;
-    if (route) facts.push(route);
+    if (lifecycle.route) facts.push(routeLine(lifecycle.route, language, time));
     const by = lifecycle.dispatcher;
     const dispatched = by ? (by.kind === "user" ? states.byUser : states.byAgent(by.name || by.id)) : null;
     const pr = executor?.pr ? `${rows.pr(executor.pr.number)} · ${prText(executor.pr.status, rows)}` : null;

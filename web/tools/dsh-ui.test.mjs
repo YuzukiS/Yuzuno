@@ -151,10 +151,7 @@ async function type(page, label, text) {
   await tick();
 }
 const createButton = (page) => page.document.querySelector(".remote-create .primary-button");
-// The Agents created: New agent's check of its machine by itself (YN-293) is no create request.
-const posts = (page) => page.calls.filter((c) => c.method === "POST" && c.url.endsWith("/agents"));
-/** The line under the machine naming the key a DeepSeek Harness Agent runs with (YN-293's status area). */
-const keyLine = (page) => [...page.document.querySelectorAll(".create-status-line")].map((n) => n.textContent).find((t) => t.startsWith("Runs with")) ?? null;
+const posts = (page) => page.calls.filter((c) => c.method === "POST");
 async function submit(page) {
   const before = posts(page).length;
   page.document.querySelector("form.remote-create").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
@@ -211,7 +208,7 @@ test("a new DeepSeek Harness Agent runs on the Core host with a DeepSeek key and
     await until(() => group(page, "DeepSeek key"), "the keys");
     assert.deepEqual(offered(page, "DeepSeek key"), ["deepseek", "deepseek-team"], "DeepSeek's keys only");
     assert.equal(picked(page, "DeepSeek key"), "deepseek", "the first one, until another is chosen");
-    assert.equal(keyLine(page), "Runs with the DeepSeek key deepseek", "the key, under the machine");
+    assert.equal(page.document.querySelector(".create-auth").textContent, "Runs with the DeepSeek key deepseek", "the key, under the machine");
     // Its three levels, Ask you first unless chosen; never Read only, and none of Codex's or Claude's own.
     assert.deepEqual(offered(page, "Permissions"), ["ask", "auto", "full"]);
     assert.deepEqual(labels(page, "Permissions"), ["Ask you first", "Auto-approve", "Full access"]);
@@ -221,7 +218,7 @@ test("a new DeepSeek Harness Agent runs on the Core host with a DeepSeek key and
       "what it is, and Core's note of its version");
 
     await pick(page, "DeepSeek key", "deepseek-team");
-    assert.equal(keyLine(page), "Runs with the DeepSeek key deepseek-team");
+    assert.equal(page.document.querySelector(".create-auth").textContent, "Runs with the DeepSeek key deepseek-team");
     await pick(page, "Permissions", "auto");
     await type(page, "Name", "Dune");
     const body = await submit(page);
@@ -256,7 +253,7 @@ test("without a DeepSeek key that is set, the dialog says where to add one and c
       "DeepSeek Harness needs a DeepSeek key: add one in Settings → Accounts & keys.");
     // No key set: nothing to choose, and no key named under the machine.
     assert.equal(group(page, "DeepSeek key"), null);
-    assert.equal(keyLine(page), null);
+    assert.equal(page.document.querySelector(".create-auth"), null);
     await type(page, "Name", "Dune");
     assert.ok(createButton(page).disabled, "nothing to create with");
     page.document.querySelector("form.remote-create").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));

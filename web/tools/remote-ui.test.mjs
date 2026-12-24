@@ -263,9 +263,10 @@ test("adding a machine validates fields, saves only machine configuration, and s
       page.document.querySelector('[role="alert"]').textContent,
       /name.*SSH destination/,
     );
-    // Only the machine's own configuration is saved; checks of machines are apart (YN-293).
-    const saves = () => page.calls.filter((call) => call.init.method === "POST" && !call.url.endsWith("/auto-check"));
-    assert.equal(saves().length, 0);
+    assert.equal(
+      page.calls.filter((call) => call.init.method === "POST").length,
+      0,
+    );
     await value(page, input(page, "Machine name"), "Garden mini");
     await value(page, input(page, "SSH destination"), "mini-alias");
     await value(page, input(page, "Default working folder"), "/Users/me/work");
@@ -276,7 +277,7 @@ test("adding a machine validates fields, saves only machine configuration, and s
     );
     button(page, "Save machine").click();
     await tick();
-    const posts = saves();
+    const posts = page.calls.filter((call) => call.init.method === "POST");
     assert.equal(posts.length, 1);
     assert.deepEqual(posts[0].body, {
       name: "Garden mini",
@@ -287,124 +288,102 @@ test("adding a machine validates fields, saves only machine configuration, and s
     assert.equal(picked(page, "Where to work"), "mini-new");
     assert.equal(input(page, "Working folder").value, "/Users/me/work");
     assert.ok(page.document.querySelector("#new-ssh-machine") === null, "#new-ssh-machine is absent");
-    // Added and chosen: checked once by itself, and no check of the user's own.
-    await tick();
-    assert.equal(page.calls.filter((call) => call.url.endsWith("/machines/mini-new/auto-check")).length, 1);
-    assert.equal(page.calls.filter((call) => call.url.endsWith("/check")).length, 0);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
   }
 });
 
-// YN-293: New agent's status area. A machine is checked by itself (POST
-// /auto-check) as the form opens and when it is chosen; Check again is the
-// user's own check (POST /check). See machine-status-ui.test.mjs for the rest.
-const status = (page) => page.document.querySelector(".create-status");
-async function details(page) {
-  const toggle = status(page).querySelector(".create-status-more");
-  if (toggle.getAttribute("aria-expanded") !== "true") toggle.click();
-  await tick();
-  return Object.fromEntries([...status(page).querySelectorAll(".create-status-facts > div")]
-    .map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]));
-}
-const autoChecks = (page) => page.calls.filter((call) => call.init.method === "POST" && call.url.endsWith("/auto-check")).map((call) => call.url);
-const localCheck = (harnesses, at = new Date().toISOString()) => ({ machineId: "local", startedAt: at, checkedAt: at, durationMs: 20,
-  reachable: true, host: { hostname: "wsl-box", platform: "Linux", home: "/home/me", user: "me" }, harnesses });
-
-test("a late check cannot mark a newly selected machine as connected", async () => {
+test("a late connection check cannot mark a newly selected machine as connected", async () => {
   let resolveCheck;
   const page = mount((url) =>
-    url.endsWith("/machines/mini/auto-check")
+    url.endsWith("/check")
       ? new Promise((resolve) => {
           resolveCheck = resolve;
         })
-      : url.endsWith("/machines/local/auto-check")
-        ? localCheck([{ harness: "codex", supported: true, found: true, version: "codex-cli 0.162.1" }])
-        : undefined,
+      : undefined,
   );
   try {
     await createDialog(page);
     await pick(page, "Where to work", "mini");
+    button(page, "Test connection").click();
     await tick();
-    assert.match(status(page).textContent, /Checking…/);
-    assert.match(status(page).textContent, /Reaching Mac mini/);
+    assert.ok(button(page, "Checking…"));
     await pick(page, "Where to work", "local");
     resolveCheck({ machineId: "mini", startedAt: new Date().toISOString(), checkedAt: new Date().toISOString(),
       durationMs: 5, reachable: true, host: { hostname: "mini-host", platform: "Darwin", home: "/Users/test" },
       harnesses: [{ harness: "codex", supported: true, found: true, version: "test-version" }] });
     await tick();
-    // The late result belongs to the Mac mini; the Core host shows its own.
-    assert.doesNotMatch(status(page).textContent, /mini-host/);
-    assert.match((await details(page)).Connection, /^Core host · wsl-box · Linux · runs as me$/);
+    // The late result belongs to the Mac mini; the Core host stays unchecked,
+    // which New agent doesn't line up as a problem (R-102).
+    assert.equal(page.document.querySelector(".last-check"), null);
+    assert.doesNotMatch(page.document.body.textContent, /mini-host/);
     assert.equal(input(page, "Working folder").value, "/workspace");
     await pick(page, "Where to work", "mini");
-    assert.match((await details(page)).Connection, /^mini-host · Darwin · via mac-mini$/);
-    assert.deepEqual(autoChecks(page), ["/api/machines/local/auto-check", "/api/machines/mini/auto-check"], "each machine once");
+    assert.match(page.document.querySelector(".last-check").textContent, /Reached mini-host/);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
   }
 });
 
-test("New agent always shows the machine's status, the Core host's as an SSH machine's: the stored check while a new one runs, then that one, with Check again", async () => {
+test("New agent shows the stored last check the Machines page shows: an SSH machine's always, the Core host's when it found a problem, which can be tested again", async () => {
   const checkedAt = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  const coreCheck = (harnesses) => ({ machineId: "local", startedAt: checkedAt, checkedAt, durationMs: 20, reachable: true,
+    host: { hostname: "wsl-box", platform: "Linux", home: "/home/me" }, harnesses });
   const codexFound = { harness: "codex", supported: true, found: true, version: "codex-cli 0.162.0" };
-  const claudeMissing = { harness: "claude", supported: true, found: false, error: "Claude Code was not found on Core's PATH" };
-  const answers = {};
-  const page = mount((url, init) => {
-    const id = url.match(/\/machines\/([a-z]+)\/auto-check$/)?.[1];
-    if (id) return new Promise((resolve) => { answers[id] = resolve; });
-    if (url.endsWith("/machines/local/check") && init.method === "POST")
-      return localCheck([{ ...codexFound, version: "codex-cli 0.162.2" }, claudeMissing]);
-    return url.endsWith("/machines")
-      ? { machines: [{ ...local, lastCheck: localCheck([codexFound, claudeMissing], checkedAt) },
+  // A Core host whose stored check found nothing wrong shows no connection line.
+  const fine = mount((url) => url.endsWith("/machines") ? { machines: [{ ...local, lastCheck: coreCheck([codexFound]) }, remote] } : undefined);
+  try {
+    await createDialog(fine);
+    assert.equal(fine.document.querySelector(".last-check"), null, "the Core host is where Core runs");
+    assert.equal(button(fine, "Test connection"), undefined);
+    await pick(fine, "Where to work", "mini");
+    assert.match(fine.document.querySelector(".last-check").textContent, /Not checked yet/, "an SSH machine's line is always shown");
+    assert.deepEqual(fine.errors, []);
+  } finally {
+    fine.close();
+  }
+  const page = mount((url) =>
+    url.endsWith("/machines")
+      ? { machines: [{ ...local, lastCheck: coreCheck([codexFound,
+          { harness: "claude", supported: true, found: false, error: "Claude Code was not found on Core's PATH" }]) },
         { ...remote, lastCheck: { machineId: "mini", startedAt: checkedAt, checkedAt,
           durationMs: 900, reachable: false, error: "ssh: connect timed out",
           harnesses: [{ harness: "claude", supported: false, found: false }] } }] }
-      : undefined;
-  });
+      : url.endsWith("/machines/local/check")
+        ? { machineId: "local", startedAt: new Date().toISOString(), checkedAt: new Date().toISOString(), durationMs: 20,
+            reachable: true, host: { hostname: "wsl-box", platform: "Linux", home: "/home/me" },
+            harnesses: [{ harness: "codex", supported: true, found: true, version: "codex-cli 0.162.1" },
+              { harness: "claude", supported: true, found: false, error: "Claude Code was not found on Core's PATH" }] }
+        : undefined,
+  );
   try {
     await createDialog(page);
-    assert.ok(status(page), "the Core host has a status too");
-    assert.equal(status(page).dataset.checking, "true", "its stored check, quieter while a new one runs");
-    assert.match(status(page).textContent, /Codex · Core host/);
-    assert.match(status(page).textContent, /This check didn’t read Codex’s sign-in/);
+    assert.match(page.document.querySelector(".last-check").textContent, /Claude Code unavailable/, "a problem on the Core host is shown");
     await pick(page, "Where to work", "mini");
-    assert.equal(status(page).dataset.tone, "fail");
-    assert.match(status(page).textContent, /Couldn’t reach Mac mini; its tools and sign-in are known once it is reached\./);
-    assert.equal(status(page).querySelector(".create-status-reason").textContent, "ssh: connect timed out", "the reason is text, not only a tooltip");
-    answers.mini({ machineId: "mini", startedAt: checkedAt, checkedAt, durationMs: 900, reachable: false, error: "ssh: connect timed out", harnesses: [] });
-    await tick();
-    assert.match(status(page).querySelector(".create-status-time").textContent, /Checked 2 h ago/);
-    assert.equal(status(page).querySelector(".create-status-stale").textContent, "May be out of date", "old results are labelled, not called offline");
+    const stored = page.document.querySelector(".last-check").textContent;
+    assert.match(stored, /Couldn’t reach/);
+    assert.match(stored, /2 h ago/);
+    assert.match(stored, /May be out of date/, "old results are labelled, not called offline");
     await pick(page, "Where to work", "local");
-    answers.local(localCheck([{ ...codexFound, version: "codex-cli 0.162.1" }, claudeMissing]));
-    await tick();
-    let shown = await details(page);
-    assert.match(shown.Tool, /^codex-cli 0\.162\.1Also on this machine/);
-    assert.match(shown.Check, /checked on opening or switching$/);
-    assert.equal(status(page).querySelector(".create-status-stale"), null);
-    await pick(page, "Harness", "claude");
-    assert.match(status(page).textContent, /Claude Code isn’t usable on Core host:/);
-    assert.equal(status(page).querySelector(".create-status-reason").textContent, "Claude Code was not found on Core's PATH");
-    // Check again: the user's own check, as on the Machines page.
-    status(page).querySelector(".create-status-recheck").click();
+    button(page, "Test connection").click();
     await tick();
     await tick();
     assert.ok(page.calls.some((call) => call.url.endsWith("/machines/local/check") && call.init.method === "POST"));
-    await pick(page, "Harness", "codex");
-    shown = await details(page);
-    assert.match(shown.Tool, /^codex-cli 0\.162\.2/);
-    assert.match(shown.Check, /checked by you$/);
-    assert.deepEqual(autoChecks(page), ["/api/machines/local/auto-check", "/api/machines/mini/auto-check"]);
+    const fresh = page.document.querySelector(".last-check").textContent;
+    assert.match(fresh, /Reached wsl-box/);
+    assert.match(fresh, /Codex found · codex-cli 0.162.1/);
+    assert.match(fresh, /Claude Code unavailable/);
+    assert.match(fresh, /Claude Code: Claude Code was not found on Core's PATH/, "the reason is text, not only a tooltip");
+    assert.doesNotMatch(fresh, /out of date/);
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();
   }
 });
 
-test("a check in New agent that found a problem shows why, as text", async () => {
+test("a failed test in New agent shows why, where the user ran it", async () => {
   const now = new Date().toISOString();
   const results = {
     // A failed connection is a stored 200 result, not a request error.
@@ -417,30 +396,33 @@ test("a check in New agent that found a problem shows why, as text", async () =>
         { harness: "claude", supported: false, found: false }],
       defaultFolder: { path: "/Users/test/projects", error: "[Errno 2] No such file or directory: '/Users/test/projects'" } },
   };
+  let next = "unreachable";
   const page = mount((url, init) =>
-    url.endsWith("/machines/mini/auto-check") ? results.unreachable
-      : url.endsWith("/machines/mini/check") && init.method === "POST" ? results.folder : undefined,
+    url.endsWith("/machines/mini/check") && init.method === "POST" ? results[next] : undefined,
   );
   try {
     await createDialog(page);
     await pick(page, "Where to work", "mini");
+    button(page, "Test connection").click();
     await tick();
-    const lines = () => status(page).querySelector(".create-status-lines");
-    assert.match(lines().textContent, /Couldn’t reach Mac mini/);
-    const reason = lines().querySelector(".create-status-reason");
+    await tick();
+    const failed = page.document.querySelector(".last-check");
+    assert.match(failed.textContent, /Couldn’t reach/);
+    const reason = failed.querySelector(".last-check-error");
     assert.ok(reason, "the reason is rendered as its own text");
     assert.match(reason.textContent, /Could not resolve hostname host\.invalid/);
-    assert.equal(lines().getAttribute("role"), "status", "announced to assistive technology");
+    assert.equal(failed.getAttribute("role"), "status", "announced to assistive technology");
 
-    status(page).querySelector(".create-status-recheck").click();
+    next = "folder";
+    button(page, "Test connection").click();
     await tick();
     await tick();
-    const reached = lines().textContent;
-    assert.match(reached, /Codex isn’t usable on Mac mini:/);
-    assert.match(reached, /找不到指定的远程 Codex/);
+    const reached = page.document.querySelector(".last-check").textContent;
+    assert.match(reached, /Reached mini-host/);
+    assert.match(reached, /Codex unavailable/);
+    assert.match(reached, /Codex: 找不到指定的远程 Codex/);
     assert.match(reached, /Default folder \/Users\/test\/projects: \[Errno 2\] No such file or directory/);
-    assert.match((await details(page)).Connection, /^mini-host · Darwin · via mac-mini$/);
-    assert.equal(status(page).querySelector(".create-status-error"), null, "no request error was involved");
+    assert.ok(page.document.querySelector(".remote-field-error") === null, "no request error was involved");
     assert.deepEqual(page.errors, []);
   } finally {
     page.close();

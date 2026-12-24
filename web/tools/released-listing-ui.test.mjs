@@ -9,8 +9,6 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { uiTestBundle } from "./ui-test-bundle.mjs";
-import { closeTip, shownTip, tipLines } from "./tip-dom.mjs";
-import { slimRow } from "./slim-row.mjs";
 
 const dist = pathToFileURL(resolve(process.env.YUZUNO_UI_DIST || "dist") + "/");
 const index = await readFile(new URL("index.html", dist), "utf8");
@@ -26,23 +24,20 @@ async function until(check, label) {
 
 const base = { cwd: "/w", model: "m", color: "sage", createdAt: "", updatedAt: "", unreadCount: 0, pendingCount: 0, reviewedSeq: 0, harness: "codex" };
 const working = { ...base, id: "a", name: "Mori", goal: "Keep it green", status: "working", lastSeq: 10, rev: 10, settings: {}, lastMessage: "On it" };
-// What routing gave it (YN-300): Core's full row says its account; its slim row leaves the account out.
-const route = { kind: "chosen", candidate: "c-cl", harness: "claude", model: "opus", tier: "strong", tierSource: "lead" };
 const releasedFull = { ...base, id: "r", name: "Released one", goal: "Ship the slice", kind: "executor", status: "idle", closedAt: "then",
-  lastSeq: 5, rev: 5, settings: {}, lastMessage: "Done", releasedAt: "then",
-  executor: { state: "archived", agentId: "r", since: "then", route: { ...route, credential: { kind: "pool", account: { fingerprint: "0f1e2d3c4b5a6978", number: 2 } } } } };
+  lastSeq: 5, rev: 5, settings: {}, lastMessage: "Done", releasedAt: "then", executor: { state: "archived", since: "then" } };
 // Another Workspace's Agent with the same id (a Core restored from a backup), and fields of its own.
-const releasedOther = { ...releasedFull, name: "Released two", goal: "Another workspace's goal", lastMessage: "Other",
-  executor: { ...releasedFull.executor, route: { ...route, credential: { kind: "apiKey", keyId: "other-workspace-key" } } } };
+const releasedOther = { ...releasedFull, name: "Released two", goal: "Another workspace's goal", lastMessage: "Other" };
+const releasedSlim = { id: "r", name: "Released one", kind: "executor", harness: "codex", status: "idle", color: "sage", createdAt: "", updatedAt: "",
+  closedAt: "then", releasedAt: "then", rev: 5, lastSeq: 5, reviewedSeq: 0, pendingCount: 0, unreadCount: 0, cwd: "/w",
+  executor: { state: "archived", since: "then" }, listing: "slim" };
 
 /**
  * slim: Core sends released executors slim. listing(ctx): Core's answer to `/api/agents/r/listing` (a body, or a
  * promise of one; a rejected one is a 500), ctx = { workspace, n }; by default the open Workspace's full row.
  * The open Workspace is `state.workspace` ("w" unless a test switches it); "w2" has its own Agent "r".
- * row(ctx): the list's row for "r", ctx = { workspace, full, n } (n: the list's read, 1 first); by default its slim
- * row, or with `slim` false its full row.
  */
-async function mount({ slim, listing = null, row = null }) {
+async function mount({ slim, listing = null }) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
@@ -56,7 +51,7 @@ async function mount({ slim, listing = null, row = null }) {
   // The released executor was the one open last time, in each Workspace.
   w.localStorage.setItem("yuzuno.selected.w", JSON.stringify("r"));
   w.localStorage.setItem("yuzuno.selected.w2", JSON.stringify("r"));
-  const state = { workspace: "w", listings: 0, lists: 0 };
+  const state = { workspace: "w", listings: 0 };
   const streams = [];
   w.EventSource = class {
     constructor() { this.readyState = 0; streams.push(this); }
@@ -71,8 +66,7 @@ async function mount({ slim, listing = null, row = null }) {
     const full = other ? releasedOther : releasedFull;
     let body = {};
     if (path === "/api/workspace" && headers.get("x-yuzuno-listing") === "slim" || path === "/api/workspace" && !slim) {
-      const ctx = { workspace: state.workspace, full, n: ++state.lists };
-      body = { agents: [{ ...working }, row ? row(ctx) : slim ? slimRow(full) : { ...full }], runtime: { connected: true }, defaultCwd: "/w",
+      body = { agents: [{ ...working }, slim ? { ...releasedSlim, name: full.name } : { ...full }], runtime: { connected: true }, defaultCwd: "/w",
         workspace: { id: state.workspace }, ...(slim ? { listing: "slim" } : {}) };
     } else if (path === "/api/agents/r/listing") {
       const ctx = { workspace: state.workspace, n: ++state.listings };
@@ -95,29 +89,7 @@ async function mount({ slim, listing = null, row = null }) {
   const count = (path) => calls.filter((c) => c.path === path).length;
   const send = (data) => streams.at(-1)?.onmessage?.({ data: JSON.stringify(data), lastEventId: "" });
   const button = (text) => [...d.querySelectorAll("button")].find((b) => b.textContent.trim() === text);
-  // The list read again, as after Core's reset.
-  const reread = async () => {
-    const lists = count("/api/workspace");
-    const stream = streams.at(-1);
-    stream.readyState = 1;
-    stream.onopen?.({});
-    send({ type: "reset", refresh: true, reason: "new" });
-    await until(() => count("/api/workspace") > lists, "the list read again");
-    await pause(300);
-  };
-  // Its row's card, opened as the keyboard does; first, that the page is still drawn (YN-300).
-  const card = async (id = "r") => {
-    const link = d.querySelector(`.agent-list article[data-agent-id="${id}"] .agent-select`);
-    assert.ok(link, `${id}: its row is listed`);
-    d.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
-    link.focus();
-    await until(() => shownTip(w) || d.querySelector(".app-recovery"), `${id}: its card, or the page failing`);
-    assert.equal(!!d.querySelector(".app-recovery"), false, `${id}: the page stays when its card opens, not its recovery screen`);
-    const lines = tipLines(shownTip(w));
-    await closeTip(w, link);
-    return lines;
-  };
-  return { w, d, calls, count, errors, heading, send, streams, state, button, reread, card, close: () => w.close() };
+  return { w, d, calls, count, errors, heading, send, streams, state, button, close: () => w.close() };
 }
 
 test("the list is read slim and a released executor opened is read whole once, its full row kept through later reads (YN-221 S4)", async () => {
@@ -210,80 +182,5 @@ test("another Workspace's rows with the same id are never used, and a late answe
     assert.deepEqual(q.errors, []);
   } finally {
     q.close();
-  }
-});
-
-// YN-300: the card of a released executor's row says what routing gave it as far as the row says it. Its slim row
-// leaves the account out, and so does the row made from it and a full row (withListing): the card says what it runs,
-// never an account a row read before had, nor the host's login in its place, and reads nothing for it.
-const SLIM_ROUTE = "Route: Claude Code · opus · strong work (lead)";
-const FULL_ROUTE = "Route: Claude Code · opus · claude-swap #2 · 0f1e2d3c · strong work (lead)";
-const routeOf = (lines) => lines.filter((line) => line.startsWith("Route:"));
-const noAccount = /claude-swap|0f1e2d3c|API key|other-workspace-key|this host's login/;
-
-test("an older Core's full row: the released executor's card says its account (YN-300, the control)", async () => {
-  const p = await mount({ slim: false });
-  try {
-    await until(() => p.heading().includes("Released one"), "the released executor's conversation");
-    assert.deepEqual(routeOf(await p.card()), [FULL_ROUTE]);
-    assert.deepEqual(p.errors, []);
-  } finally {
-    p.close();
-  }
-});
-
-test("a released executor opened, and the list read again: its card says what it runs without an account, and reads nothing more (YN-300)", async () => {
-  const p = await mount({ slim: true });
-  try {
-    await until(() => p.heading().includes("Released one"), "opened, its full row read");
-    const reads = () => p.calls.filter((c) => c.path.startsWith("/api/agents/r")).length;
-    const before = reads();
-    const opened = await p.card();
-    assert.deepEqual(routeOf(opened), [SLIM_ROUTE], `opened: ${opened.join(" | ")}`);
-    assert.doesNotMatch(opened.join("\n"), noAccount);
-    assert.equal(reads(), before, "its card read nothing");
-    await p.reread();
-    const again = await p.card();
-    assert.deepEqual(routeOf(again), [SLIM_ROUTE], `read again: ${again.join(" | ")}`);
-    assert.doesNotMatch(again.join("\n"), noAccount);
-    assert.equal(p.count("/api/agents/r/listing"), 1, "its full row read once, when it was opened");
-    assert.deepEqual(p.errors, []);
-  } finally {
-    p.close();
-  }
-});
-
-test("an executor at work, then released: its card says its account while its row is whole, then what it runs without one (YN-300)", async () => {
-  const running = { ...releasedFull, closedAt: null, releasedAt: null, executor: { ...releasedFull.executor, state: "running" } };
-  const p = await mount({ slim: true, row: ({ n }) => (n === 1 ? structuredClone(running) : slimRow(releasedFull)) });
-  try {
-    await until(() => p.heading().includes("Released one"), "its conversation");
-    assert.deepEqual(routeOf(await p.card()), [FULL_ROUTE], "at work: its full row's account");
-    await p.reread();
-    const released = await p.card();
-    assert.deepEqual(routeOf(released), [SLIM_ROUTE], `released: ${released.join(" | ")}`);
-    assert.doesNotMatch(released.join("\n"), noAccount, "not the account its row had while it worked");
-    assert.equal(p.count("/api/agents/r/listing"), 0, "nothing read for it: its last whole row stands in");
-    assert.deepEqual(p.errors, []);
-  } finally {
-    p.close();
-  }
-});
-
-test("another Workspace's Agent with the same id: its card never says the account of the first's row (YN-300)", async () => {
-  const p = await mount({ slim: true });
-  try {
-    await until(() => p.heading().includes("Released one"), "w's Agent, opened");
-    assert.deepEqual(routeOf(await p.card()), [SLIM_ROUTE]);
-    p.state.workspace = "w2";
-    await p.reread();
-    await until(() => p.heading().includes("Released two"), "w2's Agent, opened from its own row");
-    const other = await p.card();
-    assert.deepEqual(routeOf(other), [SLIM_ROUTE], `w2: ${other.join(" | ")}`);
-    assert.doesNotMatch(other.join("\n"), noAccount, "neither w's account nor its own, which its slim row left out");
-    assert.deepEqual(p.calls.filter((c) => c.path === "/api/agents/r/listing").map((c) => c.workspace), ["w", "w2"], "each its own row, once");
-    assert.deepEqual(p.errors, []);
-  } finally {
-    p.close();
   }
 });

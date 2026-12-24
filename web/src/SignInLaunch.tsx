@@ -18,7 +18,6 @@ import { BadgeCheck, ChevronDown, ChevronRight, CircleAlert, Copy, ExternalLink,
 import { errorText, HttpError } from "./api";
 import { moment } from "./claude-sign-in";
 import { codexView, codexWords } from "./codex-account";
-import { STALE_AFTER_MS } from "./machine-checks";
 import { Modal } from "./components";
 import type { Language } from "./i18n";
 import type { WorkspaceMachine } from "./RemoteCreateAgent";
@@ -126,13 +125,6 @@ type LaunchProps = {
   who: string;
   language: Language;
   onSignedIn?: () => void;
-  /** Whether the button is offered (YN-293). Not offered, nothing shows but a
-   * sign-in already running, which is read all the same. */
-  offer?: boolean;
-  /** What the button says: a sign-in (`signIn`), or on a machine's page
-   * another account for one signed in (`switch`) or one not known to need it
-   * (`anyway`), quieter. */
-  ask?: "signIn" | "switch" | "anyway";
 };
 
 /**
@@ -147,7 +139,7 @@ export function SignInLaunch(props: LaunchProps) {
   return <MachineSignIn key={`${props.harness}:${props.machineId}`} {...props} />;
 }
 
-function MachineSignIn({ machineId, machineName, harness, who, language, onSignedIn, offer = true, ask = "signIn" }: LaunchProps) {
+function MachineSignIn({ machineId, machineName, harness, who, language, onSignedIn }: LaunchProps) {
   const t = launchWords(language);
   const { launch, takesCode, error, setError, refresh, ticket, put } = useLaunch(machineId, harness);
   // Where a Claude sign-in can come back by itself: a page served on the Core
@@ -436,12 +428,12 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
           <button type="button" className="quiet-button" onClick={show}>{t.view}</button>
           <button type="button" className="quiet-button" disabled={busy} onClick={() => void stop()}>{t.cancel}</button>
         </span>
-      ) : offer ? (
-        <button type="button" className={ask === "signIn" ? "secondary-button" : "quiet-button"} data-sign-in="open" onClick={show}>
+      ) : (
+        <button type="button" className="secondary-button" data-sign-in="open" onClick={show}>
           <KeyRound size={14} aria-hidden="true" />
-          {ask === "switch" ? t.switchAccount : ask === "anyway" ? t.signInAnyway : t.open[harness]}
+          {t.open[harness]}
         </button>
-      ) : null}
+      )}
       <Modal open={open} onOpenChange={showing} title={title} description={who} closeLabel={t.close} className="sign-in-dialog">
         <div data-sign-in="dialog" data-phase={consent || !launch ? "consent" : launch.phase}>
           {body}
@@ -452,16 +444,14 @@ function MachineSignIn({ machineId, machineName, harness, who, language, onSigne
   );
 }
 
-/** A machine's Codex login on its page, where its check found Codex, with
- * its details (New agent says it in its status, MachineStatus). What its
- * last check read (YN-283): how it is signed in, the plan and week of a
- * ChatGPT login, or why that is unknown; showing it starts nothing.
- * Contained machines run no Codex. Its button follows what was read
- * (YN-293): signed out at a check under an hour old, a sign-in; signed in,
- * another account; unknown, or signed out at an older check, a sign-in
- * anyway; not read, none. */
+/** A machine's Codex login, where its check found Codex: on the machine's
+ * page with its details, in New agent without. What its last check read
+ * (YN-283): how it is signed in, the plan and week of a ChatGPT login, or
+ * why that is unknown; showing it starts nothing. Contained machines run no
+ * Codex. */
 type CodexProps = {
   machine: WorkspaceMachine;
+  place?: "detail" | "create";
   language: Language;
   now?: number;
   onChanged?: () => void;
@@ -480,7 +470,7 @@ export function CodexSignIn(props: CodexProps) {
   return <CodexSection key={props.machine.id} {...props} />;
 }
 
-function CodexSection({ machine, language, now = Date.now(), onChanged }: CodexProps) {
+function CodexSection({ machine, place = "detail", language, now = Date.now(), onChanged }: CodexProps) {
   const t = launchWords(language);
   const w = codexWords(language);
   const [open, setOpen] = useState(false);
@@ -489,8 +479,6 @@ function CodexSection({ machine, language, now = Date.now(), onChanged }: CodexP
   if (!check || !codex || !codexSignInRead(machine)) return null;
   const who = [machine.name, check.host?.user].filter(Boolean).join(" · ");
   const view = codexView(check, machine.name, language, now);
-  const fresh = !!view.checkedAt && now - Date.parse(view.checkedAt) <= STALE_AFTER_MS;
-  const ask = view.signedOut ? (fresh ? "signIn" : "anyway") : view.state === "signedIn" ? "switch" : view.state === "unknown" ? "anyway" : null;
   return (
     <section className="claude-sign-in" data-sign-in="codex" data-codex-account={codex.account?.state ?? "unread"} aria-label={t.codexTitle}>
       <div className="claude-sign-in-summary">
@@ -504,26 +492,29 @@ function CodexSection({ machine, language, now = Date.now(), onChanged }: CodexP
       </div>
       {machine.contained ? <p>{t.codexContained}</p> : (
         <>
-          <p>{view.line}</p>
+          <p>{view.line}{place === "create" && !view.named ? ` · ${machine.name}` : ""}</p>
           <div className="claude-sign-in-buttons">
-            <SignInLaunch machineId={machine.id} machineName={machine.name} harness="codex" who={who} language={language}
-              onSignedIn={onChanged} offer={!!ask} ask={ask ?? undefined} />
+            <SignInLaunch machineId={machine.id} machineName={machine.name} harness="codex" who={who} language={language} onSignedIn={onChanged} />
           </div>
-          <button type="button" className="quiet-button claude-sign-in-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-            {w.more}
-          </button>
-          {open && (
-            <dl className="machine-facts claude-sign-in-facts">
-              {view.facts.map(([label, value]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <Tip content={<TipText value={value} />} size="wide" cut>
-                    <dd>{value}</dd>
-                  </Tip>
-                </div>
-              ))}
-            </dl>
+          {place === "detail" && (
+            <>
+              <button type="button" className="quiet-button claude-sign-in-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+                {open ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
+                {w.more}
+              </button>
+              {open && (
+                <dl className="machine-facts claude-sign-in-facts">
+                  {view.facts.map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <Tip content={<TipText value={value} />} size="wide" cut>
+                        <dd>{value}</dd>
+                      </Tip>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </>
           )}
         </>
       )}

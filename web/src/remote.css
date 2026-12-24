@@ -32,6 +32,14 @@
   color: var(--green);
   flex-shrink: 0;
 }
+/* The chosen machine's last check, with the button that runs a new one. */
+.remote-machine-status {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
 .remote-machine-editor {
   margin: 12px 0 22px;
   padding: 17px;
@@ -194,6 +202,10 @@
   .remote-machine-editor {
     padding: 13px;
   }
+  .remote-machine-status {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
 }
 
 /* ---- New agent (R-102, YN-284): the usual path short ----
@@ -229,237 +241,46 @@
   background: var(--surface-soft);
   overflow-wrap: anywhere;
 }
-/* Under the machine: its status (YN-293), then DeepSeek Harness's key notes. */
+/* Under the machine: its connection when it matters, then its sign-in. */
 .create-machine-state {
   display: grid;
   gap: 8px;
   margin-top: 10px;
 }
+.create-machine-state > .remote-machine-status,
 .create-machine-state > .remote-field-note {
   margin-top: 0;
 }
-/* The chosen machine's status: one compact area for every machine. Two type
-   sizes only, the form's own (its labels' and .field-hint's); the rest is
-   weight and colour. */
-.create-status {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-  padding: 8px 10px 8px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--paper);
-}
-.create-status[data-tone="fail"] {
-  border-color: #e7c9bc;
-  background: #fbf1ec;
-}
-:root[data-theme="dark"] .create-status[data-tone="fail"] {
-  border-color: #6b4a3d;
-  background: #36291f;
-}
-.create-status[data-tone="warn"] {
-  border-color: color-mix(in srgb, var(--yellow) 55%, var(--line));
-}
-.create-status-head {
+.create-auth {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
-  min-height: 30px;
-}
-/* The dot and the title, kept together: the title wraps beside the dot before
-   it would leave the dot alone on a line, and the time and Check again go under
-   them first. The dot is one title line high, so it sits on the first line. */
-.create-status-who {
-  display: flex;
-  flex: 1 1 12em;
-  align-items: flex-start;
   gap: 8px;
-  min-width: 0;
-  font-size: calc(10px + var(--font-adjust, 3px));
+  min-height: 30px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
   line-height: 1.5;
 }
-.create-status-mark {
+.create-auth[data-state="quiet"] {
+  border-color: transparent;
+  padding-left: 0;
+  padding-right: 0;
+}
+.create-auth-icon {
   display: inline-flex;
   flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 1.5em;
   color: var(--text-quiet);
 }
-.create-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--text-quiet);
+.create-auth[data-state="ok"] .create-auth-icon {
+  color: var(--green);
 }
-.create-status[data-tone="ok"] .create-status-dot {
-  background: var(--green);
-}
-.create-status[data-tone="warn"] .create-status-dot {
-  background: var(--yellow);
-}
-.create-status[data-tone="fail"] .create-status-dot {
-  background: var(--coral);
-}
-.create-status-title {
+.create-auth-text {
+  min-width: 0;
   flex: 1 1 auto;
-  min-width: 0;
-  color: var(--ink);
-  font-weight: 560;
   overflow-wrap: anywhere;
-}
-.create-status-title small {
-  color: var(--text-quiet);
-  font-size: inherit;
-  font-weight: 400;
-}
-.create-status-side {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px 4px;
-  margin-left: auto;
-}
-.create-status-time {
-  color: var(--text-quiet);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.create-status-time.checking {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--text-secondary);
-}
-.create-status-stale {
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--accent-wash);
-  color: var(--accent-ink);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  white-space: nowrap;
-}
-.remote-create .create-status-recheck {
-  margin-right: -4px;
-}
-.create-status-body,
-.create-status-lines {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.create-status-body {
-  padding-left: 22px;
-}
-.create-status-line {
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: calc(10px + var(--font-adjust, 3px));
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-.create-status-line strong {
-  color: var(--ink);
-  font-weight: 550;
-}
-/* Checking again: the result before it stays, quieter, until the answer. */
-.create-status[data-checking] .create-status-line {
-  opacity: 0.55;
-}
-/* A reason as Core or SSH gave it, often in Chinese: the app's own Han font
-   before the generic monospace, which has none on many systems. */
-.create-status-reason {
-  display: block;
-  margin: 0;
-  color: var(--text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, "Yuzuno Han", monospace;
-  font-size: calc(9px + var(--font-adjust, 3px));
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.create-status-error {
-  margin: 0;
-  color: var(--coral);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  line-height: 1.55;
-  overflow-wrap: anywhere;
-}
-.create-status-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-/* Nothing offered and no sign-in running: no row. */
-.create-status-actions:empty {
-  display: none;
-}
-.create-status-actions .secondary-button {
-  min-height: 30px;
-  padding: 6px 12px;
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-.create-status-actions .sign-in-going {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  color: var(--text-secondary);
-  font-size: calc(10px + var(--font-adjust, 3px));
-}
-.remote-create .create-status-more {
-  justify-self: start;
-  margin-left: -6px;
-  color: var(--text-quiet);
-  font-size: calc(9px + var(--font-adjust, 3px));
-}
-/* Details: one grid for every row, so the labels' column is as wide as the
-   widest label in this language and text size, and every value starts at the
-   same edge, a stable gap after it. A value wraps in its own column. */
-.create-status-facts {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 7px 14px;
-  margin: 2px 0;
-  padding: 8px 10px;
-  border-radius: 7px;
-  background: var(--surface-soft);
-  font-size: calc(9px + var(--font-adjust, 3px));
-  line-height: 1.55;
-}
-.create-status-facts > div {
-  display: contents;
-}
-.create-status-facts dt {
-  color: var(--text-quiet);
-  font-weight: 550;
-  white-space: nowrap;
-}
-.create-status-facts dd {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  margin: 0;
-  color: var(--text-secondary);
-  overflow-wrap: anywhere;
-}
-.create-status-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-}
-.create-status-chips > span:first-child,
-.create-status-note {
-  color: var(--text-quiet);
-}
-.create-status-chips .harness-chip {
-  font-size: 0.9em;
 }
 .create-folder-source {
   margin-top: -1px;
@@ -620,22 +441,6 @@
 }
 /* A phone: the summary goes under its title. */
 @media (max-width: 520px) {
-  .create-status-body {
-    padding-left: 0;
-  }
-  /* Each label over its value. */
-  .create-status-facts {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .create-status-facts > div {
-    display: grid;
-    gap: 2px;
-    min-width: 0;
-  }
-  .create-status-facts dt {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
   .create-dialog .create-advanced-toggle {
     grid-template-columns: minmax(0, 1fr) auto;
   }

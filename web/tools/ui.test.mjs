@@ -4266,12 +4266,11 @@ test("desktop presentation keeps requests, events, and artifacts on the configur
     page.document.querySelector('[aria-label="Close dialog"]').click();
     page.document.querySelector('[aria-label="Create agent"]').click();
     await pause();
-    // The Core host, named as such, with its status: the harness and machine, and Check again (YN-293).
+    // The Core host, named as such, with the login a new Agent uses there.
     assert.match(
       page.document.querySelector('[role="dialog"]').textContent,
-      /Core host.*Codex · Core host.*Check again/,
+      /Core host.*Uses the Codex login on your Core host/,
     );
-    assert.ok(page.calls.some((call) => call.url === "/api/machines/local/auto-check"), "checked by itself, on the same origin");
   } finally {
     page.close();
   }
@@ -6314,8 +6313,7 @@ async function sendDraft(page, text) {
   await pause();
   return composer;
 }
-// What was sent: New agent's check of its machine by itself (YN-293) is no message or Turn.
-const posts = (page) => page.calls.filter((r) => r.init.method === "POST" && !r.url.endsWith("/auto-check")).map((r) => r.url);
+const posts = (page) => page.calls.filter((r) => r.init.method === "POST").map((r) => r.url);
 
 test("a Codex Agent's /compact asks Codex itself to compact and is never sent as a message", async () => {
   const page = await mount({ harness: "codex" });

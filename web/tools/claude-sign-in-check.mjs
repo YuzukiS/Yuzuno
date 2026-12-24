@@ -465,9 +465,42 @@ try {
       await card.screenshot({ path: resolve(output, `${language}-${width}-card.png`) });
       await page.screenshot({ path: resolve(output, `${language}-${width}-conversation.png`) });
       await context.close();
-      // New agent says the chosen machine's login in its status area (YN-293), checked
-      // with its own fixtures, and its check of the machine, by machine-status-browser.mjs.
-      check(`${label}: each machine's line, a machine's sign-in and Codex login with their details, and a failed Turn's card lay out; the words show once; from this device Claude's sign-in says it can't be done here and starts nothing`);
+      // New agent (the form of R-102) on Codex: the chosen machine's own Codex login, and another's once
+      // it is chosen; on Claude Code, that machine's Claude login with its sign-in; one login row each
+      // time, and the name typed first kept throughout.
+      ({ page, context } = await open({ language, width, selected: "lead" }));
+      await page.locator(`.rail-actions button[aria-label="${t.create}"]`).first().click();
+      const form = page.locator('[role="dialog"] form.remote-create');
+      const draft = form.locator("input").first();
+      await draft.fill("Draft kept");
+      const created = form.locator('[data-sign-in="codex"]');
+      const rows = form.locator('.create-machine-state :is(.create-auth, [data-sign-in="codex"], [data-claude-sign-in="create"])');
+      await codexShown(created, t.codex.local, `${label} New agent on local`, " · Core host");
+      assert.equal(await rows.count(), 1, `${label} New agent on local: one login row`);
+      await form.locator('label.choice-chip[data-value="mini"]').click();
+      await form.locator('[data-sign-in="codex"][data-codex-account="signedOut"]').waitFor({ timeout: 10_000 });
+      // Its line already names the machine: not named twice.
+      await codexShown(created, t.codex.mini, `${label} New agent on mini`);
+      assert.equal(await rows.count(), 1, `${label} New agent on mini: one login row`);
+      await created.scrollIntoViewIfNeeded();
+      await noOverflow(created, `${label} New agent`);
+      await page.locator('[role="dialog"]').first().screenshot({ path: resolve(output, `${language}-${width}-new-agent.png`) });
+      await form.locator('label.choice-chip[data-value="claude"]').click();
+      const claudeRow = form.locator('[data-claude-sign-in="create"]');
+      await claudeRow.waitFor({ timeout: 10_000 });
+      assert.match((await claudeRow.locator("p").first().textContent()).trim(), / · Lab mini$/, `${label} New agent, Claude Code on mini: its machine`);
+      assert.equal(await claudeRow.locator('[data-sign-in="open"]').count(), 1, `${label} New agent, Claude Code on mini: its sign-in`);
+      assert.equal(await rows.count(), 1, `${label} New agent, Claude Code on mini: one login row`);
+      await claudeRow.scrollIntoViewIfNeeded();
+      await noOverflow(claudeRow, `${label} New agent, Claude Code`);
+      await page.locator('[role="dialog"]').first().screenshot({ path: resolve(output, `${language}-${width}-new-agent-claude.png`) });
+      await form.locator('label.choice-chip[data-value="codex"]').click();
+      await form.locator('label.choice-chip[data-value="local"]').click();
+      await codexShown(created, t.codex.local, `${label} New agent back on local`, " · Core host");
+      assert.equal(await claudeRow.count(), 0, `${label} New agent back on Codex: no Claude row`);
+      assert.equal(await draft.inputValue(), "Draft kept", `${label} New agent: the name typed is kept through each change`);
+      await context.close();
+      check(`${label}: each machine's line, a machine's sign-in and Codex login with their details, New agent's machine's Codex or Claude login (one row, following the machine and runner chosen, the draft kept), and a failed Turn's card lay out; the words show once; from this device Claude's sign-in says it can't be done here and starts nothing`);
       // The isolated preview's Core, which takes the code: the link and the code, from this device.
       ({ page, context } = await open({ language, width, selected: "lead", takesCode: true }));
       await page.locator(".workspace-settings").first().click();
