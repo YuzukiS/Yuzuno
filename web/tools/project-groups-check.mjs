@@ -141,7 +141,7 @@ const layout = (page) =>
         key: g.dataset.group,
         style: [...g.classList].find((c) => /^project-group-(headers|cards|bands)$/.test(c)),
         name: g.querySelector(".project-group-name")?.textContent,
-        expanded: g.querySelector(".project-group-toggle")?.getAttribute("aria-expanded"),
+        expanded: g.querySelector(".project-group-fold")?.getAttribute("aria-expanded"),
         count: g.querySelector(".project-group-count")?.textContent,
         summary: g.querySelector(".project-group-summary")?.getAttribute("aria-label") || null,
         rows: [...g.querySelectorAll(".agent-row")].map((r) => r.dataset.agentId),
@@ -152,7 +152,10 @@ const layout = (page) =>
     };
   });
 const group = (page, name) => page.locator(".agent-list > .project-group", { has: page.locator(".project-group-name", { hasText: new RegExp(`^${name}$`) }) });
-const toggle = (page, name) => group(page, name).locator(".project-group-toggle");
+// A group folds by its arrow (`.project-group-fold`, aria-expanded); its name (`.project-group-toggle`) opens its
+// Project's page and folds nothing (YN-86 §2.3 A, R-58). Pressed on the name, this check saw no fold and failed as
+// "102 → 102" (YN-304 L-03).
+const toggle = (page, name) => group(page, name).locator(".project-group-fold");
 const settled = (page, name, folded) =>
   page.waitForFunction(
     ({ name, folded }) => {
@@ -200,6 +203,10 @@ try {
   // Folding animates, says what the group holds, and takes the rows out of
   // the tab order.
   const full = seen.groups[1].height;
+  const named = await group(page, "Paper notes").locator(".project-group-toggle").evaluate((el) => ({ expanded: el.getAttribute("aria-expanded"), label: el.getAttribute("aria-label") }));
+  const fold = await toggle(page, "Paper notes").evaluate((el) => ({ controls: el.getAttribute("aria-controls"), body: el.closest(".project-group").querySelector(".project-group-body").id }));
+  assert.ok(named.expanded === null && /^Open Paper notes\b/.test(named.label ?? ""), `the name opens the project and is no fold: ${JSON.stringify(named)}`);
+  assert.ok(fold.controls && fold.controls === fold.body, `the arrow folds its own group: ${JSON.stringify(fold)}`);
   assert.match(await page.locator(".project-group-body").first().evaluate((el) => getComputedStyle(el).transitionProperty), /grid-template-rows/);
   await toggle(page, "Paper notes").click();
   const midway = [];
@@ -275,7 +282,7 @@ try {
   seen = await layout(page);
   assert.ok(seen.groups.length === 0 && seen.flat.join() === "hana", `one match, one group: no heading: ${JSON.stringify(seen)}`);
   await page.getByRole("textbox", { name: "Search agents" }).fill("a");
-  await page.waitForFunction(() => [...document.querySelectorAll(".project-group-toggle")].every((t) => t.getAttribute("aria-expanded") === "true"));
+  await page.waitForFunction(() => [...document.querySelectorAll(".project-group-fold")].every((t) => t.getAttribute("aria-expanded") === "true"));
   await page.getByRole("button", { name: "Open Hana", exact: true }).click();
   await page.getByRole("button", { name: "Close search" }).click();
   await settled(page, "Paper notes", false);
