@@ -307,7 +307,8 @@ try {
     return value;
   };
   assert.equal(await projectOf(page.getByRole("button", { name: "New agent in Paper notes" })), "p2");
-  assert.equal(await projectOf(page.getByRole("button", { name: "New agent in No project" })), "");
+  // No project's + is named for what it makes (ProjectGroups.tsx newWithout), not "New agent in No project".
+  assert.equal(await projectOf(page.getByRole("button", { name: "New agent without a project", exact: true })), "");
   assert.equal(await projectOf(page.getByRole("button", { name: "New agent in yuzuno-next" })), "p1");
   assert.equal(await projectOf(page.getByRole("button", { name: "Create agent", exact: true })), "");
   // Four openings, each checking the one machine at most once (YN-293 §3).
