@@ -19,14 +19,14 @@ import { scrollWithinHome } from "./HomeJumps";
 import { homeFileUrl, type HomeFile } from "./home-files";
 import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
-import { readRequestUpdates, type Deliverable, type ProjectRequest, type RequestUpdates } from "./project-talk-api";
+import { readRequestUpdates, type AutoClosed, type Deliverable, type ProjectRequest, type RequestUpdates } from "./project-talk-api";
 import { threadEntries, updateEntries, type ThreadUpdate } from "./request-updates";
 import { AcceptSuggestions } from "./AcceptSuggestions";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  askTitle, askUnits, authorOf, deckUnits, followMarks, followUpNote, hasDetail, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact,
+  askTitle, askUnits, autoClosedOf, authorOf, deckUnits, followMarks, followUpNote, hasDetail, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact,
   type BlockFollowUp, type BlockGroup, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
 import { ReplyDetail } from "./ReplyDetail";
@@ -106,7 +106,12 @@ export const blockText = strings(
       working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
       by: (name: string) => `by ${name}`,
-      settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you" } as Record<Settle, string>,
+      settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you", closed: "Closed on its own" } as Record<Settle, string>,
+      /** Why Core closed it on its own (R-124), in the mark's tip: never the user's confirmation. */
+      closedWhy: (task: string | null) =>
+        task
+          ? `${task} saved the setting you asked for and read it back, so nothing was yours to confirm. A follow-up reopens it.`
+          : "Answered as a question, so nothing was yours to confirm. A follow-up reopens it.",
     },
     alsoFor: (ns: number[]) => `Also for ${ns.map((n) => `R-${n}`).join(", ")}`,
     joined: (task: string, title: string, home: number) => `Joined ${task} “${title}” · its card is under R-${home}`,
@@ -221,7 +226,8 @@ export const blockText = strings(
       working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
       by: (name) => `${name} 写`,
-      settle: { waiting: "等你确认", confirmed: "你已确认" },
+      settle: { waiting: "等你确认", confirmed: "你已确认", closed: "已自动结束" },
+      closedWhy: (task) => (task ? `${task} 已保存你要的这项设置并读回核实，无需你确认；追问会重新打开。` : "这是直接答复的问题，无需你确认；追问会重新打开。"),
     },
     alsoFor: (ns) => `也服务于 ${ns.map((n) => `R-${n}`).join("、")}`,
     joined: (task, title, home) => `并入 ${task}「${title}」· 卡片在 R-${home} 下`,
@@ -288,7 +294,8 @@ export const blockText = strings(
  * Whether the user has settled a request (R-30): delivered and waiting for the user's confirmation, or confirmed by
  * them (YN-184); a task being done is neither.
  */
-type Settle = "waiting" | "confirmed";
+/** Waiting for the user's Confirm done, confirmed by them, or closed on its own by Core (R-124), never said as theirs. */
+type Settle = "waiting" | "confirmed" | "closed";
 
 /** What every block's cards need from the page. */
 export type BlockCommon = {
@@ -379,10 +386,13 @@ export function When({ at, stale = false }: { at: string | null | undefined; sta
 
 /**
  * The fact's line and the line under it (§3.2). A settled request's line under it says so first (R-30): waiting for
- * the user's confirmation, or confirmed by them, then when they confirmed it.
+ * the user's confirmation, or confirmed by them, then when they confirmed it; or closed on its own (R-124), then when,
+ * with why in its tip. `settledAt` is that time: the user's confirmation, or Core's closing, never one for the other.
  */
-function FactLines({ fact, own, settle, confirmedAt, reply }: {
-  fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null;
+function FactLines({ fact, own, settle, settledAt, closed, reply }: {
+  fact: BlockFact; own: number; settle: Settle | null; settledAt?: string | null;
+  /** How Core closed it on its own, for the mark's tip. */
+  closed?: AutoClosed | null;
   /** Where the front desk's answer's whole answer is drawn under it (R-118): its request, the Asks shown under it, and a step to one. */
   reply?: { request: ProjectRequest; asks: readonly Section[]; onDecide: (key: string) => void };
 }) {
@@ -451,8 +461,12 @@ function FactLines({ fact, own, settle, confirmedAt, reply }: {
       break;
   }
   if (settle) {
-    const mark = <span className="request-block-settle" data-confirmation={settle}>{t.fact.settle[settle]}</span>;
-    meta = settle === "confirmed" && confirmedAt ? <>{mark} · <When at={confirmedAt} /></> : meta ? <>{mark} · {meta}</> : mark;
+    const said = <span className="request-block-settle" data-confirmation={settle}>{t.fact.settle[settle]}</span>;
+    const mark = settle === "closed" ? (
+      <Tip content={<TipText title={t.fact.settle.closed} body={t.fact.closedWhy(closed?.kind === "setting" ? closed.task ?? null : null)} />}>{said}</Tip>
+    ) : said;
+    // Closed on its own: when Core closed it, never a confirmation of an earlier round's (R-124).
+    meta = settle !== "waiting" && settledAt ? <>{mark} · <When at={settledAt} /></> : settle === "closed" ? mark : meta ? <>{mark} · {meta}</> : mark;
   }
   const line = (
     <p className="request-block-fact-text">
@@ -722,21 +736,23 @@ export function RequestBlockView({
   const more = asks.flatMap((unit) => (unit.decisions.length ? unit.decisions : [unit.lead])).filter(openAsk);
   const { look } = block;
   // Followed up (R-45 §3.3, R-61): not the user's to confirm now, its action Follow up, so nothing says it waits for them.
-  // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
-  const settle: Settle | null = action === "confirm" ? "waiting" : request.state === "done" ? "confirmed" : null;
+  // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so. Closed on its
+  // own by Core (R-124): said so, with when, and never as the user's confirmation, whatever an earlier round's says.
+  const closed = autoClosedOf(request);
+  const settle: Settle | null = action === "confirm" ? "waiting" : request.state === "done" ? (closed ? "closed" : "confirmed") : null;
   const p = progressText(language);
   // The now line from Core's fact (no status or progress of its tasks says it), unless another line says the same: its
   // own Ask, or its result. Where Core's fact is only whom it went to or a card's title, the front desk's newest reply is
   // what the project said (R-43).
   // Waiting for the user's confirmation is said by its state and its Confirm done; with a result line the fact line
   // would only say it again (R-55, design A "R-54 今天"). Confirmed by them, when, is said.
-  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.delivery);
+  const settleSaid = settle === "confirmed" || settle === "closed" || (settle === "waiting" && !look.delivery);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.delivery && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
   const follow = action === "follow" && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
   const factLine = factSaid || settleSaid ? (
-    <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt}
+    <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} settledAt={closed ? closed.at : request.confirmedAt} closed={closed}
       reply={{ request, asks: block.asks, onDecide: decide }} />
   ) : null;
   const openResult = (item: Deliverable, from: HTMLElement) => {

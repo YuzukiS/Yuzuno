@@ -172,3 +172,25 @@ test("what Core gives whole still counts: no notes yet, an empty kept, no kept a
   assert.equal(s.limited, false);
   assert.deepEqual(projectSummary(read([]), []), { open: 0, needs: 0, doing: 0, waiting: 0, read: 0, limited: false });
 });
+
+// R-124: a request Core closed on its own is done, as Core says (state "done" with autoClosed): counted read and never
+// open, like one the user confirmed; the same short answer still waiting for Confirm done (a setting Core did not take)
+// needs the user, and an older Core's answered one does too. Never told apart by autoClosed alone.
+test("closed on its own counts as done; the same answer Core did not close still needs you", () => {
+  const answer = [{ kind: "answer", title: "已设置", text: "以后新派发的执行者默认用 Auto，已有执行者不变。" }];
+  const delivered = (task, status) => ({ ...card(task, status), result: { id: `r-${task}`, status: "done", reportedAt: at(20) },
+    deliverables: { resultId: `r-${task}`, reportedAt: at(20), items: answer } });
+  const requests = [
+    request(61, "done", [], { autoClosed: { at: at(20), kind: "answer" }, confirmedAt: null }),
+    request(62, "done", [delivered("YN-62", "done")],
+      { autoClosed: { at: at(20), kind: "setting", task: "YN-62", setting: { kind: "executorTemplate", version: 33, template: "design" } } }),
+    request(63, "ended", [delivered("YN-63", "done")], { autoClosed: null }),
+    request(64, "answered", []),
+    request(65, "done", [], { confirmedAt: at(10), autoClosed: null }),
+    request(66, "doing", [card("YN-66")], { autoClosed: null, confirmedAt: at(300) }),
+  ];
+  const groups = Object.fromEntries(pageBlocks(requests, []).blocks.map((b) => [b.request.n, b.group]));
+  assert.deepEqual(groups, { 61: "done", 62: "done", 63: "needs", 64: "needs", 65: "done", 66: "doing" });
+  assert.deepEqual(projectSummary(summaryRead({ requests, hasMore: false, kept: [], keptPresent: true }), []),
+    { open: 3, needs: 2, doing: 1, waiting: 0, read: 6, limited: false });
+});

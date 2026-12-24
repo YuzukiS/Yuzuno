@@ -30,7 +30,7 @@ export function saveView(workspaceId: string, projectId: string, view: TalkView)
   if (workspaceId) saveDeviceValue(viewKey(workspaceId, projectId), view);
 }
 
-/** A request the user confirmed (YN-184): the conversation folds it with what came before. */
+/** A request done, the user's confirmation (YN-184) or closed on its own (R-124): the conversation folds it with what came before. */
 export const settled = (request: ProjectRequest) => request.state === "done";
 
 /** Whether a follow-up's receipts all say it arrived. */

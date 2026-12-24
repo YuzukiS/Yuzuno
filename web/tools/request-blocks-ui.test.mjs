@@ -30,6 +30,8 @@ import {createRoot} from 'react-dom/client';
 import {RequestBlockView, ProjectAsks, useAsksUpFront} from ${JSON.stringify(path.join(root, "src/home/RequestBlocks.tsx"))};
 import {ProjectOthers} from ${JSON.stringify(path.join(root, "src/home/ProjectOthers.tsx"))};
 import {pageBlocks} from ${JSON.stringify(path.join(root, "src/home/request-blocks.ts"))};
+import {requestTrail} from ${JSON.stringify(path.join(root, "src/home/RoutingEvents.tsx"))};
+window.requestTrail=requestTrail;
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
 import {ReportOpen} from ${JSON.stringify(path.join(root, "src/home/report/report-open.ts"))};
 import {MessageLinks} from ${JSON.stringify(path.join(root, "src/deep-link.ts"))};
@@ -2039,4 +2041,122 @@ test("R-105 one panel keeps previews, earlier delivery, and the user's original 
   await tick();
   assert.equal(page.document.activeElement, block.querySelector('[data-thread-item="reply:1"]'));
   assert.deepEqual(page.errors, []);
+});
+
+// R-124: Core closes a question answered as one, or the one setting a request asked for, on its own (state "done" with
+// autoClosed). Its block says so, with when Core closed it, never as the user's confirmation, whatever an earlier round's
+// confirmedAt says; the user's own confirmation and an older Core's requests read as before. The same short answer is
+// said once in the first look, closed on its own or still to confirm (never told apart by autoClosed); different answers,
+// follow-ups, Confirm done and the conversation stay.
+function r124() {
+  id = 1240;
+  const desk1 = { agentId: "d", name: "Dev Lead" };
+  const answerRoute = (n, minutes) => ({ kind: "answer", index: 0, request: n, at: ago(minutes), state: "done", why: "One line answers it", by: desk1,
+    to: null, task: null, cardKey: null, sectionId: null });
+  const asked = (n, minutes, state, note, extra = {}) => request(n, minutes, state, [], {
+    notes: [{ note, by: desk, at: ago(minutes - 2) }], routes: [answerRoute(n, minutes - 2)], ...extra });
+  const SET = "New design executors use high effort; existing ones are unchanged.";
+  const LA = "From now on new LA executors default to Auto; existing ones are unchanged.";
+  const setCard = (key, task, title) => section(key, "status", title, 60, { status: { asOf: ago(60), validFor: 3600, stale: false },
+    card: { ...bind(task, "done", null), placeholder: true } });
+  const card42 = setCard("yn-12", "YN-12", "Design template: high effort");
+  const card43 = setCard("yn-13", "YN-13", "LA executors: Auto by default");
+  const card49 = setCard("yn-15", "YN-15", "Design template: fast tier");
+  const card48 = section("yn-14", "status", "Switching the export default to Excel", 5, { status: { asOf: ago(5), validFor: 3600, stale: false }, card: bind("YN-14") });
+  const said = (card, task, text, progress) => ({ ...routed(card, task, "done", null, [{ kind: "answer", title: "Set", text }], 20),
+    task: { id: task, status: "done", archived: false, ...(progress ? { progress, progressAt: ago(15) } : {}) } });
+  const ended = (task, card) => [{ kind: "done", task, status: "done", at: ago(20), cardSectionId: card.id, title: card.title }];
+  const followUp = (n, minutes, text) => ({ n, text, textBlocks: null, images: [], files: [], at: ago(minutes), messageId: `f${n}`,
+    deliveredTo: [{ agentId: "d", delivery: "accepted" }] });
+  const requests = [
+    asked(41, 40, "done", "Settings → Export; files are named by date.", { confirmedAt: null, autoClosed: { at: ago(38), kind: "answer" } }),
+    request(42, 70, "done", [said(card42, "YN-12", SET, SET)], { lines: ended("YN-12", card42),
+      autoClosed: { at: ago(20), kind: "setting", task: "YN-12", setting: { kind: "executorTemplate", version: 33, template: "design" } } }),
+    request(43, 70, "ended", [said(card43, "YN-13", LA, LA)], { lines: ended("YN-13", card43), autoClosed: null }),
+    asked(44, 400, "done", "Settings → Export.", {
+      replies: [followUp(1, 100, "What is the file named?")],
+      notes: [{ note: "Settings → Export.", by: desk, at: ago(398) }, { note: "By date, such as 2026-12-24.csv.", by: desk, at: ago(90), replyTo: [1], answerOnly: true }],
+      confirmedAt: ago(250), autoClosed: { at: ago(90), kind: "answer" } }),
+    asked(45, 30, "done", "The build takes about ten minutes.", { confirmedAt: ago(10), autoClosed: null }),
+    asked(46, 30, "answered", "Tests are included."),
+    asked(47, 600, "done", "Yes, on both.", { confirmedAt: ago(500) }),
+    asked(48, 300, "doing", "Both are there.", { cards: [routed(card48, "YN-14")], replies: [followUp(1, 60, "Make Excel the default")], autoClosed: null }),
+    request(49, 70, "ended", [said(card49, "YN-15", "The design template now uses the fast tier.", null)], { lines: ended("YN-15", card49), autoClosed: null }),
+  ];
+  return { requests, sections: [card42, card43, card48, card49], SET, LA };
+}
+
+test("R-124 closed on its own is said so with Core's time, never as yours; one answer once; Confirm done and history stay", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const data = r124();
+    page.window.renderPage(data);
+    await tick();
+    const b = page.block;
+    const meta = (n) => b(n).querySelector(".request-block-fact-meta");
+    const settled = (n) => page.text(b(n).querySelector(".request-block-settle"));
+    const when = (n) => meta(n)?.querySelector("time")?.getAttribute("datetime") ?? null;
+    const times = (n, words) => page.text(look(page, n)).split(words).length - 1;
+    const closedAt = (n) => data.requests.find((r) => r.n === n).autoClosed.at;
+    const confirmedAt = (n) => data.requests.find((r) => r.n === n).confirmedAt;
+    const confirm = (n) => b(n).querySelector('.request-block-action[data-action="confirm"]');
+    // A question answered as one: its answer, closed on its own when Core closed it; no task said to have ended.
+    assert.equal(page.text(b(41).querySelector(".request-block-fact-line")), t("The project answered: Settings → Export; files are named by date.",
+      "项目答复：Settings → Export; files are named by date."));
+    assert.equal(settled(41), t("Closed on its own", "已自动结束"));
+    assert.equal(when(41), closedAt(41));
+    assert.equal(times(41, "files are named by date"), 1);
+    // The one setting asked for: its short answer once, the same words of its task's progress not again; when Core closed it.
+    assert.equal(settled(42), t("Closed on its own", "已自动结束"));
+    assert.equal(when(42), closedAt(42));
+    assert.equal(times(42, data.SET), 1, "the delivery says it; the progress in the same words is not said again");
+    // The same answer Core did not close (a multi-step setting): once, still yours to confirm, Follow up beside it.
+    assert.equal(times(43, data.LA), 1);
+    assert.ok(confirm(43), "Confirm done stays");
+    assert.equal(b(43).querySelector(".request-block-settle"), null, "its state and Confirm done say it waits for you");
+    assert.equal(b(43).dataset.group, "needs");
+    // Confirmed in an earlier round, then a question answered as one: closed on its own now, at Core's time, never the
+    // earlier confirmation; the follow-up and its reply, a different answer, stay.
+    assert.equal(settled(44), t("Closed on its own", "已自动结束"));
+    assert.equal(when(44), closedAt(44));
+    assert.notEqual(when(44), confirmedAt(44));
+    assert.match(page.text(lineOf(page, 44, "follow")), /What is the file named\?/);
+    assert.equal(times(44, "By date, such as 2026-12-24.csv."), 1);
+    // The user's own confirmation, on this Core and an older one, as before: when they confirmed it.
+    for (const n of [45, 47]) {
+      assert.equal(settled(n), t("Confirmed by you", "你已确认"), `R-${n}`);
+      assert.equal(when(n), confirmedAt(n), `R-${n}`);
+    }
+    assert.match(page.text(b(45).querySelector(".request-block-fact-line")), /about ten minutes/, "a confirmed answer keeps its words");
+    // An older Core's answered one, a failed or not taken setting: Confirm done, in Needs you.
+    for (const n of [46, 49]) {
+      assert.ok(confirm(n), `R-${n}`);
+      assert.equal(b(n).dataset.group, "needs", `R-${n}`);
+    }
+    // A follow-up that became work: in progress, nothing settled.
+    assert.equal(b(48).dataset.group, "doing");
+    assert.equal(b(48).querySelector(".request-block-settle"), null);
+    for (const n of [41, 42, 44]) {
+      assert.equal(confirm(n), null, `R-${n}: nothing to confirm`);
+      assert.equal(b(n).dataset.group, "done", `R-${n}`);
+    }
+    assert.doesNotMatch(page.text(b(41)) + page.text(b(42)) + page.text(b(44)), /Confirmed by you|你已确认/);
+    // Its conversation keeps the answer (R-124: the result stays in the request's history).
+    b(41).querySelector('.request-block-more[data-view="thread"]').click();
+    await tick();
+    assert.match(page.text(b(41).querySelector(".request-block-body")), /files are named by date/);
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-124 the request's trail keeps the user's confirmation at its time and Core's closing apart", async () => {
+  const page = mount();
+  const data = r124();
+  const trail = (n) => page.window.requestTrail(data.requests.find((r) => r.n === n)).map((e) => [e.kind, e.at]);
+  const r44 = data.requests.find((r) => r.n === 44);
+  assert.deepEqual(trail(44).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["confirmed", r44.confirmedAt], ["closed", r44.autoClosed.at]]);
+  assert.deepEqual(trail(41).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["closed", data.requests[0].autoClosed.at]]);
+  assert.deepEqual(trail(45).filter(([kind]) => kind === "confirmed" || kind === "closed").map(([kind]) => kind), ["confirmed"]);
+  assert.deepEqual(trail(43).filter(([kind]) => kind === "confirmed" || kind === "closed"), []);
 });

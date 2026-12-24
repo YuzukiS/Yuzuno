@@ -320,12 +320,22 @@ export function LookLines({
   // Who wrote it, as Core recorded it (R-87 §3.2 rule 3); none recorded, said so, never who answers for it now.
   const writer = now.kind !== "fact" && now.by ? withoutTask(now.by.name, now.task) : null;
   const accepting = block.action === "confirm";
-  const covered = accepting && delivery && now.kind !== "fact" && now.task === delivery.task &&
+  // What goes on now in the same words as what its task delivered is said once, by the delivery: while the user is to
+  // accept it, and once it is done, the user's confirmation or Core's own closing alike (R-124: never told apart by
+  // autoClosed, only by the words).
+  const covered = (accepting || block.request.state === "done") && delivery && now.kind !== "fact" && now.task === delivery.task &&
     (sameWords(now.body, delivery.lead) || sameWords(now.body, delivery.answer?.text));
   const taskState = row ? t.taskState[row.task.archived ? "archived" : row.task.status] ?? row.task.status : "";
   const preview = now.kind === "status" ? now.section : row?.card?.kind === "status" && !row.card.history ? row.card : null;
   const showAge = now.kind !== "fact" && now.at && (Date.parse(now.at) !== block.last || (now.kind === "status" && now.stale));
-  const headline = covered ? null : now.kind !== "fact" ? (
+  // The block's own fact line (its settled mark among it) stands where the now line does not.
+  const factLine = fact ? (
+    <div className="request-look-line" data-look="fact">
+      <span className="request-look-label"><Activity size={14} aria-hidden="true" />{t.now}</span>
+      <span className="request-look-text">{fact}</span>
+    </div>
+  ) : null;
+  const headline = covered ? factLine : now.kind !== "fact" ? (
         <Line
           kind="now" expand
           label={<><Activity size={14} aria-hidden="true" />{t.now}</>}
@@ -352,12 +362,7 @@ export function LookLines({
         >
           {now.body}
         </Line>
-      ) : fact ? (
-        <div className="request-look-line" data-look="fact">
-          <span className="request-look-label"><Activity size={14} aria-hidden="true" />{t.now}</span>
-          <span className="request-look-text">{fact}</span>
-        </div>
-      ) : null;
+      ) : factLine;
   const hasWork = !!bar || !!deliveryState || !!next;
   const inputs = onShowFollowUp ? [block.request, ...block.request.replies].flatMap((message) => {
     const count = (message.images?.length ?? 0) + (message.files?.length ?? 0);
@@ -578,7 +583,8 @@ function DeliveryItems({ delivery, projectId, onResult, all }: {
           <div className="request-look-item-body">
             {(fresh || all) && !(fresh && answer.same) ? (
               <Said lines={2}>{answer.title && <>{named(answer.title)} </>}{answer.text}</Said>
-            ) : (
+            ) : fresh && answer.same && !answer.title ? null : (
+              // The same words as the project's reply, above it, are not said again (R-124): only its title, if any.
               <span className="request-look-said" data-lines={1}>{answer.title ?? answer.text}</span>
             )}
             {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}

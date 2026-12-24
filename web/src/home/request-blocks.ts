@@ -5,7 +5,7 @@ import { sectionSummary } from "./card-summary.ts";
 import { summaryOf } from "./report/report-model.ts";
 import { deliveryOf, type BlockDelivery } from "./request-delivery.ts";
 import type {
-  DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, ReplyAskLink, ReplyDetail, ReplyPoint, RequestCard, RequestLine, RequestNote,
+  AutoClosed, DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, ReplyAskLink, ReplyDetail, ReplyPoint, RequestCard, RequestLine, RequestNote,
   RequestPull, RequestReply, RouteAgent,
 } from "./project-talk-api";
 import type { Section } from "./types";
@@ -661,7 +661,9 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
   }
   // What came after the user's first follow-up is said by the follow-ups (R-45 §3.3), not again here.
   const note = noteBefore(request) ?? request.notes.at(-1);
-  if (request.state === "answered")
+  // Answered with no card, and done (R-124): its answer is still what the project said, whether the user confirmed it
+  // or Core closed it on its own; no task ended, so no line says one did.
+  if (request.state === "answered" || (request.state === "done" && !request.cards.length && note))
     return { fact: { kind: "answered", text: note?.note ?? "", at: note?.at ?? request.createdAt, note: note ? followUpNote(request, note) : null }, action: "confirm" };
   const going = rows.filter((row) => !handedOver(row.task) && !row.task.archived);
   const finished = request.state === "ended" || request.state === "done";
@@ -1218,6 +1220,16 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
     : null;
   const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
   return { now, later, ask, delivery, reply, source };
+}
+
+/**
+ * How request R-n closed on its own (R-124), as Core says it, only while it is done that way: null for one the user
+ * confirmed, and from an older Core, which never sends it. `at` is null where Core gives no time.
+ */
+export function autoClosedOf(request: Pick<ProjectRequest, "state" | "autoClosed">): AutoClosed | null {
+  const closed = request.autoClosed;
+  if (request.state !== "done" || !closed || typeof closed !== "object") return null;
+  return { ...closed, at: typeof closed.at === "string" && closed.at ? closed.at : null };
 }
 
 /** Within Needs you: an Ask first, then words not delivered, then what waits for a confirmation. */

@@ -253,11 +253,19 @@ export type ProjectRequest = {
    * ended (YN-184): every card's task ended or awaits the user's acceptance (R-86 ①), and the user has not confirmed it
    * since; answered (YN-136): no card, the
    * front desk answered it in its note, nothing was said since, and not confirmed since; done: the user confirmed it,
-   * and nothing changed after.
+   * and nothing changed after, or (R-124) Core closed it on its own, which `autoClosed` says.
    */
   state: "waiting" | "doing" | "ended" | "answered" | "done";
-  /** The user's newest confirmation (YN-184), or null; none from an older Core. */
+  /**
+   * The user's newest confirmation (YN-184), or null; none from an older Core. Only ever the user's own: a request
+   * closed on its own (R-124) keeps the one from an earlier round, if any, which says nothing of this round.
+   */
   confirmedAt?: string | null;
+  /**
+   * How Core closed it on its own (R-124, closing.rs), with no Confirm done of the user's: done, and what was delivered
+   * since they last accepted it needs nothing of theirs. Null otherwise; absent from an older Core.
+   */
+  autoClosed?: AutoClosed | null;
   /**
    * Its newest delivery (progress.rs `round`, YN-241 R-61), or null, which a confirmation names; and the user's
    * follow-up after it, by number, or null. While one stands after its newest delivery, the request is not the user's
@@ -275,6 +283,19 @@ export type ProjectRequest = {
   proposals?: ProposalLink[];
   /** The follow-up it was opened from (YN-248 ③): the request and its follow-up's number; null or none otherwise. */
   splitFrom?: SplitLink | null;
+};
+
+/**
+ * A request Core closed on its own (R-124): `at`, its newest delivery (progress.rs `round`), null where Core has none;
+ * `kind`, a question answered as one ("answer") or the one setting it asked for, saved and read back ("setting"), with
+ * the card's task (`task`) and as little of the setting as says which. The page says only that it closed on its own,
+ * and when; the setting's version stays on its task.
+ */
+export type AutoClosed = {
+  at: string | null;
+  kind: "answer" | "setting";
+  task?: string;
+  setting?: { kind: string; version: number; template?: string };
 };
 
 /**
