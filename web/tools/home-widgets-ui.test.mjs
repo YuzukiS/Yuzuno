@@ -2037,7 +2037,9 @@ test("R-114 · W1/W2 · code is shown all of it, as text: its bytes, digest, wha
   assert.deepEqual([...section.querySelectorAll("[data-field]")].map(words).sort(), [
     "lat ← lat kept by geo", "now ← the source's answer at /current/temp", "past ← this widget's own history, oldest first (empty in a trial)"]);
   assert.match(words(section), /Nothing else: no address, header, key, account, other widget or Brief, and no network or files\./);
-  assert.match(words(section), /It returns\s*Up to 6 numbers \(label, value, unit\), at most one line of up to 500 points, and one number for its history; nothing else, at most 256 KiB\./);
+  // As Core checks what code returns (transform.rs `shown`): 1 to 6 metrics, each value a finite number or 1 to 40
+  // characters, its line and its history point each optional.
+  assert.match(words(section), /It returns\s*1 to 6 metrics, each a label, a value \(a finite number, or a short text of up to 40 characters\) and an optional unit; optionally, one line of up to 500 points and one number for its history\. Nothing else, at most 256 KiB\./);
   assert.match(words(section), /Each run\s*One process, started and stopped by Core: up to 500 ms and 64 MiB, its input at most 1,024 KiB\./);
   // All of it, unfolded, as the text it is.
   const pre = section.querySelector("pre.home-bg-code-text");
@@ -2159,7 +2161,8 @@ test("R-114 · W4 · on the Core before code (2-1) a version with code is read o
 test("R-114 · W3 · ready (stand-in only): one trial sends the offer shown and the code's digest; Enable sends once with its trialId", async (t) => {
   const core = openCode(codeCore());
   core.draft("code", codeSpec());
-  core.state.outputs.set("code", OUT);
+  // A metric's value may be a short text too (transform.rs `shown`): shown as it is.
+  core.state.outputs.set("code", { output: { ...OUT.output, metrics: [...OUT.output.metrics, { label: "Sky", value: "light rain" }] } });
   const page = await openHome(core);
   t.after(page.close);
   const dialog = await openChain(page, "code");
@@ -2180,6 +2183,7 @@ test("R-114 · W3 · ready (stand-in only): one trial sends the offer shown and 
   assert.deepEqual(page.sent("POST", "/api/widgets/code/versions/1/trial")[0].body, codeScope(offer), "the scope shown and the code's digest");
   assert.equal(offer.transform.sha256, codeDigest(CODE_TEXT));
   assert.match(words(page.dialog().querySelector(".home-bg-trial-view")), /Now\s*6\.5\s*°C/);
+  assert.match(words(page.dialog().querySelector(".home-bg-trial-view")), /Sky\s*light rain/);
   assert.match(words(page.dialog().querySelector(".home-bg-output pre")), /"label": "Now \(°F\)"/);
   const ready = await until(() => enabled(page, ENABLE_CHAIN), "Enable after the trial", page);
   ready.click();
@@ -2443,6 +2447,7 @@ test("R-114 · W7 · in Chinese: the code, why it can't run, both buttons, a fai
   assert.equal(words(section.querySelector("h4")), "对读到的数据运行的代码");
   assert.equal(words(section.querySelector(".home-bg-code-facts")), `JavaScript · ${codeBytes(CODE_TEXT)} 字节 · sha256 ${sha8()}`);
   assert.match(words(section), /除此之外什么也读不到：没有地址、请求头、密钥、账号、其他组件或 Brief，也不能访问网络或文件。/);
+  assert.match(words(section), /能输出\s*1 到 6 项指标，每项有名称、值（有限数字，或不超过 40 个字的短文本），单位可有可无；另可选一条不超过 500 个点的折线、一个记入历史的数值。不能输出别的，最多 256 KiB。/);
   assert.match(words(section), /仅以文本显示：页面从不运行它。/);
   const tryCode = page.button("试读并运行这段代码一次（发出 2 个请求，启动 1 个进程）", dialog);
   assert.ok(tryCode && !tryCode.disabled);

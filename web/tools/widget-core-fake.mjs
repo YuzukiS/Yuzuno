@@ -183,8 +183,9 @@ const PERMANENT = new Set(["transform_script", "transform_deadline", "transform_
 function fromOutput(output, previous = null) {
   const before = previous?.elements?.m?.props?.items ?? [];
   const items = (output.metrics ?? []).map((metric, i) => {
+    // A value is a finite number, rounded to its decimals, or a short text, kept as it is (transform.rs `shown`).
     const scale = 10 ** (metric.decimals ?? 0);
-    const value = metric.decimals == null ? metric.value : Math.round(metric.value * scale) / scale;
+    const value = metric.decimals == null || typeof metric.value !== "number" ? metric.value : Math.round(metric.value * scale) / scale;
     const item = { label: metric.label, value, ...(metric.unit ? { unit: metric.unit } : {}) };
     if (before[i]?.label === metric.label && typeof before[i]?.value === "number") item.previous = before[i].value;
     return item;

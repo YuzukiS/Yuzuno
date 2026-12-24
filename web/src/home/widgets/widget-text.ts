@@ -315,7 +315,7 @@ export const widgetText = strings(
     codeCannot: "Nothing else: no address, header, key, account, other widget or Brief, and no network or files.",
     codeOutputs: "It returns",
     codeOutputsValue: (outKiB: number) =>
-      `Up to 6 numbers (label, value, unit), at most one line of up to 500 points, and one number for its history; nothing else, at most ${outKiB.toLocaleString()} KiB. Core checks it before Home shows it, and redacts any key in it.`,
+      `1 to 6 metrics, each a label, a value (a finite number, or a short text of up to 40 characters) and an optional unit; optionally, one line of up to 500 points and one number for its history. Nothing else, at most ${outKiB.toLocaleString()} KiB. Core checks it before Home shows it, and redacts any key in it.`,
     codeLimits: "Each run",
     codeLimitsValue: (ms: number, mib: number, inKiB: number) =>
       `One process, started and stopped by Core: up to ${ms.toLocaleString()} ms and ${mib} MiB, its input at most ${inKiB.toLocaleString()} KiB.`,
@@ -527,7 +527,7 @@ export const widgetText = strings(
     codeCannot: "除此之外什么也读不到：没有地址、请求头、密钥、账号、其他组件或 Brief，也不能访问网络或文件。",
     codeOutputs: "能输出",
     codeOutputsValue: (outKiB) =>
-      `最多 6 个数值（名称、数值、单位）、至多一条不超过 500 个点的折线，以及一个记入历史的数值；不能输出别的，最多 ${outKiB.toLocaleString()} KiB。由 Core 检查后才在 Home 显示，其中的密钥会被脱敏。`,
+      `1 到 6 项指标，每项有名称、值（有限数字，或不超过 40 个字的短文本），单位可有可无；另可选一条不超过 500 个点的折线、一个记入历史的数值。不能输出别的，最多 ${outKiB.toLocaleString()} KiB。由 Core 检查后才在 Home 显示，其中的密钥会被脱敏。`,
     codeLimits: "每次运行",
     codeLimitsValue: (ms, mib, inKiB) => `由 Core 启动并结束一个进程：最多 ${ms.toLocaleString()} 毫秒、${mib} MiB 内存，输入最多 ${inKiB.toLocaleString()} KiB。`,
     codeText: "代码全文",
