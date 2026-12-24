@@ -1,0 +1,530 @@
+/* Home's background widgets (YN-296): Home's own card, with its state, its
+   data and its review. Colours and type come from Home's tokens. */
+.home-bg-tag {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.home-bg-tag.is-draft,
+.home-bg-tag.is-paused {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--home-soft);
+  font-weight: 600;
+}
+.home-bg-tag.is-paused {
+  color: var(--home-attention-ink);
+}
+.home-bg-widget.is-draft {
+  border-style: dashed;
+}
+.home-bg-state,
+.home-bg-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  color: var(--home-ink-2);
+  overflow-wrap: anywhere;
+}
+.home-bg-state.is-attention {
+  color: var(--home-attention-ink);
+}
+.home-bg-state.is-error,
+.home-bg-note.is-error {
+  color: var(--home-error-ink);
+}
+.home-bg-state > span,
+.home-bg-note > span {
+  flex: 1 1 14em;
+  min-width: 0;
+}
+.home-bg-state .quiet-button,
+.home-bg-note .quiet-button {
+  flex: none;
+}
+.home-bg-data {
+  min-width: 0;
+  margin-top: 8px;
+}
+/* Past its time: the chart loses its colour, the words keep their contrast,
+   and the "Data as of" line says it expired. */
+.home-bg-widget.is-stale .home-bg-data :is(.brief-chart, .recharts-wrapper) {
+  filter: grayscale(1);
+}
+.home-bg-empty {
+  margin: 8px 0 0;
+  color: var(--home-ink-2);
+}
+.home-bg-widget .home-summary-byline {
+  flex-wrap: wrap;
+  gap: 2px 10px;
+}
+.home-bg-source,
+.home-bg-next,
+.home-bg-attribution {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* "Next 09:15 PM" is one phrase: the footer wraps between its parts, never inside a time. */
+.home-bg-next {
+  white-space: nowrap;
+}
+.home-bg-line {
+  margin-top: 8px;
+}
+.home-bg-attribution a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.home-bg-draft-actions {
+  margin-left: auto;
+}
+
+/* The review before enabling a version. */
+.home-bg-review-sub {
+  margin: 0 0 10px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.home-bg-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 14px;
+  margin: 0 0 12px;
+}
+.home-bg-facts dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.home-bg-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.home-bg-url {
+  font-size: 0.92em;
+  word-break: break-all;
+}
+.home-bg-keys,
+.home-bg-accounts {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-keys li {
+  display: grid;
+  gap: 4px;
+}
+.home-bg-scope {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--home-soft);
+  font-size: 0.86em;
+  font-weight: 600;
+}
+.home-bg-accounts-note {
+  margin: 0 0 6px;
+}
+.home-bg-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-weight: 600;
+}
+.home-bg-key-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 6px 8px;
+}
+.home-bg-key-form label {
+  display: grid;
+  flex: 1 1 16em;
+  gap: 3px;
+  min-width: 0;
+}
+.home-bg-key-form input {
+  min-width: 0;
+}
+.home-bg-key-form .home-note,
+.home-bg-key-form .inline-error {
+  flex-basis: 100%;
+}
+.home-bg-key-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+.home-bg-warn {
+  margin: 6px 0;
+  color: var(--home-attention-ink);
+}
+/* A version of a definition format this page doesn't read (design r2 §6.6): which side is behind, above its text.
+   The review opens outside Home's element, so the theme's own waiting colour, not Home's. */
+.home-bg-format {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--state-waiting, #b08a2e) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--state-waiting, #b08a2e) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.home-bg-format p {
+  margin: 0;
+}
+.home-bg-format p + p {
+  margin-top: 6px;
+}
+.home-bg-diff h4 {
+  margin: 0 0 6px;
+}
+.home-bg-diff pre,
+.home-bg-definition pre,
+.home-bg-answer pre {
+  max-height: 260px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.home-bg-diff .is-add {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+}
+.home-bg-diff .is-del {
+  background: color-mix(in srgb, var(--home-error, var(--coral)) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.home-bg-definition,
+.home-bg-trial,
+.home-bg-diff {
+  margin: 10px 0 0;
+}
+.home-bg-trial-view {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--home-surface, var(--paper));
+}
+/* A chain's reads, in order (design r2 §5.4): each step's request, what it sends and from where, what it keeps. */
+.home-bg-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-steps > li {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.home-bg-step-name,
+.home-bg-step-label {
+  font-weight: 600;
+}
+.home-bg-step-facts,
+.home-bg-step-sends,
+.home-bg-trial-steps ul,
+.home-bg-chain-diff {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-step-sends {
+  margin-top: 2px;
+  padding-inline-start: 10px;
+}
+.home-bg-step-sends code,
+.home-bg-chain-diff li {
+  overflow-wrap: anywhere;
+}
+.home-bg-requests-each {
+  display: block;
+  color: var(--text-secondary);
+}
+.home-bg-chain-diff {
+  margin: 0 0 8px;
+}
+.home-bg-chain-diff li {
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.home-bg-diff .home-bg-chain-diff .is-del {
+  text-decoration: none;
+}
+.home-bg-trial-steps {
+  display: grid;
+  gap: 3px;
+  margin: 0 0 8px;
+}
+.home-bg-trial-steps .home-bg-warn {
+  margin: 0;
+}
+.home-bg-review .modal-actions {
+  flex-wrap: wrap;
+}
+/* Each action says what it does and what it sends (WidgetReview: a trial's requests and its process, timed updates'
+   interval and count, a wait's seconds, Enabling…), so its words are long: they wrap inside a button no wider than
+   the row, over `.primary-button`'s nowrap (styles.css). Kept to one line, such a button was wider than the row, and
+   a row that ends on the right (`.modal-actions`) pushed it out past the dialog's left edge, where it was cut. */
+.home-bg-review .modal-actions > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+}
+/* Names, paths and values in a fixed-width face, the words around them in the text's own (WidgetReview `Line`). Any
+   Chinese in them (a city sent, a definition's title) is drawn in Yuzuno Han, which a machine without Han coverage
+   has only from this page: a fixed-width face without it drew each such character as a box. */
+.home-bg-review code,
+.home-bg-review pre {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Yuzuno Han", monospace;
+}
+.home-bg-step-sends code {
+  font-size: 0.92em;
+}
+/* The code a version runs on what it reads (design r2 §5.4 3): all of it, unfolded, as text, each line numbered by the
+   page (not part of the text, so a copy is the code), and against the running version's, + and − beside each line. */
+.home-bg-code {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.home-bg-code h4,
+.home-bg-code h5 {
+  margin: 0 0 4px;
+}
+.home-bg-code h5 {
+  margin-top: 10px;
+  font-size: 0.95em;
+}
+.home-bg-code-facts {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.home-bg-code .home-bg-facts {
+  margin: 8px 0 0;
+}
+.home-bg-code .home-note {
+  margin: 4px 0 0;
+}
+/* Why no code runs here now: the theme's own waiting colour, as the format notice's. */
+.home-bg-gate {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--state-waiting, #b08a2e) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--state-waiting, #b08a2e) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.home-bg-code-text {
+  max-height: 28rem;
+  margin: 6px 0 0;
+  padding: 8px 10px 8px 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 0.86em;
+  line-height: 1.5;
+  counter-reset: code-line;
+}
+.home-bg-code-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.home-bg-code-text > span {
+  position: relative;
+  display: block;
+  min-height: 1.5em;
+  padding-inline-start: 3.6em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.home-bg-code-text:not(.is-diff) > span::before {
+  position: absolute;
+  inset-inline-start: 0;
+  width: 2.8em;
+  color: var(--text-secondary);
+  text-align: end;
+  content: counter(code-line);
+  counter-increment: code-line;
+  user-select: none;
+}
+.home-bg-code-text.is-diff > span {
+  padding-inline-start: 2em;
+}
+.home-bg-code-mark {
+  position: absolute;
+  inset-inline-start: 0.6em;
+  user-select: none;
+}
+.home-bg-code-text .is-add {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+}
+.home-bg-code-text .is-del {
+  background: color-mix(in srgb, var(--home-error, var(--coral)) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.home-bg-code-detail pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* A usage version Core can't offer before the quota reader has read its accounts: why, and checking again in place. */
+.home-bg-unread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 6px 0;
+}
+.home-bg-unread .home-bg-warn {
+  flex: 1 1 18em;
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .home-bg-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .home-bg-facts dd {
+    margin-bottom: 8px;
+  }
+  .home-bg-review .modal-actions > button {
+    flex: 1 1 100%;
+    min-height: 40px;
+  }
+  /* A card's own actions are a finger's target too. */
+  .home-bg-state,
+  .home-bg-note {
+    align-items: center;
+  }
+  .home-bg-state .quiet-button,
+  .home-bg-note .quiet-button,
+  .home-bg-draft-actions > button,
+  .home-bg-unread > button {
+    min-height: 40px;
+  }
+}
+
+/* Settings → Home widgets: a key's row keeps the settings list's rhythm;
+   replacing or removing it opens in the row, under its words. */
+.widget-key-row .settings-row-main,
+.widget-key-add .settings-row-main {
+  gap: 5px;
+}
+.widget-key-row .settings-row-title {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+.widget-key-earlier {
+  color: var(--ink);
+  font-weight: 550;
+}
+.widget-key-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.widget-key-confirm > span {
+  flex-basis: 100%;
+}
+.widget-key-new {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  width: 100%;
+}
+.widget-key-new label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.widget-key-new input {
+  min-width: 0;
+}
+.widget-key-new-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* Why a run-limit save didn't take, under the group's name: inset like the rows around it (over `.inline-error`'s own
+   margin, styles.css). */
+.widget-run-limits > .widget-run-error {
+  margin: 2px 16px 8px;
+}
+@media (max-width: 560px) {
+  .widget-key-row {
+    flex-wrap: wrap;
+  }
+  .widget-key-row .settings-row-action {
+    justify-content: flex-start;
+    padding-left: 0;
+  }
+  .widget-key-new {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .widget-key-new-actions > button {
+    flex: 1 1 0;
+    min-height: 40px;
+  }
+  /* Every action here (a key row's, Add a key, Save limits) is a finger's target. */
+  .widget-settings button {
+    min-height: 40px;
+  }
+}
+/* The code switch (WidgetSettings): Settings' own track (`.settings-switch`, updates.css), 36 × 21 at every width, to
+   the right of its words as on a wide screen. A phone's 40 px is its target, not its track: stretched to 40 px high
+   (the rule above) it was drawn as an upright oval with its dot at the top. The target is an invisible margin of the
+   switch itself, 56 × 41, inside the row's padding. Only this row: the other switches in Settings are as they were. */
+.settings-row.widget-code-switch {
+  flex-wrap: nowrap;
+}
+.widget-code-switch > .settings-row-main {
+  flex: 1 1 0;
+}
+.widget-settings .widget-code-switch > .settings-switch {
+  min-height: 0;
+  margin-top: 1px;
+}
+.widget-code-switch > .settings-switch::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}

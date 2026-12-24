@@ -51,6 +51,8 @@ export const homeText = strings({
   reorderNote: "The order is Project Priority: higher projects come first here and in Needs you.",
   noProjects: "No projects yet. Create one from the project menu, then add its Agents.",
   machines: "Machines",
+  /** A background widget's size in Organize (YN-296): its definition's, not chosen here. */
+  definitionSize: "Size from its definition:",
   // The bar of jumps that stays at the top of Home as it scrolls (YN-86).
   jumps: "Jump to",
   jumpAsks: "Asks",
@@ -556,6 +558,7 @@ export const homeText = strings({
   reorderNote: "顺序就是项目优先级：越靠前的项目，在这里和“需要你处理”里越先显示。",
   noProjects: "还没有项目。请从项目菜单新建一个，再添加它的 Agent。",
   machines: "机器",
+  definitionSize: "大小按定义：",
   jumps: "页内跳转",
   jumpAsks: "待回复",
   jumpAsksLabel: (count) => `等你回复的提问：${count} 个`,

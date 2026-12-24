@@ -35,6 +35,8 @@ export type HomeWidget = {
   size?: WidgetSize;
   /** The whole row at its content's height: Machines, built in; a pin with no summary, shown in full. */
   full?: "builtin" | "legacy";
+  /** A background widget's size, as its definition gives it (YN-296): no size to choose here. */
+  fixedSize?: CardSize;
   /** A pinned section can also be unpinned: hidden, it stays pinned to show again. */
   onUnpin?: () => void;
 };
@@ -136,9 +138,9 @@ export function HomeWidgets({
             {shown.map((widget) => (
               <div
                 key={widget.id}
-                className={`home-widget-slot${widget.size ? ` size-${widget.size.shown}` : ""}${widget.full ? " is-full" : ""}`}
+                className={`home-widget-slot${widget.size || widget.fixedSize ? ` size-${widget.size?.shown ?? widget.fixedSize}` : ""}${widget.full ? " is-full" : ""}`}
                 data-widget={widget.id}
-                data-widget-size={widget.size?.shown}
+                data-widget-size={widget.size?.shown ?? widget.fixedSize}
               >
                 {widget.body}
               </div>
@@ -194,6 +196,10 @@ export function HomeWidgets({
                         onChange={widget.size.onChange}
                       />
                     </>
+                  ) : widget.fixedSize ? (
+                    <small className="home-size-source is-note">
+                      {t.definitionSize} <Unit>{c.sizeLabel(widget.fixedSize)}</Unit>
+                    </small>
                   ) : (
                     widget.full && <small className="home-size-source is-note">{widget.full === "builtin" ? c.builtIn : c.shownInFull}</small>
                   )}

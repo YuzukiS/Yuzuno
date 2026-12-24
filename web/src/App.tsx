@@ -429,6 +429,9 @@ export function App() {
   // refresh list again for notifications, and for a Project's scheduled
   // tasks on its page (YN-264).
   const [refreshRevision, setRefreshRevision] = useState(0);
+  // A background widget changed in Core (YN-296): only My widgets reads them again.
+  const [widgetsRevision, setWidgetsRevision] = useState(0);
+  const widgetsPolledAt = useRef(0);
   const [updatesNeedReload, setUpdatesNeedReload] = useState(false);
   const [agentSettingsOpen, setAgentSettingsOpen] = useState(false);
   const [settingsInspectorAgent, setSettingsInspectorAgent] = useState<string | null>(null);
@@ -1162,6 +1165,8 @@ export function App() {
             boardRefresh.now();
           }
           else if (event.scope === "backup") setBackupRevision((n) => n + 1);
+          // A widget's read, state or key (YN-296): its snapshot only, never Home's Brief, unread or Needs you.
+          else if (event.scope === "widgets") setWidgetsRevision((n) => n + 1);
           else if (event.scope === "appearance-preset") presetRefresh.now();
           else refresh();
           return;
@@ -1179,6 +1184,11 @@ export function App() {
           // Not each poll while the stream is down: a reconnect resets anew.
           if (event.reason !== "poll") setBackupRevision((n) => n + 1);
           if (event.reason !== "poll") setRefreshRevision((n) => n + 1);
+          // Background widgets: on a reconnect; while the stream is down, at most once a minute.
+          if (event.reason !== "poll" || Date.now() - widgetsPolledAt.current >= 60_000) {
+            widgetsPolledAt.current = Date.now();
+            setWidgetsRevision((n) => n + 1);
+          }
           return;
       }
     },
@@ -4172,6 +4182,7 @@ export function App() {
           <Home
             revision={homeRevision}
             refreshRevision={refreshRevision}
+            widgetsRevision={widgetsRevision}
             historyChanges={homeHistoryChanges.current}
             jobsRevision={jobsRevision}
             workspaceId={workspaceId}
