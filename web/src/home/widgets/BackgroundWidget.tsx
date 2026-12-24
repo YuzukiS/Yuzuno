@@ -15,9 +15,13 @@
  *   its cooldown; it never reads before a wait the source asked for.
  * - A widget Core paused because the version it runs is of a later definition
  *   format than it reads (`spec_unsupported`, design r2 §6.5) keeps its last
- *   data and says so. Core refuses to resume it (`spec_version`), so the card
- *   offers no Resume; the user updates Core, or has the Agent write a version
- *   this Core reads.
+ *   data and says so. While Core still can't read that format (its
+ *   capabilities don't name it, design r2 §5.5) it refuses to resume it
+ *   (`spec_version`), so the card offers no Resume; the user updates Core, or
+ *   has the Agent write a version this Core reads. Once the Core the page reads
+ *   now names that format, the reason it paused no longer holds: the card says
+ *   so and offers Resume, which the user chooses (2-1w). Nothing resumes it by
+ *   itself, and Core checks it again as it resumes.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -38,7 +42,9 @@ import {
   snapshotStale,
   WidgetRefused,
   type BackgroundWidget as Widget,
+  specFormat,
   type KeySlot,
+  type WidgetCapabilities,
   type WidgetSpec,
 } from "./widget-api";
 import { widgetText } from "./widget-text";
@@ -49,8 +55,9 @@ import "./widgets.css";
 /** Home's id for a background widget in My widgets and its layout. */
 export const backgroundWidgetId = (id: string) => `bg:${id}`;
 
-/** What the card shows of the version a widget runs, beyond Core's list: its attribution and its history's label. */
-type Shown = { attribution: WidgetSpec["attribution"] | null; history: { label: string; unit?: string } | null };
+/** What the card shows of the version a widget runs, beyond Core's list: its attribution and its history's label, and
+ * the definition format it is in and whether it runs code (`transform`), which say whether a Core reads it. */
+type Shown = { attribution: WidgetSpec["attribution"] | null; history: { label: string; unit?: string } | null; format: number | null; code: boolean };
 /** Each version read, by widget, version and digest: a version never changes, so it is read once a page. In memory only. */
 const versions = new Map<string, Promise<Shown | null>>();
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -68,6 +75,8 @@ function shownOf(spec: unknown): Shown {
   return {
     attribution: credited ? { text: credited, url: text(credit?.url) } : null,
     history: label ? { label, ...(unit ? { unit } : {}) } : null,
+    format: specFormat(spec),
+    code: !!record(spec) && "transform" in (spec as object),
   };
 }
 /** The version a widget runs: its attribution, which its source asks to be shown beside its data (design §14), and
@@ -120,6 +129,7 @@ const ENABLE_AGAIN = new Set(["secret_changed", "secret_missing", "secret_host_m
 export function BackgroundWidgetCard({
   widget,
   keys,
+  capabilities = null,
   now,
   authorName,
   onChanged,
@@ -127,6 +137,8 @@ export function BackgroundWidgetCard({
   widget: Widget;
   /** The key slots as Core lists them (never a key); null when they couldn't be read. */
   keys: KeySlot[] | null;
+  /** What the Core read last says it reads (design r2 §5.5); null for one that says nothing, which reads spec 1. */
+  capabilities?: WidgetCapabilities | null;
   /** The minute stale is measured at. */
   now: number;
   /** Who wrote a version: "user", or an Agent's id. */
@@ -191,8 +203,11 @@ export function BackgroundWidgetCard({
 
   const enableAgain = () => widget.enabled && setReview(widget.enabled.version);
   const authError = widget.lastError ?? "";
-  // Paused as of a later definition format than this Core reads: Core refuses to resume it (spec_version).
+  // Paused as of a later definition format than this Core reads: Core refuses to resume it (spec_version)...
   const laterFormat = widget.state === "paused" && widget.pausedReason === "failing" && authError === "spec_unsupported";
+  // ...until a Core that reads it: its format among those the Core read now names, and no code to run.
+  const readsNow = laterFormat && !!running && !running.code && running.format !== null
+    && (capabilities?.specs ?? [1]).includes(running.format);
   const stateLine = (() => {
     if (draftOnly) return { text: t.draftLead(authorName(widget.draft?.author ?? widget.createdBy)), tone: "" };
     if (widget.state === "paused") {
@@ -207,7 +222,9 @@ export function BackgroundWidgetCard({
             enableAgain: true, key };
         }
         case "failing":
-          // Of a later format than this Core reads: Core refuses to resume it; its last data stays.
+          // Of a later format than this Core reads: Core refuses to resume it; its last data stays. Once Core reads it,
+          // the user may resume it.
+          if (readsNow) return { text: t.pausedLaterReads, tone: "is-attention", resume: true };
           if (laterFormat) return { text: t.pausedLater(!!widget.snapshot), tone: "is-error" };
           return { text: t.pausedFailing(widget.failures, t.reason(authError)), tone: "is-error", resume: true };
         case "restored":
@@ -260,7 +277,8 @@ export function BackgroundWidgetCard({
             title={title}
             items={[
               ...(widget.state === "active" ? [{ label: t.pause, run: () => void act("pause") }] : []),
-              ...(widget.state === "paused" && widget.pausedReason !== "auth" && !laterFormat ? [{ label: t.resume, run: () => void act("resume") }] : []),
+              ...(widget.state === "paused" && widget.pausedReason !== "auth" && (!laterFormat || readsNow)
+                ? [{ label: t.resume, run: () => void act("resume") }] : []),
               { label: draftOnly ? t.review : t.viewDefinition, run: () => setReview(widget.enabled?.version ?? widget.latestVersion) },
               { label: draftOnly ? t.removeDraft : t.remove, run: () => setRemoving(true), danger: true },
             ]}
@@ -343,6 +361,7 @@ export function BackgroundWidgetCard({
         <WidgetReview
           widget={widget}
           version={review}
+          capabilities={capabilities}
           authorName={authorName}
           onClose={() => setReview(null)}
           onChanged={onChanged}

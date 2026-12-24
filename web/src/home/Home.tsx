@@ -953,6 +953,7 @@ export function Home({
         <BackgroundWidgetCard
           widget={widget}
           keys={backgroundWidgets.read.status === "ready" ? backgroundWidgets.read.keys : null}
+          capabilities={backgroundWidgets.read.status === "ready" ? backgroundWidgets.read.capabilities : null}
           now={minute}
           authorName={authorName}
           onChanged={backgroundWidgets.reload}

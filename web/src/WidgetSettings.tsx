@@ -10,6 +10,11 @@
  *   again on Home, choosing the key there is now.
  * - The limits save whole against the version read; a conflict shows Core's
  *   current values. A lower limit stops nothing already on.
+ * - A chain's run limits (design r2 §6.4, 2-1w) are Core's apart from these,
+ *   with a version of their own (`/api/widgets/run-limits`): their own group
+ *   and their own part of the save bar, so saving one never writes the other.
+ *   A field a later Core keeps beside them is sent back as read, and a Core
+ *   without them (an older release) shows no such group.
  */
 import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
@@ -26,14 +31,20 @@ import {
   putKey,
   readKeys,
   readLimits,
+  readRunLimits,
   readWidgets,
   removeKey,
+  RUN_LIMIT_NAMES,
+  RUN_LIMIT_RANGES,
   saveLimits,
+  saveRunLimits,
   WidgetRefused,
   WidgetsUnsupported,
   type BackgroundWidget,
   type KeySlot,
   type LimitName,
+  type RunLimitName,
+  type RunLimits,
   type WidgetLimits,
 } from "./home/widgets/widget-api";
 import { KeyField } from "./home/widgets/WidgetReview";
@@ -100,6 +111,17 @@ const text = strings(
       minIntervalMinutes: "min", maxActive: "widgets", concurrency: "reads", perHostConcurrency: "reads", requestTimeoutSeconds: "s",
       maxResponseKiB: "KiB", refreshCooldownSeconds: "s", maxBackoffMinutes: "min", pauseAfterFailures: "times", historyPoints: "values",
     } as Record<LimitName, string>,
+    runLimits: "Limits for reads in steps",
+    runLimitsHelp: "They hold for each run and each trial of a widget that reads in steps. Lowering one stops nothing already on: a run that goes past it fails and says why.",
+    runSave: "Save step limits",
+    runConflict: "The step limits changed meanwhile and were read again. Save again to apply yours.",
+    runLabel: { maxSteps: "Steps in a run", runTimeoutSeconds: "Run timeout", maxRunKiB: "Answers in a run" } as Record<RunLimitName, string>,
+    runHelp: {
+      maxSteps: "Requests one run makes at most, its source included. A version with more steps fails without sending any.",
+      runTimeoutSeconds: "A whole run: every step's wait and read.",
+      maxRunKiB: "Every step's answer together. More fails the run.",
+    } as Record<RunLimitName, string>,
+    runUnit: { maxSteps: "steps", runTimeoutSeconds: "s", maxRunKiB: "KiB" } as Record<RunLimitName, string>,
   },
   {
     section: "Home 组件",
@@ -160,6 +182,17 @@ const text = strings(
       minIntervalMinutes: "分钟", maxActive: "个", concurrency: "次", perHostConcurrency: "次", requestTimeoutSeconds: "秒",
       maxResponseKiB: "KiB", refreshCooldownSeconds: "秒", maxBackoffMinutes: "分钟", pauseAfterFailures: "次", historyPoints: "个",
     },
+    runLimits: "多步取数上限",
+    runLimitsHelp: "对分步读取的组件每次运行和试读生效。调低不会停掉已经开启的：超出上限的那次运行会失败并说明原因。",
+    runSave: "保存多步上限",
+    runConflict: "多步上限已被更改，已重新读取。再次保存以应用你的值。",
+    runLabel: { maxSteps: "每次运行的步骤", runTimeoutSeconds: "单次运行超时", maxRunKiB: "单次运行的回答总量" },
+    runHelp: {
+      maxSteps: "一次运行最多发出的请求数，含最后的数据源。步骤更多的版本不发任何请求就失败。",
+      runTimeoutSeconds: "整次运行：每一步的等待和读取。",
+      maxRunKiB: "各步骤的回答合计，超过即本次运行失败。",
+    },
+    runUnit: { maxSteps: "步", runTimeoutSeconds: "秒", maxRunKiB: "KiB" },
   },
 );
 
@@ -423,6 +456,121 @@ export function WidgetSettings({ active = true }: { active?: boolean }) {
           {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
       )}
+      {ready && <RunLimitsGroup active={active} reads={reads} t={t} w={w} />}
     </section>
+  );
+}
+
+type RunRead = { status: "reading" } | { status: "unsupported" } | { status: "failed"; error: string } | { status: "ready"; limits: RunLimits };
+const sameRunLimits = (a: RunLimits, b: RunLimits) => RUN_LIMIT_NAMES.every((name) => a[name] === b[name]);
+
+/** A chain's run limits, read and saved apart from the widget limits, against their own version. */
+function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: number; t: ReturnType<typeof text>; w: ReturnType<typeof widgetText> }) {
+  const [read, setRead] = useState<RunRead>({ status: "reading" });
+  const [draft, setDraft] = useState<RunLimits | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [done, setDone] = useState(false);
+  const [error, setError] = useState("");
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController();
+    readRunLimits(controller.signal).then(
+      (limits) => {
+        if (controller.signal.aborted) return;
+        setRead({ status: "ready", limits });
+        setDraft((old) => old ?? limits);
+      },
+      (failure) => {
+        if (controller.signal.aborted) return;
+        setRead(failure instanceof WidgetsUnsupported ? { status: "unsupported" } : { status: "failed", error: errorText(failure) });
+      },
+    );
+    return () => controller.abort();
+  }, [active, reads, again]);
+
+  const limits = read.status === "ready" ? read.limits : null;
+  const changed = !!limits && !!draft && !sameRunLimits(draft, limits);
+  const valid = !!draft && RUN_LIMIT_NAMES.every((name) => Number.isInteger(draft[name])
+    && draft[name] >= RUN_LIMIT_RANGES[name][0] && draft[name] <= RUN_LIMIT_RANGES[name][1]);
+
+  async function save(): Promise<boolean> {
+    if (!limits || !draft || !valid) return false;
+    setSaving(true);
+    setError("");
+    try {
+      // Every field as read, a later Core's included, with the user's values and the version they were read at.
+      const saved = await saveRunLimits({ ...limits, ...Object.fromEntries(RUN_LIMIT_NAMES.map((name) => [name, draft[name]])), version: limits.version });
+      setRead({ status: "ready", limits: saved });
+      setDraft(saved);
+      setDone(true);
+      return true;
+    } catch (failure) {
+      if (failure instanceof WidgetRefused && failure.code === "version_conflict") {
+        // Core's values as they are now, with the ones the user changed kept to save again.
+        setError(t.runConflict);
+        try {
+          const current = await readRunLimits();
+          const mine = RUN_LIMIT_NAMES.filter((name) => draft[name] !== limits[name]);
+          setRead({ status: "ready", limits: current });
+          setDraft({ ...current, ...Object.fromEntries(mine.map((name) => [name, draft[name]])) });
+        } catch {
+          setAgain((n) => n + 1);
+        }
+      } else setError(refusal(failure, w));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const inBar = useSaveBarPart("widget-run-limits", changed && !saving ? {
+    ready: valid,
+    save,
+    discard: () => {
+      setError("");
+      setDraft(limits);
+    },
+  } : null);
+
+  // A Core without run limits reads no chain: nothing to set here.
+  if (read.status === "unsupported" || read.status === "reading") return null;
+  if (read.status === "failed")
+    return (
+      <div className="settings-group widget-run-limits">
+        <p className="inline-error" role="alert">{read.error}</p>
+      </div>
+    );
+  if (!limits || !draft) return null;
+  return (
+    <div className="settings-group widget-run-limits">
+      <div className="settings-row">
+        <span className="settings-row-main">
+          <span className="settings-row-title">{t.runLimits}</span>
+          <span className="settings-row-help">{t.runLimitsHelp}</span>
+        </span>
+      </div>
+      {RUN_LIMIT_NAMES.map((name) => (
+        <div className="settings-row" key={name}>
+          <span className="settings-row-main">
+            <SettingsSlider name={`widget-run-${name}`} label={t.runLabel[name]} value={draft[name]}
+              min={RUN_LIMIT_RANGES[name][0]} max={RUN_LIMIT_RANGES[name][1]} unit={t.runUnit[name]} disabled={saving}
+              onChange={(value) => { setDone(false); setDraft({ ...draft, [name]: value }); }} />
+            <span className="settings-row-help">{t.runHelp[name]}</span>
+          </span>
+        </div>
+      ))}
+      {!inBar && (
+        <div className="settings-row settings-row-end">
+          <div className="settings-row-action">
+            <button type="button" className="secondary-button" disabled={saving || !changed || !valid} onClick={() => void save()}>
+              {saving && <LoaderCircle size={13} className="spin" />} {saving ? t.saving : t.runSave}
+            </button>
+            {done && !changed && <span className="field-hint" role="status">{t.saved}</span>}
+          </div>
+        </div>
+      )}
+      {error && <p className="inline-error" role="alert">{error}</p>}
+    </div>
   );
 }

@@ -170,6 +170,8 @@ const setKey = (core, slot, host, value) => core.handle("PUT", `/widget-keys/${s
 const sources = (core) => {
   core.state.sources.set(WEATHER, { json: { current: { temp: 6.5 } } });
   core.state.sources.set(PRICES, { json: { coin: { usd: 101.5 } } });
+  // A chain's first step, on the same host (chainSpec): the city's coordinates.
+  core.state.sources.set(`${WEATHER}/v1/geocode`, { json: { results: [{ latitude: 52.52, longitude: 13.41 }] } });
 };
 /** Nothing the page sent or kept holds a key, except the one write of it. */
 function keyStaysOut(page, ...keys) {
@@ -852,7 +854,7 @@ async function pressEveryWay(page, button) {
   await tick(40);
 }
 const CORE_BEHIND = /This Core can't read this version's definition \(format 2\)\. Update Core, or ask the Agent for a version this Core reads\./;
-const PAGE_BEHIND = /This version's definition is in format 2, which this page doesn't know yet\. Refresh the page\./;
+const PAGE_BEHIND = /This version's definition is in format 3, which this page doesn't know yet\. Refresh the page\./;
 // The line under the review's title: what can be done with the version here.
 const INTRO = /^Check what it reads, where it sends it and how often\. Try it once; then enable this exact version\.$/;
 const INTRO_CORE = /^This version can't be tried or enabled with this Core; only its definition can be read here\.$/;
@@ -904,16 +906,17 @@ test("W0 · a later format on this Core: the review says Core can't read it, and
 });
 
 test("W0 · a later format a newer Core reads: the review asks to refresh the page, its card keeps working as Core runs it", async (t) => {
-  const core = widgetCore({ specs: [1, 2, 7] });
+  // Since 2-1w this page reads spec 2: a later format is one past it, here a spec 3 a newer Core would read.
+  const core = widgetCore({ specs: [1, 2, 3, 7] });
   sources(core);
   // Enabled from a newer page, as this Core asks of a later format.
-  core.draft("city", chainSpec());
+  core.draft("city", chainSpec({ spec: 3 }));
   core.run(core.enabledByNewer("city", 1));
   // Two Core runs with snapshots of its own: a later definition without `display`, its credit where spec 1 has it;
   // and one of a format no Core has yet, without source or display, with parts this page never saw.
   const snapshot = (value) => ({ observedAt: new Date().toISOString(), runId: "run-x",
     body: { root: "r", elements: { r: { type: "Group", props: {}, children: ["m"] }, m: { type: "Metrics", props: { items: [{ label: "Now", value, unit: "°C" }] } } } } });
-  core.draft("credit", chainSpec({ title: "Credited", display: undefined }));
+  core.draft("credit", chainSpec({ spec: 3, title: "Credited", display: undefined }));
   core.enabledByNewer("credit", 1).snapshot = snapshot(3.2);
   core.draft("odd", unknownSpec());
   core.enabledByNewer("odd", 1).snapshot = snapshot(4.4);
@@ -1160,6 +1163,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   const core = widgetCore();
   sources(core);
   core.draft("city", chainSpec({ title: "按城市查天气" }));
+  core.draft("newer", chainSpec({ spec: 3, title: "更新的" }));
   core.draft("plain", weatherSpec({ title: "普通" }));
   core.draft("later", weatherSpec({ title: "稍后" }));
   core.run(enableNow(core, "later"));
@@ -1183,15 +1187,435 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   assert.ok(page.button("试读一次", dialog).disabled && page.button("启用版本 1", dialog).disabled);
   page.button("关闭", dialog.querySelector(".modal-actions")).click();
   await until(() => !page.dialog(), "closed", page);
-  core.state.specs = [1, 2];
+  // A newer Core: spec 2 this page reads (2-1w), spec 3 it doesn't.
+  core.state.specs = [1, 2, 3];
   page.window.renderHome({ widgetsRevision: 1 });
   await tick(80);
   page.button("审阅", page.card("city")).click();
+  const chain = await until(() => page.dialog()?.querySelector(".home-bg-steps") && page.dialog(), "the chain on a newer Core", page);
+  assert.equal(chain.querySelector(".home-bg-format"), null);
+  assert.ok(page.button("试读一次（发出 2 个请求）", chain));
+  page.button("关闭", chain.querySelector(".modal-actions")).click();
+  await until(() => !page.dialog(), "closed", page);
+  page.button("审阅", page.card("newer")).click();
   const newer = await until(() => page.dialog()?.querySelector('.home-bg-format[data-side="page"]') && page.dialog(), "the review on a newer Core", page);
-  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 2，这个页面还不认识。请刷新页面。/);
+  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 3，这个页面还不认识。请刷新页面。/);
   assert.match(described(page, newer), /^这个页面还不能审阅这个版本，所以这里不能试读或启用它。$/);
   assert.doesNotMatch(words(newer), /先试读一次|升级 Core|Agent 生成/);
   assert.deepEqual(triesAndEnables(page), []);
+  assert.deepEqual(page.errors, []);
+});
+
+// ---- 2-1w: reads in steps (design r2 §5.2–5.4, §6.4), against the Core PR 2-1 merged (5a189c17) as the stand-in has it.
+
+/** A Core that reads chains, with every source answering. */
+function chainCore(options = {}) {
+  const core = widgetCore({ specs: [1, 2], ...options });
+  sources(core);
+  return core;
+}
+const offerOf = (core, id, version = 1) => core.handle("GET", `/widgets/${id}/versions/${version}`).body.offer;
+const scopeOf = (offer) => ({ hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest: offer.flowDigest });
+/** As a user's earlier trial and enable of a chain left it, with nothing of them left to count. */
+function enableChainNow(core, id, version = 1) {
+  const offer = offerOf(core, id, version);
+  const trial = core.handle("POST", `/widgets/${id}/versions/${version}/trial`, scopeOf(offer));
+  assert.ok(trial.body.trialId, JSON.stringify(trial.body));
+  const answer = core.handle("POST", `/widgets/${id}/enable`, { version, ...scopeOf(offer), trialId: trial.body.trialId });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  core.state.trials.clear();
+  core.state.reads.length = 0;
+  return core.state.widgets.get(id);
+}
+const TRY_CHAIN = "Try once (sends 2 requests)";
+const ENABLE_CHAIN = "Enable timed updates (every 30 min, about 49 a day)";
+const enabled = (page, label) => { const b = page.button(label, page.dialog()); return b && !b.disabled && b; };
+async function openChain(page, id, label = "Review") {
+  page.button(label, await until(() => page.card(id), `the card ${id}`, page)).click();
+  return until(() => page.dialog()?.querySelector(".home-bg-steps") && page.dialog(), "the chain's review", page);
+}
+/** Every request the page made went to Core's own API: none to a source or anywhere else (W8). */
+const onlyCore = (page) => assert.deepEqual(page.requests.filter((r) => !r.url.startsWith("/api/")).map((r) => r.url), []);
+
+test("2-1w · a chain's review shows each step, where each value comes from, what it keeps, its requests; two presses try then enable it", async (t) => {
+  const core = chainCore();
+  core.draft("city", chainSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "city");
+  assert.equal(dialog.querySelector(".home-bg-format"), null, "Core and this page read spec 2");
+  assert.match(described(page, dialog), INTRO);
+  const steps = [...dialog.querySelectorAll(".home-bg-steps > li")];
+  assert.deepEqual(steps.map((step) => step.dataset.step), ["geo", "source"]);
+  assert.equal(words(steps[0].querySelector(".home-bg-step-name")), "1. geo");
+  assert.equal(words(steps[0].querySelector(".home-bg-url")), "GET https://weather.example.test/v1/geocode");
+  assert.deepEqual([...steps[0].querySelectorAll(".home-bg-step-sends code")].map(words),
+    ["name ← input city = Berlin", "count = 1 (as written)", "lat: number -90 to 90", "lon: number -180 to 180"]);
+  assert.match(words(steps[0]), /Reused for 24 hours before it is read again/);
+  assert.equal(words(steps[1].querySelector(".home-bg-step-name")), "2. source · what it shows");
+  assert.equal(words(steps[1].querySelector(".home-bg-url")), "GET https://weather.example.test/v1/now");
+  assert.deepEqual([...steps[1].querySelectorAll(".home-bg-step-sends code")].map(words), ["lat ← lat kept by geo", "lon ← lon kept by geo"]);
+  assert.doesNotMatch(words(steps[1]), /Reused|Read again/, "the source is read each time; no cache to speak of");
+  assert.match(words(dialog), /Sends to\s*weather\.example\.test/);
+  assert.match(words(dialog), /Requests\s*Every 30 min · about 49 a day while kept values are reused, at most 96 a day\s*A trial sends 2 requests; a refresh now, 2 requests/);
+  assert.match(words(dialog), /Try it once first: Enable needs a trial of exactly what is shown, within 30 minutes, and enables it once\./);
+  assert.doesNotMatch(words(dialog), /NaN|undefined|\[object/);
+  // Two buttons, each pressed by the user: Enable waits for this version's trial.
+  const enable = page.button(ENABLE_CHAIN, dialog);
+  assert.ok(enable.disabled);
+  await pressEveryWay(page, enable);
+  assert.deepEqual(triesAndEnables(page), [], "opening and pressing a disabled Enable send nothing");
+  page.button(TRY_CHAIN, dialog).click();
+  await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
+  // The trial named the offer shown, and nothing more: no runCode, no key.
+  const offer = offerOf(core, "city");
+  assert.deepEqual(page.sent("POST", "/api/widgets/city/versions/1/trial")[0].body, scopeOf(offer));
+  assert.deepEqual(core.state.reads.map((r) => `${r.path}?${r.query}`), ["/v1/geocode?name=Berlin&count=1", "/v1/now?lat=52.52&lon=13.41"]);
+  assert.deepEqual([...page.dialog().querySelectorAll(".home-bg-trial-steps li")].map(words), ["geo on weather.example.test kept lat = 52.52, lon = 13.41"]);
+  assert.match(words(page.dialog().querySelector(".home-bg-trial-view")), /Now\s*6\.5\s*°C/);
+  const ready = await until(() => enabled(page, ENABLE_CHAIN), "enable after the trial", page);
+  // Moved there once it is drawn enabled (an effect after it is drawn).
+  await until(() => page.document.activeElement === ready, "Enable is next", page);
+  // Pressed twice at once: one enable, with the offer, its digest and the trial's ID.
+  ready.click();
+  ready.click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.equal(page.sent("POST", "/api/widgets/city/enable").length, 1);
+  assert.deepEqual(page.sent("POST", "/api/widgets/city/enable")[0].body,
+    { version: 1, ...scopeOf(offer), trialId: [...core.state.trialIds.keys()][0] });
+  await until(() => page.card("city")?.getAttribute("data-state") === "active", "on", page);
+  assert.equal(page.sent("POST", "/trial").length, 1);
+  onlyCore(page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · a spec 1 version on this Core is tried with {} and enabled with its offer only, as before", async (t) => {
+  const core = chainCore();
+  core.draft("weather", weatherSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("weather"), "the draft", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-facts") && page.dialog(), "the review", page);
+  assert.equal(dialog.querySelector(".home-bg-steps"), null, "one GET, shown as before");
+  assert.match(words(dialog), /Reads\s*GET https:\/\/weather\.example\.test\/v1\/now\?lat=0&lon=0/);
+  page.button("Try once", dialog).click();
+  (await until(() => enabled(page, "Enable version 1"), "enable", page)).click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.deepEqual(page.sent("POST", "/api/widgets/weather/versions/1/trial")[0].body, {});
+  const offer = offerOf(core, "weather");
+  assert.deepEqual(page.sent("POST", "/api/widgets/weather/enable")[0].body, { version: 1, hash: offer.hash, targets: offer.targets, account: offer.account });
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · pressed every way, while another page tries it or within the cooldown, a trial is sent once and never again by itself", async (t) => {
+  const core = chainCore();
+  core.draft("city", chainSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  await openChain(page, "city");
+  const held = page.hold("POST", "/api/widgets/city/versions/1/trial");
+  const tryOnce = page.button(TRY_CHAIN, page.dialog());
+  await pressEveryWay(page, tryOnce);
+  await until(() => held.taken, "the trial asked", page);
+  await pressEveryWay(page, page.button(TRY_CHAIN, page.dialog()));
+  await pressEveryWay(page, page.button(ENABLE_CHAIN, page.dialog()));
+  assert.equal(page.sent("POST", "/trial").length, 1, "one trial however it was pressed");
+  assert.equal(page.sent("POST", "/enable").length, 0);
+  held.release();
+  await until(() => enabled(page, ENABLE_CHAIN), "enable after the trial", page);
+  assert.equal(core.state.reads.length, 2, "its two requests, once");
+  // Another page has a trial of it under way: Core says so, this page sends nothing more, and its own trial stands.
+  core.state.trials.clear();
+  core.state.trying.add("city#1");
+  page.button(TRY_CHAIN, page.dialog()).click();
+  await until(() => /It is being tried now\. That trial's answer goes to the page that asked for it; this page sends nothing more\. Try once more when it ends\./
+    .test(words(page.dialog())), "trial_running said", page);
+  await tick(150);
+  assert.equal(page.sent("POST", "/trial").length, 2);
+  assert.equal(core.state.reads.length, 2, "nothing read for the refused trial");
+  assert.ok(enabled(page, ENABLE_CHAIN), "the trial before it still enables it");
+  // Within the cooldown: refused with when to try again, and nothing is sent again when the wait ends.
+  core.state.trying.clear();
+  core.state.trials.set("city#1", Date.now());
+  page.button(TRY_CHAIN, page.dialog()).click();
+  await until(() => /it was just tried\. Try again in \d+ s\./.test(words(page.dialog())), "the cooldown said", page);
+  assert.ok(page.button(`${TRY_CHAIN} · 10 s`, page.dialog()) || page.button(`${TRY_CHAIN} · 9 s`, page.dialog()), "the button counts down");
+  await tick(150);
+  assert.equal(page.sent("POST", "/trial").length, 3);
+  enabled(page, ENABLE_CHAIN).click();
+  await until(() => !page.dialog(), "enabled with the first trial", page);
+  assert.equal(page.sent("POST", "/enable").length, 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · a trial's ID enables once: used, expired or unknown to Core, the review reads it again and asks for another trial", async (t) => {
+  let clock = Date.now();
+  const core = chainCore({ clock: () => clock });
+  core.draft("city", chainSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  await openChain(page, "city");
+  const tryAgain = async () => {
+    core.state.trials.clear();
+    page.button(TRY_CHAIN, page.dialog()).click();
+    return until(() => enabled(page, ENABLE_CHAIN), "enable after a new trial", page);
+  };
+  // Used once already, by another page's enable.
+  const used = await tryAgain();
+  core.state.trialIds.forEach((tried) => (tried.used = true));
+  used.click();
+  await until(() => /Not enabled: this trial has enabled it once already: try it once more\. It was read again\./.test(words(page.dialog())), "trial_used said", page);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled, "no trial enables it now");
+  assert.match(words(page.dialog()), /Try it once first: Enable needs a trial/);
+  // Expired on Core's clock, the page's still within it.
+  const expired = await tryAgain();
+  clock += 31 * 60_000;
+  expired.click();
+  await until(() => /Not enabled: this trial is more than 30 minutes old: try it once more\. It was read again\./.test(words(page.dialog())), "trial_expired said", page);
+  clock = Date.now();
+  // Unknown to Core: it restarted since.
+  const forgotten = await tryAgain();
+  core.state.trialIds.clear();
+  forgotten.click();
+  await until(() => /Not enabled: Core has no record of this trial \(it may have restarted since\): try it once more\. It was read again\./.test(words(page.dialog())), "trial_missing said", page);
+  const enables = page.sent("POST", "/enable").length;
+  assert.equal(enables, 3, "each refused once");
+  // Expired on the page's own clock, as a page left in the background is pressed: nothing sent, and it says why.
+  const late = await tryAgain();
+  const realNow = page.window.Date.now;
+  page.window.Date.now = () => realNow.call(page.window.Date) + 30 * 60_000;
+  late.click();
+  await until(() => /This trial is more than 30 minutes old and no longer enables it\. Try it once more\./.test(words(page.dialog())), "expired here", page);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  await pressEveryWay(page, page.button(ENABLE_CHAIN, page.dialog()));
+  assert.equal(page.sent("POST", "/enable").length, enables, "nothing sent for an expired trial");
+  page.window.Date.now = realNow;
+  await tick(150);
+  assert.equal(page.sent("POST", "/enable").length, enables, "and nothing sent again by itself");
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · what a trial was of changes: a key set again before, during or after its reads, or Core's offer changed; it enables nothing", async (t) => {
+  const core = chainCore();
+  const keyed = chainSpec({ source: { type: "http", url: `https://${WEATHER}/v1/now?lat={geo.lat}&lon={geo.lon}`, headers: { accept: "application/json" },
+    secretHeaders: { "x-api-key": "weather-key" } } });
+  setKey(core, "weather-key", WEATHER, CANARY);
+  core.draft("city", keyed);
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "city");
+  assert.match(words(dialog.querySelector('.home-bg-steps > li[data-step="source"]')), /Key weather-key/);
+  assert.match(words(dialog), /Headers\s*accept, x-api-key/);
+  page.button(TRY_CHAIN, dialog).click();
+  await until(() => enabled(page, ENABLE_CHAIN), "a good trial", page);
+  // Set again in the review: the trial counts no more, and the next names the offer with the new key.
+  page.button("Set key", page.dialog().querySelector('[data-slot="weather-key"]')).click();
+  await typeKey(page, page.dialog().querySelector('[data-slot="weather-key"]'), CANARY2);
+  await until(() => page.button(ENABLE_CHAIN, page.dialog())?.disabled && /Try it once first|What it reads changed/.test(words(page.dialog())), "the trial dropped", page);
+  core.state.trials.clear();
+  page.button(TRY_CHAIN, page.dialog()).click();
+  await until(() => enabled(page, ENABLE_CHAIN), "a trial with the new key", page);
+  const trials = page.sent("POST", "/api/widgets/city/versions/1/trial");
+  assert.notEqual(trials[1].body.account, trials[0].body.account);
+  assert.equal(trials[1].body.account, offerOf(core, "city").account);
+
+  // Set again between its two reads: Core sends nothing more, and says so.
+  core.state.trials.clear();
+  core.state.reads.length = 0;
+  core.state.duringTrial = (read, i) => i === 0 && setKey(core, "weather-key", WEATHER, CANARY);
+  page.button(TRY_CHAIN, page.dialog()).click();
+  await until(() => /What it reads changed while it was being tried: nothing more was sent, and this trial enables nothing\. Try it once more\./.test(words(page.dialog())), "stale said", page);
+  assert.deepEqual(core.state.reads.map((r) => r.path), ["/v1/geocode"], "the source was never read");
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  // Set again after its last read: what it showed is no trial of the offer now.
+  core.state.trials.clear();
+  core.state.duringTrial = (read, i) => i === 1 && setKey(core, "weather-key", WEATHER, CANARY2);
+  page.button(TRY_CHAIN, page.dialog()).click();
+  await until(() => page.sent("POST", "/trial").length === 4 && /What it reads changed (while it was being tried|after this trial)/.test(words(page.dialog())), "stale after its reads", page);
+  await tick(80);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  core.state.duringTrial = null;
+  // Core's offer changed after a good trial, the page not knowing: refused, read again, tried again.
+  core.state.trials.clear();
+  page.button(TRY_CHAIN, page.dialog()).click();
+  const ready = await until(() => enabled(page, ENABLE_CHAIN), "a good trial again", page);
+  setKey(core, "weather-key", WEATHER, CANARY);
+  ready.click();
+  await until(() => /What it would reach or send changed since you looked, so it was read again\. Check it and try it once more\./.test(words(page.dialog())), "offer_changed said", page);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  await tick(150);
+  assert.equal(page.sent("POST", "/enable").length, 1, "refused once, never sent again by itself");
+  assert.equal(core.state.widgets.get("city").state, "draft");
+  keyStaysOut(page, CANARY, CANARY2);
+  onlyCore(page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · a later version beside a running chain: + and − per host, step, value and count; a late trial enables neither", async (t) => {
+  const core = chainCore();
+  core.draft("city", chainSpec());
+  core.run(enableChainNow(core, "city"));
+  core.draft("city", chainSpec({ intervalMinutes: 15, inputs: { city: { type: "text", value: "Hamburg", maxLength: 64 } } }), { author: "agent-2" });
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "city", "Review version 2");
+  const changes = [...dialog.querySelectorAll(".home-bg-chain-diff li")].map((li) => `${li.className} ${words(li)}`);
+  assert.deepEqual(changes, [
+    "is-add + geo: name ← input city = Hamburg",
+    "is-del − geo: name ← input city = Berlin",
+    "is-change ± About 49 → 97 requests a day",
+    "is-change ± At most 96 → 192 requests a day",
+  ]);
+  assert.ok(dialog.querySelector(".home-bg-diff pre .is-add"), "then the whole definition's lines");
+  assert.ok(page.button("Try once (sends 2 requests)", dialog));
+  assert.ok(page.button("Enable timed updates (every 15 min, about 97 a day)", dialog));
+  // A trial of version 2 under way; the review moves to version 1 before its answer.
+  const late = page.hold("POST", "/api/widgets/city/versions/2/trial");
+  page.button(TRY_CHAIN, dialog).click();
+  await until(() => late.taken, "the trial asked", page);
+  await menu(page, page.card("city"), "View definition");
+  await until(() => page.dialog()?.querySelector(".home-bg-steps") && /Version 1 ·/.test(words(page.dialog())), "version 1", page);
+  late.release();
+  await tick(150);
+  assert.equal(page.dialog().querySelector(".home-bg-trial-view"), null, "version 2's answer is not version 1's");
+  await pressEveryWay(page, page.button(ENABLE_CHAIN, page.dialog()));
+  page.button("Review version 2", page.card("city")).click();
+  await until(() => /Version 2 ·/.test(words(page.dialog())) && page.dialog().querySelector(".home-bg-steps"), "version 2 again", page);
+  await tick(80);
+  assert.equal(page.dialog().querySelector(".home-bg-trial-view"), null, "its late answer counts no more once the review moved on");
+  await pressEveryWay(page, page.button("Enable timed updates (every 15 min, about 97 a day)", page.dialog()));
+  assert.equal(page.sent("POST", "/enable").length, 0);
+  assert.equal(page.sent("POST", "/trial").length, 1);
+  assert.equal(core.state.widgets.get("city").enabled.version, 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · nothing is tried or enabled without capabilities, of an offer this page can't show whole, or of code to run", async (t) => {
+  const core = chainCore();
+  core.draft("bare", chainSpec({ title: "No capabilities" }));
+  core.draft("odd", chainSpec({ title: "Odd offer" }));
+  core.draft("code", chainSpec({ title: "With code", transform: { lang: "js", code: "export default (input) => input;" } }));
+  const handle = core.handle;
+  let named = true;
+  core.handle = (method, where, body) => {
+    const answer = handle(method, where, body);
+    if (where === "/widgets" && answer && !named) delete answer.body.capabilities;
+    // An offer naming a step of a kind this page never saw.
+    if (method === "GET" && where === "/widgets/odd/versions/1" && answer?.body.offer) answer.body.offer.steps[0].method = "POST";
+    return answer;
+  };
+  const page = await openHome(core);
+  t.after(page.close);
+  const check = async (id, side, text) => {
+    page.button("Review", await until(() => page.card(id), id, page)).click();
+    const dialog = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), `${id}'s review`, page);
+    assert.equal(dialog.querySelector(".home-bg-format").dataset.side, side, id);
+    assert.match(words(dialog.querySelector(".home-bg-format")), text);
+    assert.equal(dialog.querySelector(".home-bg-steps"), null, "nothing read from it as a chain");
+    for (const button of [...dialog.querySelectorAll(".modal-actions button")].slice(1)) await pressEveryWay(page, button);
+    page.button("Close", page.dialog().querySelector(".modal-actions")).click();
+    await until(() => !page.dialog(), "closed", page);
+  };
+  await check("odd", "page", /Core names more of what this version reads than this page can show\. Refresh the page\./);
+  await check("code", "code", /It runs code on what it reads\. This Core runs none, and this page doesn't review code: ask the Agent for a version without code\./);
+  // A Core that names no capabilities reads spec 1 only, as far as this page goes.
+  named = false;
+  page.window.renderHome({ widgetsRevision: 1 });
+  await tick(80);
+  await check("bare", "core", CORE_BEHIND);
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.equal(core.state.reads.length, 0);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · paused for a format Core couldn't read, then a Core that reads it: the user resumes it, nothing resumes by itself", async (t) => {
+  const core = widgetCore();
+  sources(core);
+  core.draft("later", weatherSpec({ title: "Later" }));
+  core.run(enableNow(core, "later"));
+  core.draft("later", chainSpec({ title: "Later" }));
+  core.run(core.enabledByNewer("later", 2));
+  const page = await openHome(core);
+  t.after(page.close);
+  const card = await until(() => page.card("later"), "the paused card", page);
+  assert.match(words(card), /Paused: this Core can't read the version it runs/);
+  assert.equal(page.button("Resume", card), undefined);
+  // Core updated: the list it reads names spec 2.
+  core.state.specs = [1, 2];
+  page.window.renderHome({ widgetsRevision: 1 });
+  const resume = await until(() => page.button("Resume", page.card("later")), "Resume offered", page);
+  assert.match(words(page.card("later")), /Paused when Core couldn't read the version it runs\. This Core reads it now: Resume reads it again\./);
+  assert.match(words(page.card("later").querySelector(".home-bg-data")), /6\.5/, "its last data still there");
+  await tick(150);
+  assert.equal(page.sent("POST", "/api/widgets/later/resume").length, 0, "not resumed by itself");
+  resume.click();
+  await until(() => page.card("later")?.getAttribute("data-state") === "active", "resumed", page);
+  assert.equal(page.sent("POST", "/api/widgets/later/resume").length, 1);
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · a usage widget of spec 2 keeps its group confirmation, and its trial names the offer", async (t) => {
+  const core = chainCore();
+  core.state.usage = { read: true, left: { claude: 62, codex: 48 }, accounts: [
+    { scope: "claude", label: "Claude · account A", account: "claude:fp-a" },
+    { scope: "codex", label: "Codex · work", account: "codex:home-1:fp-b" },
+  ] };
+  core.draft("usage", usageSpec({ spec: 2 }));
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("usage"), "the usage draft", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-accounts") && page.dialog(), "the accounts", page);
+  assert.equal(dialog.querySelector(".home-bg-format"), null);
+  page.button("Try once", dialog).click();
+  await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
+  const offer = offerOf(core, "usage");
+  assert.deepEqual(page.sent("POST", "/api/widgets/usage/versions/1/trial")[0].body, scopeOf(offer));
+  await tick(60);
+  assert.ok(page.button("Enable version 1", page.dialog()).disabled, "not before the group is confirmed");
+  page.dialog().querySelector(".home-bg-group input").click();
+  (await until(() => enabled(page, "Enable version 1"), "enable", page)).click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.deepEqual(page.sent("POST", "/api/widgets/usage/enable")[0].body, { version: 1, ...scopeOf(offer), trialId: [...core.state.trialIds.keys()][0] });
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · in Chinese: each step, the requests, both buttons, a step's failure and a trial run elsewhere", async (t) => {
+  const core = chainCore();
+  core.draft("city", chainSpec({ title: "按城市查天气" }));
+  const page = await openHome(core, { language: "zh-Hans" });
+  t.after(page.close);
+  const dialog = await openChain(page, "city", "审阅");
+  const steps = [...dialog.querySelectorAll(".home-bg-steps > li")];
+  assert.deepEqual([...steps[0].querySelectorAll(".home-bg-step-sends code")].map(words),
+    ["name ← 输入 city = Berlin", "count = 1（固定值）", "lat: 数字 -90 到 90", "lon: 数字 -180 到 180"]);
+  assert.match(words(steps[0]), /复用 24 小时后再读/);
+  assert.equal(words(steps[1].querySelector(".home-bg-step-name")), "2. source · 显示的数据");
+  assert.deepEqual([...steps[1].querySelectorAll(".home-bg-step-sends code")].map(words), ["lat ← geo 保留的 lat", "lon ← geo 保留的 lon"]);
+  assert.match(words(dialog), /请求次数\s*每 30 分钟 · 复用保留值时约 49 次\/天，最多 96 次\/天\s*试读一次发 2 个请求；立即刷新一次发 2 个请求/);
+  assert.match(words(dialog), /请先试读一次：启用要用这次显示范围的试读，30 分钟内有效，只能用一次。/);
+  assert.ok(page.button("启用定时更新（每 30 分钟，约 49 次/天）", dialog).disabled);
+  // A step that kept nothing: said by step, and nothing more was sent.
+  core.state.sources.set(`${WEATHER}/v1/geocode`, { json: { results: [] } });
+  page.button("试读一次（发出 2 个请求）", dialog).click();
+  await until(() => /试读没有读到：步骤 geo：某一步要保留的值不在它的回答里。/.test(words(page.dialog())), "the step's failure", page);
+  assert.deepEqual([...page.dialog().querySelectorAll(".home-bg-trial-steps li")].map(words), ["geo（weather.example.test）：某一步要保留的值不在它的回答里"]);
+  assert.deepEqual(core.state.reads.map((r) => r.path), ["/v1/geocode"]);
+  // Tried by another page now.
+  core.state.trials.clear();
+  core.state.trying.add("city#1");
+  page.button("试读一次（发出 2 个请求）", page.dialog()).click();
+  await until(() => /它正在试读，那次的结果只回到发起试读的页面；这个页面不会再发请求。等那次结束后再试读。/.test(words(page.dialog())), "trial_running in Chinese", page);
+  // A good trial, then its ID used elsewhere.
+  core.state.trying.clear();
+  core.state.trials.clear();
+  sources(core);
+  page.button("试读一次（发出 2 个请求）", page.dialog()).click();
+  const enable = await until(() => enabled(page, "启用定时更新（每 30 分钟，约 49 次/天）"), "enable", page);
+  core.state.trialIds.forEach((tried) => (tried.used = true));
+  enable.click();
+  await until(() => /没有启用：这次试读已经用来启用过一次：请重新试读。已重新读取。/.test(words(page.dialog())), "trial_used in Chinese", page);
+  assert.equal(page.sent("POST", "/enable").length, 1);
   assert.deepEqual(page.errors, []);
 });
 
@@ -1289,5 +1713,72 @@ test("Settings on an older Core says it has no Home widgets yet", async (t) => {
   const page = await openSettings(widgetCore(), { old: true });
   t.after(page.close);
   assert.match(words(page.document.body), /This Core has no Home widgets yet: they come with a newer Core release\./);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · Settings: a chain's run limits are their own group, saved against their own version; a conflict keeps yours", async (t) => {
+  const core = widgetCore({ specs: [1, 2] });
+  const page = await openSettings(core);
+  t.after(page.close);
+  const group = await until(() => page.document.querySelector(".widget-run-limits"), "the run limits", page);
+  assert.match(words(group), /Limits for reads in steps/);
+  assert.match(words(group), /Steps in a run/);
+  assert.match(words(group), /Run timeout/);
+  assert.match(words(group), /Answers in a run/);
+  setRange(page, "widget-run-maxSteps", 4);
+  page.button("Save step limits").click();
+  await until(() => /Saved\./.test(words(page.document.querySelector(".widget-run-limits"))), "saved", page);
+  assert.deepEqual(page.sent("PUT", "/api/widgets/run-limits")[0].body, { version: 0, maxSteps: 4, runTimeoutSeconds: 45, maxRunKiB: 2048 });
+  assert.equal(page.sent("PUT", "/api/widgets/limits").length, 0, "the widget limits are not written with them");
+  assert.equal(core.state.limits.version, 1);
+  // Saved elsewhere meanwhile: Core's values read again, the user's own change kept to save again.
+  core.handle("PUT", "/widgets/run-limits", { version: 1, maxSteps: 4, runTimeoutSeconds: 60, maxRunKiB: 2048 });
+  setRange(page, "widget-run-maxRunKiB", 4096);
+  page.button("Save step limits").click();
+  await until(() => /The step limits changed meanwhile and were read again\. Save again to apply yours\./.test(words(page.document.body)), "the conflict", page);
+  page.button("Save step limits").click();
+  await until(() => core.state.runLimitsStored?.maxRunKiB === 4096, "saved again", page);
+  assert.equal(core.state.runLimitsStored.runTimeoutSeconds, 60, "the other change stays");
+  assert.equal(page.sent("PUT", "/api/widgets/run-limits").length, 3);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · Settings: a later Core's run-limit fields are sent back as read; one this Core keeps aside stays", async (t) => {
+  const core = widgetCore({ specs: [1, 2] });
+  // Saved by a later Core: one field this Core keeps aside unread, one a later Core reads.
+  core.state.runLimitsStored = { version: 3, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048, transformMemoryMiB: 99 };
+  const page = await openSettings(core);
+  t.after(page.close);
+  await until(() => page.document.querySelector(".widget-run-limits"), "the run limits", page);
+  setRange(page, "widget-run-runTimeoutSeconds", 90);
+  page.button("Save step limits").click();
+  await until(() => core.state.runLimitsStored.version === 4, "saved", page);
+  assert.deepEqual(page.sent("PUT", "/api/widgets/run-limits")[0].body, { version: 3, maxSteps: 3, runTimeoutSeconds: 90, maxRunKiB: 2048 },
+    "only the fields this Core reads: it refuses any other");
+  assert.equal(core.state.runLimitsStored.transformMemoryMiB, 99, "Core keeps the later Core's field");
+  page.close();
+  // A later Core that reads one more field: the page sends it back as it read it.
+  core.state.laterRunLimits = ["transforms"];
+  core.state.runLimitsStored = { ...core.state.runLimitsStored, transforms: "off" };
+  const later = await openSettings(core);
+  t.after(later.close);
+  await until(() => later.document.querySelector(".widget-run-limits"), "the run limits", later);
+  setRange(later, "widget-run-maxSteps", 2);
+  later.button("Save step limits").click();
+  await until(() => core.state.runLimitsStored.version === 5, "saved", later);
+  assert.deepEqual(later.sent("PUT", "/api/widgets/run-limits")[0].body, { version: 4, maxSteps: 2, runTimeoutSeconds: 90, maxRunKiB: 2048, transforms: "off" });
+  assert.equal(core.state.runLimitsStored.transforms, "off");
+  assert.deepEqual(later.errors, []);
+});
+
+test("2-1w · Settings on a Core before run limits shows the widget limits only", async (t) => {
+  const core = widgetCore();
+  const page = await openSettings(core);
+  t.after(page.close);
+  await until(() => page.sent("GET", "/api/widgets/run-limits").length === 1, "asked once", page);
+  await tick(80);
+  assert.equal(page.document.querySelector(".widget-run-limits"), null);
+  assert.ok(page.document.querySelector(".widget-limits"));
+  assert.equal(page.document.querySelector(".inline-error"), null, "an older Core is no error");
   assert.deepEqual(page.errors, []);
 });

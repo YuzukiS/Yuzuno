@@ -9,7 +9,10 @@
 // its storage, no request to a source and none to Core but the widget reads
 // and the user's own actions; an older Core leaves Home as it was. A version of a later definition format (design
 // r2 §6.5–6.6, 2-0w), on this Core and on a newer one: the review says which side is behind, and no click, tap or
-// key sends a trial or an enable; a widget Core paused for one keeps its last data and offers no Resume.
+// key sends a trial or an enable; a widget Core paused for one keeps its last data and offers no Resume. Reads in steps
+// (design r2 §5.4, 2-1w) on the Core PR 2-1 merged (5a189c17, as the stand-in has it): each step, its requests and the
+// two buttons, tried and enabled by keyboard or tap with the offer, its digest and the trial's ID, once each; the
+// paused widget resumed by the user once Core reads its format; and a chain's run limits in Settings, their own group.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-widgets-check.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -46,6 +49,7 @@ function seeded() {
   const core = widgetCore();
   core.state.sources.set(WEATHER, { json: { current: { temp: 6.5 } } });
   core.state.sources.set(PRICES, { json: { coin: { usd: 101.5 } } });
+  core.state.sources.set(`${WEATHER}/v1/geocode`, { json: { results: [{ latitude: 52.52, longitude: 13.41 }] } });
   core.state.sources.set("pollen.example.test", { fail: "auth_401" });
   core.handle("PUT", "/widget-keys/prices-demo", { value: "sk-fixture-prices-kept-in-core", host: PRICES });
   core.handle("PUT", "/widget-keys/pollen-demo", { value: "sk-fixture-pollen-kept-in-core", host: "pollen.example.test" });
@@ -86,7 +90,11 @@ const words = {
     recheck: "The accounts changed after you confirmed them. Check them again to enable this widget.",
     pausedLater: "Paused: this Core can't read the version it runs, so it has stopped updating; its last data stays below. Update Core, or ask the Agent for a version this Core reads.",
     coreBehind: "This Core can't read this version's definition (format 2). Update Core, or ask the Agent for a version this Core reads.",
-    pageBehind: "This version's definition is in format 2, which this page doesn't know yet. Refresh the page.", updateCore: "Update Core",
+    pageBehind: "This version's definition is in format 3, which this page doesn't know yet. Refresh the page.", updateCore: "Update Core",
+    tryChain: "Try once (sends 2 requests)", enableChain: "Enable timed updates (every 30 min, about 49 a day)",
+    laterReads: "Paused when Core couldn't read the version it runs. This Core reads it now: Resume reads it again.",
+    requests: "Every 30 min · about 49 a day while kept values are reused, at most 96 a day", runLimits: "Limits for reads in steps",
+    stepGeo: "name ← input city = Berlin", stepSource: "lat ← lat kept by geo", kept: "geo on weather.example.test kept lat = 52.52, lon = 13.41",
     intro: "Check what it reads, where it sends it and how often. Try it once; then enable this exact version.",
     introCore: "This version can't be tried or enabled with this Core; only its definition can be read here.",
     introPage: "This page can't review this version yet, so it can't be tried or enabled here.",
@@ -98,7 +106,11 @@ const words = {
     reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。",
     pausedLater: "已暂停：这个 Core 读不了它运行的版本，已停止更新，下面保留上次的数据。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
     coreBehind: "这个 Core 读不了这个版本的定义（格式 2）。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
-    pageBehind: "这个版本的定义是格式 2，这个页面还不认识。请刷新页面。", updateCore: "升级 Core",
+    pageBehind: "这个版本的定义是格式 3，这个页面还不认识。请刷新页面。", updateCore: "升级 Core",
+    tryChain: "试读一次（发出 2 个请求）", enableChain: "启用定时更新（每 30 分钟，约 49 次/天）",
+    laterReads: "曾因 Core 读不了它运行的版本而暂停。现在这个 Core 能读了：点「恢复」后会再读取。",
+    requests: "每 30 分钟 · 复用保留值时约 49 次/天，最多 96 次/天", runLimits: "多步取数上限",
+    stepGeo: "name ← 输入 city = Berlin", stepSource: "lat ← geo 保留的 lat", kept: "geo（weather.example.test）保留了 lat = 52.52, lon = 13.41",
     intro: "看清它读什么、发往哪里、多久一次。先试读一次，再启用这个确切的版本。",
     introCore: "这个版本在当前 Core 上不能试读或启用，这里只能查看它的定义原文。",
     introPage: "这个页面还不能审阅这个版本，所以这里不能试读或启用它。", resume: "恢复" },
@@ -449,13 +461,90 @@ async function run({ width, height, theme, lang, old = false }) {
     check(`${tag}: a later format on this Core: Core said to be behind, nothing tried or enabled by click, tap or key; its paused card keeps its data`,
       { tabbed: reached });
 
-    // The same draft on a newer Core, as a page opened before it was updated sees it: refresh the page.
+    // 2-1w: the Core PR 2-1 merged reads spec 2 and names it in its capabilities. The draft is reviewed step by step,
+    // tried once and enabled with its trial's ID; the widget paused for its format is resumed by the user.
     core.state.specs = [1, 2];
     await page.goto(`https://${HOST}/`);
     await page.locator(".toolbar-nav .catchup-nav").first().click();
-    await card("city").waitFor({ timeout: 20_000 });
-    await card("city").scrollIntoViewIfNeeded();
-    const reviewNewer = card("city").getByRole("button", { name: w.review, exact: true });
+    await card("tide").waitFor({ timeout: 20_000 });
+    const resumeTide = card("tide").getByRole("button", { name: w.resume, exact: true });
+    await resumeTide.waitFor({ timeout: 10_000 });
+    assert.ok((await card("tide").innerText()).includes(w.laterReads), `${tag}: the pause no longer holds, said`);
+    await page.waitForTimeout(300);
+    assert.ok(!report.writes.some((x) => x.tag === tag && x.path === "/api/widgets/tide/resume"), `${tag}: not resumed by itself`);
+    await card("tide").scrollIntoViewIfNeeded();
+    await shot("later-resume", card("tide"));
+    await press(resumeTide);
+    await page.waitForFunction(() => document.querySelector('[data-bg-widget="tide"]')?.dataset.state === "active", null, { timeout: 10_000 });
+    assert.equal(report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/tide/resume").length, 1, `${tag}: resumed once, by the user`);
+    check(`${tag}: a widget paused for a format Core couldn't read is resumed by the user once Core reads it`);
+
+    const reviewChain = card("city").getByRole("button", { name: w.review, exact: true });
+    await reviewChain.scrollIntoViewIfNeeded();
+    if (phone) await reviewChain.tap();
+    else { await reviewChain.focus(); await page.keyboard.press("Enter"); }
+    await dialog.locator(".home-bg-steps").waitFor();
+    assert.equal(await dialog.locator(".home-bg-format").count(), 0, `${tag}: a chain this page and Core read`);
+    assert.equal(await described(), w.intro);
+    const chainText = await dialog.innerText();
+    for (const line of [w.stepGeo, w.stepSource, w.requests]) assert.ok(chainText.includes(line), `${tag}: the review shows “${line}”`);
+    const tryChain = dialog.getByRole("button", { name: w.tryChain, exact: true });
+    const enableChain = dialog.getByRole("button", { name: w.enableChain, exact: true });
+    assert.equal(await enableChain.isDisabled(), true, `${tag}: no enable before a trial`);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the chain's review fits`);
+    if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: its buttons are 40 px`);
+    await shot("chain-review");
+    if (phone) await enableChain.tap({ force: true }); else await enableChain.click({ force: true });
+    await page.waitForTimeout(200);
+    const cityWrites = () => report.writes.filter((x) => x.tag === tag && /\/api\/widgets\/city\/(versions\/1\/trial|enable)$/.test(x.path));
+    assert.deepEqual(cityWrites(), [], `${tag}: a disabled Enable, pressed, sends nothing`);
+    const readsBefore = core.state.reads.length;
+    if (phone) await tryChain.tap();
+    else { await tryChain.focus(); await page.keyboard.press("Enter"); }
+    await dialog.locator(".home-bg-trial-view").waitFor();
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.enableChain);
+    assert.ok((await dialog.innerText()).includes(w.kept), `${tag}: what the first step kept, shown`);
+    assert.equal(core.state.reads.length - readsBefore, 2, `${tag}: the trial's two requests, once`);
+    if (!phone) assert.equal(await enableChain.evaluate((el) => document.activeElement === el), true, `${tag}: focus moves to Enable`);
+    await dialog.locator(".home-bg-trial").scrollIntoViewIfNeeded();
+    await shot("chain-trial");
+    if (phone) await enableChain.tap(); else await page.keyboard.press("Enter");
+    await dialog.waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.querySelector('[data-bg-widget="city"]')?.dataset.state === "active", null, { timeout: 10_000 });
+    const [trialSent, enableSent, ...more] = cityWrites();
+    assert.deepEqual(more, [], `${tag}: one trial and one enable`);
+    assert.deepEqual(Object.keys(trialSent.body).sort(), ["account", "flowDigest", "hash", "targets"], `${tag}: the trial names the offer shown`);
+    assert.deepEqual(Object.keys(enableSent.body).sort(), ["account", "flowDigest", "hash", "targets", "trialId", "version"]);
+    assert.equal(enableSent.body.flowDigest, trialSent.body.flowDigest);
+    check(`${tag}: a chain reviewed step by step, tried once and enabled with its trial, by ${phone ? "tap" : "keyboard"}`,
+      { trial: trialSent.body, enable: { ...enableSent.body, trialId: "(Core's)" } });
+
+    // Settings: the chain's run limits, a group of their own.
+    await page.locator(".workspace-settings").first().click();
+    const runSettings = page.locator(".modal.settings-modal");
+    await runSettings.locator(".settings-center").waitFor({ timeout: 10_000 });
+    if (phone) {
+      const back = runSettings.locator(".settings-back");
+      if (await back.count()) await press(back);
+    }
+    await press(runSettings.locator("#settings-tab-home"));
+    const runGroup = runSettings.locator(".widget-run-limits");
+    await runGroup.waitFor({ timeout: 10_000 });
+    assert.ok((await runGroup.innerText()).includes(w.runLimits));
+    assert.deepEqual(await fits(".widget-settings"), [], `${tag}: Settings → Home widgets fits with the run limits`);
+    await runGroup.scrollIntoViewIfNeeded();
+    await shot("settings-run-limits");
+    assert.ok(!report.writes.some((x) => x.tag === tag && /run-limits/.test(x.path)), `${tag}: nothing saved by opening them`);
+    check(`${tag}: Settings shows a chain's run limits as their own group`);
+
+    // A format past this page's on a newer Core still, as a page opened before it was updated sees it: refresh the page.
+    core.state.specs = [1, 2, 3];
+    core.draft("nova", chainSpec({ spec: 3, title: "Nova" }), { author: "agent-1" });
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    await card("nova").waitFor({ timeout: 20_000 });
+    await card("nova").scrollIntoViewIfNeeded();
+    const reviewNewer = card("nova").getByRole("button", { name: w.review, exact: true });
     if (phone) await reviewNewer.tap();
     else { await reviewNewer.focus(); await page.keyboard.press("Enter"); }
     await dialog.locator('.home-bg-format[data-side="page"]').waitFor();
@@ -472,9 +561,9 @@ async function run({ width, height, theme, lang, old = false }) {
     for (const button of [tryNewer, enableNewer]) {
       if (phone) await button.tap({ force: true }); else await button.click({ force: true });
     }
-    if (!phone) await keysGoNowhere(tryNewer, enableNewer, reviewNewer, "city");
+    if (!phone) await keysGoNowhere(tryNewer, enableNewer, reviewNewer, "nova");
     await page.waitForTimeout(200);
-    assert.deepEqual(triedOrEnabled(), [], `${tag}: no trial or enable on a newer Core either`);
+    assert.ok(!report.writes.some((x) => x.tag === tag && /\/api\/widgets\/nova\//.test(x.path)), `${tag}: no trial or enable on a newer Core either`);
     check(`${tag}: a later format on a newer Core: the page said to be behind, nothing tried or enabled by click, tap or key`);
   } catch (error) {
     report.errors.push(`${tag}: ${error.stack ?? error}`);

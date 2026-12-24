@@ -96,6 +96,62 @@ function mapped(spec, answer, previous = null) {
   return { body: { root: "r", elements }, point };
 }
 
+/** A query's parts as chain.rs `Template` reads a URL: a value as written, or, in a spec 2 definition, a whole
+ * query value from an input (`{city}`) or a step's kept field (`{geo.lat}`). */
+function template(url, placeholders) {
+  const cut = url.indexOf("?");
+  const [base, query] = cut < 0 ? [url, null] : [url.slice(0, cut), url.slice(cut + 1)];
+  const parsed = new URL(base);
+  const host = parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  const parts = query === null ? [] : query.split("&").map((part) => {
+    const found = placeholders ? /^([^=]*)=\{([^{}]+)\}$/.exec(part) : null;
+    if (found) {
+      const [, param, inner] = found;
+      return inner.includes(".") ? { param, step: inner.split(".")[0], field: inner.split(".")[1] } : { param, input: inner };
+    }
+    const eq = part.indexOf("=");
+    return eq < 0 ? { param: part, raw: part } : { param: part.slice(0, eq), value: part.slice(eq + 1), raw: part };
+  });
+  return { base, host, path: parsed.pathname, parts };
+}
+/** A definition's reads, in order, the source last (`source`), as chain.rs plans them. */
+function readsOf(spec) {
+  const chained = spec.spec >= 2;
+  return [...(chained && Array.isArray(spec.before) ? spec.before : []).map((step) => ({ id: step.id, source: step.source, keep: step.keep ?? {},
+    cacheMinutes: step.cacheMinutes })), { id: "source", source: spec.source, keep: {} }]
+    .map((read) => ({ ...read, template: template(read.source.url, chained), slots: [...new Set(Object.values(read.source.secretHeaders ?? {}))].sort() }));
+}
+/** chain.rs `view`: a read as an offer shows it. */
+function stepView(read, inputs) {
+  const sends = read.template.parts.map((part) => (part.raw !== undefined ? (part.value === undefined ? { param: part.param } : { param: part.param, value: part.value })
+    : part.input !== undefined ? { param: part.param, from: `inputs.${part.input}`, ...(inputs?.[part.input] ? { value: inputs[part.input].value } : {}) }
+      : { param: part.param, from: `${part.step}.${part.field}` }));
+  const keeps = Object.entries(read.keep).sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, keep]) => ({ name, type: keep.type,
+    ...(keep.min !== undefined ? { min: keep.min } : {}), ...(keep.max !== undefined ? { max: keep.max } : {}),
+    ...(keep.type === "text" ? { maxLength: keep.maxLength ?? 64 } : {}) }));
+  return { id: read.id, host: read.template.host, path: read.template.path, slots: read.slots, sends, ...(keeps.length ? { keeps } : {}),
+    ...(read.cacheMinutes ? { cacheMinutes: read.cacheMinutes } : {}) };
+}
+/** chain.rs `requests`. */
+function requestsOf(intervalMinutes, reads) {
+  const perDay = Math.ceil(1440 / Math.max(1, intervalMinutes));
+  const expected = reads.reduce((sum, read) => sum + (read.cacheMinutes ? Math.ceil(1440 / Math.max(read.cacheMinutes, intervalMinutes)) : perDay), 0);
+  return { scheduledExpected: expected, scheduledMax: reads.length * perDay, perTrial: reads.length, perRefresh: reads.length };
+}
+/** A value a step keeps of its answer, as chain.rs `keep_from` checks it: there, of its type and range. */
+function keptValue(keep, answer) {
+  const value = pointer(answer, keep.path);
+  if (value === undefined || value === null) return { fault: "keep_missing" };
+  if (keep.type === "text") return typeof value === "string" && value.length <= (keep.maxLength ?? 64) ? { value } : { fault: "keep_type" };
+  if (typeof value !== "number" || !Number.isFinite(value) || (keep.type === "integer" && !Number.isInteger(value))) return { fault: "keep_type" };
+  if ((keep.min !== undefined && value < keep.min) || (keep.max !== undefined && value > keep.max)) return { fault: "keep_type" };
+  return { value };
+}
+/** How long a trial's ID enables its version (guard.rs `TRIAL_FOR`). */
+export const TRIAL_FOR = 30 * 60_000;
+const RUN_LIMIT_FIELDS = ["version", "maxSteps", "runTimeoutSeconds", "maxRunKiB"];
+const RUN_LIMIT_RANGES = { maxSteps: [1, 5], runTimeoutSeconds: [10, 180], maxRunKiB: [256, 16384] };
+
 /**
  * The Core's state: `widgets` (each with its versions), `keys`, `limits`,
  * `sources` (host → {json} | {fail: code, retryAfter?}) and `usage`
@@ -104,6 +160,14 @@ function mapped(spec, answer, previous = null) {
  * spec.rs does (`spec_version`), and a run of it pauses as the 2-0 Core does (`spec_unsupported`). A format above 1
  * that it reads asks for a newer page than one that sends a trial or enable of spec 1's shape (`needs_newer_page`,
  * design r2 §5.2–5.3). `refuse` (trial | enable | resume → code) makes that route refuse with the code.
+ *
+ * A Core that reads spec 2 is the one PR 2-1 merged (5a189c17, routes.rs, authorize.rs, schedule.rs, limits.rs): its
+ * list names its `capabilities`; each HTTPS offer names its steps, requests, `transform: null` and `flowDigest`; a
+ * spec 2 trial names the offer it shows and one that read it all gives a `trialId`, which enables that offer once
+ * within 30 minutes; and it has its own run limits (`/widgets/run-limits`). `trying` holds the versions another page
+ * is trying (`trial_running`); `duringTrial(step, index)` runs after each step a trial reads (a test changes what
+ * the offer is there); `runLimitsStored` is what is saved, a later Core's fields included, and `laterRunLimits`
+ * names the fields a later Core reads and writes beside this one's.
  */
 export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
   const state = {
@@ -120,11 +184,23 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     announced: 0,
     reads: [],
     runs: 0,
+    // 5a189c17's: the trials given IDs, the versions being tried, and the run limits.
+    trialIds: new Map(),
+    trying: new Set(),
+    duringTrial: null,
+    issued: 0,
+    runLimitsStored: null,
+    laterRunLimits: [],
+    kept: new Map(),
   };
   const now = () => clock();
-  const reads = (spec) => state.specs.includes(spec?.spec);
+  const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec);
+  // Whether this is the Core that reads chains (5a189c17), with all it added for them.
+  const chains = () => state.specs.includes(2);
   const later = (spec) => Number.isSafeInteger(spec?.spec) && spec.spec > 1;
-  const specRefused = (spec) => refused(400, "spec_version", `this Core reads widget definitions of spec 1${later(spec) ? `, not spec ${spec.spec}` : ""}`);
+  const specRefused = (spec) => (spec?.spec === 2 && spec && "transform" in spec && state.specs.includes(2)
+    ? refused(400, "transform", "this Core runs no code on what a widget reads; this definition's transform is a later Core's")
+    : refused(400, "spec_version", `this Core reads widget definitions of spec ${state.specs.filter((n) => n <= 2).join(" and ")}${later(spec) ? `, not spec ${spec.spec}` : ""}`));
   const refusal = (route) => {
     const code = state.refuse.get(route);
     return code ? refused(code === "spec_version" ? 400 : 409, code, `refused by this stand-in for ${route}`) : null;
@@ -148,7 +224,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
   function offer(widget, version) {
     const stored = widget.versions.find((v) => v.version === version);
     const spec = stored.spec;
-    if (!reads(spec)) return { error: "spec_version", message: specRefused(spec).body.message };
+    if (!reads(spec)) return { error: specRefused(spec).body.error, message: specRefused(spec).body.message };
+    if (chains() && (spec.spec === 1 || spec.spec === 2)) return chainOffer(stored);
     // A later format this Core reads without a source of spec 1's shape: what it reaches, as it would say.
     if (typeof spec.source?.url !== "string" && spec.source?.type !== "quota") {
       return { version, hash: stored.hash, targets: [PRICES], account: "", slots: [], requestsPerDay: 0 };
@@ -173,6 +250,149 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       requestsPerDay: Math.ceil(1440 / spec.intervalMinutes) };
   }
   const view = ({ slot, host, keyVersion, setAt }) => ({ slot, host, keyVersion, setAt });
+
+  /** authorize.rs `offered`, as 5a189c17 has it. */
+  function chainOffer(stored) {
+    const spec = stored.spec;
+    const flowDigest = (targets, account, steps) => digest({ targets, account, steps, transform: null });
+    if (spec.source.type === "quota") {
+      if (!state.usage.read) return { error: "quota_unread", message: "quota_unread: claude-swap's accounts have not been read yet; try the widget first" };
+      const accounts = state.usage.accounts.filter((a) => spec.source.show.includes(a.scope));
+      if (!accounts.length) return { error: "quota_accounts", message: "quota_accounts: no account to show for this widget" };
+      const targets = spec.source.show.map((s) => `quota:${s}`);
+      const account = accounts.map((a) => a.account).sort().join(",");
+      return { version: stored.version, hash: stored.hash, targets, account, slots: [], accounts, requestsPerDay: 288, transform: null,
+        flowDigest: flowDigest(targets, account, []) };
+    }
+    const planned = readsOf(spec);
+    const views = [];
+    for (const read of planned) {
+      for (const slot of read.slots) {
+        const key = state.keys.get(slot);
+        if (!key) return { error: "secret_missing", message: `secret_missing: slot ${slot} has no key; the user sets it in Settings` };
+        if (key.host !== read.template.host) {
+          return { error: "secret_host_mismatch", message: `secret_host_mismatch: slot ${slot} is bound to ${key.host}, not ${read.template.host}` };
+        }
+        if (!views.some((v) => v.slot === slot)) views.push(view(key));
+      }
+    }
+    views.sort((a, b) => (a.slot < b.slot ? -1 : 1));
+    const targets = [...new Set(planned.map((read) => read.template.host))];
+    const account = views.map((k) => `${k.slot}@${k.keyVersion}`).join(",");
+    const steps = planned.map((read) => stepView(read, spec.inputs));
+    const requests = requestsOf(spec.intervalMinutes, planned);
+    return { version: stored.version, hash: stored.hash, targets, account, slots: views, requestsPerDay: requests.scheduledMax, steps, requests,
+      transform: null, flowDigest: flowDigest(targets, account, steps) };
+  }
+  const scopeOf = (made) => JSON.stringify([made.hash, made.targets, made.account, made.flowDigest]);
+  const offerChanged = (made, id, v, what) => ({ status: 409, body: { error: "offer_changed",
+    message: `offer_changed: version ${v} of widget ${id} would now reach other hosts, keys or steps than ${what}; read its offer again and try it again`,
+    ...(made && !made.error ? { offer: made } : {}) } });
+
+  /** One request of a read, as fetch.rs sends it: the URL with what the steps before it kept, the keys in headers. */
+  function sendRead(read, kept, inputs) {
+    const query = read.template.parts.map((part) => (part.raw !== undefined ? part.raw
+      : `${part.param}=${encodeURIComponent(String(part.input !== undefined ? inputs?.[part.input]?.value ?? "" : kept[`${part.step}.${part.field}`]))}`));
+    const sent = {};
+    for (const [name, slot] of Object.entries(read.source.secretHeaders ?? {})) sent[name] = state.keys.get(slot)?.value;
+    state.reads.push({ host: read.template.host, path: read.template.path, query: query.join("&"), headers: Object.keys(sent) });
+    return state.sources.get(`${read.template.host}${read.template.path}`) ?? state.sources.get(read.template.host) ?? { fail: "connect" };
+  }
+  /** What a step kept of its answer, by `step.field`, or the fault. */
+  function keepOf(read, answer, kept) {
+    const values = {};
+    for (const [name, keep] of Object.entries(read.keep)) {
+      const found = keptValue(keep, answer);
+      if (found.fault) return { fault: found.fault };
+      kept[`${read.id}.${name}`] = found.value;
+      values[name] = found.value;
+    }
+    return { values };
+  }
+  const reason = (code, read, last) => (read.id === "source" || read === last ? code : `${code}@${read.id}`);
+
+  /** schedule.rs `trial` of a spec 2 version on 5a189c17, once the trial's body has been checked against `made`. */
+  function chainTrial(widget, stored, made, cooldown) {
+    const spec = stored.spec;
+    const planned = readsOf(spec);
+    const last = planned[planned.length - 1];
+    const limits = runLimits();
+    if (planned.length > limits.maxSteps) return { ok: false, error: "steps" };
+    const kept = {};
+    const steps = [];
+    const asked = scopeOf(made);
+    for (const [i, read] of planned.entries()) {
+      const ended = (code, answer) => {
+        if (read !== last) steps.push({ id: read.id, host: read.template.host, ok: false, ...(answer !== undefined ? { answer } : {}), error: code });
+        return { ok: false, error: reason(code, read, last), ...(steps.length ? { steps } : {}) };
+      };
+      // guard.rs `trial`: each step checked right before it is sent; the version or a key changed, nothing more is.
+      if (i > 0) {
+        const now_ = offer(widget, stored.version);
+        if (now_.error || scopeOf(now_) !== asked) return { ...ended("offer_changed"), stale: true };
+      }
+      const gate = state.gates.get(read.template.host);
+      if (gate && gate > now()) {
+        if (i === 0) return { refusal: refused(429, "rate_limited", `its source asked not to be read again before ${at(gate)}`) };
+        return { ...ended("rate_limited"), retryAt: at(gate) };
+      }
+      const answer = sendRead(read, kept, spec.inputs);
+      state.duringTrial?.(read, i);
+      if (answer.fail) {
+        const out = ended(answer.fail);
+        if (answer.retryAfter) {
+          const until = now() + Math.max(answer.retryAfter * 1000, cooldown);
+          state.gates.set(read.template.host, until);
+          out.retryAt = at(until);
+        }
+        return out;
+      }
+      if (read === last) {
+        const out = mapped(spec, answer.json);
+        return { ok: true, observedAt: at(now()), answer: answer.json, ...(out.body ? { snapshot: out.body } : { error: out.error }),
+          ...(steps.length ? { steps } : {}) };
+      }
+      const found = keepOf(read, answer.json, kept);
+      if (found.fault) return ended(found.fault, answer.json);
+      steps.push({ id: read.id, host: read.template.host, ok: true, answer: answer.json, kept: found.values });
+    }
+    return { ok: false, error: "steps", steps };
+  }
+
+  /** A run's reads of a spec 2 version (schedule.rs `read_chain`): a step's kept values are reused while cached. */
+  function chainRun(widget, spec) {
+    const planned = readsOf(spec);
+    const last = planned[planned.length - 1];
+    if (planned.length > runLimits().maxSteps) return { fail: "steps" };
+    const kept = {};
+    for (const read of planned) {
+      const cacheKey = `${widget.id}#${widget.enabled.version}#${read.id}`;
+      const cached = state.kept.get(cacheKey);
+      if (read !== last && cached && read.cacheMinutes && now() - cached.at < read.cacheMinutes * 60_000) {
+        Object.assign(kept, cached.values);
+        continue;
+      }
+      const answer = sendRead(read, kept, spec.inputs);
+      if (answer.fail) return { fail: reason(answer.fail, read, last), retryAfter: answer.retryAfter };
+      if (read === last) return answer;
+      const values = {};
+      const found = keepOf(read, answer.json, values);
+      if (found.fault) return { fail: reason(found.fault, read, last) };
+      Object.assign(kept, values);
+      state.kept.set(cacheKey, { at: now(), values });
+    }
+    return { fail: "steps" };
+  }
+
+  /** limits.rs `run_limits`: the fields this Core knows of what is saved, or the defaults. */
+  function runLimits() {
+    const stored = state.runLimitsStored ?? {};
+    const known = Object.fromEntries(Object.entries(stored).filter(([name]) => RUN_LIMIT_FIELDS.includes(name) || state.laterRunLimits.includes(name)));
+    const fine = RUN_LIMIT_FIELDS.every((name) => Number.isSafeInteger(known[name]))
+      && Object.entries(RUN_LIMIT_RANGES).every(([name, [low, high]]) => known[name] >= low && known[name] <= high);
+    return fine ? known : { version: 0, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048,
+      ...Object.fromEntries(state.laterRunLimits.filter((name) => name in stored).map((name) => [name, stored[name]])) };
+  }
 
   // routes.rs `view`: a usage widget's time is its readings' (stale after 600 s), an HTTPS one's after twice its interval.
   const stale = (spec, observedAt) => now() - Date.parse(observedAt) > (spec.source?.type === "quota" ? 600_000 : 2 * spec.intervalMinutes * 60_000);
@@ -222,7 +442,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       state.announced++;
       return runId;
     }
-    const answer = read(spec);
+    const answer = chains() && spec.spec === 2 && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
     const observedAt = at(now());
     let body = answer.usage;
     let error = answer.fail ?? null;
@@ -254,7 +474,29 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
   }
 
   const routes = [
-    ["GET", /^\/widgets$/, () => ({ body: { widgets: list() } })],
+    ["GET", /^\/widgets$/, () => ({ body: { widgets: list(), ...(chains() ? { capabilities: { specs: state.specs, transforms: "unsupported" } } : {}) } })],
+    ["GET", /^\/widgets\/run-limits$/, () => (chains() ? { body: runLimits() } : { status: 404, body: { error: "", message: "no route" }, missing: true })],
+    ["PUT", /^\/widgets\/run-limits$/, (_m, body) => {
+      if (!chains()) return { status: 404, body: { error: "", message: "no route" }, missing: true };
+      // routes.rs `put_run_limits`: every field, none unknown (deny_unknown_fields).
+      const fields = [...RUN_LIMIT_FIELDS, ...state.laterRunLimits];
+      const names = Object.keys(body ?? {});
+      if (!RUN_LIMIT_FIELDS.every((name) => names.includes(name)) || !names.every((name) => fields.includes(name))) {
+        return refused(400, "invalid_input", "the body is not the widget run limits, every field with the version read (a field is missing, unknown or of the wrong kind at line 1, column 1)");
+      }
+      const current = runLimits();
+      if (body.version !== current.version) {
+        return refused(409, "version_conflict", `the run limits changed since the page read them (version ${current.version} now, not ${body.version})`);
+      }
+      for (const [name, [low, high]] of Object.entries(RUN_LIMIT_RANGES)) {
+        if (!Number.isSafeInteger(body[name]) || body[name] < low || body[name] > high) return refused(400, "invalid_input", `${name} is a whole number from ${low} to ${high}`);
+      }
+      const saved = { ...body, version: current.version + 1 };
+      // limits.rs `save_run_limits`: a later Core's fields saved beside them are kept.
+      state.runLimitsStored = { ...(state.runLimitsStored ?? {}), ...saved };
+      state.announced++;
+      return { body: runLimits() };
+    }],
     ["GET", /^\/widgets\/limits$/, () => ({ body: state.limits })],
     ["PUT", /^\/widgets\/limits$/, (_m, body) => {
       if (body.version !== state.limits.version) return refused(409, "version_conflict", `the limits are at version ${state.limits.version}`);
@@ -291,10 +533,26 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${v}`);
       // schedule.rs `trial`: the definition is read before the cooldown; a later one asks for its scope (§5.2).
       if (!reads(stored.spec)) return specRefused(stored.spec);
-      if (later(stored.spec) && !body?.hash) return refused(409, "needs_newer_page", `version ${v} of widget ${id} is tried with the scope a newer page shows`);
+      let made = null;
+      if (chains() && stored.spec.spec === 2) {
+        // authorize.rs `asked`: the offer the page shows, every field but `runCode`, none unknown; the offer now.
+        const fields = ["hash", "targets", "account", "flowDigest", "runCode"];
+        if (body && typeof body === "object" && !Object.keys(body).every((name) => fields.includes(name))) {
+          return refused(400, "invalid_input", "a trial names the offer it shows: {hash, targets, account, flowDigest, runCode}");
+        }
+        if (!body?.hash || !Array.isArray(body?.targets) || typeof body?.account !== "string" || !body?.flowDigest) {
+          return refused(409, "needs_newer_page", `version ${v} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot try it. Reload Home`);
+        }
+        made = offer(widget, stored.version);
+        if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
+        if (scopeOf(made) !== scopeOf(body) || body.runCode !== undefined) return offerChanged(made, id, v, "the page showed");
+      } else if (later(stored.spec) && !body?.hash) return refused(409, "needs_newer_page", `version ${v} of widget ${id} is tried with the scope a newer page shows`);
       const forced = refusal("trial");
       if (forced) return forced;
       const key = `${id}#${v}`;
+      if (chains() && state.trying.has(key)) {
+        return refused(409, "trial_running", `version ${v} of widget ${id} is being tried now; its answer goes to the page that tried it`);
+      }
       const last = state.trials.get(key);
       const cooldown = state.limits.refreshCooldownSeconds * 1000;
       if (last != null && now() - last < cooldown) {
@@ -302,6 +560,19 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       }
       state.trials.set(key, now());
       const spec = stored.spec;
+      if (made && spec.source.type !== "quota") {
+        const out = chainTrial(widget, stored, made, cooldown);
+        if (out.refusal) return out.refusal;
+        // The offer checked again once it read: one that changed meanwhile is stale and gives no ID.
+        const after = offer(widget, stored.version);
+        if (after.error || scopeOf(after) !== scopeOf(made)) out.stale = true;
+        if (out.ok && !out.error && !out.stale) {
+          const trialId = `t-${digest({ n: ++state.issued, key }).slice(0, 32)}`;
+          state.trialIds.set(trialId, { scope: JSON.stringify([id, scopeOf(made)]), at: now(), used: false });
+          out.trialId = trialId;
+        }
+        return { body: out };
+      }
       if (spec.source.type !== "quota") {
         const made = offer(widget, stored.version);
         if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
@@ -312,9 +583,18 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       const answer = read(spec);
       if (answer.usage) {
         // quota_source.rs `trial`: the offer it would be granted now, or the code of why there is none.
-        const made = offer(widget, stored.version);
-        if (made.error) return { body: { ok: false, error: made.error } };
-        return { body: { ok: true, observedAt: at(now()), answer: { accounts: made.accounts }, snapshot: answer.usage } };
+        const shown = offer(widget, stored.version);
+        if (shown.error) return { body: { ok: false, error: shown.error } };
+        const out = { ok: true, observedAt: at(now()), answer: { accounts: shown.accounts }, snapshot: answer.usage };
+        if (made) {
+          if (scopeOf(shown) !== scopeOf(made)) out.stale = true;
+          else {
+            const trialId = `t-${digest({ n: ++state.issued, key }).slice(0, 32)}`;
+            state.trialIds.set(trialId, { scope: JSON.stringify([id, scopeOf(made)]), at: now(), used: false });
+            out.trialId = trialId;
+          }
+        }
+        return { body: out };
       }
       if (answer.fail) {
         const out = { ok: false, error: answer.fail };
@@ -330,14 +610,19 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       return { body: { ok: true, observedAt: at(now()), answer: answer.json, ...(out.body ? { snapshot: out.body } : { error: out.error }) } };
     }],
     ["POST", /^\/widgets\/([^/]+)\/enable$/, ([id], body) => {
-      if (Object.keys(body ?? {}).sort().join(",") !== "account,hash,targets,version") {
-        return refused(400, "invalid_input", "the offer approved: {version, hash, targets, account}");
+      const names = Object.keys(body ?? {});
+      const fine = chains()
+        ? ["account", "hash", "targets", "version"].every((name) => names.includes(name)) && names.every((name) => ["account", "hash", "targets", "version", "flowDigest", "trialId"].includes(name))
+        : names.sort().join(",") === "account,hash,targets,version";
+      if (!fine) {
+        return refused(400, "invalid_input", chains() ? "the body is not the offer approved: {version, hash, targets, account, flowDigest, trialId} (a field is missing, unknown or of the wrong kind at line 1, column 1)"
+          : "the offer approved: {version, hash, targets, account}");
       }
       const widget = state.widgets.get(id);
       const stored = widget?.versions.find((x) => x.version === body.version);
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${body.version}`);
       if (!reads(stored.spec)) return specRefused(stored.spec);
-      if (later(stored.spec)) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
+      if (later(stored.spec) && !(chains() && stored.spec.spec === 2)) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
       const forced = refusal("enable");
       if (forced) return forced;
       if (stored.spec.intervalMinutes < state.limits.minIntervalMinutes) {
@@ -351,6 +636,25 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       if (made.account !== body.account || JSON.stringify(made.targets) !== JSON.stringify(body.targets)) {
         return refused(409, "offer_changed", `what version ${body.version} of widget ${id} would read with changed; read its offer again`);
       }
+      let claimed = null;
+      if (chains() && stored.spec.spec !== 2 && body.flowDigest !== undefined && body.flowDigest !== made.flowDigest) {
+        return offerChanged(made, id, body.version, "the page showed");
+      }
+      if (chains() && stored.spec.spec === 2) {
+        // authorize.rs `enable`: the digest drawn, and the ID of a trial of this very offer, taken once.
+        if (!body.flowDigest || !body.trialId) {
+          return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot enable it. Reload Home`);
+        }
+        if (body.flowDigest !== made.flowDigest) return offerChanged(made, id, body.version, "the page showed");
+        const tried = state.trialIds.get(body.trialId);
+        const once = (code) => refused(409, code, `version ${body.version} of widget ${id} is enabled with the ID of a trial of it that read every step, within 30 minutes, once; try it again`);
+        if (!tried) return once("trial_missing");
+        if (now() - tried.at >= TRIAL_FOR) return once("trial_expired");
+        if (tried.used) return once("trial_used");
+        if (tried.scope !== JSON.stringify([id, scopeOf(made)])) return offerChanged(made, id, body.version, "the trial read");
+        claimed = tried;
+      }
+      if (claimed) claimed.used = true;
       widget.enabled = { version: body.version, hash: body.hash, targets: body.targets, account: body.account, grantedAt: at(now()) };
       Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, lastError: null, retryAt: null,
         nextDue: at(now() + stored.spec.intervalMinutes * 60_000) });
@@ -382,7 +686,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
         if (stored.spec.source.type === "quota") return refused(409, "account_changed", `an account widget ${id} was enabled for is gone or another account now; the user enables it again`);
         return refused(409, "secret_changed", `the key in slot ${Object.values(stored.spec.source.secretHeaders).join(", ")} is not the one widget ${id} was enabled with; the user enables it again to use this key`);
       }
-      Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null });
+      // store.rs `resume`: active again, its failures counted from none, read when due now.
+      Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, retryAt: null, nextDue: at(now()) });
       state.announced++;
       return { body: { resumed: true } };
     }],
@@ -411,7 +716,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     for (const [verb, pattern, answer] of routes) {
       if (verb !== method) continue;
       const found = pattern.exec(bare);
-      if (found) return { status: 200, ...answer(found.slice(1).map(decodeURIComponent), body) };
+      if (found) {
+        const out = { status: 200, ...answer(found.slice(1).map(decodeURIComponent), body) };
+        // A route an older Core doesn't have (the run limits before 5a189c17): as if it weren't here at all.
+        return out.missing ? null : out;
+      }
     }
     return null;
   }

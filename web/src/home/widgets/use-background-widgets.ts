@@ -7,16 +7,18 @@
  * stale by the same rule Core uses.
  *
  * A Core without widgets (an older release) is `unsupported`: Home shows none,
- * and nothing else on it changes.
+ * and nothing else on it changes. What the list names this Core reads
+ * (`capabilities`, design r2 §5.5) is read with it each time, so a Core that
+ * was updated meanwhile is read as it is now; one without them reads spec 1.
  */
 import { useCallback, useEffect, useState } from "react";
-import { readKeys, readWidgets, WidgetsUnsupported, type BackgroundWidget, type KeySlot } from "./widget-api";
+import { readKeys, readWidgetList, WidgetsUnsupported, type BackgroundWidget, type KeySlot, type WidgetCapabilities } from "./widget-api";
 
 export type WidgetsRead =
   | { status: "reading" }
   | { status: "unsupported" }
   | { status: "failed"; error: unknown }
-  | { status: "ready"; widgets: BackgroundWidget[]; keys: KeySlot[] | null };
+  | { status: "ready"; widgets: BackgroundWidget[]; keys: KeySlot[] | null; capabilities: WidgetCapabilities | null };
 
 const MINUTE = 60_000;
 
@@ -39,12 +41,12 @@ export function useBackgroundWidgets(revision: number, enabled: boolean) {
     if (!enabled) return;
     const controller = new AbortController();
     Promise.all([
-      readWidgets(controller.signal),
+      readWidgetList(controller.signal),
       // The keys say which widget was enabled with a key set again since; an unreadable list only hides that note.
       readKeys(controller.signal).catch(() => null),
     ]).then(
-      ([widgets, keys]) => {
-        if (!controller.signal.aborted) setRead({ status: "ready", widgets, keys });
+      ([list, keys]) => {
+        if (!controller.signal.aborted) setRead({ status: "ready", widgets: list.widgets, keys, capabilities: list.capabilities });
       },
       (error) => {
         if (controller.signal.aborted) return;

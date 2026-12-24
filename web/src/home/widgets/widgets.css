@@ -222,6 +222,66 @@
   border-radius: 10px;
   background: var(--home-surface, var(--paper));
 }
+/* A chain's reads, in order (design r2 §5.4): each step's request, what it sends and from where, what it keeps. */
+.home-bg-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-steps > li {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.home-bg-step-name,
+.home-bg-step-label {
+  font-weight: 600;
+}
+.home-bg-step-facts,
+.home-bg-step-sends,
+.home-bg-trial-steps ul,
+.home-bg-chain-diff {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-step-sends {
+  margin-top: 2px;
+  padding-inline-start: 10px;
+}
+.home-bg-step-sends code,
+.home-bg-chain-diff li {
+  overflow-wrap: anywhere;
+}
+.home-bg-requests-each {
+  display: block;
+  color: var(--text-secondary);
+}
+.home-bg-chain-diff {
+  margin: 0 0 8px;
+}
+.home-bg-chain-diff li {
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.home-bg-diff .home-bg-chain-diff .is-del {
+  text-decoration: none;
+}
+.home-bg-trial-steps {
+  display: grid;
+  gap: 3px;
+  margin: 0 0 8px;
+}
+.home-bg-trial-steps .home-bg-warn {
+  margin: 0;
+}
 .home-bg-review .modal-actions {
   flex-wrap: wrap;
 }

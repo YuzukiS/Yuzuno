@@ -64,7 +64,19 @@ export type BackgroundWidget = {
 export type KeySlot = { slot: string; host: string; keyVersion: string; setAt: string };
 /** A usage widget's account, as the user grants the whole group of them. */
 export type WidgetAccount = { scope: string; label: string; account: string };
-/** What enabling one version authorizes now; the user enables it back exactly as shown. */
+/** A query parameter a read sends: a value as written, or where it comes from (`inputs.city`, with its value; `geo.lat`). */
+export type ChainSend = { param: string; from?: string; value?: unknown };
+/** A typed value a step keeps of its answer, and its range. */
+export type ChainKeep = { name: string; type: "number" | "integer" | "text"; min?: number; max?: number; maxLength?: number };
+/** One read of a version, in order, the source last (chain.rs `StepView`): where it goes, what it sends and from where,
+ * what it keeps and for how long, the key slots it sends. */
+export type ChainStep = { id: string; host: string; path: string; slots: string[]; sends: ChainSend[]; keeps?: ChainKeep[]; cacheMinutes?: number };
+/** Requests a version makes (chain.rs `Requests`, design r2 §3.7): a day on schedule while a step's kept values are
+ * cached (about) and while none is (at most), and each trial and refresh, which read every step anew. */
+export type ChainRequests = { scheduledExpected: number; scheduledMax: number; perTrial: number; perRefresh: number };
+/** What enabling one version authorizes now; the user enables it back exactly as shown. A Core that chains reads
+ * (design r2 §5.1) also names each read (`steps`), its requests, the code it runs on them (`transform`, never any
+ * yet) and the digest of all that (`flowDigest`), which a trial and an enable of a spec 2 version name. */
 export type WidgetOffer = {
   version: number;
   hash: string;
@@ -73,7 +85,14 @@ export type WidgetOffer = {
   slots: KeySlot[];
   accounts?: WidgetAccount[];
   requestsPerDay: number;
+  steps?: ChainStep[];
+  requests?: ChainRequests;
+  transform?: unknown;
+  flowDigest?: string;
 };
+/** What a Core reads of a definition (routes.rs `capabilities`, design r2 §5.5): the definition formats, and whether
+ * it runs a version's code. A Core without them reads spec 1 only (§6.6). */
+export type WidgetCapabilities = { specs: number[]; transforms: string };
 /**
  * The spec of a version, as Core keeps it (spec.rs). Only what the page shows is typed. A version of a format this
  * page doesn't read (`spec` other than `PAGE_SPEC`, design r2 §6.6) may lack any part of it or hold others: it is
@@ -87,6 +106,9 @@ export type WidgetSpec = {
   source?: { type: "http" | "quota"; url?: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; show?: string[] };
   display?: Record<string, unknown>;
   attribution?: { text: string; url?: string };
+  /** Spec 2: values the definition holds, and the reads before its source. Shown as Core's offer names them. */
+  inputs?: Record<string, unknown>;
+  before?: unknown[];
 };
 export type WidgetVersion = {
   version: number;
@@ -107,7 +129,16 @@ export type WidgetTrial = {
   retryAt?: string;
   /** A usage widget's trial woke the quota reader: try again once it has read. */
   reading?: boolean;
+  /** Each step read before the source, in order, as far as the trial went (schedule.rs `TrialStep`). */
+  steps?: { id: string; host: string; ok: boolean; answer?: unknown; kept?: Record<string, unknown>; error?: string }[];
+  /** A spec 2 trial that read every step under the offer it named, from its start to its end: the ID that enables this
+   * version once, within 30 minutes. */
+  trialId?: string;
+  /** Its version or a key changed while it read: nothing more was sent, and it enables nothing. */
+  stale?: boolean;
 };
+/** How long Core keeps a trial's ID (guard.rs `TRIAL_FOR`). */
+export const TRIAL_FOR_MS = 30 * 60_000;
 export type WidgetLimits = {
   version: number;
   minIntervalMinutes: number;
@@ -136,6 +167,20 @@ export const LIMIT_RANGES: Record<LimitName, [number, number]> = {
   historyPoints: [0, 500],
 };
 export const LIMIT_NAMES = Object.keys(LIMIT_RANGES) as LimitName[];
+
+/**
+ * A chain's limits for each run (limits.rs `RunLimits`, design r2 §6.4), kept by Core apart from `WidgetLimits` with a
+ * version of their own. The fields this page knows; any other a later Core keeps beside them is sent back as read.
+ */
+export type RunLimits = { version: number; maxSteps: number; runTimeoutSeconds: number; maxRunKiB: number } & Record<string, unknown>;
+export type RunLimitName = "maxSteps" | "runTimeoutSeconds" | "maxRunKiB";
+/** Each run limit's range, as limits.rs checks it (`maxSteps` to chain.rs `MAX_STEPS`). */
+export const RUN_LIMIT_RANGES: Record<RunLimitName, [number, number]> = {
+  maxSteps: [1, 5],
+  runTimeoutSeconds: [10, 180],
+  maxRunKiB: [256, 16384],
+};
+export const RUN_LIMIT_NAMES = Object.keys(RUN_LIMIT_RANGES) as RunLimitName[];
 
 /** Core refused: its code (`hash_mismatch`, `offer_changed`, `cooldown`…) and its message, which names a widget, a slot
  * or a host, never a key. */
@@ -204,27 +249,50 @@ function listed(widget: BackgroundWidget): BackgroundWidget {
   };
 }
 
-export async function readWidgets(signal?: AbortSignal): Promise<BackgroundWidget[]> {
-  const answer = await call<{ widgets?: unknown }>("/widgets", { signal });
-  if (!Array.isArray(answer.widgets)) throw new WidgetsUnsupported();
-  return (answer.widgets as BackgroundWidget[]).map(listed);
+/** The capabilities a list answer names, when they are of the kinds this page reads; null otherwise (an older Core). */
+function capabilitiesOf(value: unknown): WidgetCapabilities | null {
+  const named = value && typeof value === "object" ? (value as { specs?: unknown; transforms?: unknown }) : null;
+  if (!named || !Array.isArray(named.specs)) return null;
+  const specs = named.specs.filter((spec): spec is number => Number.isSafeInteger(spec));
+  return { specs, transforms: typeof named.transforms === "string" ? named.transforms : "unsupported" };
 }
 
-/** The widget definition format this page reads, as core/src/widgets/spec.rs `SPEC` of its release. */
-export const PAGE_SPEC = 1;
+export async function readWidgetList(signal?: AbortSignal): Promise<{ widgets: BackgroundWidget[]; capabilities: WidgetCapabilities | null }> {
+  const answer = await call<{ widgets?: unknown; capabilities?: unknown }>("/widgets", { signal });
+  if (!Array.isArray(answer.widgets)) throw new WidgetsUnsupported();
+  return { widgets: (answer.widgets as BackgroundWidget[]).map(listed), capabilities: capabilitiesOf(answer.capabilities) };
+}
+export const readWidgets = (signal?: AbortSignal) => readWidgetList(signal).then((list) => list.widgets);
+
+/** The widget definition formats this page reads (design r2 §2, spec 2: reads chained on one host). */
+export const PAGE_SPECS: readonly number[] = [1, 2];
+/** What a Core without capabilities reads (an older release, design r2 §6.6). */
+const ONLY_SPEC_1: WidgetCapabilities = { specs: [1], transforms: "unsupported" };
 /**
- * Whether this page can review, try and enable a version (design r2 §6.6, 2-0w), and if not, which side is behind:
- * - `page`: Core reads it, this page doesn't (Core is newer, the page was opened or cached before): refresh the page.
- *   Core says so of a trial or an enable too (`needs_newer_page`).
- * - `core`: Core itself refused it as a definition it doesn't read (`spec_version`, as its offer says): update Core,
- *   or have the Agent write a version this Core reads.
- * Either way the page tries and enables nothing of it, and reads nothing of it but its text.
+ * Whether this page can review, try and enable a version (design r2 §6.6, 2-0w and 2-1w), and if not, why:
+ * - `page`: Core reads it, this page doesn't (Core is newer, the page was opened or cached before), or Core's offer
+ *   names more than this page can show: refresh the page. Core says so of a trial or an enable too (`needs_newer_page`).
+ * - `core`: Core itself refused it as a definition it doesn't read (`spec_version`, as its offer says), or it is of a
+ *   format Core's capabilities don't name (a Core without them reads spec 1 only): update Core, or have the Agent
+ *   write a version this Core reads.
+ * - `code`: it runs code on what it reads (`transform`), which this Core runs none of (or refused, as its offer
+ *   says), and this page doesn't review: have the Agent write a version without code. Of a Core that says it runs
+ *   code, it is `page`: a later page reviews it.
+ * Whichever, the page tries and enables nothing of it, and reads nothing of it but its text.
  */
-export type SpecSupport = "ok" | "page" | "core";
-export function specSupport(version: Pick<WidgetVersion, "spec" | "offerError">): SpecSupport {
+export type SpecSupport = "ok" | "page" | "core" | "code";
+export function specSupport(version: Pick<WidgetVersion, "spec" | "offer" | "offerError">, capabilities: WidgetCapabilities | null = ONLY_SPEC_1): SpecSupport {
   if (version.offerError?.error === "spec_version") return "core";
+  if (version.offerError?.error === "transform") return "code";
   const spec: unknown = version.spec;
-  return spec && typeof spec === "object" && !Array.isArray(spec) && (spec as { spec?: unknown }).spec === PAGE_SPEC ? "ok" : "page";
+  const format = specFormat(spec);
+  if (!spec || typeof spec !== "object" || Array.isArray(spec) || format === null || !PAGE_SPECS.includes(format)) return "page";
+  const core = capabilities ?? ONLY_SPEC_1;
+  if (!core.specs.includes(format)) return "core";
+  // Code this Core says it runs none of; one that runs code has it reviewed by a later page.
+  if ("transform" in spec) return core.transforms === "unsupported" ? "code" : "page";
+  if (format >= 2 && version.offer && !(isUsage(spec as WidgetSpec) ? usageOffer(version.offer) : chainOffer(version.offer))) return "page";
+  return "ok";
 }
 /** The format a version's definition names, when it names a whole number; null otherwise. */
 export function specFormat(spec: unknown): number | null {
@@ -232,18 +300,66 @@ export function specFormat(spec: unknown): number | null {
   return typeof named === "number" && Number.isSafeInteger(named) && named >= 0 ? named : null;
 }
 /** Refusals that say which side is behind for a version: as `specSupport` reads them. */
-export const SIDE_OF: Record<string, Exclude<SpecSupport, "ok">> = { needs_newer_page: "page", spec_version: "core" };
+export const SIDE_OF: Record<string, Exclude<SpecSupport, "ok">> = { needs_newer_page: "page", spec_version: "core", transform: "code" };
+
+const OFFER_FIELDS = new Set(["version", "hash", "targets", "account", "slots", "accounts", "requestsPerDay", "steps", "requests", "transform", "flowDigest"]);
+const STEP_FIELDS = new Set(["id", "host", "path", "slots", "sends", "keeps", "cacheMinutes"]);
+const SEND_FIELDS = new Set(["param", "from", "value"]);
+const KEEP_FIELDS = new Set(["name", "type", "min", "max", "maxLength"]);
+const REQUEST_FIELDS = ["scheduledExpected", "scheduledMax", "perTrial", "perRefresh"] as const;
+const only = (value: unknown, fields: Set<string>): value is Record<string, unknown> =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every((key) => fields.has(key));
+const whole = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const named = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+/**
+ * A spec 2 offer as this page shows all of it, or null: one naming more than this page knows (a field of another
+ * kind, a step of another shape, code to run) is not one it can show the user whole, so it is never tried or enabled
+ * from here (design r2 §5.4, §6.6). Its `flowDigest` is Core's digest of exactly these steps.
+ */
+export function chainOffer(offer: WidgetOffer): (WidgetOffer & { steps: ChainStep[]; requests: ChainRequests; flowDigest: string }) | null {
+  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || offer.transform != null) return null;
+  const requests: unknown = offer.requests;
+  if (!only(requests, new Set(REQUEST_FIELDS)) || !REQUEST_FIELDS.every((field) => whole(requests[field]))) return null;
+  if (!Array.isArray(offer.steps) || offer.steps.length === 0) return null;
+  for (const step of offer.steps as unknown[]) {
+    if (!only(step, STEP_FIELDS) || !named(step.id) || !named(step.host) || typeof step.path !== "string") return null;
+    if (!Array.isArray(step.slots) || !step.slots.every(named) || !Array.isArray(step.sends)) return null;
+    if (!step.sends.every((send) => only(send, SEND_FIELDS) && named(send.param) && (send.from === undefined || named(send.from)))) return null;
+    if (step.keeps !== undefined && (!Array.isArray(step.keeps) || !step.keeps.every((keep) => only(keep, KEEP_FIELDS) && named(keep.name)
+      && ["number", "integer", "text"].includes(String(keep.type))))) return null;
+    if (step.cacheMinutes !== undefined && !whole(step.cacheMinutes)) return null;
+  }
+  return offer as WidgetOffer & { steps: ChainStep[]; requests: ChainRequests; flowDigest: string };
+}
+/** A spec 2 usage widget's offer, as this page shows all of it: its accounts and digest, and no steps, which it has none
+ * of (it sends nothing), nor code. */
+export function usageOffer(offer: WidgetOffer): (WidgetOffer & { flowDigest: string }) | null {
+  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || offer.transform != null) return null;
+  return offer.steps === undefined && offer.requests === undefined ? (offer as WidgetOffer & { flowDigest: string }) : null;
+}
+/** Whether a version is tried and enabled with the offer it names (design r2 §5.2–5.3): spec 2 and later. */
+export const chained = (spec: unknown) => (specFormat(spec) ?? 0) >= 2;
 
 const id = encodeURIComponent;
 export const readVersion = (widgetId: string, version: number, signal?: AbortSignal) =>
   call<WidgetVersion>(`/widgets/${id(widgetId)}/versions/${version}`, { signal });
-export const tryVersion = (widgetId: string, version: number) =>
-  call<WidgetTrial>(`/widgets/${id(widgetId)}/versions/${version}/trial`, { method: "POST", body: {} });
-/** Enables the offer exactly as the user saw it; Core refuses one that no longer stands. */
-export const enableOffer = (widgetId: string, offer: Pick<WidgetOffer, "version" | "hash" | "targets" | "account">) =>
+/** What a trial of a spec 2 version names (design r2 §5.2): the offer the page shows, as Core gave it. No `runCode`:
+ * a version this page tries runs no code. */
+export type TrialScope = Pick<WidgetOffer, "hash" | "targets" | "account"> & { flowDigest: string };
+/** A trial of a version: a spec 1 version's body is `{}`, as it always was; a spec 2 version's names the offer shown. */
+export const tryVersion = (widgetId: string, version: number, scope?: TrialScope) =>
+  call<WidgetTrial>(`/widgets/${id(widgetId)}/versions/${version}/trial`, {
+    method: "POST",
+    body: scope ? { hash: scope.hash, targets: scope.targets, account: scope.account, flowDigest: scope.flowDigest } : {},
+  });
+/** Enables the offer exactly as the user saw it; Core refuses one that no longer stands. A spec 2 version also names
+ * its `flowDigest` and the ID of a trial of that very offer (`trial`), which Core takes once. */
+export const enableOffer = (widgetId: string, offer: Pick<WidgetOffer, "version" | "hash" | "targets" | "account">,
+  trial?: { flowDigest: string; trialId: string }) =>
   call<{ state: "active"; grant: WidgetGrant }>(`/widgets/${id(widgetId)}/enable`, {
     method: "POST",
-    body: { version: offer.version, hash: offer.hash, targets: offer.targets, account: offer.account },
+    body: { version: offer.version, hash: offer.hash, targets: offer.targets, account: offer.account,
+      ...(trial ? { flowDigest: trial.flowDigest, trialId: trial.trialId } : {}) },
   });
 export const pauseWidget = (widgetId: string) => call<{ paused: boolean }>(`/widgets/${id(widgetId)}/pause`, { method: "POST", body: {} });
 export const resumeWidget = (widgetId: string) => call<{ resumed: boolean }>(`/widgets/${id(widgetId)}/resume`, { method: "POST", body: {} });
@@ -262,6 +378,9 @@ export const removeKey = (slot: string) => call<{ removed: boolean }>(`/widget-k
 
 export const readLimits = (signal?: AbortSignal) => call<WidgetLimits>("/widgets/limits", { signal });
 export const saveLimits = (limits: WidgetLimits) => call<WidgetLimits>("/widgets/limits", { method: "PUT", body: limits });
+/** A chain's run limits; an older Core has no such route (`WidgetsUnsupported`). */
+export const readRunLimits = (signal?: AbortSignal) => call<RunLimits>("/widgets/run-limits", { signal });
+export const saveRunLimits = (limits: RunLimits) => call<RunLimits>("/widgets/run-limits", { method: "PUT", body: limits });
 
 /** The key versions a grant names, slot by slot (`slot@keyVersion,…`). A usage widget's grant names accounts instead. */
 export function grantKeys(grant: WidgetGrant | null | undefined): Map<string, string> {
@@ -311,13 +430,18 @@ export function specHost(spec: WidgetSpec | null | undefined): string | null {
     return null;
   }
 }
-/** The slots a spec sends a key from, by header. */
-export const specSlots = (spec: WidgetSpec | null | undefined): string[] => {
-  const headers = spec?.source?.secretHeaders;
-  return headers && typeof headers === "object"
-    ? [...new Set(Object.values(headers).filter((slot): slot is string => typeof slot === "string"))].sort()
-    : [];
-};
+/** The sources a spec reads: each step's before its own (spec 2), all on its one host. */
+const specSources = (spec: WidgetSpec | null | undefined): NonNullable<WidgetSpec["source"]>[] => [
+  ...(Array.isArray(spec?.before) ? spec.before : []).map((step) => (step as { source?: WidgetSpec["source"] } | null)?.source),
+  spec?.source,
+].filter((source): source is NonNullable<WidgetSpec["source"]> => !!source && typeof source === "object");
+/** The headers a spec's reads set, by name: its own and each step's. */
+export const specHeaders = (spec: WidgetSpec | null | undefined): string[] =>
+  [...new Set(specSources(spec).flatMap((source) => Object.keys({ ...source.headers, ...source.secretHeaders })))].sort();
+/** The slots a spec sends a key from, by header: of its source and each step before it. */
+export const specSlots = (spec: WidgetSpec | null | undefined): string[] =>
+  [...new Set(specSources(spec).flatMap((source) => Object.values(source.secretHeaders ?? {}))
+    .filter((slot): slot is string => typeof slot === "string"))].sort();
 
 /** A digest as people compare it: its start and its end. */
 export const shortHash = (hash: string) => (hash.length > 16 ? `${hash.slice(0, 12)}…${hash.slice(-4)}` : hash);

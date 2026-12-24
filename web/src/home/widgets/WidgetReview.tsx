@@ -27,6 +27,21 @@
  *   and the line under the title says what can be done with it here. Nothing of
  *   it is tried or enabled from here, by a button or a call made before the
  *   page drew it, and a trial of another version counts nothing for it.
+ * - A version of spec 2 (design r2 §5.2–5.4, 2-1w) reads in steps on one host.
+ *   The page shows each step as Core's offer names it (its host and fixed
+ *   path, where each query parameter comes from, what it keeps, of what type
+ *   and range, and for how long), its requests a day and for a trial or a
+ *   refresh, and what changes from the version running, each marked + or −.
+ *   Its trial names the offer drawn (`{hash, targets, account, flowDigest}`),
+ *   and only a trial that read it all under that offer gives the ID that
+ *   enables it (`trialId`): once, within 30 minutes, with that same offer.
+ *   Enable waits for one, and once the trial is used, expired or unknown to
+ *   Core, or the offer changed, the page reads it again and asks for another
+ *   trial. Nothing is sent again by itself, and an answer that comes back for
+ *   another version, or after the review moved on, enables nothing.
+ * - A Core that names no capabilities reads spec 1 only, and a version that
+ *   runs code (`transform`) is never tried or enabled here: this Core runs
+ *   none, and this page reviews none.
  */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
@@ -36,54 +51,74 @@ import { useTimeDisplay } from "../../time-preferences";
 import { refreshDateTime } from "../refresh-state";
 import { absolute } from "../format";
 import {
+  chained,
+  chainOffer,
   enableOffer,
   isUsage,
   lineDiff,
+  PAGE_SPECS,
   putKey,
   readKeys,
   readLimits,
+  readRunLimits,
   readVersion,
   shortHash,
   SIDE_OF,
   specFormat,
+  specHeaders,
   specHost,
   specSlots,
   specSupport,
   specText,
+  TRIAL_FOR_MS,
   tryVersion,
+  usageOffer,
   WidgetRefused,
   type BackgroundWidget,
+  type ChainSend,
+  type ChainStep,
   type KeySlot,
+  type RunLimits,
   type SpecSupport,
+  type TrialScope,
+  type WidgetCapabilities,
   type WidgetLimits,
   type WidgetOffer,
   type WidgetTrial,
   type WidgetVersion,
 } from "./widget-api";
+import type { WidgetText } from "./widget-text";
 import { widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
 
 /** Refusals after which the version and its offer are read again: what the user saw no longer stands. */
 const REREAD = new Set(["hash_mismatch", "offer_changed", "secret_missing", "secret_host_mismatch", "secret_changed", "account_changed",
   "quota_accounts", "quota_unread", "not_found"]);
+/** Refusals of a spec 2 enable whose trial no longer enables it (authorize.rs `enable`): the user tries it again. */
+const TRY_AGAIN = new Set(["trial_missing", "trial_expired", "trial_used"]);
+/** A trial's ID is taken as expired this long before Core's 30 minutes, which began as Core recorded it. */
+const TRIAL_MARGIN_MS = 30_000;
 /** The longest raw answer shown, in characters: the rest is still Core's, never kept here. */
 const ANSWER_SHOWN = 4000;
 
 type Read =
   | { status: "reading" }
   | { status: "failed"; code: string | null; message: string }
-  | { status: "ready"; key: string; version: WidgetVersion; running: WidgetVersion | null; limits: WidgetLimits | null; keys: KeySlot[] };
+  | { status: "ready"; key: string; version: WidgetVersion; running: WidgetVersion | null; limits: WidgetLimits | null; keys: KeySlot[];
+      runLimits: RunLimits | null };
 /**
  * What enabling grants, exactly, as Core's offer names it: the widget, its version and digest, the targets, and the
- * keys it sends or the accounts it shows (by Core's names for them, never their labels or how many). The user's
- * confirmation of a usage widget's group is of one of these and stands for that one only. Null without an offer, or
- * when the accounts it grants (`account`) and those it lists (`accounts`) are not the same ones.
+ * keys it sends or the accounts it shows (by Core's names for them, never their labels or how many), and the digest of
+ * its reads where Core names one (`flowDigest`). The user's confirmation of a usage widget's group is of one of these
+ * and stands for that one only. Null without an offer, or when the accounts it grants (`account`) and those it lists
+ * (`accounts`) are not the same ones.
  */
 type Scope = string;
 function scopeOf(widgetId: string, version: number, offer: WidgetOffer | undefined): Scope | null {
   if (!offer || offer.version !== version) return null;
   const accounts = offerAccounts(offer);
-  return accounts === null ? null : JSON.stringify([widgetId, version, offer.hash, offer.targets, offer.account, accounts]);
+  return accounts === null ? null
+    : JSON.stringify([widgetId, version, offer.hash, offer.targets, offer.account, accounts, offer.flowDigest ?? null]);
 }
 /** The accounts an offer grants, sorted: a usage offer's list must name the same ones. */
 function offerAccounts(offer: WidgetOffer): string | null {
@@ -94,9 +129,11 @@ function offerAccounts(offer: WidgetOffer): string | null {
 /**
  * A trial and what it was a trial of. An HTTPS read's is the offer it was asked under (`scope`), and the version is
  * read again after it: a key set again meanwhile makes that offer another. A usage widget's is the accounts its
- * answer showed, by Core's names (`accounts`). Enabling another scope needs another trial.
+ * answer showed, by Core's names (`accounts`). Enabling another scope needs another trial. A spec 2 version's is the
+ * offer its body named, and the ID Core gave for it (`trialId`), with when it came back (`at`).
  */
-type Tried = { result: WidgetTrial; widgetId: string; version: number; hash: string; scope: Scope | null; accounts: string | null };
+type Tried = { result: WidgetTrial; widgetId: string; version: number; hash: string; scope: Scope | null; accounts: string | null;
+  trialId: string | null; at: number };
 /** Whether a trial was made under this offer exactly. */
 function under(tried: Tried | null, widgetId: string, version: number, offer: WidgetOffer | undefined): tried is Tried {
   if (!tried || !offer || tried.widgetId !== widgetId || tried.version !== version || offer.version !== version || tried.hash !== offer.hash) return false;
@@ -112,6 +149,7 @@ function trialAccounts(result: WidgetTrial): string {
 export function WidgetReview({
   widget,
   version,
+  capabilities = null,
   authorName,
   onClose,
   onChanged,
@@ -119,6 +157,8 @@ export function WidgetReview({
 }: {
   widget: BackgroundWidget;
   version: number;
+  /** What Core says it reads (design r2 §5.5); null for a Core that says nothing, which reads spec 1 only. */
+  capabilities?: WidgetCapabilities | null;
   authorName: (author: string) => string;
   onClose: () => void;
   onChanged: () => void;
@@ -159,6 +199,9 @@ export function WidgetReview({
   const readKey = JSON.stringify([widget.id, version, running, reads]);
   // The version under review. What was said of another one is not said of it.
   const versionKey = JSON.stringify([widget.id, version]);
+  // The version under review as an answer comes back: one asked of another says nothing more of this one.
+  const current = useRef(versionKey);
+  current.current = versionKey;
   const [said, setSaid] = useState(versionKey);
   if (said !== versionKey) {
     setSaid(versionKey);
@@ -176,8 +219,10 @@ export function WidgetReview({
       readLimits(signal).catch(() => null),
       readKeys(signal).catch(() => []),
     ]).then(
-      ([shown, before, limits, keys]) => {
-        if (!signal.aborted) setRead({ status: "ready", key: readKey, version: shown, running: before, limits, keys });
+      async ([shown, before, limits, keys]) => {
+        // A chain's run limits (design r2 §6.4), read only for one: how long its trial may take, and its steps' most.
+        const runLimits = chained(shown.spec) ? await readRunLimits(signal).catch(() => null) : null;
+        if (!signal.aborted) setRead({ status: "ready", key: readKey, version: shown, running: before, limits, keys, runLimits });
       },
       (failure) => {
         if (!signal.aborted)
@@ -203,10 +248,17 @@ export function WidgetReview({
   const spec = shown?.spec;
   // Whether this page reads the version shown (design r2 §6.6): as its read says, or Core said of it since.
   const refused = refusedSide?.of === versionKey ? refusedSide.side : null;
-  const support: SpecSupport = !shown ? "ok" : specSupport(shown) !== "ok" ? specSupport(shown) : refused ?? "ok";
+  const readsAs = shown ? specSupport(shown, capabilities) : "ok";
+  const support: SpecSupport = readsAs !== "ok" ? readsAs : refused ?? "ok";
   const readable = support === "ok";
   const offer = readable ? shown?.offer : undefined;
   const usage = readable && isUsage(spec);
+  // Spec 2: tried and enabled with the offer drawn, by its digest, and enabled with a trial's ID (design r2 §5.2–5.3).
+  const chain = readable && chained(spec);
+  const flow = chain && offer && !usage ? chainOffer(offer) : null;
+  const flowDigest = chain && offer ? (usage ? usageOffer(offer) : flow)?.flowDigest ?? null : null;
+  const trialScope: TrialScope | undefined = chain && offer && flowDigest
+    ? { hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest } : undefined;
   const host = readable ? specHost(spec) : null;
   const title = (typeof spec?.title === "string" && spec.title) || widget.title || widget.id;
   const wait = Math.max(0, Math.ceil((waitUntil - Date.now()) / 1000));
@@ -217,10 +269,15 @@ export function WidgetReview({
   // what happened, as does one without an offer (a usage widget's first trial may be what makes one possible).
   const fits = !!tried && tried.widgetId === widget.id && tried.version === version
     && (!offer || !tried.result.ok || under(tried, widget.id, version, offer));
-  const trialOk = !!tried?.result.ok && !!tried.result.snapshot && !tried.result.error && under(tried, widget.id, version, offer);
+  const shows = !!tried?.result.ok && !!tried.result.snapshot && !tried.result.error;
+  // A spec 2 trial's ID enables it once, within 30 minutes of the trial (guard.rs `TRIAL_FOR`); after that, it is tried again.
+  const expired = chain && !!tried?.trialId && Date.now() >= tried.at + TRIAL_FOR_MS - TRIAL_MARGIN_MS;
+  const trialOk = shows && under(tried, widget.id, version, offer)
+    && (!chain || (!!tried?.trialId && !tried.result.stale && !expired));
   const accounts = offer?.accounts ?? [];
-  const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin;
-  const canTry = readable && settled && !trying && !enabling && wait === 0 && (!!offer || usage);
+  const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin && (!chain || !!trialScope);
+  const canTry = readable && settled && !trying && !enabling && wait === 0 && (chain ? !!trialScope : !!offer || usage);
+  const tooManySteps = !!flow && !!ready?.runLimits && flow.steps.length > ready.runLimits.maxSteps;
 
   // Once the version is read as it is now, a confirmation or a trial of another scope counts no more: it is
   // cleared, not kept for when that scope comes back, and the page says what to do again.
@@ -237,6 +294,14 @@ export function WidgetReview({
     setTrialStale(tried.widgetId === widget.id && tried.version === version);
   }, [tried, fits, settled, widget.id, version]);
 
+  // Drawn again as a trial's ID expires, so Enable is drawn disabled then, and says why.
+  const expiresAt = chain && tried?.trialId ? tried.at + TRIAL_FOR_MS - TRIAL_MARGIN_MS : 0;
+  useEffect(() => {
+    if (!expiresAt) return;
+    const timer = setTimeout(() => setTick((n) => n + 1), Math.max(0, expiresAt - Date.now()) + 50);
+    return () => clearTimeout(timer);
+  }, [expiresAt]);
+
   const focusEnable = useRef(false);
   useEffect(() => {
     if (!focusEnable.current || trying || !settled) return;
@@ -247,27 +312,36 @@ export function WidgetReview({
 
   async function tryOnce() {
     // As the button is drawn: a version this page doesn't read is never tried, whatever reached here.
-    if (busy.current || !canTry) return;
+    // A spec 2 version's trial names the offer drawn, as Core gave it; a spec 1 version's is `{}`, as it always was.
+    const named = chain ? trialScope : undefined;
+    if (busy.current || !canTry || (chain && !named)) return;
     busy.current = "trial";
     setTrying(true);
     setTrialError("");
     setTrialStale(false);
     setNotice("");
-    const asked = { widgetId: widget.id, version, hash: shown?.hash ?? "", scope: usage ? null : scopeOf(widget.id, version, offer) };
+    const asked = { widgetId: widget.id, version, hash: shown?.hash ?? "", scope: usage && !chain ? null : scopeOf(widget.id, version, offer) };
+    const askedKey = JSON.stringify([asked.widgetId, asked.version]);
     try {
-      const result = await tryVersion(widget.id, version);
-      setTried({ ...asked, result, accounts: usage ? trialAccounts(result) : null });
-      if (result.reading) setWaitUntil(Date.now() + 10_000);
+      const result = await tryVersion(widget.id, version, named);
+      // The ID of a trial that read it all under the offer named, as Core gives it; none for another trial.
+      const trialId = chain && result.ok && !result.error && !result.stale && typeof result.trialId === "string" && result.trialId
+        ? result.trialId : null;
+      setTried({ ...asked, result, accounts: usage && !chain ? trialAccounts(result) : null, trialId, at: Date.now() });
+      // An answer for a version no longer under review says nothing of this one: no wait, and no focus.
+      const here = current.current === askedKey;
+      if (here && result.reading) setWaitUntil(Date.now() + 10_000);
       // A source that asked to wait: Core refuses another read before then, so the button waits too.
-      if (result.retryAt && Date.parse(result.retryAt) > Date.now()) setWaitUntil(Date.parse(result.retryAt));
+      if (here && result.retryAt && Date.parse(result.retryAt) > Date.now()) setWaitUntil(Date.parse(result.retryAt));
       // Read the version again: a usage widget's first trial may be what made its offer possible, and what an HTTPS
-      // trial was made with stands only if the offer is the same after it.
-      if (usage || result.ok) reread();
+      // trial was made with stands only if the offer is the same after it (a stale one: it changed as it read).
+      if (usage || result.ok || result.stale) reread();
       // A good trial: Enable is next, once it is drawn enabled (an effect above; a disabled button takes no focus).
-      focusEnable.current = !!(result.ok && result.snapshot && !result.error);
+      focusEnable.current = here && !!(result.ok && result.snapshot && !result.error && (!chain || trialId));
     } catch (failure) {
-      // A wait refused this trial, not the one before it: that one stands for the same offer.
-      const waiting = failure instanceof WidgetRefused && (failure.code === "cooldown" || failure.code === "rate_limited");
+      // A wait refused this trial, not the one before it: that one stands for the same offer. So does a trial another
+      // page has under way (`trial_running`), whose answer goes there, never here.
+      const waiting = failure instanceof WidgetRefused && ["cooldown", "rate_limited", "trial_running"].includes(failure.code);
       if (!waiting) setTried(null);
       if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
         // A side is behind for this version: said instead of a failed trial, and nothing more is tried or enabled.
@@ -281,7 +355,8 @@ export function WidgetReview({
         setTrialError(
           failure.code === "rate_limited" && until ? t.trialWait(absolute(until[1].replace(/;$/, ""), time))
             : failure.code === "cooldown" && seconds ? `${t.reason("cooldown")}. ${t.tryAgainIn(Number(seconds[1]))}`
-              : t.trialFailed(t.reason(failure.code)),
+              : failure.code === "trial_running" ? t.trialRunning
+                : t.trialFailed(t.reason(failure.code)),
         );
         if (REREAD.has(failure.code)) reread();
       } else setTrialError(t.trialFailed(String((failure as Error)?.message ?? failure)));
@@ -294,12 +369,20 @@ export function WidgetReview({
   async function enable() {
     // The offer drawn with Enable enabled: the one the trial and the confirmation are of.
     if (busy.current || !offer || !canEnable) return;
+    // A spec 2 version is enabled with the digest drawn and the ID of the trial of exactly that offer.
+    const trial = chain ? (tried?.trialId && trialScope ? { flowDigest: trialScope.flowDigest, trialId: tried.trialId } : null) : undefined;
+    if (trial === null) return;
+    // Past its 30 minutes as it is pressed (a page in the background may draw late): drawn again, and nothing sent.
+    if (chain && tried && Date.now() >= tried.at + TRIAL_FOR_MS - TRIAL_MARGIN_MS) {
+      setTick((n) => n + 1);
+      return;
+    }
     busy.current = "enable";
     setEnabling(true);
     setError("");
     setNotice("");
     try {
-      await enableOffer(widget.id, offer);
+      await enableOffer(widget.id, offer, trial);
       onChanged();
       onEnabled();
       onClose();
@@ -307,6 +390,12 @@ export function WidgetReview({
       if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
         setTried(null);
         setRefusedSide({ of: versionKey, side: SIDE_OF[failure.code] });
+      } else if (failure instanceof WidgetRefused && TRY_AGAIN.has(failure.code)) {
+        // Its trial no longer enables it (used, expired, or one Core doesn't know): read it again, and try it again.
+        setTried(null);
+        setNotice(t.trialAgain(t.reason(failure.code)));
+        reread();
+        onChanged();
       } else if (failure instanceof WidgetRefused && REREAD.has(failure.code)) {
         // What the user saw no longer stands: read it again, and try and confirm it again under what it is now.
         setTried(null);
@@ -325,7 +414,9 @@ export function WidgetReview({
   const runningSpec = ready?.running?.spec;
   const diff = runningSpec !== undefined && spec !== undefined ? lineDiff(specText(runningSpec), specText(spec)) : null;
   // Reads a day before and after, when both versions are ones this page reads.
-  const runningMinutes = ready?.running && specSupport(ready.running) === "ok" ? runningSpec?.intervalMinutes : undefined;
+  const runningMinutes = ready?.running && specSupport(ready.running, capabilities) === "ok" ? runningSpec?.intervalMinutes : undefined;
+  // What changes from the running version, item by item, for a chain (design r2 §5.4 4).
+  const flowChanges = flow && ready?.running?.offer ? chainChanges(t, ready.running.offer, flow) : null;
   const perDay = (minutes: number) => Math.ceil(1440 / minutes);
   const slots = specSlots(spec);
   const keyOf = (slot: string) => offer?.slots.find((s) => s.slot === slot) ?? ready?.keys.find((s) => s.slot === slot) ?? null;
@@ -336,7 +427,8 @@ export function WidgetReview({
       open
       onOpenChange={(open) => !open && onClose()}
       title={shown ? t.reviewTitle(shown.version, title) : t.reviewVersion(version)}
-      description={support === "core" ? t.reviewIntroCore : support === "page" ? t.reviewIntroPage : t.reviewIntro}
+      description={support === "core" ? t.reviewIntroCore : support === "page" ? t.reviewIntroPage : support === "code" ? t.reviewIntroCode
+        : t.reviewIntro}
       wide
       confirm
       className="home-bg-review"
@@ -361,7 +453,10 @@ export function WidgetReview({
           {!readable && (
             <div className="home-bg-format" id={formatId} role="status" data-side={support}>
               <p>
-                {support === "core" ? t.formatCore(specFormat(spec)) : specSupport(shown) === "ok" ? t.formatPageRefused : t.formatPage(specFormat(spec))}
+                {support === "core" ? t.formatCore(specFormat(spec)) : support === "code" ? t.formatCode
+                  : readsAs === "ok" ? t.formatPageRefused
+                    // A format this page reads, of an offer that names more than it shows (another kind of step, code).
+                    : PAGE_SPECS.includes(specFormat(spec) ?? -1) ? t.formatPageOffer : t.formatPage(specFormat(spec))}
               </p>
               <p className="home-note">{t.formatAsKept}</p>
             </div>
@@ -373,6 +468,8 @@ export function WidgetReview({
               <dd>
                 {usage ? (
                   t.readsUsage((spec.source?.show ?? []).join(", "))
+                ) : flow ? (
+                  <ChainSteps t={t} steps={flow.steps} />
                 ) : (
                   <code className="home-bg-url">{t.readsHttp(spec.source?.url ?? "")}</code>
                 )}
@@ -381,18 +478,22 @@ export function WidgetReview({
                 <>
                   <dt>{t.sendsTo}</dt>
                   <dd>{(offer?.targets ?? (host ? [host] : [])).join(", ")}</dd>
-                  {Object.keys({ ...spec.source?.headers, ...spec.source?.secretHeaders }).length > 0 && (
+                  {specHeaders(spec).length > 0 && (
                     <>
                       <dt>{t.headers}</dt>
-                      <dd>{Object.keys({ ...spec.source?.headers, ...spec.source?.secretHeaders }).sort().join(", ")}</dd>
+                      <dd>{specHeaders(spec).join(", ")}</dd>
                     </>
                   )}
                 </>
               )}
-              <dt>{t.howOften}</dt>
+              <dt>{flow ? t.requests : t.howOften}</dt>
               <dd>
-                {usage ? t.usageReads(spec.intervalMinutes) : t.howOftenValue(spec.intervalMinutes, offer?.requestsPerDay ?? perDay(spec.intervalMinutes))}
+                {usage ? t.usageReads(spec.intervalMinutes)
+                  : flow ? t.requestsDay(flow.requests.scheduledExpected, flow.requests.scheduledMax, spec.intervalMinutes)
+                    : t.howOftenValue(spec.intervalMinutes, offer?.requestsPerDay ?? perDay(spec.intervalMinutes))}
+                {flow && <span className="home-bg-requests-each">{t.requestsEach(flow.requests.perTrial, flow.requests.perRefresh)}</span>}
                 {belowMin && ready?.limits && <span className="home-bg-warn"> {t.belowMin(ready.limits.minIntervalMinutes)}</span>}
+                {tooManySteps && ready?.runLimits && <span className="home-bg-warn"> {t.reason("steps")} ({ready.runLimits.maxSteps}).</span>}
               </dd>
               {!usage && (
                 <>
@@ -484,8 +585,22 @@ export function WidgetReview({
           {diff && ready?.running && (
             <section className="home-bg-diff" aria-label={t.changes(ready.running.version)}>
               <h4>{t.changes(ready.running.version)}</h4>
-              {readable && spec && !usage && typeof runningMinutes === "number" && runningMinutes > 0 && runningMinutes !== spec.intervalMinutes && (
+              {readable && spec && !usage && !flow && typeof runningMinutes === "number" && runningMinutes > 0 && runningMinutes !== spec.intervalMinutes && (
                 <p className="home-bg-warn">{t.perDayChange(perDay(runningMinutes), perDay(spec.intervalMinutes))}</p>
+              )}
+              {flowChanges && (
+                flowChanges.length > 0 ? (
+                  <ul className="home-bg-chain-diff" aria-label={t.chainChanges}>
+                    {flowChanges.map((item) => (
+                      <li key={`${item.kind}:${item.text}`} className={`is-${item.kind}`}>
+                        <span className="home-bg-chain-mark">{item.kind === "add" ? "+ " : item.kind === "del" ? "− " : "± "}</span>
+                        {item.text}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="home-note">{t.chainSame}</p>
+                )
               )}
               {diff.some((line) => line.kind !== "same") ? (
                 <pre>
@@ -511,11 +626,15 @@ export function WidgetReview({
               {trying ? (
                 <p className="home-note">
                   <LoaderCircle size={13} className="spin" />{" "}
-                  {usage ? t.tryingUsage : t.trying(host ?? "", ready?.limits?.requestTimeoutSeconds ?? 15)}
+                  {usage ? t.tryingUsage : t.trying(host ?? "", flow ? ready?.runLimits?.runTimeoutSeconds ?? 45 : ready?.limits?.requestTimeoutSeconds ?? 15)}
                 </p>
               ) : tried && fits ? (
                 tried.result.ok && trialBody && !tried.result.error ? (
                   <>
+                    {chain && tried.result.stale ? <p className="home-bg-warn">{t.trialStaleRead}</p>
+                      : chain && !tried.trialId ? <p className="home-bg-warn">{t.trialNoId}</p>
+                        : expired ? <p className="home-bg-warn">{t.trialExpired}</p> : null}
+                    <TrialSteps t={t} steps={tried.result.steps} />
                     <div className="home-bg-trial-view">
                       <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
                     </div>
@@ -531,19 +650,30 @@ export function WidgetReview({
                     )}
                   </>
                 ) : tried.result.ok && tried.result.error ? (
-                  <p className="home-bg-warn">{t.trialMapping(t.reason(tried.result.error))}</p>
+                  <>
+                    <TrialSteps t={t} steps={tried.result.steps} />
+                    <p className="home-bg-warn">{t.trialMapping(t.reason(tried.result.error))}</p>
+                  </>
                 ) : tried.result.reading ? (
                   <p className="home-bg-warn">{t.trialReading}</p>
+                ) : tried.result.stale ? (
+                  <>
+                    <TrialSteps t={t} steps={tried.result.steps} />
+                    <p className="home-bg-warn">{t.trialStaleRead}</p>
+                  </>
                 ) : (
-                  <p className="home-bg-warn">
-                    {t.trialFailed(t.reason(tried.result.error))}
-                    {tried.result.retryAt ? ` ${t.trialWait(absolute(tried.result.retryAt, time))}` : ""}
-                  </p>
+                  <>
+                    <TrialSteps t={t} steps={tried.result.steps} />
+                    <p className="home-bg-warn">
+                      {t.trialFailed(t.reason(tried.result.error))}
+                      {tried.result.retryAt ? ` ${t.trialWait(absolute(tried.result.retryAt, time))}` : ""}
+                    </p>
+                  </>
                 )
               ) : trialStale ? (
                 <p className="home-bg-warn">{t.trialStale}</p>
               ) : (
-                <p className="home-note">{t.needTrial}</p>
+                <p className="home-note">{chain ? t.needTrialChain : t.needTrial}</p>
               )}
               {trialError && <p className="inline-error" role="alert">{trialError}</p>}
             </section>
@@ -561,7 +691,11 @@ export function WidgetReview({
               aria-describedby={readable ? undefined : formatId}
               onClick={() => void tryOnce()}
             >
-              {trying && <LoaderCircle size={13} className="spin" />} {wait > 0 ? `${t.tryOnce} · ${wait} s` : t.tryOnce}
+              {trying && <LoaderCircle size={13} className="spin" />}{" "}
+              {(() => {
+                const label = flow ? t.tryChain(flow.requests.perTrial) : t.tryOnce;
+                return wait > 0 ? `${label} · ${wait} s` : label;
+              })()}
             </button>
             <button
               ref={enableButton}
@@ -571,13 +705,116 @@ export function WidgetReview({
               aria-describedby={readable ? undefined : formatId}
               onClick={() => void enable()}
             >
-              {enabling && <LoaderCircle size={13} className="spin" />} {enabling ? t.enabling : t.enable(shown.version)}
+              {enabling && <LoaderCircle size={13} className="spin" />}{" "}
+              {enabling ? t.enabling : flow && spec ? t.enableChain(spec.intervalMinutes, flow.requests.scheduledExpected) : t.enable(shown.version)}
             </button>
           </div>
         </>
       )}
     </Modal>
   );
+}
+
+/** A value a query parameter sends, as text: what the definition wrote, never a key (a key goes only in a header). */
+const valueText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value) ?? "");
+/** Where a query parameter's value comes from (design r2 §5.4 1): as written, an input with its value, or a field an
+ * earlier step on the same host kept. */
+function sendLine(t: WidgetText, send: ChainSend): string {
+  if (send.from === undefined) return send.value === undefined ? t.sendBare(send.param) : t.sendFixed(send.param, valueText(send.value));
+  const dot = send.from.indexOf(".");
+  if (dot < 0) return t.sendFrom(send.param, send.from);
+  const [origin, field] = [send.from.slice(0, dot), send.from.slice(dot + 1)];
+  // An input's comes with its value (chain.rs `sends`); a kept value's never does, as no step has read it yet.
+  if (origin === "inputs" && send.value !== undefined) return t.sendInput(send.param, field, valueText(send.value));
+  return t.sendStep(send.param, origin, field);
+}
+const keepLine = (t: WidgetText, keep: NonNullable<ChainStep["keeps"]>[number]) =>
+  `${keep.name}: ${t.keepType(keep.type)}${t.keepRange(keep.min, keep.max)}${keep.type === "text" && keep.maxLength ? t.keepLength(keep.maxLength) : ""}`;
+
+/** Each read of a chain, in order, the source last, as Core's offer names it. */
+function ChainSteps({ t, steps }: { t: WidgetText; steps: ChainStep[] }) {
+  return (
+    <ol className="home-bg-steps" aria-label={t.steps(steps.length)}>
+      {steps.map((step, index) => (
+        <li key={step.id} data-step={step.id}>
+          <span className="home-bg-step-name">{t.stepName(index + 1, step.id, index === steps.length - 1)}</span>
+          <code className="home-bg-url">{t.stepPath(step.host, step.path)}</code>
+          <ul className="home-bg-step-facts">
+            <li>
+              {step.sends.length === 0 ? t.stepSendsNone : (
+                <>
+                  <span className="home-bg-step-label">{t.stepSends}</span>
+                  <ul className="home-bg-step-sends">
+                    {step.sends.map((send) => <li key={send.param}><code>{sendLine(t, send)}</code></li>)}
+                  </ul>
+                </>
+              )}
+            </li>
+            {step.slots.length > 0 && <li>{t.stepKeys(step.slots.join(", "))}</li>}
+            {step.keeps && step.keeps.length > 0 && (
+              <li>
+                <span className="home-bg-step-label">{t.stepKeeps}</span>
+                <ul className="home-bg-step-sends">
+                  {step.keeps.map((keep) => <li key={keep.name}><code>{keepLine(t, keep)}</code></li>)}
+                </ul>
+              </li>
+            )}
+            {index < steps.length - 1 && <li>{step.cacheMinutes ? t.stepCache(step.cacheMinutes) : t.stepNoCache}</li>}
+          </ul>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/** What each step before the source gave in a trial: the values it kept, or why it gave none. */
+function TrialSteps({ t, steps }: { t: WidgetText; steps: WidgetTrial["steps"] }) {
+  if (!steps || steps.length === 0) return null;
+  return (
+    <div className="home-bg-trial-steps">
+      <span className="home-bg-step-label">{t.trialSteps}</span>
+      <ul>
+        {steps.map((step) => (
+          <li key={step.id} className={step.ok ? undefined : "home-bg-warn"}>
+            {step.ok
+              ? t.trialStepKept(step.id, step.host, Object.entries(step.kept ?? {}).map(([name, value]) => `${name} = ${valueText(value)}`).join(", "))
+              : t.trialStepFailed(step.id, step.host, t.reason(step.error))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+type Change = { kind: "add" | "del" | "change"; text: string };
+/** What a chain changes from the version running (design r2 §5.4 4): hosts, steps, what they send and keep, key
+ * slots and requests a day, each + or −. A running version Core offers no steps of (a usage widget, an older Core)
+ * is compared by its hosts, slots and requests only. */
+function chainChanges(t: WidgetText, before: WidgetOffer, after: WidgetOffer & { steps: ChainStep[] }): Change[] {
+  const changes: Change[] = [];
+  const compare = (was: string[], now: string[], add: (item: string) => string, del: (item: string) => string) => {
+    for (const item of now) if (!was.includes(item)) changes.push({ kind: "add", text: add(item) });
+    for (const item of was) if (!now.includes(item)) changes.push({ kind: "del", text: del(item) });
+  };
+  compare(before.targets, after.targets, t.chainHostAdded, t.chainHostRemoved);
+  const steps = (offer: WidgetOffer) => (Array.isArray(offer.steps) ? offer.steps : []);
+  const stepText = (step: ChainStep) => `${step.id} · ${t.stepPath(step.host, step.path)}`;
+  if (Array.isArray(before.steps)) {
+    compare(steps(before).map(stepText), after.steps.map(stepText), (item) => item, (item) => item);
+    const flows = (offer: WidgetOffer) => steps(offer).flatMap((step) => [
+      ...step.sends.map((send) => t.chainSendAdded(step.id, sendLine(t, send))),
+      ...(step.keeps ?? []).map((keep) => t.chainSendAdded(step.id, `${t.stepKeeps} ${keepLine(t, keep)}`)),
+      ...(step.cacheMinutes ? [t.chainSendAdded(step.id, t.stepCache(step.cacheMinutes))] : []),
+    ]);
+    compare(flows(before), flows(after), (item) => item, (item) => item);
+  }
+  const slots = (offer: WidgetOffer) => (offer.slots ?? []).map((slot) => slot.slot);
+  compare(slots(before), slots(after), t.chainKeyAdded, t.chainKeyRemoved);
+  const day = (offer: WidgetOffer) => offer.requests?.scheduledExpected ?? offer.requestsPerDay;
+  if (day(before) !== day(after)) changes.push({ kind: "change", text: t.chainCount(day(before), day(after)) });
+  const most = (offer: WidgetOffer) => offer.requests?.scheduledMax ?? offer.requestsPerDay;
+  if (most(before) !== most(after)) changes.push({ kind: "change", text: t.chainMax(most(before), most(after)) });
+  return changes;
 }
 
 /**
