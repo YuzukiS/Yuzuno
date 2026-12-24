@@ -6,6 +6,7 @@ import { harnessName as harnessNames, nameOf } from "./executor-routing-text";
 import { modelShort, tiersOf, type Candidate, type Harness, type Policy } from "./executor-routing";
 import type { ExecutorTemplate, ModelTier } from "./executor-templates";
 import { DESIGNATION_MODES, designationOf, notDesignatable, type DesignationInput, type DesignationMode } from "./designation";
+import { useId } from "react";
 import { strings, useLanguage, type Language } from "./i18n";
 
 export const designationText = strings({
@@ -85,6 +86,10 @@ export function DesignationField({ policy, error, template, generalLabel, value,
 }) {
   const language = useLanguage();
   const t = designationText(language);
+  // The two modes' radio group, this field's own: a fixed name made one group of every field on the page (two dispatch
+  // forms open, say), so a choice in one unchecked the other's and the arrow keys crossed between them. Before any
+  // return below, as every hook.
+  const group = `designation-mode-${useId()}`;
   const why = notDesignatable(policy, template);
   if (why === "unread") return error ? <p className="collab-hint collab-designation-none" data-designation="unread">{t.unread(error)}</p> : null;
   if (why === "routingOff") return <p className="collab-hint collab-designation-none" data-designation="routingOff">{t.routingOff}</p>;
@@ -130,7 +135,7 @@ export function DesignationField({ policy, error, template, generalLabel, value,
               <label key={mode} className="collab-designation-mode" data-mode={mode}>
                 <input
                   type="radio"
-                  name="designation-mode"
+                  name={group}
                   value={mode}
                   checked={value?.mode === mode}
                   disabled={disabled}

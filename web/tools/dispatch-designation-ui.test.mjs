@@ -25,8 +25,19 @@ try {
     `import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {CollaborationBoard} from ${JSON.stringify(path.join(root, "src/CollaborationBoard.tsx"))};
+import {DesignationField} from ${JSON.stringify(path.join(root, "src/DispatchDesignation.tsx"))};
 const root=createRoot(document.getElementById('root'));
-window.renderBoard=(props)=>root.render(<CollaborationBoard {...props}/>);`,
+window.renderBoard=(props)=>root.render(<CollaborationBoard {...props}/>);
+// Two fields in one form, each with its own value, as two dispatch forms open on one page would be.
+function Pair({policy}){
+  const [a,setA]=React.useState(null);
+  const [b,setB]=React.useState(null);
+  return <form>{[['a',a,setA],['b',b,setB]].map(([key,value,set])=>(
+    <div key={key} data-pair={key} data-value={value?value.candidateId+':'+value.mode:''}>
+      <DesignationField policy={policy} template={null} generalLabel="Executor" value={value} onChange={set}/>
+    </div>))}</form>;
+}
+window.renderPair=(props)=>root.render(<Pair {...props}/>);`,
   );
   const result = await build({
     root,
@@ -187,8 +198,9 @@ test("a chosen model goes with this dispatch only, preferred unless required is 
     await openNewExecutor(page);
     await choose(page, madeAs(page), "builder");
     await choose(page, await waitFor(() => designationSelect(page), "designation select"), "c-codex");
-    const modes = [...page.document.querySelectorAll(".collab-designation-modes input[name=designation-mode]")];
+    const modes = [...page.document.querySelectorAll(".collab-designation-modes input[type=radio]")];
     assert.deepEqual(modes.map((input) => [input.value, input.checked]), [["preferred", true], ["required", false]], "preferred by default");
+    assert.ok(modes[0].name && modes[0].name === modes[1].name, "its two modes are one radio group");
     const box = page.document.querySelector(".collab-designation").textContent;
     assert.match(box, /If this model is unavailable/);
     assert.match(box, /Preferred: if unavailable, choose automatically/);
@@ -419,5 +431,64 @@ test("in Chinese: the select, the modes, the hints and the outcome", async () =>
     assert.equal(line.textContent, "指定模型：Claude Code · opus（优先，由你指定）。此刻不可用（outside its time window）：已自动选择 Codex nightly。");
   } finally {
     done.close();
+  }
+});
+
+/** Two designation fields in one form (two dispatch forms on one page), nothing else: no Core is read. */
+function mountPair() {
+  const errors = [];
+  const console = new VirtualConsole();
+  console.on("jsdomError", (error) => errors.push(error.message));
+  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    url: "http://isolated.test/", runScripts: "outside-only", pretendToBeVisual: true, virtualConsole: console,
+  });
+  const { window } = dom;
+  window.ResizeObserver = class { observe() {} disconnect() {} };
+  window.HTMLElement.prototype.scrollIntoView = () => {};
+  window.fetch = async () => { throw new Error("no Core here"); };
+  window.eval(bundle);
+  window.renderPair({ policy: policy().policy });
+  return { window, document: window.document, errors, close: () => window.close() };
+}
+
+test("two designation fields in one form keep their own mode: a choice in one leaves the other's as it was", async () => {
+  const page = mountPair();
+  try {
+    const field = (key) => page.document.querySelector(`[data-pair="${key}"]`);
+    await choose(page, await waitFor(() => field("a")?.querySelector(".collab-designation select"), "field a"), "c-codex");
+    await choose(page, field("b").querySelector(".collab-designation select"), "c-opus");
+    const modes = (key) => [...field(key).querySelectorAll(".collab-designation-modes input[type=radio]")];
+    const seen = () => ["a", "b"].map((key) => [key, field(key).dataset.value, modes(key).map((input) => `${input.value}:${input.checked}`)]);
+    assert.deepEqual(seen(), [
+      ["a", "c-codex:preferred", ["preferred:true", "required:false"]],
+      ["b", "c-opus:preferred", ["preferred:true", "required:false"]],
+    ], "each preferred by default");
+
+    modes("a")[1].click();
+    await tick();
+    assert.deepEqual(seen(), [
+      ["a", "c-codex:required", ["preferred:false", "required:true"]],
+      ["b", "c-opus:preferred", ["preferred:true", "required:false"]],
+    ], "required in a: b keeps preferred");
+
+    modes("b")[1].click();
+    await tick();
+    modes("a")[0].click();
+    await tick();
+    assert.deepEqual(seen(), [
+      ["a", "c-codex:preferred", ["preferred:true", "required:false"]],
+      ["b", "c-opus:required", ["preferred:false", "required:true"]],
+    ], "required in b, then preferred in a: each as chosen");
+
+    // Each field's two modes one group, the two fields' groups apart, each name the same across renders.
+    const names = (key) => [...new Set(modes(key).map((input) => input.name))];
+    const before = [names("a"), names("b")];
+    assert.ok(before.every((list) => list.length === 1 && list[0]), `one group a field: ${JSON.stringify(before)}`);
+    assert.notEqual(before[0][0], before[1][0], "the two fields' groups apart");
+    await choose(page, field("a").querySelector(".collab-designation select"), "c-opus");
+    assert.deepEqual([names("a"), names("b")], before, "a field's group name stays as it re-renders");
+    assert.deepEqual(page.errors, []);
+  } finally {
+    page.close();
   }
 });
