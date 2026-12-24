@@ -1612,9 +1612,16 @@ function readerReads(page, core, at = new Date().toISOString()) {
   page.window.dispatchEvent(new page.window.Event("yuzuno:routing-credentials-changed"));
 }
 const usageReads = (page, version = 1) => page.sent("GET", `/api/widgets/usage/versions/${version}`).length;
-/** Check again once it is drawn enabled: while a read of the version is out (the review's own, after the status bar
- * found the accounts read) it is disabled and asks nothing. */
-const checkReady = (page) => until(() => { const b = page.button("Check again", page.dialog()); return b && !b.disabled && b; }, "Check again enabled", page);
+/** Check again once it is drawn enabled and stays so. While a read of the version is out it is disabled and asks
+ * nothing; a review opened while the status bar holds the accounts as read at a time it hasn't seen reads the version
+ * once more by itself, just after the first read is drawn. A read the test holds is set up only after this, so it is
+ * never that read of the review's own. */
+async function checkReady(page) {
+  const ready = () => { const b = page.button("Check again", page.dialog()); return b && !b.disabled && b; };
+  await until(ready, "Check again enabled", page);
+  await tick(150);
+  return until(ready, "Check again still enabled", page);
+}
 
 test("2-1w · a spec 2 usage version Core can't offer before the quota reader has read: checked again in place, then tried by the user", async (t) => {
   const core = chainCore();
@@ -1680,8 +1687,9 @@ test("2-1w · a check again still out as the review closes or moves to another v
   page.button("Review version 2", await until(() => page.card("usage"), "the card", page)).click();
   await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered yet", page);
   // Asked again, and closed before Core answers; the reader reads meanwhile.
+  const check = await checkReady(page);
   const late = page.hold("GET", "/api/widgets/usage/versions/2");
-  (await checkReady(page)).click();
+  check.click();
   await until(() => late.taken, "asked again", page);
   page.button("Keep version 1", page.dialog().querySelector(".modal-actions")).click();
   await until(() => !page.dialog(), "closed", page);
@@ -1697,8 +1705,9 @@ test("2-1w · a check again still out as the review closes or moves to another v
   core.state.usage.read = false;
   page.button("Review version 2", page.card("usage")).click();
   await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered", page);
+  const check2 = await checkReady(page);
   const late2 = page.hold("GET", "/api/widgets/usage/versions/2");
-  (await checkReady(page)).click();
+  check2.click();
   await until(() => late2.taken, "asked again", page);
   await menu(page, page.card("usage"), "View definition");
   await until(() => /Version 1/.test(words(page.dialog()?.querySelector("h2, .modal-title"))), "version 1", page);
