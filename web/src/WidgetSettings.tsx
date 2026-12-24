@@ -15,6 +15,14 @@
  *   and their own part of the save bar, so saving one never writes the other.
  *   A field a later Core keeps beside them is sent back as read, and a Core
  *   without them (an older release) shows no such group.
+ * - A Core that runs code (PR 2-4, design r2 §6.4) keeps beside them whether
+ *   code runs at all (`transforms`) and what it may use. They are shown only
+ *   when Core names every one of them, and saved the same way: each field as
+ *   read, with the user's changes, against the version read, so a field
+ *   changed elsewhere meanwhile is a conflict, never overwritten. Where code
+ *   doesn't run on this platform (`capabilities.transforms` `unsupported`),
+ *   the group says the switch changes nothing yet. Turning it off pauses each
+ *   widget that runs code; turning it on resumes none.
  */
 import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
@@ -25,6 +33,9 @@ import { SettingsSlider } from "./SettingsSlider";
 import { useTimeDisplay } from "./time-preferences";
 import { absolute } from "./home/format";
 import {
+  CODE_LIMIT_NAMES,
+  CODE_LIMIT_RANGES,
+  codeLimits,
   grantKeys,
   LIMIT_NAMES,
   LIMIT_RANGES,
@@ -32,7 +43,7 @@ import {
   readKeys,
   readLimits,
   readRunLimits,
-  readWidgets,
+  readWidgetList,
   removeKey,
   RUN_LIMIT_NAMES,
   RUN_LIMIT_RANGES,
@@ -41,6 +52,7 @@ import {
   WidgetRefused,
   WidgetsUnsupported,
   type BackgroundWidget,
+  type CodeLimitName,
   type KeySlot,
   type LimitName,
   type RunLimitName,
@@ -122,6 +134,17 @@ const text = strings(
       maxRunKiB: "Every step's answer together. More fails the run.",
     } as Record<RunLimitName, string>,
     runUnit: { maxSteps: "steps", runTimeoutSeconds: "s", maxRunKiB: "KiB" } as Record<RunLimitName, string>,
+    codeSwitch: "Run widgets' code",
+    codeSwitchHelp: "A version that runs code on what it reads runs it only where this Core's release opens code, and only while this is on. Turning it off pauses each widget that runs code at once, keeping its last data; widgets that only read go on. Turning it on resumes none: resume each on Home.",
+    codeUnsupported: "Code doesn't run on this platform yet: this switch changes nothing until a Core release opens it.",
+    codeLabel: { transformMemoryMiB: "Code memory", transformDeadlineMs: "Code time limit", transformInputKiB: "Code input", transformOutputKiB: "Code output" } as Record<CodeLimitName, string>,
+    codeHelp: {
+      transformMemoryMiB: "Memory one run of a widget's code may use. More stops it.",
+      transformDeadlineMs: "How long one run of a widget's code may take.",
+      transformInputKiB: "What a widget's code is given at most: the fields it takes, as JSON.",
+      transformOutputKiB: "What a widget's code may return at most.",
+    } as Record<CodeLimitName, string>,
+    codeUnit: { transformMemoryMiB: "MiB", transformDeadlineMs: "ms", transformInputKiB: "KiB", transformOutputKiB: "KiB" } as Record<CodeLimitName, string>,
   },
   {
     section: "Home 组件",
@@ -193,6 +216,17 @@ const text = strings(
       maxRunKiB: "各步骤的回答合计，超过即本次运行失败。",
     },
     runUnit: { maxSteps: "步", runTimeoutSeconds: "秒", maxRunKiB: "KiB" },
+    codeSwitch: "运行组件代码",
+    codeSwitchHelp: "要对读到的数据运行代码的版本，只在 Core 版本开放代码的平台上、且这里打开时才运行。关闭后，运行代码的组件立即暂停并保留上次的数据；只读取数据的组件照常运行。重新打开不会恢复任何组件：请在 Home 上逐个恢复。",
+    codeUnsupported: "这个平台还不能运行代码：在 Core 版本开放之前，这个开关不起作用。",
+    codeLabel: { transformMemoryMiB: "代码内存", transformDeadlineMs: "代码运行时限", transformInputKiB: "代码输入上限", transformOutputKiB: "代码输出上限" },
+    codeHelp: {
+      transformMemoryMiB: "组件代码每次运行可用的内存，超过即停止。",
+      transformDeadlineMs: "组件代码每次运行最长的时间。",
+      transformInputKiB: "组件代码最多能拿到的输入：它读取的字段，按 JSON 计。",
+      transformOutputKiB: "组件代码最多能返回的内容。",
+    },
+    codeUnit: { transformMemoryMiB: "MiB", transformDeadlineMs: "毫秒", transformInputKiB: "KiB", transformOutputKiB: "KiB" },
   },
 );
 
@@ -200,7 +234,7 @@ type Read =
   | { status: "reading" }
   | { status: "unsupported" }
   | { status: "failed"; error: string }
-  | { status: "ready"; keys: KeySlot[]; widgets: BackgroundWidget[]; limits: WidgetLimits };
+  | { status: "ready"; keys: KeySlot[]; widgets: BackgroundWidget[]; limits: WidgetLimits; transforms: string | null };
 
 const sameLimits = (a: WidgetLimits, b: WidgetLimits) => LIMIT_NAMES.every((name) => a[name] === b[name]);
 const refusal = (error: unknown, words: ReturnType<typeof widgetText>) =>
@@ -227,10 +261,10 @@ export function WidgetSettings({ active = true }: { active?: boolean }) {
     if (!active) return;
     const controller = new AbortController();
     const { signal } = controller;
-    Promise.all([readKeys(signal), readWidgets(signal), readLimits(signal)]).then(
-      ([keys, widgets, limits]) => {
+    Promise.all([readKeys(signal), readWidgetList(signal), readLimits(signal)]).then(
+      ([keys, list, limits]) => {
         if (signal.aborted) return;
-        setRead({ status: "ready", keys, widgets, limits });
+        setRead({ status: "ready", keys, widgets: list.widgets, limits, transforms: list.capabilities?.transforms ?? null });
         setDraft((old) => old ?? limits);
       },
       (failure) => {
@@ -456,16 +490,21 @@ export function WidgetSettings({ active = true }: { active?: boolean }) {
           {error && <p className="inline-error" role="alert">{error}</p>}
         </div>
       )}
-      {ready && <RunLimitsGroup active={active} reads={reads} t={t} w={w} />}
+      {ready && <RunLimitsGroup active={active} reads={reads} t={t} w={w} transforms={ready.transforms} />}
     </section>
   );
 }
 
 type RunRead = { status: "reading" } | { status: "unsupported" } | { status: "failed"; error: string } | { status: "ready"; limits: RunLimits };
-const sameRunLimits = (a: RunLimits, b: RunLimits) => RUN_LIMIT_NAMES.every((name) => a[name] === b[name]);
+/** The run limits this page sets: a chain's, and code's where Core names all of them (`codeLimits`). */
+const setNames = (limits: RunLimits | null): string[] =>
+  codeLimits(limits) ? [...RUN_LIMIT_NAMES, ...CODE_LIMIT_NAMES, "transforms"] : RUN_LIMIT_NAMES;
+const sameRunLimits = (a: RunLimits, b: RunLimits) => setNames(b).every((name) => a[name] === b[name]);
+const inRange = (value: unknown, [min, max]: [number, number]) => Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 
 /** A chain's run limits, read and saved apart from the widget limits, against their own version. */
-function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: number; t: ReturnType<typeof text>; w: ReturnType<typeof widgetText> }) {
+function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; reads: number; t: ReturnType<typeof text>;
+  w: ReturnType<typeof widgetText>; transforms: string | null }) {
   const [read, setRead] = useState<RunRead>({ status: "reading" });
   const [draft, setDraft] = useState<RunLimits | null>(null);
   const [saving, setSaving] = useState(false);
@@ -502,8 +541,10 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
 
   const limits = read.status === "ready" ? read.limits : null;
   const changed = !!limits && !!draft && !sameRunLimits(draft, limits);
-  const valid = !!draft && RUN_LIMIT_NAMES.every((name) => Number.isInteger(draft[name])
-    && draft[name] >= RUN_LIMIT_RANGES[name][0] && draft[name] <= RUN_LIMIT_RANGES[name][1]);
+  const code = codeLimits(limits);
+  const valid = !!draft && RUN_LIMIT_NAMES.every((name) => inRange(draft[name], RUN_LIMIT_RANGES[name]))
+    && (!code || (CODE_LIMIT_NAMES.every((name) => inRange(draft[name], CODE_LIMIT_RANGES[name]))
+      && (draft.transforms === "on" || draft.transforms === "off")));
 
   async function save(): Promise<boolean> {
     if (!limits || !draft || !valid) return false;
@@ -511,7 +552,7 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
     setError("");
     try {
       // Every field as read, a later Core's included, with the user's values and the version they were read at.
-      const saved = await saveRunLimits({ ...limits, ...Object.fromEntries(RUN_LIMIT_NAMES.map((name) => [name, draft[name]])), version: limits.version });
+      const saved = await saveRunLimits({ ...limits, ...Object.fromEntries(setNames(limits).map((name) => [name, draft[name]])), version: limits.version });
       setRead({ status: "ready", limits: saved });
       setDraft(saved);
       setDone(true);
@@ -522,7 +563,7 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
         setError(t.runConflict);
         try {
           const current = await readRunLimits();
-          const mine = RUN_LIMIT_NAMES.filter((name) => draft[name] !== limits[name]);
+          const mine = setNames(limits).filter((name) => draft[name] !== limits[name]);
           setRead({ status: "ready", limits: current });
           setDraft({ ...current, ...Object.fromEntries(mine.map((name) => [name, draft[name]])) });
         } catch {
@@ -574,6 +615,37 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
           </span>
         </div>
       ))}
+      {code && (
+        <>
+          <div className="settings-row widget-code-switch" data-transforms={transforms ?? undefined}>
+            <span className="settings-row-main">
+              <span className="settings-row-title" id="widget-run-transforms-label">{t.codeSwitch}</span>
+              <span className="settings-row-help">{t.codeSwitchHelp}</span>
+              {transforms === "unsupported" && <span className="settings-row-help widget-code-unsupported">{t.codeUnsupported}</span>}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              className="settings-switch"
+              name="widget-run-transforms"
+              aria-checked={draft.transforms === "on"}
+              aria-labelledby="widget-run-transforms-label"
+              disabled={saving}
+              onClick={() => { setDone(false); setDraft({ ...draft, transforms: draft.transforms === "on" ? "off" : "on" }); }}
+            />
+          </div>
+          {CODE_LIMIT_NAMES.map((name) => (
+            <div className="settings-row" key={name}>
+              <span className="settings-row-main">
+                <SettingsSlider name={`widget-run-${name}`} label={t.codeLabel[name]} value={draft[name] as number}
+                  min={CODE_LIMIT_RANGES[name][0]} max={CODE_LIMIT_RANGES[name][1]} unit={t.codeUnit[name]} disabled={saving}
+                  onChange={(value) => { setDone(false); setDraft({ ...draft, [name]: value }); }} />
+                <span className="settings-row-help">{t.codeHelp[name]}</span>
+              </span>
+            </div>
+          ))}
+        </>
+      )}
       {!inBar && (
         <div className="settings-row settings-row-end">
           <div className="settings-row-action">

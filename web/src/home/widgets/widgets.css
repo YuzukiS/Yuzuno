@@ -295,6 +295,103 @@
 .home-bg-step-sends code {
   font-size: 0.92em;
 }
+/* The code a version runs on what it reads (design r2 §5.4 3): all of it, unfolded, as text, each line numbered by the
+   page (not part of the text, so a copy is the code), and against the running version's, + and − beside each line. */
+.home-bg-code {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.home-bg-code h4,
+.home-bg-code h5 {
+  margin: 0 0 4px;
+}
+.home-bg-code h5 {
+  margin-top: 10px;
+  font-size: 0.95em;
+}
+.home-bg-code-facts {
+  margin: 0 0 8px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.home-bg-code .home-bg-facts {
+  margin: 8px 0 0;
+}
+.home-bg-code .home-note {
+  margin: 4px 0 0;
+}
+/* Why no code runs here now: the theme's own waiting colour, as the format notice's. */
+.home-bg-gate {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--state-waiting, #b08a2e) 55%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--state-waiting, #b08a2e) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.home-bg-code-text {
+  max-height: 28rem;
+  margin: 6px 0 0;
+  padding: 8px 10px 8px 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 0.86em;
+  line-height: 1.5;
+  counter-reset: code-line;
+}
+.home-bg-code-text:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.home-bg-code-text > span {
+  position: relative;
+  display: block;
+  min-height: 1.5em;
+  padding-inline-start: 3.6em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.home-bg-code-text:not(.is-diff) > span::before {
+  position: absolute;
+  inset-inline-start: 0;
+  width: 2.8em;
+  color: var(--text-secondary);
+  text-align: end;
+  content: counter(code-line);
+  counter-increment: code-line;
+  user-select: none;
+}
+.home-bg-code-text.is-diff > span {
+  padding-inline-start: 2em;
+}
+.home-bg-code-mark {
+  position: absolute;
+  inset-inline-start: 0.6em;
+  user-select: none;
+}
+.home-bg-code-text .is-add {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+}
+.home-bg-code-text .is-del {
+  background: color-mix(in srgb, var(--home-error, var(--coral)) 16%, transparent);
+  text-decoration: line-through;
+  text-decoration-thickness: 1px;
+}
+.home-bg-code-detail pre {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  font-size: 0.86em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* A usage version Core can't offer before the quota reader has read its accounts: why, and checking again in place. */
 .home-bg-unread {
   display: flex;

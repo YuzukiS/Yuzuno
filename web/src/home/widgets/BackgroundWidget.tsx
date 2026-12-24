@@ -22,6 +22,15 @@
  *   now names that format, the reason it paused no longer holds: the card says
  *   so and offers Resume, which the user chooses (2-1w). Nothing resumes it by
  *   itself, and Core checks it again as it resumes.
+ * - A widget whose version runs code (PR 2-4) is resumed and refreshed only
+ *   while Core says code runs here (`capabilities.transforms` `ready`,
+ *   `codeGate`). Paused because none could (`transforms_off`, `runner_*`),
+ *   it keeps its last data and says why; once code runs again it says so and
+ *   offers Resume, which the user chooses for each widget. A switch turned
+ *   back on resumes none by itself.
+ * - A refresh Core started (`started`) or joined is not an update: the card
+ *   says it is reading, then what came of that run as the list shows it
+ *   (`runs`), updated or why not, and keeps the last data when it failed.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -33,6 +42,8 @@ import { clockTime } from "../format";
 import { refreshClock, refreshDateTime } from "../refresh-state";
 import {
   changedKeys,
+  CLOSED_CODES,
+  codeGate,
   deleteWidget,
   isUsageGrant,
   pauseWidget,
@@ -151,6 +162,8 @@ export function BackgroundWidgetCard({
   const domId = useId();
   const [busy, setBusy] = useState<"refresh" | "pause" | "resume" | null>(null);
   const [note, setNote] = useState<{ text: string; error?: boolean; enableAgain?: boolean } | null>(null);
+  // The run a refresh started or joined, until the list shows how it ended.
+  const [watching, setWatching] = useState<string | null>(null);
   const [review, setReview] = useState<number | null>(null);
   const [removing, setRemoving] = useState(false);
   const title = widget.title || widget.id;
@@ -187,6 +200,8 @@ export function BackgroundWidgetCard({
       if (kind === "refresh") {
         const answer = await refreshWidget(widget.id);
         setNote({ text: t[answer.how] });
+        // Started is not updated: what the run did comes with the list (`runs`), and the card says it then.
+        setWatching(answer.how !== "coalesced" && typeof answer.runId === "string" ? answer.runId : null);
       } else if (kind === "pause") await pauseWidget(widget.id);
       else await resumeWidget(widget.id);
       onChanged();
@@ -201,6 +216,15 @@ export function BackgroundWidgetCard({
     }
   }
 
+  // How the run a refresh started ended, as the list shows it: updated, or why not, with the last data kept.
+  const watched = watching ? widget.runs.find((run) => run.id === watching) : undefined;
+  useEffect(() => {
+    if (!watched || watched.status === "running") return;
+    setWatching(null);
+    setNote(watched.status === "ok" ? { text: t.refreshDone }
+      : { text: t.refreshFailed(t.reason(watched.reason ?? watched.status)), error: true });
+  }, [watched, t]);
+
   const enableAgain = () => widget.enabled && setReview(widget.enabled.version);
   const authError = widget.lastError ?? "";
   // Paused as of a later definition format than this Core reads: Core refuses to resume it (spec_version)...
@@ -208,8 +232,17 @@ export function BackgroundWidgetCard({
   // ...until a Core that reads it: its format among those the Core read now names, and no code to run.
   const readsNow = laterFormat && !!running && !running.code && running.format !== null
     && (capabilities?.specs ?? [1]).includes(running.format);
+  // Code it runs, or paused because code couldn't run: resumed and refreshed only while Core says code runs here.
+  const gate = codeGate(capabilities);
+  const closedPause = widget.state === "paused" && widget.pausedReason === "failing" && CLOSED_CODES.has(authError);
+  const codeClosed = (!!running?.code || closedPause) && gate !== null;
   const stateLine = (() => {
     if (draftOnly) return { text: t.draftLead(authorName(widget.draft?.author ?? widget.createdBy)), tone: "" };
+    if (widget.state === "paused" && codeClosed && widget.pausedReason !== "failing" && widget.pausedReason !== "auth") {
+      const why = widget.pausedReason === "agent" ? t.pausedAgent(authorName(widget.pausedBy ?? ""))
+        : widget.pausedReason === "restored" ? t.pausedRestored : t.pausedUser;
+      return { text: `${why} ${t.codeCantRun}`, tone: "is-attention", code: true };
+    }
     if (widget.state === "paused") {
       switch (widget.pausedReason) {
         case "user":
@@ -226,6 +259,10 @@ export function BackgroundWidgetCard({
           // the user may resume it.
           if (readsNow) return { text: t.pausedLaterReads, tone: "is-attention", resume: true };
           if (laterFormat) return { text: t.pausedLater(!!widget.snapshot), tone: "is-error" };
+          // Paused because no code could run: until it can, nothing resumes it; then the user does, widget by widget.
+          if (closedPause) return codeClosed ? { text: t.pausedCode(t.reason(authError), !!widget.snapshot), tone: "is-error", code: true }
+            : { text: t.pausedCodeRuns, tone: "is-attention", resume: true };
+          if (codeClosed) return { text: `${t.pausedFailing(widget.failures, t.reason(authError))} ${t.codeCantRun}`, tone: "is-error", code: true };
           return { text: t.pausedFailing(widget.failures, t.reason(authError)), tone: "is-error", resume: true };
         case "restored":
           return { text: t.pausedRestored, tone: "is-attention", resume: true };
@@ -234,6 +271,7 @@ export function BackgroundWidgetCard({
       }
     }
     if (changed.length) return { text: t.keyChanged(changed.join(", ")), tone: "is-attention", enableAgain: true };
+    if (codeClosed) return { text: t.codeCantRun, tone: "is-attention", code: true };
     if (retryAt && /^rate_limited/.test(authError)) return { text: t.rateWait(clock(retryAt)), tone: "is-attention" };
     if (widget.failures > 0 && authError) return { text: t.failing(widget.failures, t.reason(authError), retryAt ? clock(retryAt) : null), tone: "is-error" };
     return null;
@@ -265,7 +303,7 @@ export function BackgroundWidgetCard({
                 type="button"
                 className="icon-button home-bg-refresh"
                 aria-label={t.refreshLabel(title)}
-                disabled={busy !== null || widget.running}
+                disabled={busy !== null || widget.running || codeClosed}
                 aria-busy={busy === "refresh" || widget.running}
                 onClick={() => void act("refresh")}
               >
@@ -277,7 +315,7 @@ export function BackgroundWidgetCard({
             title={title}
             items={[
               ...(widget.state === "active" ? [{ label: t.pause, run: () => void act("pause") }] : []),
-              ...(widget.state === "paused" && widget.pausedReason !== "auth" && (!laterFormat || readsNow)
+              ...(widget.state === "paused" && widget.pausedReason !== "auth" && (!laterFormat || readsNow) && !codeClosed
                 ? [{ label: t.resume, run: () => void act("resume") }] : []),
               { label: draftOnly ? t.review : t.viewDefinition, run: () => setReview(widget.enabled?.version ?? widget.latestVersion) },
               { label: draftOnly ? t.removeDraft : t.remove, run: () => setRemoving(true), danger: true },
@@ -291,7 +329,8 @@ export function BackgroundWidgetCard({
             {title}
           </h3>
           {stateLine && (
-            <p className={`home-bg-state ${stateLine.tone}`} role={stateLine.tone ? "status" : undefined}>
+            <p className={`home-bg-state ${stateLine.tone}`} role={stateLine.tone ? "status" : undefined}
+              data-code={"code" in stateLine && stateLine.code ? gate ?? undefined : undefined}>
               <span>{stateLine.text}</span>
               {"resume" in stateLine && stateLine.resume && (
                 <button type="button" className="quiet-button" disabled={busy !== null} onClick={() => void act("resume")}>

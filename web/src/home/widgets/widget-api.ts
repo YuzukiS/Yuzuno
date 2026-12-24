@@ -13,6 +13,7 @@
  * device.
  */
 import { API_BASE, NetworkError } from "../../api";
+import { sha256Hex, utf8 } from "./sha256";
 
 export type WidgetState = "draft" | "active" | "paused";
 export type PausedReason = "user" | "agent" | "auth" | "failing" | "restored";
@@ -74,9 +75,12 @@ export type ChainStep = { id: string; host: string; path: string; slots: string[
 /** Requests a version makes (chain.rs `Requests`, design r2 §3.7): a day on schedule while a step's kept values are
  * cached (about) and while none is (at most), and each trial and refresh, which read every step anew. */
 export type ChainRequests = { scheduledExpected: number; scheduledMax: number; perTrial: number; perRefresh: number };
+/** The code a version runs on what it reads, as Core offers it (authorize.rs `offered_code`, design r2 §5.1): all of
+ * it, the SHA-256 of its UTF-8 bytes, how many bytes, and the names of the fields its input takes. */
+export type OfferCode = { sha256: string; bytes: number; fields: string[]; code: string };
 /** What enabling one version authorizes now; the user enables it back exactly as shown. A Core that chains reads
- * (design r2 §5.1) also names each read (`steps`), its requests, the code it runs on them (`transform`, never any
- * yet) and the digest of all that (`flowDigest`), which a trial and an enable of a spec 2 version name. */
+ * (design r2 §5.1) also names each read (`steps`), its requests, the code it runs on them (`transform`: null, or all of
+ * it, PR 2-4) and the digest of all that (`flowDigest`), which a trial and an enable of a spec 2 version name. */
 export type WidgetOffer = {
   version: number;
   hash: string;
@@ -90,8 +94,13 @@ export type WidgetOffer = {
   transform?: unknown;
   flowDigest?: string;
 };
+/** Whether this Core runs a version's code now (transform.rs `Capability`, design r2 §4.10), the first of these that
+ * holds: its platform isn't open to it (every platform for now), the user turned code off in the run limits, the
+ * runner isn't there or can't be read, or its bytes aren't the ones this Core trusts; else `ready`. */
+export type TransformsState = "unsupported" | "off" | "missing" | "untrusted" | "ready";
 /** What a Core reads of a definition (routes.rs `capabilities`, design r2 §5.5): the definition formats, and whether
- * it runs a version's code. A Core without them reads spec 1 only (§6.6). */
+ * it runs a version's code (`TransformsState`, or a later Core's word for a reason it runs none). A Core without them
+ * reads spec 1 only (§6.6). */
 export type WidgetCapabilities = { specs: number[]; transforms: string };
 /**
  * The spec of a version, as Core keeps it (spec.rs). Only what the page shows is typed. A version of a format this
@@ -109,7 +118,14 @@ export type WidgetSpec = {
   /** Spec 2: values the definition holds, and the reads before its source. Shown as Core's offer names them. */
   inputs?: Record<string, unknown>;
   before?: unknown[];
+  /** Spec 2, PR 2-4: the code that makes what Home shows of the reads (spec.rs `Transform`). */
+  transform?: unknown;
 };
+/** A field a transform's input takes (spec.rs `Field`): the subtree of the source's answer at `path`, a value a step
+ * kept (`keep`, as `step.field`), or the widget's own history. */
+export type CodeField = { path: string } | { keep: string } | { history: true };
+/** A transform as a definition writes it (spec.rs `Transform`): its language, the fields its input takes, its code. */
+export type SpecCode = { lang: string; fields: Record<string, CodeField>; code: string };
 export type WidgetVersion = {
   version: number;
   spec: WidgetSpec;
@@ -136,6 +152,11 @@ export type WidgetTrial = {
   trialId?: string;
   /** Its version or a key changed while it read: nothing more was sent, and it enables nothing. */
   stale?: boolean;
+  /** A version that runs code (PR 2-4): what the code returned, as Core checked it (`{metrics, line?, point?}`). */
+  output?: unknown;
+  /** Why its code failed, as the runner said it: redacted with every key of the chain, at most 200 characters. Text
+   * only, never markup. */
+  detail?: string;
 };
 /** How long Core keeps a trial's ID (guard.rs `TRIAL_FOR`). */
 export const TRIAL_FOR_MS = 30 * 60_000;
@@ -181,6 +202,29 @@ export const RUN_LIMIT_RANGES: Record<RunLimitName, [number, number]> = {
   maxRunKiB: [256, 16384],
 };
 export const RUN_LIMIT_NAMES = Object.keys(RUN_LIMIT_RANGES) as RunLimitName[];
+/** What a Core that runs code (PR 2-4, design r2 §6.4) adds to the run limits: whether code runs at all, and what a
+ * transform may use. A Core before it names none of them, and the page shows none. */
+export type CodeLimitName = "transformMemoryMiB" | "transformDeadlineMs" | "transformInputKiB" | "transformOutputKiB";
+export const CODE_LIMIT_RANGES: Record<CodeLimitName, [number, number]> = {
+  transformMemoryMiB: [16, 256],
+  transformDeadlineMs: [50, 2000],
+  transformInputKiB: [64, 4096],
+  transformOutputKiB: [16, 1024],
+};
+export const CODE_LIMIT_NAMES = Object.keys(CODE_LIMIT_RANGES) as CodeLimitName[];
+/** Their defaults (limits.rs `RunLimits::default`), for a review read before the run limits are. */
+export const CODE_LIMIT_DEFAULTS: Record<CodeLimitName, number> = {
+  transformMemoryMiB: 64, transformDeadlineMs: 500, transformInputKiB: 1024, transformOutputKiB: 256,
+};
+/** Whether a Core's run limits name code's (PR 2-4): its switch and every limit, each a whole number in its range. */
+export function codeLimits(limits: RunLimits | null | undefined): (Record<CodeLimitName, number> & { transforms: "on" | "off" }) | null {
+  if (!limits || (limits.transforms !== "on" && limits.transforms !== "off")) return null;
+  for (const name of CODE_LIMIT_NAMES) {
+    const value = limits[name];
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) return null;
+  }
+  return limits as unknown as Record<CodeLimitName, number> & { transforms: "on" | "off" };
+}
 
 /** Core refused: its code (`hash_mismatch`, `offer_changed`, `cooldown`…) and its message, which names a widget, a slot
  * or a host, never a key. */
@@ -275,10 +319,13 @@ const ONLY_SPEC_1: WidgetCapabilities = { specs: [1], transforms: "unsupported" 
  * - `core`: Core itself refused it as a definition it doesn't read (`spec_version`, as its offer says), or it is of a
  *   format Core's capabilities don't name (a Core without them reads spec 1 only): update Core, or have the Agent
  *   write a version this Core reads.
- * - `code`: it runs code on what it reads (`transform`), which this Core runs none of (or refused, as its offer
- *   says), and this page doesn't review: have the Agent write a version without code. Of a Core that says it runs
- *   code, it is `page`: a later page reviews it.
+ * - `code`: it runs code on what it reads (`transform`), which this Core refused to offer at all (a Core before PR
+ *   2-4, `transform`): have the Agent write a version without code, or update Core. Its code is still shown, as text.
  * Whichever, the page tries and enables nothing of it, and reads nothing of it but its text.
+ *
+ * A version that runs code which Core offers whole (PR 2-4) is `ok`: the page shows its code, all of it, and whether
+ * it may be tried, enabled or resumed is Core's capability's (`codeGate`), never the definition's. One whose code the
+ * offer doesn't name, or names otherwise than the definition writes it, is `page`.
  */
 export type SpecSupport = "ok" | "page" | "core" | "code";
 export function specSupport(version: Pick<WidgetVersion, "spec" | "offer" | "offerError">, capabilities: WidgetCapabilities | null = ONLY_SPEC_1): SpecSupport {
@@ -289,10 +336,53 @@ export function specSupport(version: Pick<WidgetVersion, "spec" | "offer" | "off
   if (!spec || typeof spec !== "object" || Array.isArray(spec) || format === null || !PAGE_SPECS.includes(format)) return "page";
   const core = capabilities ?? ONLY_SPEC_1;
   if (!core.specs.includes(format)) return "core";
-  // Code this Core says it runs none of; one that runs code has it reviewed by a later page.
-  if ("transform" in spec) return core.transforms === "unsupported" ? "code" : "page";
+  if ("transform" in spec) {
+    // Code of a shape this page doesn't know, or an offer that doesn't name exactly the code the definition writes.
+    const written = specCode((spec as WidgetSpec).transform);
+    if (!written || format < 2) return "page";
+    if (version.offer && offerCode(version.offer.transform)?.code !== written.code) return "page";
+  }
   if (format >= 2 && version.offer && !(isUsage(spec as WidgetSpec) ? usageOffer(version.offer) : chainOffer(version.offer))) return "page";
   return "ok";
+}
+/**
+ * Why this Core runs no code now, or null when it may (`ready`, design r2 §4.10): `old` for a Core that names no
+ * capabilities, `unknown` for a word this page doesn't know. A version that runs code is only read while it is
+ * anything but null: not tried, enabled, resumed or refreshed from here.
+ */
+export type CodeGate = Exclude<TransformsState, "ready"> | "old" | "unknown";
+export function codeGate(capabilities: WidgetCapabilities | null | undefined): CodeGate | null {
+  if (!capabilities) return "old";
+  const state = capabilities.transforms;
+  if (state === "ready") return null;
+  return state === "unsupported" || state === "off" || state === "missing" || state === "untrusted" ? state : "unknown";
+}
+/** Codes a run, a trial or a refusal gives when no code may run now (transform.rs `Closed`): the widget was paused, or
+ * nothing was tried or enabled, because of Core's capability, not the code. */
+export const CLOSED_CODES = new Set(["transforms_off", "runner_missing", "runner_untrusted", "runner_launch"]);
+/** A transform as a definition writes it, when it is of that shape; null otherwise. */
+export function specCode(value: unknown): SpecCode | null {
+  if (!only(value, new Set(["lang", "fields", "code"])) || typeof value.lang !== "string" || typeof value.code !== "string") return null;
+  const fields = value.fields;
+  if (!fields || typeof fields !== "object" || Array.isArray(fields)) return null;
+  for (const field of Object.values(fields)) {
+    if (!only(field, new Set(["path", "keep", "history"])) || Object.keys(field).length !== 1) return null;
+    if (!(typeof field.path === "string" || typeof field.keep === "string" || field.history === true)) return null;
+  }
+  return value as unknown as SpecCode;
+}
+/**
+ * The code an offer names, when it is of the shape Core gives (`{sha256, bytes, fields, code}`) and the code it draws
+ * is the one its digest and size are of: the page counts the bytes and takes the SHA-256 of the code it shows, so what
+ * a trial confirms (`runCode.sha256`) is the digest of exactly that code. Null otherwise: such an offer is never tried
+ * or enabled from here.
+ */
+export function offerCode(value: unknown): OfferCode | null {
+  if (!only(value, new Set(["sha256", "bytes", "fields", "code"]))) return null;
+  if (typeof value.code !== "string" || typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.sha256) || !whole(value.bytes)) return null;
+  if (!Array.isArray(value.fields) || !value.fields.every(named)) return null;
+  if (utf8(value.code).length !== value.bytes || sha256Hex(value.code) !== value.sha256) return null;
+  return value as unknown as OfferCode;
 }
 /** The format a version's definition names, when it names a whole number; null otherwise. */
 export function specFormat(spec: unknown): number | null {
@@ -313,11 +403,13 @@ const whole = (value: unknown): value is number => typeof value === "number" && 
 const named = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 /**
  * A spec 2 offer as this page shows all of it, or null: one naming more than this page knows (a field of another
- * kind, a step of another shape, code to run) is not one it can show the user whole, so it is never tried or enabled
- * from here (design r2 §5.4, §6.6). Its `flowDigest` is Core's digest of exactly these steps.
+ * kind, a step of another shape, code not of the shape Core gives or not the code its digest is of) is not one it can
+ * show the user whole, so it is never tried or enabled from here (design r2 §5.4, §6.6). Its `flowDigest` is Core's
+ * digest of exactly these steps and that code.
  */
 export function chainOffer(offer: WidgetOffer): (WidgetOffer & { steps: ChainStep[]; requests: ChainRequests; flowDigest: string }) | null {
-  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || offer.transform != null) return null;
+  // Code it runs on what it reads (PR 2-4) only as all of it, checked against its digest (`offerCode`).
+  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || (offer.transform != null && !offerCode(offer.transform))) return null;
   const requests: unknown = offer.requests;
   if (!only(requests, new Set(REQUEST_FIELDS)) || !REQUEST_FIELDS.every((field) => whole(requests[field]))) return null;
   if (!Array.isArray(offer.steps) || offer.steps.length === 0) return null;
@@ -343,14 +435,15 @@ export const chained = (spec: unknown) => (specFormat(spec) ?? 0) >= 2;
 const id = encodeURIComponent;
 export const readVersion = (widgetId: string, version: number, signal?: AbortSignal) =>
   call<WidgetVersion>(`/widgets/${id(widgetId)}/versions/${version}`, { signal });
-/** What a trial of a spec 2 version names (design r2 §5.2): the offer the page shows, as Core gave it. No `runCode`:
- * a version this page tries runs no code. */
-export type TrialScope = Pick<WidgetOffer, "hash" | "targets" | "account"> & { flowDigest: string };
+/** What a trial of a spec 2 version names (design r2 §5.2): the offer the page shows, as Core gave it, and for a
+ * version that runs code, the SHA-256 of the code drawn (`runCode`), which confirms running it in this one trial. */
+export type TrialScope = Pick<WidgetOffer, "hash" | "targets" | "account"> & { flowDigest: string; runCode?: { sha256: string } };
 /** A trial of a version: a spec 1 version's body is `{}`, as it always was; a spec 2 version's names the offer shown. */
 export const tryVersion = (widgetId: string, version: number, scope?: TrialScope) =>
   call<WidgetTrial>(`/widgets/${id(widgetId)}/versions/${version}/trial`, {
     method: "POST",
-    body: scope ? { hash: scope.hash, targets: scope.targets, account: scope.account, flowDigest: scope.flowDigest } : {},
+    body: scope ? { hash: scope.hash, targets: scope.targets, account: scope.account, flowDigest: scope.flowDigest,
+      ...(scope.runCode ? { runCode: { sha256: scope.runCode.sha256 } } : {}) } : {},
   });
 /** Enables the offer exactly as the user saw it; Core refuses one that no longer stands. A spec 2 version also names
  * its `flowDigest` and the ID of a trial of that very offer (`trial`), which Core takes once. */

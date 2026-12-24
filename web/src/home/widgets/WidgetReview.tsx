@@ -40,8 +40,20 @@
  *   trial. Nothing is sent again by itself, and an answer that comes back for
  *   another version, or after the review moved on, enables nothing.
  * - A Core that names no capabilities reads spec 1 only, and a version that
- *   runs code (`transform`) is never tried or enabled here: this Core runs
- *   none, and this page reviews none.
+ *   runs code (`transform`) is never tried or enabled from it.
+ * - A version that runs code on what it reads (design r2 §5.4 3, PR 2-4)
+ *   shows its code, all of it, unfolded, as text only: the page never runs,
+ *   evaluates or renders it. Beside it, its bytes and SHA-256 (the page
+ *   counts and digests the code it shows, and draws none whose offer says
+ *   otherwise), what each field of its input takes and what it can't read,
+ *   what it may return, its limits, and its lines against the running
+ *   version's. It is tried and enabled only while Core says code runs here
+ *   (`capabilities.transforms` `ready`, `codeGate`); otherwise the line under
+ *   it says why, and Try and Enable stay disabled. Its trial is the user's
+ *   confirmation of that code, this once: its body names the digest of the
+ *   code drawn (`runCode.sha256`), and reading, scrolling or copying it
+ *   confirms nothing. A trial Core refuses because code can't run now reads
+ *   the list again (its capability); an enable refused so keeps its trial.
  */
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
@@ -54,9 +66,14 @@ import { absolute } from "../format";
 import {
   chained,
   chainOffer,
+  CLOSED_CODES,
+  CODE_LIMIT_DEFAULTS,
+  codeGate,
+  codeLimits,
   enableOffer,
   isUsage,
   lineDiff,
+  offerCode,
   PAGE_SPECS,
   putKey,
   readKeys,
@@ -68,6 +85,7 @@ import {
   specFormat,
   specHeaders,
   specHost,
+  specCode,
   specSlots,
   specSupport,
   specText,
@@ -78,8 +96,10 @@ import {
   type BackgroundWidget,
   type ChainSend,
   type ChainStep,
+  type CodeGate,
   type KeySlot,
   type RunLimits,
+  type SpecCode,
   type SpecSupport,
   type TrialScope,
   type WidgetCapabilities,
@@ -91,10 +111,13 @@ import {
 import type { Part, WidgetText } from "./widget-text";
 import { partsText, widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
+import { sha256Hex, utf8 } from "./sha256";
 
 /** Refusals after which the version and its offer are read again: what the user saw no longer stands. */
 const REREAD = new Set(["hash_mismatch", "offer_changed", "secret_missing", "secret_host_mismatch", "secret_changed", "account_changed",
-  "quota_accounts", "quota_unread", "not_found"]);
+  "quota_accounts", "quota_unread", "not_found", "code_not_confirmed"]);
+/** What a trial's code failure is (transform.rs `Failed`): the code ran, or was to, and showed nothing. */
+const codeFailed = (code: string | undefined) => !!code && (code.startsWith("transform_") || code.startsWith("runner_") || CLOSED_CODES.has(code));
 /** Refusals of a spec 2 enable whose trial no longer enables it (authorize.rs `enable`): the user tries it again. */
 const TRY_AGAIN = new Set(["trial_missing", "trial_expired", "trial_used"]);
 /** A trial's ID is taken as expired this long before Core's 30 minutes, which began as Core recorded it. */
@@ -137,7 +160,13 @@ function offerAccounts(offer: WidgetOffer): string | null {
  * offer its body named, and the ID Core gave for it (`trialId`), with when it came back (`at`).
  */
 type Tried = { result: WidgetTrial; widgetId: string; version: number; hash: string; scope: Scope | null; accounts: string | null;
-  trialId: string | null; at: number };
+  trialId: string | null; at: number; code: string | null };
+/** The code a version's definition writes, as the page shows it: all of it, its UTF-8 bytes counted and digested here. */
+type Shown = SpecCode & { sha256: string; bytes: number };
+function shownCode(spec: unknown): Shown | null {
+  const written = spec && typeof spec === "object" && "transform" in spec ? specCode((spec as { transform?: unknown }).transform) : null;
+  return written ? { ...written, sha256: sha256Hex(written.code), bytes: utf8(written.code).length } : null;
+}
 /** Whether a trial was made under this offer exactly. */
 function under(tried: Tried | null, widgetId: string, version: number, offer: WidgetOffer | undefined): tried is Tried {
   if (!tried || !offer || tried.widgetId !== widgetId || tried.version !== version || offer.version !== version || tried.hash !== offer.hash) return false;
@@ -261,8 +290,16 @@ export function WidgetReview({
   const chain = readable && chained(spec);
   const flow = chain && offer && !usage ? chainOffer(offer) : null;
   const flowDigest = chain && offer ? (usage ? usageOffer(offer) : flow)?.flowDigest ?? null : null;
-  const trialScope: TrialScope | undefined = chain && offer && flowDigest
-    ? { hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest } : undefined;
+  // Code it runs (design r2 §5.4 3): as its definition writes it, and, to be tried, as Core offers it, the same code by
+  // its digest and bytes (specSupport, offerCode). It runs only while Core says code runs here (`codeGate`).
+  const runsCode = !!spec && typeof spec === "object" && "transform" in spec;
+  const code = support === "page" ? null : shownCode(spec);
+  const offered = runsCode && offer ? offerCode(offer.transform) : null;
+  const gate: CodeGate | null = runsCode ? codeGate(capabilities) : null;
+  const codeOk = !runsCode || (!!code && !!offered && offered.sha256 === code.sha256 && gate === null);
+  const trialScope: TrialScope | undefined = chain && offer && flowDigest && codeOk
+    ? { hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest, ...(offered ? { runCode: { sha256: offered.sha256 } } : {}) }
+    : undefined;
   const host = readable ? specHost(spec) : null;
   const title = (typeof spec?.title === "string" && spec.title) || widget.title || widget.id;
   const wait = Math.max(0, Math.ceil((waitUntil - Date.now()) / 1000));
@@ -279,8 +316,10 @@ export function WidgetReview({
   const trialOk = shows && under(tried, widget.id, version, offer)
     && (!chain || (!!tried?.trialId && !tried.result.stale && !expired));
   const accounts = offer?.accounts ?? [];
-  const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin && (!chain || !!trialScope);
-  const canTry = readable && settled && !trying && !enabling && wait === 0 && (chain ? !!trialScope : !!offer || usage);
+  const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin && codeOk
+    && (!chain || !!trialScope);
+  const canTry = readable && settled && !trying && !enabling && wait === 0 && codeOk && (chain ? !!trialScope : !!offer || usage);
+  const gateId = useId();
   const tooManySteps = !!flow && !!ready?.runLimits && flow.steps.length > ready.runLimits.maxSteps;
 
   // A spec 2 usage version Core can't offer before its quota reader has read the accounts (`quota_unread`): its trial
@@ -316,13 +355,18 @@ export function WidgetReview({
     setConfirmed(null);
     setRecheck(true);
   }, [confirmed, scope, settled]);
+  // Code other than the code a trial of this version confirmed: said, with both digests, until another trial.
+  const [codeChanged, setCodeChanged] = useState<{ of: string; was: string; now: string } | null>(null);
+  const nowCode = code?.sha256 ?? null;
   useEffect(() => {
     if (!tried || fits || !settled) return;
     setTried(null);
     // A trial of this version under another offer: what it reads changed after it. One of another version (the
     // review moved on while it was under way) says nothing of this one.
-    setTrialStale(tried.widgetId === widget.id && tried.version === version);
-  }, [tried, fits, settled, widget.id, version]);
+    const same = tried.widgetId === widget.id && tried.version === version;
+    setTrialStale(same);
+    if (same && tried.code && nowCode && tried.code !== nowCode) setCodeChanged({ of: versionKey, was: tried.code, now: nowCode });
+  }, [tried, fits, settled, widget.id, version, nowCode, versionKey]);
 
   // Drawn again as a trial's ID expires, so Enable is drawn disabled then, and says why.
   const expiresAt = chain && tried?.trialId ? tried.at + TRIAL_FOR_MS - TRIAL_MARGIN_MS : 0;
@@ -349,8 +393,10 @@ export function WidgetReview({
     setTrying(true);
     setTrialError("");
     setTrialStale(false);
+    setCodeChanged(null);
     setNotice("");
-    const asked = { widgetId: widget.id, version, hash: shown?.hash ?? "", scope: usage && !chain ? null : scopeOf(widget.id, version, offer) };
+    const asked = { widgetId: widget.id, version, hash: shown?.hash ?? "", scope: usage && !chain ? null : scopeOf(widget.id, version, offer),
+      code: named?.runCode?.sha256 ?? null };
     const askedKey = JSON.stringify([asked.widgetId, asked.version]);
     try {
       const result = await tryVersion(widget.id, version, named);
@@ -366,6 +412,8 @@ export function WidgetReview({
       // Read the version again: a usage widget's first trial may be what made its offer possible, and what an HTTPS
       // trial was made with stands only if the offer is the same after it (a stale one: it changed as it read).
       if (usage || result.ok || result.stale) reread();
+      // Code turned off, or its runner gone, as it read: the list says what Core runs now.
+      if (here && result.error && CLOSED_CODES.has(result.error)) onChanged();
       // A good trial: Enable is next, once it is drawn enabled (an effect above; a disabled button takes no focus).
       focusEnable.current = here && !!(result.ok && result.snapshot && !result.error && (!chain || trialId));
     } catch (failure) {
@@ -376,6 +424,11 @@ export function WidgetReview({
       if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
         // A side is behind for this version: said instead of a failed trial, and nothing more is tried or enabled.
         setRefusedSide({ of: JSON.stringify([asked.widgetId, asked.version]), side: SIDE_OF[failure.code] });
+      } else if (failure instanceof WidgetRefused && CLOSED_CODES.has(failure.code)) {
+        // No code runs on this Core now, as it said: nothing was read or started. The list says what it runs now, and
+        // Try waits for that.
+        setTrialError(t.trialFailed(t.reason(failure.code)));
+        onChanged();
       } else if (failure instanceof WidgetRefused) {
         const seconds = failure.message.match(/in (\d+) s/);
         if (failure.code === "cooldown" && seconds) setWaitUntil(Date.now() + Number(seconds[1]) * 1000);
@@ -420,6 +473,11 @@ export function WidgetReview({
       if (failure instanceof WidgetRefused && SIDE_OF[failure.code]) {
         setTried(null);
         setRefusedSide({ of: versionKey, side: SIDE_OF[failure.code] });
+      } else if (failure instanceof WidgetRefused && CLOSED_CODES.has(failure.code)) {
+        // Code can't run now: Core checked that before taking the trial's ID, which still enables it within its 30
+        // minutes once code runs again. The list says what Core runs now.
+        setError(`${t.errorPrefix}${t.reason(failure.code)}`);
+        onChanged();
       } else if (failure instanceof WidgetRefused && TRY_AGAIN.has(failure.code)) {
         // Its trial no longer enables it (used, expired, or one Core doesn't know): read it again, and try it again.
         setTried(null);
@@ -447,6 +505,9 @@ export function WidgetReview({
   const runningMinutes = ready?.running && specSupport(ready.running, capabilities) === "ok" ? runningSpec?.intervalMinutes : undefined;
   // What changes from the running version, item by item, for a chain (design r2 §5.4 4).
   const flowChanges = flow && ready?.running?.offer ? chainChanges(t, ready.running.offer, flow) : null;
+  // The running version's code, to draw this one's against (design r2 §5.4 3): none when it runs none.
+  const runningCode = ready?.running ? shownCode(ready.running.spec) : null;
+  const limitsOfCode = codeLimits(ready?.runLimits) ?? CODE_LIMIT_DEFAULTS;
   const perDay = (minutes: number) => Math.ceil(1440 / minutes);
   const slots = specSlots(spec);
   const keyOf = (slot: string) => offer?.slots.find((s) => s.slot === slot) ?? ready?.keys.find((s) => s.slot === slot) ?? null;
@@ -458,7 +519,7 @@ export function WidgetReview({
       onOpenChange={(open) => !open && onClose()}
       title={shown ? t.reviewTitle(shown.version, title) : t.reviewVersion(version)}
       description={support === "core" ? t.reviewIntroCore : support === "page" ? t.reviewIntroPage : support === "code" ? t.reviewIntroCode
-        : t.reviewIntro}
+        : runsCode ? (gate === null ? t.reviewIntroCodeReady : t.reviewIntroCodeView) : t.reviewIntro}
       wide
       confirm
       className="home-bg-review"
@@ -623,6 +684,17 @@ export function WidgetReview({
             )}
             </>
           )}
+          {code && (
+            <CodeSection
+              t={t}
+              code={code}
+              running={ready?.running ? { version: ready.running.version, code: runningCode } : null}
+              limits={limitsOfCode}
+              gate={readable ? gate : null}
+              gateId={gateId}
+              transforms={capabilities?.transforms ?? ""}
+            />
+          )}
           {diff && ready?.running && (
             <section className="home-bg-diff" aria-label={t.changes(ready.running.version)}>
               <h4>{t.changes(ready.running.version)}</h4>
@@ -683,7 +755,30 @@ export function WidgetReview({
                       {tried.result.observedAt && (usage ? t.trialUsageAt(absolute(tried.result.observedAt, time)) : t.trialAt(host ?? "", absolute(tried.result.observedAt, time)))}{" "}
                       {t.trialNote}
                     </p>
+                    {tried.result.output !== undefined && runsCode && (
+                      <details className="home-bg-answer home-bg-output">
+                        <summary>{t.trialOutput}</summary>
+                        <pre>{JSON.stringify(tried.result.output, null, 2).slice(0, ANSWER_SHOWN)}</pre>
+                      </details>
+                    )}
                     {tried.result.answer !== undefined && !usage && (
+                      <details className="home-bg-answer">
+                        <summary>{t.trialAnswer}</summary>
+                        <pre>{JSON.stringify(tried.result.answer, null, 2).slice(0, ANSWER_SHOWN)}</pre>
+                      </details>
+                    )}
+                  </>
+                ) : tried.result.ok && tried.result.error && runsCode && codeFailed(tried.result.error) ? (
+                  <>
+                    <TrialSteps t={t} steps={tried.result.steps} />
+                    <p className="home-bg-warn" data-code-failed={tried.result.error}>{t.trialCode(t.reason(tried.result.error))}</p>
+                    {typeof tried.result.detail === "string" && tried.result.detail && (
+                      <div className="home-bg-code-detail">
+                        <span className="home-bg-step-label">{t.trialDetail}</span>
+                        <pre>{tried.result.detail.slice(0, 200)}</pre>
+                      </div>
+                    )}
+                    {tried.result.answer !== undefined && (
                       <details className="home-bg-answer">
                         <summary>{t.trialAnswer}</summary>
                         <pre>{JSON.stringify(tried.result.answer, null, 2).slice(0, ANSWER_SHOWN)}</pre>
@@ -712,9 +807,11 @@ export function WidgetReview({
                   </>
                 )
               ) : trialStale ? (
-                <p className="home-bg-warn">{t.trialStale}</p>
+                <p className="home-bg-warn">
+                  {codeChanged?.of === versionKey ? t.codeChanged(codeChanged.was.slice(0, 8), codeChanged.now.slice(0, 8)) : t.trialStale}
+                </p>
               ) : (
-                <p className="home-note">{chain ? t.needTrialChain : t.needTrial}</p>
+                <p className="home-note">{runsCode ? t.needTrialCode : chain ? t.needTrialChain : t.needTrial}</p>
               )}
               {trialError && <p className="inline-error" role="alert">{trialError}</p>}
             </section>
@@ -729,12 +826,12 @@ export function WidgetReview({
               type="button"
               className="secondary-button"
               disabled={!canTry}
-              aria-describedby={readable ? undefined : formatId}
+              aria-describedby={!readable ? formatId : runsCode && gate !== null ? gateId : undefined}
               onClick={() => void tryOnce()}
             >
               {trying && <LoaderCircle size={13} className="spin" />}{" "}
               {(() => {
-                const label = flow ? t.tryChain(flow.requests.perTrial) : t.tryOnce;
+                const label = flow ? (runsCode ? t.tryCode(flow.requests.perTrial) : t.tryChain(flow.requests.perTrial)) : t.tryOnce;
                 return wait > 0 ? `${label} · ${wait} s` : label;
               })()}
             </button>
@@ -743,7 +840,7 @@ export function WidgetReview({
               type="button"
               className="primary-button"
               disabled={!canEnable}
-              aria-describedby={readable ? undefined : formatId}
+              aria-describedby={!readable ? formatId : runsCode && gate !== null ? gateId : undefined}
               onClick={() => void enable()}
             >
               {enabling && <LoaderCircle size={13} className="spin" />}{" "}
@@ -831,6 +928,79 @@ function TrialSteps({ t, steps }: { t: WidgetText; steps: WidgetTrial["steps"] }
   );
 }
 
+/** What a field of the code's input takes (spec.rs `Field`): a subtree of the source's answer, a value a step kept, or
+ * the widget's own history. */
+function fieldLine(t: WidgetText, name: string, field: SpecCode["fields"][string]): Part[] {
+  if ("path" in field) return t.codeFieldPath(name, field.path);
+  if ("keep" in field) {
+    const dot = field.keep.indexOf(".");
+    return dot < 0 ? t.codeFieldNamed(name) : t.codeFieldKeep(name, field.keep.slice(0, dot), field.keep.slice(dot + 1));
+  }
+  return t.codeFieldHistory(name);
+}
+
+/**
+ * The code a version runs on what it reads (design r2 §5.4 3), all of it, unfolded, as text: React draws it as the
+ * text of a `pre`, so nothing in it is markup, and nothing on this page runs it. With it, its language, bytes and the
+ * first 8 of its SHA-256, what each field of its input takes and what it can't read, what it may return and its
+ * limits, and, beside a running version, its lines against that version's code.
+ */
+function CodeSection({ t, code, running, limits, gate, gateId, transforms }: {
+  t: WidgetText;
+  code: Shown;
+  running: { version: number; code: Shown | null } | null;
+  limits: Record<keyof typeof CODE_LIMIT_DEFAULTS, number>;
+  gate: CodeGate | null;
+  gateId: string;
+  transforms: string;
+}) {
+  const headingId = useId();
+  const against = running?.code && running.code.sha256 !== code.sha256 ? lineDiff(running.code.code, code.code) : null;
+  return (
+    <section className="home-bg-code" aria-labelledby={headingId} data-sha256={code.sha256.slice(0, 8)}>
+      <h4 id={headingId}>{t.codeTitle}</h4>
+      <p className="home-bg-code-facts">{t.codeFacts(code.lang, code.bytes, code.sha256.slice(0, 8))}</p>
+      {gate !== null && (
+        <p className="home-bg-gate" id={gateId} role="status" data-gate={gate}>{t.codeGate(gate, transforms)}</p>
+      )}
+      <dl className="home-bg-facts home-bg-code-io">
+        <dt>{t.codeReads}</dt>
+        <dd>
+          <ul className="home-bg-step-sends">
+            {Object.entries(code.fields).map(([name, field]) => (
+              <li key={name} data-field={name}><Line parts={fieldLine(t, name, field)} /></li>
+            ))}
+          </ul>
+          <p className="home-note">{t.codeCannot}</p>
+        </dd>
+        <dt>{t.codeOutputs}</dt>
+        <dd>{t.codeOutputsValue(limits.transformOutputKiB)}</dd>
+        <dt>{t.codeLimits}</dt>
+        <dd>{t.codeLimitsValue(limits.transformDeadlineMs, limits.transformMemoryMiB, limits.transformInputKiB)}</dd>
+      </dl>
+      <h5>{against && running ? t.codeTextAgainst(running.version) : running && !running.code ? t.codeTextNew(running.version) : t.codeText}</h5>
+      {against ? (
+        <pre className="home-bg-code-text is-diff" tabIndex={0} aria-label={t.codeText}>
+          {against.map((line, index) => (
+            <span key={index} className={`is-${line.kind}`}>
+              <span className="home-bg-code-mark" aria-hidden="true">{line.kind === "add" ? "+" : line.kind === "del" ? "−" : " "}</span>
+              {line.text}
+              {"\n"}
+            </span>
+          ))}
+        </pre>
+      ) : (
+        <pre className="home-bg-code-text" tabIndex={0} aria-label={t.codeText}>
+          {code.code.split("\n").map((line, index) => (
+            <span key={index}>{line}{"\n"}</span>
+          ))}
+        </pre>
+      )}
+      <p className="home-note">{t.codeAsText}</p>
+    </section>
+  );
+}
+
 type Change = { kind: "add" | "del" | "change"; text: string };
 /** What a chain changes from the version running (design r2 §5.4 4): hosts, steps, what they send and keep, key
  * slots and requests a day, each + or −. A running version Core offers no steps of (a usage widget, an older Core)
@@ -853,6 +1023,12 @@ function chainChanges(t: WidgetText, before: WidgetOffer, after: WidgetOffer & {
     ]);
     compare(flows(before), flows(after), (item) => item, (item) => item);
   }
+  // Its code (PR 2-4), by its digest and the fields it takes: one running none has none.
+  const [was, now] = [offerCode(before.transform), offerCode(after.transform)];
+  if (!was && now) changes.push({ kind: "add", text: t.chainCodeAdded(now.sha256.slice(0, 8), now.bytes) });
+  else if (was && !now) changes.push({ kind: "del", text: t.chainCodeRemoved });
+  else if (was && now && was.sha256 !== now.sha256) changes.push({ kind: "change", text: t.chainCodeChanged(was.sha256.slice(0, 8), now.sha256.slice(0, 8)) });
+  compare(was?.fields ?? [], now?.fields ?? [], t.chainCodeField, t.chainCodeFieldRemoved);
   const slots = (offer: WidgetOffer) => (offer.slots ?? []).map((slot) => slot.slot);
   compare(slots(before), slots(after), t.chainKeyAdded, t.chainKeyRemoved);
   const day = (offer: WidgetOffer) => offer.requests?.scheduledExpected ?? offer.requestsPerDay;
