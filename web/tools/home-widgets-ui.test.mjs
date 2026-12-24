@@ -1612,6 +1612,9 @@ function readerReads(page, core, at = new Date().toISOString()) {
   page.window.dispatchEvent(new page.window.Event("yuzuno:routing-credentials-changed"));
 }
 const usageReads = (page, version = 1) => page.sent("GET", `/api/widgets/usage/versions/${version}`).length;
+/** Check again once it is drawn enabled: while a read of the version is out (the review's own, after the status bar
+ * found the accounts read) it is disabled and asks nothing. */
+const checkReady = (page) => until(() => { const b = page.button("Check again", page.dialog()); return b && !b.disabled && b; }, "Check again enabled", page);
 
 test("2-1w · a spec 2 usage version Core can't offer before the quota reader has read: checked again in place, then tried by the user", async (t) => {
   const core = chainCore();
@@ -1678,7 +1681,7 @@ test("2-1w · a check again still out as the review closes or moves to another v
   await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered yet", page);
   // Asked again, and closed before Core answers; the reader reads meanwhile.
   const late = page.hold("GET", "/api/widgets/usage/versions/2");
-  page.button("Check again", page.dialog()).click();
+  (await checkReady(page)).click();
   await until(() => late.taken, "asked again", page);
   page.button("Keep version 1", page.dialog().querySelector(".modal-actions")).click();
   await until(() => !page.dialog(), "closed", page);
@@ -1695,7 +1698,7 @@ test("2-1w · a check again still out as the review closes or moves to another v
   page.button("Review version 2", page.card("usage")).click();
   await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered", page);
   const late2 = page.hold("GET", "/api/widgets/usage/versions/2");
-  page.button("Check again", page.dialog()).click();
+  (await checkReady(page)).click();
   await until(() => late2.taken, "asked again", page);
   await menu(page, page.card("usage"), "View definition");
   await until(() => /Version 1/.test(words(page.dialog()?.querySelector("h2, .modal-title"))), "version 1", page);
