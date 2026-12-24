@@ -41,7 +41,6 @@ import { ExecutorRouting } from "./ExecutorRouting";
 import { RoutingKeys } from "./RoutingKeys";
 import { HomePresentationSettings } from "./HomePresentationSettings";
 import { BriefRefreshSettings } from "./BriefRefreshSettings";
-import { WidgetSettings } from "./WidgetSettings";
 import { NotificationSettings } from "./NotificationSettings";
 import { WorkspaceBackup } from "./WorkspaceBackup";
 import { RemoteAccessSettings } from "./RemoteAccessSettings";
@@ -1156,7 +1155,6 @@ export function WorkspaceUpdates({
           {tab === "auto-continue" && <AutoContinueDefault active={open} />}
           {tab === "home" && <HomePresentationSettings active={open} />}
           {tab === "refreshes" && <BriefRefreshSettings active={open} visible={visible} onOpenCard={onOpenCard} />}
-          {tab === "widgets" && <WidgetSettings active={open && visible} />}
           {tab === "notifications" && <NotificationSettings />}
           {tab === "backup" && <WorkspaceBackup active={open && visible} />}
           {tab === "remote" && <RemoteAccessSettings key={workspaceId} active={open && visible} workspaceId={workspaceId} />}
