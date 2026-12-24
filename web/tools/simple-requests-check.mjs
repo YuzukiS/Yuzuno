@@ -465,10 +465,11 @@ async function check(run) {
     const field = form.locator("[data-composer-input]");
     const quoting = form.locator(".project-talk-quoting");
     const offer = form.locator(".project-talk-offer");
-    const composed = () => field.evaluate((el) => [...el.querySelectorAll(".cm-line")].map((line) => line.textContent).join("\n"));
+    // The composer's words, a line a line (CodeMirror's); an empty one shows its placeholder in the line, which is no word.
+    const composed = () => field.evaluate((el) => [...el.querySelectorAll(".cm-line")].map((line) => (line.querySelector(".cm-placeholder") ? "" : line.textContent)).join("\n"));
     const written = (text) => page.waitForFunction((text) => {
       const el = document.querySelector("form.project-talk-compose [data-composer-input]");
-      return el && [...el.querySelectorAll(".cm-line")].map((line) => line.textContent).join("\n") === text;
+      return el && [...el.querySelectorAll(".cm-line")].map((line) => (line.querySelector(".cm-placeholder") ? "" : line.textContent)).join("\n") === text;
     }, text, { timeout: 10_000 });
     const draft = () => page.evaluate(() => Object.values(JSON.parse(localStorage.getItem("yuzuno.project-talk-drafts.v1") || "{}"))[0] ?? null);
     const sent = () => report.replies.filter((r) => r.run === run.name);
