@@ -22,7 +22,7 @@ const dist = resolve(process.env.YUZUNO_UI_DIST);
 assert.notEqual(dist, resolve("dist"));
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT || "../acceptance/project-groups");
 await mkdir(output, { recursive: true });
-const report = { checks: [], errors: [], unexpected: [], screenshots: [] };
+const report = { checks: [], errors: [], unexpected: [], screenshots: [], autoChecks: [] };
 const check = (name, extra = {}) => {
   report.checks.push({ name, ...extra });
   console.log(`PASS ${name}`);
@@ -89,6 +89,13 @@ const open = async (reducedMotion) => {
     const request = route.request();
     const url = new URL(request.url());
     assert.equal(url.hostname, "yuzuno-project-groups.test");
+    // Opening New agent checks its machine by itself (R-111, YN-293 §3): that POST is the one write the page may make
+    // here, answered as Core answers it. Any other write, a check of the user's own (/check) included, still fails.
+    if (request.method() === "POST" && /^\/api\/machines\/[^/]+\/auto-check$/.test(url.pathname)) {
+      report.autoChecks.push(url.pathname);
+      const now = new Date().toISOString();
+      return route.fulfill({ json: { machineId: decodeURIComponent(url.pathname.split("/")[3]), startedAt: now, checkedAt: now, durationMs: 40, reachable: true, harnesses: [] } });
+    }
     assert.equal(request.method(), "GET", `No writes: ${request.method()} ${url.pathname}`);
     const agent = agents.find((a) => url.pathname === `/api/agents/${a.id}`);
     const json = agent
@@ -141,18 +148,24 @@ const layout = (page) =>
         key: g.dataset.group,
         style: [...g.classList].find((c) => /^project-group-(headers|cards|bands)$/.test(c)),
         name: g.querySelector(".project-group-name")?.textContent,
-        expanded: g.querySelector(".project-group-toggle")?.getAttribute("aria-expanded"),
+        expanded: g.querySelector(".project-group-fold")?.getAttribute("aria-expanded"),
         count: g.querySelector(".project-group-count")?.textContent,
         summary: g.querySelector(".project-group-summary")?.getAttribute("aria-label") || null,
         rows: [...g.querySelectorAll(".agent-row")].map((r) => r.dataset.agentId),
         height: Math.round(g.querySelector(".project-group-body").getBoundingClientRect().height),
         inert: g.querySelector(".project-group-body").inert,
       })),
-      flat: [...list.querySelectorAll(":scope > .agent-row")].map((r) => r.dataset.agentId),
+      // The Agents' own rows. A single Project's list starts with that Project's overview row (YN-86 §2.3), an
+      // `.agent-row` with no Agent; counted as one, it read as `undefined` before hana and sora, on main as here.
+      flat: [...list.querySelectorAll(":scope > .agent-row[data-agent-id]")].map((r) => r.dataset.agentId),
+      overview: list.querySelector(":scope > .project-overview-row")?.getAttribute("aria-label") ?? null,
     };
   });
 const group = (page, name) => page.locator(".agent-list > .project-group", { has: page.locator(".project-group-name", { hasText: new RegExp(`^${name}$`) }) });
-const toggle = (page, name) => group(page, name).locator(".project-group-toggle");
+// A group folds by its arrow (`.project-group-fold`, aria-expanded); its name (`.project-group-toggle`) opens its
+// Project's page and folds nothing (YN-86 §2.3 A, R-58). Pressed on the name, this check saw no fold and failed as
+// "102 → 102" (YN-304 L-03).
+const toggle = (page, name) => group(page, name).locator(".project-group-fold");
 const settled = (page, name, folded) =>
   page.waitForFunction(
     ({ name, folded }) => {
@@ -200,6 +213,10 @@ try {
   // Folding animates, says what the group holds, and takes the rows out of
   // the tab order.
   const full = seen.groups[1].height;
+  const named = await group(page, "Paper notes").locator(".project-group-toggle").evaluate((el) => ({ expanded: el.getAttribute("aria-expanded"), label: el.getAttribute("aria-label") }));
+  const fold = await toggle(page, "Paper notes").evaluate((el) => ({ controls: el.getAttribute("aria-controls"), body: el.closest(".project-group").querySelector(".project-group-body").id }));
+  assert.ok(named.expanded === null && /^Open Paper notes\b/.test(named.label ?? ""), `the name opens the project and is no fold: ${JSON.stringify(named)}`);
+  assert.ok(fold.controls && fold.controls === fold.body, `the arrow folds its own group: ${JSON.stringify(fold)}`);
   assert.match(await page.locator(".project-group-body").first().evaluate((el) => getComputedStyle(el).transitionProperty), /grid-template-rows/);
   await toggle(page, "Paper notes").click();
   const midway = [];
@@ -275,26 +292,32 @@ try {
   seen = await layout(page);
   assert.ok(seen.groups.length === 0 && seen.flat.join() === "hana", `one match, one group: no heading: ${JSON.stringify(seen)}`);
   await page.getByRole("textbox", { name: "Search agents" }).fill("a");
-  await page.waitForFunction(() => [...document.querySelectorAll(".project-group-toggle")].every((t) => t.getAttribute("aria-expanded") === "true"));
+  await page.waitForFunction(() => [...document.querySelectorAll(".project-group-fold")].every((t) => t.getAttribute("aria-expanded") === "true"));
   await page.getByRole("button", { name: "Open Hana", exact: true }).click();
   await page.getByRole("button", { name: "Close search" }).click();
   await settled(page, "Paper notes", false);
   check("a search shows every group open; choosing an Agent in a folded group opens it");
 
   // Each group's + starts a new Agent there; the toolbar's follows the scope.
+  // The form's Project is a group of choices since YN-284 (ChoiceChips: a radiogroup of radios), no longer a select;
+  // read as a select, the check failed with "Node is not an <input>" on main as on this branch.
   const projectOf = async (opener) => {
     await opener.click();
     const dialog = page.getByRole("dialog");
-    const value = await dialog.getByLabel("Project", { exact: true }).inputValue();
+    const value = await dialog.getByRole("radiogroup", { name: "Project", exact: true }).locator("input[type=radio]:checked").inputValue();
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "detached" });
     return value;
   };
   assert.equal(await projectOf(page.getByRole("button", { name: "New agent in Paper notes" })), "p2");
-  assert.equal(await projectOf(page.getByRole("button", { name: "New agent in No project" })), "");
+  // No project's + is named for what it makes (ProjectGroups.tsx newWithout), not "New agent in No project".
+  assert.equal(await projectOf(page.getByRole("button", { name: "New agent without a project", exact: true })), "");
   assert.equal(await projectOf(page.getByRole("button", { name: "New agent in yuzuno-next" })), "p1");
   assert.equal(await projectOf(page.getByRole("button", { name: "Create agent", exact: true })), "");
-  check("each group's + starts a new Agent in its project, No project's without one");
+  // Four openings, each checking the one machine at most once (YN-293 §3).
+  assert.ok(report.autoChecks.length >= 1 && report.autoChecks.length <= 4
+    && report.autoChecks.every((p) => p === "/api/machines/local/auto-check"), `auto-checks: ${JSON.stringify(report.autoChecks)}`);
+  check("each group's + starts a new Agent in its project, No project's without one", { autoChecks: report.autoChecks.length });
 
   // Cards, colour bands, and no grouping.
   await setStyle(page, "Cards");
@@ -309,7 +332,7 @@ try {
   await shot(page, "bands-light.png");
   await setStyle(page, "No grouping");
   seen = await layout(page);
-  assert.deepEqual([seen.groups.length, seen.flat], [0, ["mori", "hana", "kaze", "sora", "yuki", "ame"]]);
+  assert.deepEqual([seen.groups.length, seen.flat, seen.overview], [0, ["mori", "hana", "kaze", "sora", "yuki", "ame"], null]);
   await setStyle(page, "Headers");
   assert.equal((await layout(page)).groups.length, 3);
   check("Settings chooses cards, colour bands, no grouping (the list as before) or headings");
@@ -318,7 +341,7 @@ try {
   await page.locator(".workspace-scope").click();
   await page.getByRole("menuitemradio", { name: /^Paper notes/ }).click();
   seen = await layout(page);
-  assert.deepEqual([seen.groups.length, seen.flat], [0, ["hana", "sora"]]);
+  assert.deepEqual([seen.groups.length, seen.flat, seen.overview], [0, ["hana", "sora"], "Project overview: Paper notes"]);
   await page.locator(".workspace-scope").click();
   await page.getByRole("menuitemradio", { name: /^All projects/ }).click();
   await page.locator(".closed-entry").click();
