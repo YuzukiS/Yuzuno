@@ -249,6 +249,7 @@ import {
 } from "./attention";
 import { markTurnSeen, useTurnSeen } from "./turn-seen";
 import { useOpenAsks } from "./home/open-asks";
+import { projectRequestsChanged, projectRequestsMissed } from "./home/useProjectSummaries";
 import { GateAsks } from "./GateAsks";
 import { useBackupRun, useRefreshRuns, useSystemNotifications } from "./useSystemNotifications";
 import { OpenCodeRevertHost } from "./Rewind";
@@ -1083,6 +1084,11 @@ export function App() {
   const pushProgress = useProgressBatch(applyProgress);
   const onWorkspaceEvent = useCallback(
     (event: WorkspaceEvent) => {
+      // A Project's requests or Brief (R-115): only that project's card on Home reads its requests again. A reset may
+      // have dropped such a change: each card read before reads once more.
+      if (event.type === "workspace.changed" && event.projectId && (event.scope === "requests" || event.scope === "brief"))
+        projectRequestsChanged(currentWorkspace.current, event.projectId);
+      if (event.type === "reset" && event.reason !== "poll" && event.reason !== "offline") projectRequestsMissed(currentWorkspace.current);
       if (event.type === "agent.changed" ||
           (event.type === "reset" && event.reason !== "poll" && event.reason !== "offline") ||
           (event.type === "workspace.changed" && !event.onlyMergeQueue &&

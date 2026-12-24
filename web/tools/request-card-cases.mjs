@@ -1,8 +1,9 @@
-// R-105, design B. Run through request-conversation-check.mjs --cards so the real project page,
-// touch gestures and mocked API are identical to the conversation acceptance checks.
+// R-105, design B, and R-113 (design A): the line under the bar and its popup of outcomes only. Run through
+// request-conversation-check.mjs --cards so the real project page, touch gestures and mocked API are identical to the
+// conversation acceptance checks.
 import assert from "node:assert/strict";
 
-export const cardRuns = [1360, 390, 320].flatMap((width) =>
+export const cardRuns = [1360, 1180, 390, 320].flatMap((width) =>
   ["zh-Hans", "en"].flatMap((language) => ["light", "dark"].map((theme) => ({
     name: `${language === "en" ? "en" : "zh"}-${width}-${theme}`, language, theme, phone: width < 400,
     viewport: { width, height: width === 320 ? 720 : 900 },
@@ -22,11 +23,12 @@ export function addCardCases(data, { section, request, node, follow, desk, leadB
     const s = section(key, merged ? "report" : "status", merged ? "新建 Agent 设计" : title, merged ? 12 : 4, ownerOf("l"), progress,
       { card: bind(task, title, "l", state) });
     if (!merged) s.status = { asOf: at(4), validFor: 3600, stale: false };
-    const names = merged ? ["新建表单", "目录浏览"] : ["长对话滚动", "交付物分行", "侧栏标题"];
+    // R-103 is R-112 as the user saw it (R-113): two steps in progress at once, the first with a long title.
+    const names = merged ? ["新建表单", "目录浏览"] : n === 103 ? ["长对话滚动", LONG_STEP, "侧栏标题"] : ["长对话滚动", "交付物分行", "侧栏标题"];
     s.body.elements.body.props.summary.progress = "steps";
     s.body.elements.body.children.push("steps");
     s.body.elements.steps = node("Plan", { title: "工作进度", steps: names.map((text, i) => ({
-      id: `step${i}`, text, state: i < 2 || n === 105 ? "done" : n === 104 ? "blocked" : "doing",
+      id: `step${i}`, text, state: n === 103 ? (i ? "doing" : "done") : i < 2 || n === 105 ? "done" : n === 104 ? "blocked" : "doing",
       ...(merged ? { prs: [1208 + i] } : {}),
     })) });
     const links = merged ? ["简化新建表单", "浏览并选择工作目录"].map((title, i) => ({
@@ -65,10 +67,14 @@ export function addCardCases(data, { section, request, node, follow, desk, leadB
   }
 }
 
+/** A step title longer than its line on any width (R-113 §2.2): cut to the line, its count never cut. */
+const LONG_STEP = "盘点 14 个模板的字段与文案，并核对每一项在中英文界面里的实际显示与截断位置";
+
 export async function checkCards({ run, page, block, tap, shot, result, reads, pass }) {
   const menu = page.locator(".request-progress-menu");
-  const request = block(105);
-  const button = request.locator("button.request-bar");
+  // R-113: the popup of R-103, two steps in progress; its button is the bar and the line under it.
+  const request = block(103);
+  const button = request.locator("button.request-progress");
   const output = (n) => block(n).locator(".request-output");
   const toggle = (n) => output(n).locator(".request-output-toggle");
   const layout = () => request.evaluate((el) => {
@@ -114,27 +120,50 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
     const bounds = await b.evaluate((el) => {
       const box = (selector) => el.querySelector(selector).getBoundingClientRect();
       const r = el.getBoundingClientRect(), q = box('[data-look="follow"]'), output = box(".request-output");
-      const over = [...el.querySelectorAll(".request-block-title, .request-look, .request-bar, .request-output, .request-look-item, .request-next, .request-block-foot")]
+      const over = [...el.querySelectorAll(".request-block-title, .request-look, .request-progress, .request-bar, .request-output, .request-look-item, .request-next, .request-block-foot")]
         .filter((node) => node.getBoundingClientRect().width && (node.getBoundingClientRect().left < r.left - 1 ||
           node.getBoundingClientRect().right > r.right + 1 || node.scrollWidth > node.clientWidth + 1)).map((node) => node.className);
-      const now = box(".request-headline"), bar = box(".request-bar");
+      const now = box(".request-headline"), bar = box(".request-progress");
+      // R-113 §2.2: the line under the bar is one line inside the button; its title cut, the count and the waiting word whole.
+      const line = el.querySelector(".request-bar-now");
+      const part = (selector) => line?.querySelector(selector)?.getBoundingClientRect() ?? null;
+      const title = line?.querySelector(".request-bar-now-title");
+      const lineFacts = line && {
+        oneLine: line.getBoundingClientRect().height <= parseFloat(getComputedStyle(line).lineHeight) * 1.5,
+        inButton: line.getBoundingClientRect().right <= bar.right + 1 && line.getBoundingClientRect().left >= bar.left - 1,
+        whole: [part(".request-bar-now-more"), part(".request-bar-now-state")].every((p) => !p || p.right <= line.getBoundingClientRect().right + 1),
+        cut: title.scrollWidth > title.clientWidth + 1,
+        text: line.textContent.trim(),
+      };
+      const row = box(".request-block-now");
       return { over, width: r.width, output: output.width, right: r.right - output.right, beside: output.left >= q.right - 1,
         after: output.top >= box('[data-look="project"]').bottom, separate: bar.left >= now.right || bar.top >= now.bottom,
-        titleFits: el.querySelector(".request-block-title").scrollHeight <= el.querySelector(".request-block-title").clientHeight + 1 };
+        titleFits: el.querySelector(".request-block-title").scrollHeight <= el.querySelector(".request-block-title").clientHeight + 1,
+        line: lineFacts, progress: { left: bar.left - row.left, width: bar.width, row: row.width },
+        // The card's content box, which its container queries read.
+        container: el.clientWidth - parseFloat(getComputedStyle(el).paddingLeft) - parseFloat(getComputedStyle(el).paddingRight) };
     });
     assert.deepEqual(bounds.over, [], JSON.stringify({ n, bounds }));
     assert.ok(bounds.separate && bounds.titleFits && bounds.right > 0 && bounds.right <= 20, JSON.stringify(bounds));
     assert.ok(run.phone ? bounds.after && bounds.output < bounds.width - 32 : bounds.beside, JSON.stringify(bounds));
     assert.equal(await b.locator('[data-look="follow"] + [data-look="project"]').count(), 1);
     assert.ok(await b.locator('[data-look="now"]').isVisible(), "a newer progress update survives delivery");
+    if (n === 103 || n === 104) {
+      assert.ok(bounds.line && bounds.line.oneLine && bounds.line.inButton && bounds.line.whole, JSON.stringify({ n, line: bounds.line }));
+      assert.match(bounds.line.text, n === 103 ? (run.language === "en" ? /\+1 in progress$/ : /另 1 项在做$/)
+        : run.language === "en" ? /^Waiting on a condition ·\s*侧栏标题$/ : /^等条件 ·\s*侧栏标题$/, JSON.stringify(bounds.line));
+    } else assert.equal(bounds.line, null, `R-${n}: all done, no line`);
+    // A narrow card: the bar and its line take a row of their own at the card's width (R-113 §2.2).
+    if (bounds.container < 720) assert.ok(bounds.progress.left <= 1 && bounds.progress.width >= bounds.progress.row - 1, JSON.stringify({ n, bounds }));
     result.facts[n] = bounds;
   }
+  assert.ok(result.facts[103].line.cut, "the long step is cut to its line");
   assert.ok(await block(102).locator('[data-action="confirm"]').isVisible());
-  assert.ok(await block(103).locator(".request-next").isVisible());
+  assert.equal(await block(103).locator(".request-next").count(), 0, "R-113 §2.4: the step in progress is not said again on the left");
   assert.equal(await output(102).locator('[data-item="pr"]:visible').count(), 2);
   assert.equal(await output(105).locator(".home-card-file:visible").count(), 2);
-  pass("Four cards keep their title, progress, reply, actions and right-aligned outputs inside the card");
-  assert.equal(reads.some((r) => r.run === run.name && r.updates === 105), false);
+  pass("Four cards keep their title, progress, reply, actions and right-aligned outputs inside the card; the line under the bar is one line");
+  assert.equal(reads.some((r) => r.run === run.name && r.updates === 103), false);
   await placeButton(false);
   const before = await layout();
   assert.ok(before.next > 0, "the following request is measured");
@@ -143,39 +172,38 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
     await button.focus();
     await page.keyboard.press("ArrowDown");
   }
-  await menu.locator(".request-recent li").first().waitFor();
-  assert.ok(await focus(menu.locator("button").first()));
-  assert.ok(reads.some((r) => r.run === run.name && r.updates === 105));
-  const recent = await menu.locator(".request-recent li").evaluateAll((els) => els.map((el) => ({
-    text: el.querySelector("p").textContent, separate: el.querySelector("p").getBoundingClientRect().top >= el.querySelector("time").getBoundingClientRect().bottom,
-  })));
-  assert.equal(recent.length, 3);
-  assert.match(recent[0].text, /^侧栏已改好/);
-  assert.ok(recent.every((r) => r.separate), JSON.stringify(recent));
+  // R-113 §2.3 (A): it opens on the outcomes, the list focused, nothing read; the steps the line counts lit.
+  await menu.locator(".request-outcomes li").first().waitFor();
+  assert.ok(await focus(menu.locator('.request-progress-content[role="region"]')));
+  assert.equal(await menu.locator(".request-progress-switch, .request-recent, [aria-pressed]").count(), 0);
+  assert.equal(reads.some((r) => r.run === run.name && r.updates === 103), false, "the popup reads nothing");
+  assert.deepEqual(await menu.locator(".request-outcomes strong").allTextContents(), ["长对话滚动", LONG_STEP, "侧栏标题"]);
+  assert.equal(await menu.locator('.request-outcomes li[aria-current="step"] strong').textContent(), LONG_STEP);
+  assert.equal(await menu.locator(".request-outcomes li[data-now]").count(), 2);
+  const words = await menu.locator(".request-outcomes li strong + span").evaluateAll((els) =>
+    els.map((el) => el.getClientRects().length === 1 && el.getBoundingClientRect().height < 2 * parseFloat(getComputedStyle(el).lineHeight)));
+  assert.ok(words.every(Boolean), "a state word is never cut in two");
+  const history = menu.locator(".request-progress-foot .talk-link");
+  assert.equal((await history.textContent()).trim(), run.language === "en" ? "Progress history →" : "查看进展记录 →");
+  result.facts.historyHeight = (await history.boundingBox()).height;
+  if (await page.evaluate(() => matchMedia("(pointer: coarse)").matches)) assert.ok(result.facts.historyHeight >= 44, "a touch target");
   result.facts.below = await placement(false);
-  await shot("recent");
-  const switches = menu.locator("button[aria-pressed]");
-  if (run.phone) await tap(switches.nth(1));
-  else await page.keyboard.press("ArrowRight");
-  assert.deepEqual(await menu.locator(".request-outcomes:visible strong").allTextContents(), ["长对话滚动", "交付物分行", "侧栏标题"]);
-  await placement(false);
   assert.deepEqual(await layout(), before);
-  await shot("steps");
-  await tap(switches.first());
+  await shot("outcomes");
   await page.keyboard.press("Escape");
   await closed();
   assert.ok(await focus(button));
   assert.deepEqual(await layout(), before);
   result.facts.layout = before;
-  pass("On-demand updates, switching, Escape and focus return leave the card, actions and next request in place");
+  pass("The popup opens on the outcomes, focused, reading nothing; Escape and focus return leave the card and next request in place");
   await placeButton(true);
   await tap(button);
-  await menu.locator(".request-recent li").first().waitFor();
+  await menu.locator(".request-outcomes li").first().waitFor();
   result.facts.above = await placement(true);
   await shot("above");
   await placeButton(false);
   await placement(false);
-  await tap(menu.locator(".request-progress-switch button").last());
+  await tap(menu.locator(".request-progress-head button"));
   await closed();
   assert.ok(await focus(button));
   await placeButton(false);
@@ -191,12 +219,15 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   await closed();
   await placeButton(false);
   if (!run.phone) {
+    // Shift+Tab from the list reaches its close button, and from there leaves at the bar; Tab from its last stop too.
     await tap(button);
+    await page.keyboard.press("Shift+Tab");
+    assert.ok(await focus(menu.locator(".request-progress-head button")));
     await page.keyboard.press("Shift+Tab");
     await closed();
     assert.ok(await focus(button));
     await tap(button);
-    await menu.locator(".talk-link").focus();
+    await menu.locator(".request-progress-foot .talk-link").focus();
     await page.keyboard.press("Tab");
     await closed();
     assert.ok(await focus(button));
@@ -207,7 +238,7 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   assert.equal(await output(105).locator(".home-card-file:visible").count(), 3);
   assert.equal(await toggle(102).getAttribute("aria-expanded"), "false");
   assert.ok(await output(105).locator(".request-output-input button").isVisible());
-  await shot("r105-all", request);
+  await shot("r105-all", block(105));
   await tap(output(105).locator(".home-card-file").first());
   await page.locator('[role="dialog"] img[src*="sidebar-light.png"]').waitFor();
   await page.keyboard.press("Escape");
@@ -221,18 +252,22 @@ export async function checkCards({ run, page, block, tap, shot, result, reads, p
   await tap(output(102).locator('[data-item="pr"] button').first());
   assert.equal(await page.evaluate(() => window.openedPull), "https://example.test/pull/1208");
   pass("Preview image opens, input stays separate, PR and versioned report actions belong to their own rows");
+  // R-113 §2.3: Progress history closes the popup and lands, once its tasks' updates are read, on the progress the
+  // first look shows, in this request's conversation.
   await placeButton(false);
   await tap(button);
-  await tap(menu.locator(".talk-link"));
+  await tap(menu.locator(".request-progress-foot .talk-link"));
   await closed();
-  // Wait for the earlier updates to be inserted. A transient focus before that read is insufficient.
-  await request.locator('.request-thread > [data-update="progress:YN-287:1"]').waitFor();
-  const target = request.locator('.request-thread [data-reply="2"]');
+  await request.locator('.request-thread > [data-update="progress:YN-285:1"]').waitFor();
+  const target = request.locator('.request-thread > li[data-who="progress"][data-now]');
   await settle();
-  assert.ok(await focus(target));
+  assert.equal(await target.getAttribute("data-update"), "progress:YN-285:3");
+  assert.ok(await focus(target), "landed on its newest progress");
   assert.ok(await target.evaluate((el) => {
     const thread = el.parentElement.getBoundingClientRect(), box = el.getBoundingClientRect();
     return box.top < thread.bottom && box.bottom > thread.top && box.top < innerHeight && box.bottom > 0;
-  }), "the selected follow-up is visible inside the thread after loading history");
-  pass("Open conversation closes the popup and lands on this request's follow-up");
+  }), "the newest progress is visible inside the thread after loading history");
+  assert.ok(reads.some((r) => r.run === run.name && r.updates === 103), "read once its conversation opens");
+  await shot("history", request);
+  pass("Progress history closes the popup and lands on this request's newest progress in its conversation");
 }

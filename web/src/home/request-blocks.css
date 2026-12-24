@@ -626,35 +626,86 @@
 .request-headline:empty {
   display: none;
 }
+/* R-113 §2.2: the bar and the line under it are one control, one tab stop and one hit area, its popup anchored under
+   both. Its column takes the card's right side up to 22rem, the bar as wide as the column. */
+.request-progress {
+  display: grid;
+  gap: 5px;
+  margin-left: auto;
+  max-width: min(100%, 22rem);
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.request-progress[data-dim] {
+  opacity: 0.75;
+}
 .request-bar {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 9px;
-  margin-left: auto;
   padding: 8px 10px;
-  max-width: 100%;
+  min-width: 0;
   min-height: 40px;
   border-radius: 10px;
   border: 1px solid transparent;
-  font: inherit;
   font-size: .93em;
   color: var(--ink);
   background: color-mix(in srgb, var(--home-new) 10%, var(--home-surface));
-  cursor: pointer;
 }
-.request-bar[aria-expanded="true"],
-.request-bar:hover {
+.request-progress[aria-expanded="true"] > .request-bar,
+.request-progress:hover > .request-bar {
   border-color: var(--home-new);
 }
-.request-bar[aria-expanded="true"] svg {
+.request-progress[aria-expanded="true"] > .request-bar svg {
   transform: rotate(180deg);
 }
-.request-bar[data-dim] {
-  opacity: 0.75;
-}
 .request-bar-label {
+  flex: 1 1 auto;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+.request-bar > svg {
+  flex: none;
+}
+/* R-113 §2.1: the step it is on, the first in progress in plan order; its title cut to the line, the count of the
+   others and the waiting word never cut. */
+.request-bar-now {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: .9em;
+  line-height: 1.4;
+  color: var(--home-ink-2);
+}
+.request-bar-now > .request-bar-seg {
+  flex: 0 0 12px;
+}
+.request-bar-now-state,
+.request-bar-now-more {
+  flex: none;
+  white-space: nowrap;
+}
+.request-bar-now-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+@container request (max-width: 719px) {
+  /* A narrow card: the bar and its line take a row of their own at the card's width, the line read from the left. */
+  .request-progress {
+    flex: 1 1 100%;
+    max-width: none;
+  }
 }
 .request-bar-cells {
   display: grid;
@@ -687,7 +738,10 @@
 .request-bar-seg[data-asking] {
   box-shadow: 0 0 0 2px var(--home-attention);
 }
-.request-bar:focus-visible,
+.request-progress:focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 3px;
+}
 .request-progress-menu :focus-visible {
   outline: 2px solid var(--home-focus);
   outline-offset: 1px;
@@ -707,36 +761,58 @@
   border: 1px solid color-mix(in srgb, var(--home-new) 48%, var(--line));
   box-shadow: 0 12px 32px #0002, 0 2px 5px #0001;
 }
-.request-progress-switch {
+/* R-113 §2.3 (A): the outcomes only, the bar's count as the popup's title beside its close button; history at its foot. */
+.request-progress-head {
+  flex: none;
   display: flex;
-  padding: 6px 8px;
   align-items: center;
-  gap: 3px;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
   border-bottom: 1px solid var(--line);
 }
-.request-progress-switch button {
+.request-progress-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: .9em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.request-progress-head > button {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  padding: 6px 8px;
+  justify-content: center;
+  min-width: 34px;
   min-height: 34px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: var(--home-ink-2);
-  font: inherit;
-  font-size: 0.9em;
   cursor: pointer;
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
-.request-progress-switch button:last-child {
-  flex: none;
-  margin-left: auto;
-}
-.request-progress-switch button:hover,
-.request-progress-switch [aria-pressed="true"] {
+.request-progress-head > button:hover {
   background: var(--home-soft);
   color: var(--home-new);
+}
+.request-progress-foot {
+  flex: none;
+  display: flex;
+  padding: 4px 8px;
+  border-top: 1px solid var(--line);
+}
+.request-progress-foot > .talk-link {
+  min-height: 34px;
+  padding: 2px 4px;
+  color: var(--home-new);
+  font-size: .9em;
+}
+/* The popup is outside the app's element (a portal): a touch screen's target is 44px, as Home's others (pointer: coarse). */
+@media (pointer: coarse) {
+  .request-progress-foot > .talk-link {
+    min-height: 44px;
+  }
 }
 .request-progress-content {
   overflow-y: auto;
@@ -760,13 +836,6 @@
   gap: 9px;
   padding: 9px 0;
 }
-.request-recent p {
-  margin-top: 2px;
-}
-.request-outcomes-summary {
-  font-size: .9em;
-  color: var(--home-ink-2);
-}
 .request-progress-content li > div {
   flex: 1;
   min-width: 0;
@@ -779,31 +848,26 @@
 .request-progress-content :is(a, .talk-link) {
   color: var(--home-new);
 }
-.request-progress-content > :is(button, p) {
-  margin: 9px 0;
-}
-.request-recent li::before {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  background: var(--home-new);
-  border-radius: 50%;
-  z-index: 1;
-}
-.request-recent li:not(:last-child)::after {
-  content: "";
-  border-left: 1px solid var(--line);
-  position: absolute;
-  left: 3px;
-  top: 1.5em;
-  bottom: -1em;
-}
 .request-outcomes li + li {
   border-top: 1px solid var(--line);
 }
 .request-outcomes .request-bar-seg {
   flex: 0 0 14px;
+}
+/* A state word is never cut in two ("等条/件"): it goes to the next line whole. */
+.request-outcomes li strong + span {
+  display: inline-block;
+  white-space: nowrap;
+}
+/* What the bar's line names, lit in the list (each of its state, in plan order): a light ground, a stronger state word. */
+.request-outcomes li[data-now] {
+  margin-inline: -12px;
+  padding-inline: 12px;
+  background: color-mix(in srgb, var(--state-working, var(--green)) 11%, var(--home-surface));
+}
+.request-outcomes li[data-now] strong + span {
+  color: var(--home-new);
+  font-weight: 600;
 }
 /* YN-274 (R-88): Yuzuno's delivery line under the bar, its label in the bar label's column; one row per open PR. */
 .request-delivery {

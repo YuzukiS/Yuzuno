@@ -254,7 +254,9 @@ async function check(run) {
   const text = (locator) => locator.evaluate((el) => el.textContent.replace(/\s+/g, " ").trim());
   try {
     await page.goto(`http://${HOST}/#/home?w=ws-r38`);
-    const open = page.locator('[data-glance-project="p-dev"] .project-glance-open');
+    // Into the project from its row on Home (YN-254 lists projects by name; its glance card, which this check opened
+    // before, is gone, and the check failed waiting for it on main as on this branch).
+    const open = page.locator('[data-project-row="p-dev"] .project-list-open');
     await open.waitFor({ timeout: 15_000 });
     if (run.phone) await open.tap();
     else await open.click();

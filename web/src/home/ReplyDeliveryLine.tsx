@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { CircleAlert, Clock, LoaderCircle, MessagesSquare, RotateCcw, Send } from "lucide-react";
 import { errorText } from "../api";
-import { strings, useStrings } from "../i18n";
+import { strings, useLanguage, useStrings } from "../i18n";
 import type { Agent } from "../types";
 import { outboxKey, sendReply } from "./home-api";
 import { useHomeNavigation } from "./home-navigation";
 import type { Section } from "./types";
+import { answeredByChoice } from "./DesignationProposal";
 
 export const deliveryText = strings(
   {
@@ -65,6 +66,7 @@ export function ReplyDeliveryLine({
   onChanged: () => void;
 }) {
   const t = useStrings(deliveryText);
+  const language = useLanguage();
   const navigate = useHomeNavigation();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
@@ -74,7 +76,8 @@ export function ReplyDeliveryLine({
   const to = agents.find((agent) => agent.id === delivery.agentId);
   const name = to?.name ?? (delivery.agentId === section.owner.agentId ? section.owner.name : delivery.agentId);
   const trouble = delivery.status === "unknown" || delivery.status === "failed";
-  const snapshot = ask.replySnapshot;
+  // A designation's choice said by its id, in Core's meaning (R-112 M9): what this window shows as sent.
+  const snapshot = answeredByChoice(ask, language).replySnapshot;
   // The same reply again: the option it chose and the user's words, with what it took; a form's answers are given
   // again through Reply again.
   const again = trouble && !readOnly && !!to && !!snapshot && !snapshot.form && (!!snapshot.choice || !!snapshot.text?.trim());

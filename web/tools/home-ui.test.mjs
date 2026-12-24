@@ -374,8 +374,11 @@ test("Home replaces Catch up: what needs you answered in place, then each projec
     assert.ok(!card(p, "p-app", "notes"), "a report is on its project's page, not here");
     // No unread finished turns, no extracted answers.
     assert.doesNotMatch(p.doc.querySelector(".home-view").textContent, /unread|final answer/i);
-    // A project's row is its name (R-70): no counts, no summary of how it stands; what waits is Needs you's alone.
-    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).textContent), ["Research", "App", "Docs"]);
+    // A project's card is its name and, since R-115 (design D), how many of its requests are open, as its page counts
+    // them: no request's title, no summary of how it stands; what waits is Needs you's alone. None here has a request.
+    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).querySelector(".project-list-name").textContent), ["Research", "App", "Docs"]);
+    await waitFor(() => ["p-res", "p-app", "p-docs"].every((id) => p.glance(id).querySelector('[data-summary="empty"]')), "each card read its requests");
+    assert.deepEqual(["p-res", "p-app", "p-docs"].map((id) => p.glance(id).textContent), ["ResearchNo requests yet", "AppNo requests yet", "DocsNo requests yet"]);
     assert.equal(p.doc.querySelector(".home-projects .home-chip"), null);
     await waitFor(() => /of 16 cores/.test(p.doc.querySelector(".home-machines").textContent), "cores read as a plural");
     // Each card in Needs you says its project; the approval answers from Home.
@@ -559,14 +562,16 @@ test("R-70 the whole of Home lists each project by name in Project Priority, the
   const p = await mount({ home });
   try {
     const projects = p.doc.querySelector(".home-projects");
-    assert.deepEqual([...projects.querySelectorAll("[data-project-row]")].map((row) => row.textContent), ["Research", "App", "Docs"]);
+    await waitFor(() => projects.querySelectorAll('[data-summary="empty"]').length === 3, "each card read its requests");
+    // Its name and its requests' count (R-115), none of them here.
+    assert.deepEqual([...projects.querySelectorAll("[data-project-row]")].map((row) => row.textContent), ["ResearchNo requests yet", "AppNo requests yet", "DocsNo requests yet"]);
     // Each thing that waits is on the page once: its card in Needs you, nothing of it on its project's row.
     for (const words of ["Ship today?", "Survey sources", "Run the test suite"]) assert.ok(!projects.textContent.includes(words), words);
     assert.equal(p.doc.querySelectorAll('[data-needs-you="request:p-res:3"]').length, 1);
     // No summary of a project here: not its lead's word, its reports, its work or its errors.
     assert.doesNotMatch(projects.textContent, /Guide body|Review notes|Job|error|cargo/);
     const open = p.glance("p-docs").querySelector(".project-list-open");
-    assert.equal(open.getAttribute("aria-label"), "Open Docs's project page");
+    assert.equal(open.getAttribute("aria-label"), "Open Docs's project page. No requests yet.");
     open.click();
     await waitFor(() => p.panel("p-docs"), "Docs's page");
     assert.equal(p.w.location.hash, "#/home?w=ws-home&p=p-docs");

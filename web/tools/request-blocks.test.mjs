@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  askTitle,
+  askTitle, autoClosedOf,
   askUnits, askUpFront, authorOf, deckUnits, openAsk, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
   projectLine, replyOf, reportOpens, sameWords, splitLead,
 } from "../src/home/request-blocks.ts";
@@ -850,7 +850,8 @@ test("R-43 with no progress yet, the front desk's newest reply is in the first l
   const r42 = request(42, 6, "doing", [withTask(routed(null, "YN-230", "doing", lead))], { notes });
   const b = block(pageBlocks([r42], []).blocks, 42);
   assert.equal(b.fact.kind, "working");
-  assert.deepEqual([b.now, b.reply], [null, { text: said, by: desk, at: at(3) }], "its newest note, trimmed");
+  assert.deepEqual([b.now, b.reply], [null, { text: said, by: desk, at: at(3),
+    note: { n: 2, note: ` ${said} `, by: desk, at: at(3), replyTo: null, detail: null } }], "its newest note, trimmed; the note itself, second, with no whole answer (R-118)");
   // A card written after the reply: the card's line stands, and the reply is in the conversation.
   const later = section("yn-230", "status", "规则已写好", 2, 1, lead, { status: status(1), card: binding("YN-230", "doing", lead) });
   const r42b = request(42, 6, "doing", [withTask(routed(later, "YN-230", "doing", lead))], { notes });
@@ -963,7 +964,7 @@ test("R-45 a note answers only the follow-ups its replyTo names, the newest such
   const answer1 = { note: "对，就是这个意思：本机还没看过这一轮，侧栏就先显示 Between turns。", by: desk, at: at(11), replyTo: [1] };
   const one = r44({ notes: [answer1] }).b;
   assert.deepEqual(one.follow.items.map((i) => i.state), ["answered", "waiting"]);
-  assert.deepEqual(one.follow.items[0].note, { n: 2, note: answer1.note, by: desk, at: answer1.at });
+  assert.deepEqual(one.follow.items[0].note, { n: 2, note: answer1.note, by: desk, at: answer1.at, replyTo: [1], detail: null });
   assert.equal(one.state, "followUp", "its newest still waits");
   const both = r44({ notes: [answer1, { note: "可以继续追问；漏了回来答你。", by: desk, at: at(3), replyTo: [2] }] }).b;
   assert.deepEqual(both.follow.items.map((i) => i.state), ["answered", "answered"]);
@@ -1220,4 +1221,36 @@ test("R-107 a request's line names a check by its author's question, else its re
   assert.equal(askTitle(check({ check: { question: "Do the counts match the sidebar?" } })), "Do the counts match the sidebar?");
   assert.equal(askTitle({ key: "go", kind: "ask", title: "Go?", version: 1, ask: { question: "Ship today?", state: "open" } }), "Ship today?");
   assert.equal(askTitle({ key: "go", kind: "ask", title: "Go?", version: 1, ask: { question: "", state: "open" } }), "Go?");
+});
+
+// R-124: a question answered with no card and done, closed on its own by Core or confirmed by the user, keeps the
+// project's answer as its fact (never "<task> ended" for a task it never had); Core's autoClosed is read only while it
+// is done; a setting closed on its own and the same answer still to confirm group by Core's state, not by the words.
+test("R-124 done with no card keeps its answer; autoClosed is Core's word only while done", async () => {
+  const answer = (n, state, extra = {}) => request(n, 60, state, [], {
+    notes: [{ note: "在 设置 → 导出，文件按日期命名。", by: desk, at: at(30) }],
+    routes: [{ kind: "answer", index: 0, request: n, at: at(30), state: "done", why: "一句话能答", by: desk, to: null, task: null, cardKey: null, sectionId: null }],
+    ...extra,
+  });
+  const closed = answer(41, "done", { autoClosed: { at: at(30), kind: "answer" }, confirmedAt: null });
+  const confirmed = answer(45, "done", { confirmedAt: at(10), autoClosed: null });
+  const older = answer(46, "answered");
+  const items = [{ kind: "answer", title: "已设置", text: "design 模板以后新派发的执行者推理强度用 high，已有执行者不变。" }];
+  const setting = request(42, 60, "done", [routed(null, "YN-12", "done", null, items, 20)],
+    { autoClosed: { at: at(20), kind: "setting", task: "YN-12", setting: { kind: "executorTemplate", version: 33, template: "design" } } });
+  const pending = request(43, 60, "ended", [routed(null, "YN-13", "done", null, items, 20)], { autoClosed: null });
+  const { blocks } = pageBlocks([closed, confirmed, older, setting, pending], []);
+  const of = (n) => blocks.find((b) => b.request.n === n);
+  for (const n of [41, 45]) {
+    assert.deepEqual([of(n).group, of(n).fact.kind, of(n).fact.text, of(n).action], ["done", "answered", "在 设置 → 导出，文件按日期命名。", null], `R-${n}`);
+  }
+  assert.deepEqual([of(46).group, of(46).fact.kind, of(46).action], ["needs", "answered", "confirm"], "an older Core's answered one waits for the user");
+  assert.deepEqual([of(42).group, of(42).fact.kind, of(42).action], ["done", "result", null]);
+  assert.deepEqual([of(43).group, of(43).fact.kind, of(43).action], ["needs", "result", "confirm"], "the same answer Core did not close");
+  assert.deepEqual(of(42).look.delivery.answer, { title: "已设置", text: items[0].text, same: false });
+  assert.deepEqual(autoClosedOf(closed), { at: at(30), kind: "answer" });
+  assert.equal(autoClosedOf(confirmed), null);
+  assert.equal(autoClosedOf(older), null, "absent from an older Core");
+  assert.equal(autoClosedOf({ state: "ended", autoClosed: { at: at(1), kind: "answer" } }), null, "only while done");
+  assert.deepEqual(autoClosedOf({ state: "done", autoClosed: { at: null, kind: "answer" } }), { at: null, kind: "answer" });
 });

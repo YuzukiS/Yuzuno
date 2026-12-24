@@ -108,7 +108,7 @@ const words = {
   en: { settings: "Settings and updates", search: "executor", card: "Executor templates", addPresets: "Add presets", add2: "Add 2 presets",
     first: "Design", second: "Read-only investigation", strongWork: "Strong work · ", tier: "Kind of work" },
   "zh-Hans": { settings: "设置与更新", search: "执行者", card: "执行者模板", addPresets: "添加预设", add2: "添加 2 个预设",
-    first: "设计", second: "只读调查", strongWork: "强活 · ", tier: "哪种活" },
+    first: "设计", second: "只读调查", strongWork: "强档 · ", tier: "档位" },
 };
 async function openEditor(page, w) {
   const search = page.locator(".settings-search input");

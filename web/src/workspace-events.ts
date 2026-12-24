@@ -80,6 +80,9 @@ export interface WorkspaceChangedEvent {
   /** Nothing but the merge queue changed: Core's pass over its due entries
    * (core/src/merge_queue/mod.rs), about every 30 s while any is due (YN-221). */
   onlyMergeQueue?: boolean;
+  /** The Project a change is of, where Core names one: its requests
+   * (project_requests.rs `announce`) or its Brief (project_brief `announce`). */
+  projectId?: string;
 }
 /** Refetch everything shown: Core said so, live updates may have been
  * missed, or the stream is not open (polling). */
@@ -198,6 +201,7 @@ export function parseWorkspaceEvent(data: unknown): WorkspaceEvent {
         ...(value.tasks === true ? { tasks: true } : {}),
         ...(mergeQueue ? { mergeQueue: true } : {}),
         ...(onlyMergeQueue ? { onlyMergeQueue: true } : {}),
+        ...(isText(value.projectId) && value.projectId ? { projectId: value.projectId } : {}),
       };
     }
     case "reset":

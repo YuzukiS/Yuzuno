@@ -203,7 +203,31 @@ export type SplitLink = { n: number; followUp: number; at: string };
  * R-45), as its author named them; null, or none from an older Core, when it named none. `answerOnly`: the front desk
  * declared it answers them as questions alone (R-86 ③), so they took back nothing delivered; absent otherwise.
  */
-export type RequestNote = { n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; answerOnly?: boolean };
+export type RequestNote = {
+  n?: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; answerOnly?: boolean;
+  /** Its whole answer under it (R-118), as only the request's page reads it; none for a note alone, or from an older Core. */
+  detail?: ReplyDetail | null;
+};
+
+/** A point of a whole answer (R-118): its number as the user answers by it, its title, its verdict when it has one. */
+export type ReplyPoint = { n: number; title: string; verdict?: "yes" | "later" | "no"; text: string };
+
+/**
+ * The Ask a whole answer links (R-118, detail.rs `shown`): its key and identity on Home, the round it was linked in
+ * (`since`, which that Ask's line on the request's page carries as `at`), its title in that round and where that round
+ * stands now. `reasked`: a newer round asks something else; `gone`: no longer kept on Home.
+ */
+export type ReplyAskLink = {
+  key: string; sectionId: number; since: string; title: string;
+  state: "open" | "replied" | "resolved" | "reasked" | "gone";
+};
+
+/**
+ * A front desk note's whole answer (R-118, design v3 §2), as Core kept it: Markdown text (as written, cleaned when drawn),
+ * numbered points by number, one display-only yuzuno-ui block (checked again when drawn, so typed as read) and the Ask
+ * where the decision is made. Any part may be missing.
+ */
+export type ReplyDetail = { text?: string; points?: ReplyPoint[]; ui?: unknown; ask?: ReplyAskLink };
 
 /** A request as the Project's page reads it (project_requests.rs `view`). */
 export type ProjectRequest = {
@@ -229,11 +253,19 @@ export type ProjectRequest = {
    * ended (YN-184): every card's task ended or awaits the user's acceptance (R-86 ①), and the user has not confirmed it
    * since; answered (YN-136): no card, the
    * front desk answered it in its note, nothing was said since, and not confirmed since; done: the user confirmed it,
-   * and nothing changed after.
+   * and nothing changed after, or (R-124) Core closed it on its own, which `autoClosed` says.
    */
   state: "waiting" | "doing" | "ended" | "answered" | "done";
-  /** The user's newest confirmation (YN-184), or null; none from an older Core. */
+  /**
+   * The user's newest confirmation (YN-184), or null; none from an older Core. Only ever the user's own: a request
+   * closed on its own (R-124) keeps the one from an earlier round, if any, which says nothing of this round.
+   */
   confirmedAt?: string | null;
+  /**
+   * How Core closed it on its own (R-124, closing.rs), with no Confirm done of the user's: done, and what was delivered
+   * since they last accepted it needs nothing of theirs. Null otherwise; absent from an older Core.
+   */
+  autoClosed?: AutoClosed | null;
   /**
    * Its newest delivery (progress.rs `round`, YN-241 R-61), or null, which a confirmation names; and the user's
    * follow-up after it, by number, or null. While one stands after its newest delivery, the request is not the user's
@@ -251,6 +283,19 @@ export type ProjectRequest = {
   proposals?: ProposalLink[];
   /** The follow-up it was opened from (YN-248 ③): the request and its follow-up's number; null or none otherwise. */
   splitFrom?: SplitLink | null;
+};
+
+/**
+ * A request Core closed on its own (R-124): `at`, its newest delivery (progress.rs `round`), null where Core has none;
+ * `kind`, a question answered as one ("answer") or the one setting it asked for, saved and read back ("setting"), with
+ * the card's task (`task`) and as little of the setting as says which. The page says only that it closed on its own,
+ * and when; the setting's version stays on its task.
+ */
+export type AutoClosed = {
+  at: string | null;
+  kind: "answer" | "setting";
+  task?: string;
+  setting?: { kind: string; version: number; template?: string };
 };
 
 /**
@@ -300,7 +345,8 @@ const shown = (request: ProjectRequest): ProjectRequest => ({
 });
 
 /** The Project's requests, newest first: the newest page, or those numbered below `before`; `limit` of them (Core's
- * own default, 20, without it). */
+ * own default, 20, without it). `kept` is always a list here; `keptPresent` says whether Core's answer had one, which a
+ * Core from before YN-237 never sends (R-115: such a page says nothing of the older requests it leaves out). */
 export const readRequests = (projectId: string, before?: number, signal?: AbortSignal, limit?: number) => {
   const query = new URLSearchParams();
   if (before) query.set("before", String(before));
@@ -310,6 +356,7 @@ export const readRequests = (projectId: string, before?: number, signal?: AbortS
     ...page,
     requests: page.requests.map(shown),
     kept: (page.kept ?? []).map(shown),
+    keptPresent: Array.isArray(page.kept),
   }));
 };
 

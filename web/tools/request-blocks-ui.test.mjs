@@ -30,6 +30,8 @@ import {createRoot} from 'react-dom/client';
 import {RequestBlockView, ProjectAsks, useAsksUpFront} from ${JSON.stringify(path.join(root, "src/home/RequestBlocks.tsx"))};
 import {ProjectOthers} from ${JSON.stringify(path.join(root, "src/home/ProjectOthers.tsx"))};
 import {pageBlocks} from ${JSON.stringify(path.join(root, "src/home/request-blocks.ts"))};
+import {requestTrail} from ${JSON.stringify(path.join(root, "src/home/RoutingEvents.tsx"))};
+window.requestTrail=requestTrail;
 import {CardAgents} from ${JSON.stringify(path.join(root, "src/home/card-responsible.ts"))};
 import {ReportOpen} from ${JSON.stringify(path.join(root, "src/home/report/report-open.ts"))};
 import {MessageLinks} from ${JSON.stringify(path.join(root, "src/deep-link.ts"))};
@@ -757,23 +759,33 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   assert.equal(b.dataset.group, "doing", "a design delivered is no request done");
   assert.equal(b.querySelector(".request-state"), null, "in progress: its group says it");
   assert.equal(page.text(b.querySelector(".request-bar-label")), "Features done 1/3");
-  const segs = [...b.querySelectorAll(".request-bar-seg")];
+  const segs = [...b.querySelectorAll(".request-bar-cells > .request-bar-seg")];
   assert.deepEqual(segs.map((s) => s.dataset.state), ["merged", "doing", "todo"]);
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "3", "three outcomes, one row of three");
-  const button = b.querySelector(".request-bar");
+  const button = b.querySelector(".request-progress");
   assert.equal(button.getAttribute("aria-label"),
     "Features done 1/3 · 1 merged · install not verified. Contract: merged · install not verified; Core: in progress; View: planned");
   assert.equal(button.getAttribute("aria-expanded"), "false");
+  // R-113 §2.1: the line under the bar, inside its button, names the step in progress; one in progress, no count.
+  assert.ok(button.contains(b.querySelector(".request-bar")));
+  assert.equal(page.text(button.querySelector(".request-bar-now-title")), "Core");
+  assert.equal(button.querySelector(".request-bar-now-more, .request-bar-now-state"), null);
   button.click();
   await tick();
   const dialog = page.document.getElementById(button.getAttribute("aria-controls"));
   assert.ok(dialog && !b.contains(dialog), "the progress list lives outside the card");
   assert.equal(button.getAttribute("aria-expanded"), "true");
-  dialog.querySelectorAll(".request-progress-switch button")[1].click();
-  await tick();
+  // R-113 §2.3 (A): it opens on the outcomes, their list focused, the bar's count its title; no tabs, no recent progress.
+  assert.equal(dialog.querySelector(".request-progress-switch, .request-recent, [aria-pressed]"), null);
+  assert.equal(page.text(dialog.querySelector(".request-progress-title")), "Features done 1/3 · 1 merged · install not verified");
+  assert.equal(page.document.activeElement, dialog.querySelector('.request-progress-content[role="region"]'));
+  assert.equal(page.document.activeElement.getAttribute("aria-label"), "Outcomes");
+  assert.equal(page.text(dialog.querySelector(".request-progress-foot")), "Progress history →");
   const outcomes = [...dialog.querySelectorAll(".request-outcomes li")];
   assert.deepEqual(outcomes.map((item) => [page.text(item.querySelector("strong")), page.text(item.querySelector("div > span"))]), [
     ["Contract", "merged · install not verified"], ["Core", "in progress"], ["View", "planned"]]);
+  assert.deepEqual(outcomes.map((item) => [item.hasAttribute("data-now"), item.getAttribute("aria-current")]),
+    [[false, null], [true, "step"], [false, null]], "what the line names, lit, the current step");
   const first = outcomes[0];
   assert.equal(page.text(first.querySelector("p")), "summary.progress");
   assert.equal(page.text(first.querySelector("a")), "#1121 merged · install not verified");
@@ -781,7 +793,7 @@ test("R-38 unfolded: its bar by outcome, the outcome a segment opens, one next s
   await tick();
   assert.equal(page.document.activeElement, button);
   assert.equal(button.getAttribute("aria-expanded"), "false");
-  assert.equal(page.text(b.querySelector(".request-next")), "NextYN-91 · Design: Core");
+  assert.equal(b.querySelector(".request-next"), null, "R-113 §2.4: the step in progress is the line under the bar, not said again");
   assert.deepEqual([...b.querySelectorAll(".request-block-details .request-evidence section")].map((s) => [s.dataset.evidence, page.text(s.querySelector("h4"))]),
     [["pending", "Merged · install not verified 1"], ["open", "Not merged yet 1"]]);
   assert.deepEqual(page.errors, []);
@@ -827,7 +839,8 @@ test("YN-274 the delivery line under the bar: each PR once, in Yuzuno's words, w
       assert.equal(rows[0].querySelector("a").getAttribute("href"), "https://example.test/pull/1198");
       assert.equal(page.text(rows[1]), t("#1190 Installed", "#1190 已装"));
       assert.equal(rows[1].querySelector(".request-delivery-at"), null, "a merged PR is settled: no read time");
-      assert.match(page.text(now.querySelector(".request-next")), /PR, CI and review$/, "its step in progress, as its author marked it");
+      assert.equal(page.text(now.querySelector(".request-bar-now-title")), "PR, CI and review", "its step in progress, as its author marked it");
+      assert.equal(now.querySelector(".request-next"), null);
       assert.deepEqual(page.errors, []);
     }
     // Green now, waiting for review; a review of an earlier head is no review of this one.
@@ -862,29 +875,102 @@ test("R-64 seven outcomes: five columns, the sixth and seventh in a second row, 
   };
   let b = await render(7);
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5");
-  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((seg) => seg.dataset.state),
+  assert.deepEqual([...b.querySelectorAll(".request-bar-cells > .request-bar-seg")].map((seg) => seg.dataset.state),
     ["done", "doing", "todo", "todo", "todo", "todo", "todo"]);
   const parts = names.map((name, i) => `${name}: ${i === 0 ? "done" : i === 1 ? "in progress" : "planned"}`);
-  assert.equal(b.querySelector(".request-bar").getAttribute("aria-label"), `Done 1/7. ${parts.join("; ")}`,
+  assert.equal(b.querySelector(".request-progress").getAttribute("aria-label"), `Done 1/7. ${parts.join("; ")}`,
     "the button names each step and its state in plan order");
   assert.equal(page.text(b.querySelector(".request-bar-label")), "Done 1/7");
-  assert.match(page.text(b.querySelector(".request-next")), /第二步：写明任务卡计划的步骤名$/);
-  b.querySelector(".request-bar").click();
+  assert.equal(page.text(b.querySelector(".request-bar-now-title")), "第二步：写明任务卡计划的步骤名");
+  b.querySelector(".request-progress").click();
   await tick();
   const menu = page.document.querySelector(".request-progress-menu");
-  menu.querySelectorAll(".request-progress-switch button")[1].click();
-  await tick();
   assert.deepEqual([...menu.querySelectorAll(".request-outcomes strong")].map(page.text), names);
   assert.match(page.text(menu.querySelector(".request-outcomes li:last-child")), /第七步：拒绝超前时间并标明来源.*planned/);
   page.document.body.dispatchEvent(new page.window.Event("pointerdown", { bubbles: true }));
   await tick();
   assert.equal(page.document.querySelector(".request-progress-menu"), null);
   b = await render(11);
-  assert.equal(b.querySelectorAll(".request-bar-seg").length, 11, "eleven of one plan: one cell each, 5 + 5 + 1");
+  assert.equal(b.querySelectorAll(".request-bar-cells > .request-bar-seg").length, 11, "eleven of one plan: one cell each, 5 + 5 + 1");
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5");
   b = await render(5);
   assert.equal(b.querySelector(".request-bar-cells").style.getPropertyValue("--bar-columns"), "5", "five: one row");
   assert.deepEqual(page.errors, []);
+});
+
+// R-113 §2.1–2.4: R-112 as the user saw it, two steps in progress at once, one in each of two tasks' Plans. The line
+// under the bar names the first in plan order, its task's short name before it, and counts the other; with none in
+// progress, the first waiting on a condition, said so, and counts the others waiting; only planned, no line. The popup
+// lights each the line counts, the first the current step, and keyboard leaves it at the bar. The left says the step
+// no more, while a task's condition stays its Next. In both languages.
+test("R-113 the line under the bar: the first step in progress in plan order, the others counted, waiting said; none for a plan only planned", async () => {
+  for (const lang of ["en", "zh"]) {
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const page = mount({ lang, opened: ["r112"] });
+    const plan = (steps) => ({ root: "body", elements: {
+      body: { type: "BriefBody", props: { summary: { lead: "lead", progress: "plan", size: "wide" } }, children: ["lead", "plan"] },
+      lead: { type: "Markdown", props: { text: "Investigating." } }, plan: { type: "Plan", props: { steps } } } });
+    const card = (key, task, shortName, steps) => section(key, "status", `${task} in progress`, 4, { status: { asOf: ago(4), validFor: 3600, stale: false },
+      card: { ...bind(task), task: { ...bind(task).task, shortName } }, body: plan(steps) });
+    const render = async (cards, extra = []) => {
+      page.window.renderPage({ requests: [request(112, 300, "doing", [...cards.map((c) => routed(c, c.card.task.id)), ...extra])], sections: cards });
+      await tick();
+      return page.block(112);
+    };
+    const long = "盘点 14 个模板的字段与文案，并核对每一项在中英文界面里的实际显示与截断位置";
+    let b = await render([
+      card("yn-294", "YN-294", "只读调查", [{ id: "a", text: "Read the dispatch", state: "done" }, { id: "b", text: long, state: "doing" },
+        { id: "c", text: "Write the findings", state: "todo" }]),
+      card("yn-298", "YN-298", "Design", [{ id: "a", text: "Draft the layout", state: "doing" }, { id: "b", text: "Preview", state: "todo" }])]);
+    let line = b.querySelector(".request-progress > .request-bar-now");
+    assert.equal(line.dataset.state, "doing");
+    assert.equal(page.text(line.querySelector(".request-bar-now-title")), `只读调查 · ${long}`,
+      "the first in plan order, named by its task, whole: the style cuts it to the line");
+    assert.equal(page.text(line.querySelector(".request-bar-now-more")), t("· +1 in progress", "· 另 1 项在做"));
+    assert.equal(line.querySelector(".request-bar-now-state"), null);
+    assert.equal(b.querySelector(".request-next"), null, "§2.4: no Next saying the same step");
+    const button = b.querySelector(".request-progress");
+    button.click();
+    await tick();
+    let menu = page.document.querySelector(".request-progress-menu");
+    assert.deepEqual([...menu.querySelectorAll(".request-outcomes li")].map((li) => [li.hasAttribute("data-now"), li.getAttribute("aria-current")]),
+      [[false, null], [true, "step"], [false, null], [true, null], [false, null]], "both in progress lit, the line's the current step");
+    assert.equal(page.document.activeElement, menu.querySelector(".request-progress-content"));
+    // Tab from its last stop, Progress history, leaves it at the bar; so does Shift+Tab from its first, the close button.
+    const key = (init) => page.document.dispatchEvent(new page.window.KeyboardEvent("keydown", { bubbles: true, ...init }));
+    menu.querySelector(".request-progress-foot button").focus();
+    key({ key: "Tab" });
+    await tick();
+    assert.equal(page.document.querySelector(".request-progress-menu"), null);
+    assert.equal(page.document.activeElement, button);
+    button.dispatchEvent(new page.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await tick();
+    menu = page.document.querySelector(".request-progress-menu");
+    assert.ok(menu, "ArrowDown opens it");
+    menu.querySelector(".request-progress-head button").focus();
+    key({ key: "Tab", shiftKey: true });
+    await tick();
+    assert.equal(page.document.querySelector(".request-progress-menu"), null);
+    assert.equal(page.document.activeElement, button);
+    // None in progress: the first waiting on a condition, said so, the other counted; a task's own condition stays its Next.
+    const blocker = "Waiting for the sample machine.";
+    b = await render([card("yn-294", "YN-294", "只读调查", [{ id: "a", text: "Read", state: "done" }, { id: "b", text: "Wait for the sample", state: "blocked" },
+      { id: "c", text: "Wait for the key", state: "blocked" }, { id: "d", text: "Report", state: "todo" }])],
+    [{ ...routed(null, "YN-296"), task: { id: "YN-296", status: "doing", archived: false, blocker } }]);
+    line = b.querySelector(".request-bar-now");
+    assert.equal(line.dataset.state, "blocked");
+    assert.equal(line.querySelector(".request-bar-seg").dataset.state, "blocked");
+    assert.equal(page.text(line.querySelector(".request-bar-now-state")), t("Waiting on a condition ·", "等条件 ·"));
+    assert.equal(page.text(line.querySelector(".request-bar-now-title")), "Wait for the sample", "one Plan: no task name before it");
+    assert.equal(page.text(line.querySelector(".request-bar-now-more")), t("· +1 waiting", "· 另 1 项等条件"));
+    assert.equal(page.text(b.querySelector(".request-next .request-next-text")), blocker, "a condition is still its Next");
+    // Only planned: no line, no empty row.
+    b = await render([card("yn-294", "YN-294", "只读调查", [{ id: "a", text: "Read", state: "todo" }, { id: "b", text: "Report", state: "todo" }])]);
+    assert.ok(b.querySelector(".request-progress"));
+    assert.equal(b.querySelector(".request-bar-now"), null);
+    assert.equal(b.querySelector(".request-progress").children.length, 1, "the bar alone");
+    assert.deepEqual(page.errors, []);
+  }
 });
 
 // YN-249 (R-64 follow-up #1): R-63 and R-64 share one task with a Plan of seven. Its bar is drawn once, under R-63; R-64,
@@ -903,7 +989,7 @@ test("YN-249 a task two requests share: its bar once, under R-63; R-64 says wher
     page.window.renderPage({ requests: [r64, r63], sections: [card] });
     await tick();
     const t = (en, zh) => (lang === "en" ? en : zh);
-    assert.equal(page.block(63).querySelectorAll(".request-bar-seg").length, 7, "the whole Plan under R-63");
+    assert.equal(page.block(63).querySelectorAll(".request-bar-cells > .request-bar-seg").length, 7, "the whole Plan under R-63");
     assert.equal(page.text(page.block(63).querySelector(".request-bar-label")), t("Done 1/7", "完成 1/7"));
     assert.equal(lineOf(page, 63, "source"), null, "R-63 shows the progress itself");
     const b = page.block(64);
@@ -937,8 +1023,9 @@ test("with no Plan, Core's bar from its tasks and PRs, unfolded; with one PR and
   await tick();
   const b = page.block(60);
   assert.ok(b.querySelector('.request-block-now[data-track]'), "Core's bar");
-  assert.deepEqual([...b.querySelectorAll(".request-bar-seg")].map((s) => s.dataset.state), ["available", "doing"]);
-  assert.ok(b.querySelector(".request-bar").getAttribute("aria-label").endsWith("#1301 Slice 1301: usable; #1302 Slice 1302: in progress"));
+  assert.deepEqual([...b.querySelectorAll(".request-bar-cells > .request-bar-seg")].map((s) => s.dataset.state), ["available", "doing"]);
+  assert.ok(b.querySelector(".request-progress").getAttribute("aria-label").endsWith("#1301 Slice 1301: usable; #1302 Slice 1302: in progress"));
+  assert.equal(b.querySelector(".request-bar-now"), null, "R-113 §2.1: Core's bar has no line; its open PR is the delivery line's");
   page.window.renderPage({ requests: [request(60, 300, "doing", [{ ...cards[0], prs: { items: [pull(1301, "merged", true)] } }])], sections: [one] });
   await tick();
   assert.equal(page.block(60).querySelector(".request-bar-seg"), null);
@@ -979,11 +1066,12 @@ test("YN-245 no line above the bar says the summary may be out of date; the bar,
       assert.equal(b.querySelector(".request-stale"), null, `R-${n}`);
       assert.doesNotMatch(page.text(b), BANNER, `R-${n}`);
       const now = b.querySelector(".request-block-now");
-      assert.deepEqual([...now.children].map((el) => el.className), ["request-headline", "request-bar"]);
+      assert.deepEqual([...now.children].map((el) => el.className), ["request-headline", "request-progress"]);
       assert.equal(now.firstElementChild.firstElementChild, lineOf(page, n, "now"), `R-${n}: progress comes first`);
-      assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: written before what came after, dimmed as before`);
-      assert.equal(b.querySelectorAll(".request-bar-seg").length, 2, `R-${n}`);
-      assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}: its next step`);
+      assert.ok(now.querySelector(".request-progress").hasAttribute("data-dim"), `R-${n}: written before what came after, dimmed as before, its line too`);
+      assert.equal(b.querySelectorAll(".request-bar > .request-bar-cells > .request-bar-seg").length, 2, `R-${n}`);
+      assert.equal(page.text(now.querySelector(".request-bar-now-title")), n === 41 ? "Export CSV" : "Import CSV", `R-${n}: its step in progress`);
+      assert.equal(now.querySelector(".request-next"), null, `R-${n}`);
     }
     assert.equal(page.text(page.block(41).querySelector(".request-bar-label")), t("Features done 0/2", "功能已完成 0/2"));
     // The follow-up and the project's reply, readable unfolded, whichever way the block draws them.
@@ -1029,7 +1117,7 @@ test("R-68 passive requests show the condition while Details keeps the full reco
     const details = b.querySelector(".request-block-body");
     assert.equal(summary(), R14_BLOCKER);
     assert.equal(b.querySelectorAll(".request-next").length, 1);
-    details.querySelector(".request-bar").click();
+    details.querySelector(".request-progress").click();
     await tick();
     assert.deepEqual([...page.document.querySelectorAll(".request-outcomes strong")].map(page.text),
       ["#1040 Deliver once", "#1042 Read state once", "#1047 Continue after the list"]);
@@ -1086,8 +1174,8 @@ test("R-68 folded, a Plan's bar and next step show, dimmed as before; no line re
   for (const n of [41, 42]) {
     const now = page.block(n).querySelector(".request-block-now:not([data-track])");
     assert.ok(now, `R-${n}: its Plan's bar, folded`);
-    assert.ok(now.querySelector(".request-bar").hasAttribute("data-dim"), `R-${n}: dimmed as before`);
-    assert.match(page.text(now.querySelector(".request-next")), n === 41 ? /Export CSV$/ : /Import CSV$/, `R-${n}`);
+    assert.ok(now.querySelector(".request-progress").hasAttribute("data-dim"), `R-${n}: dimmed as before`);
+    assert.equal(page.text(now.querySelector(".request-bar-now-title")), n === 41 ? "Export CSV" : "Import CSV", `R-${n}`);
   }
   // R-7 to R-11 have no bar: nothing is drawn for them.
   page.window.renderPage(fixtures());
@@ -1117,6 +1205,7 @@ test("R-68 folded, a Plan's bar and next step show, dimmed as before; no line re
   assert.ok(accept.querySelector('.request-block-action[data-action="confirm"]'));
   assert.equal(page.text(accept.querySelector(".request-block-now .request-bar-label")), "Done 2/2");
   assert.equal(accept.querySelector(".request-next"), null, "no Next saying Confirm done again");
+  assert.equal(accept.querySelector(".request-bar-now"), null, "R-113 §2.1: all done, no line under the bar, no empty row");
   const joined = page.block(51);
   assert.equal(page.text(joined.querySelector(".request-block-now .request-bar-label")), "Done 0/2");
   assert.match(page.text(lineOf(page, 51, "ask")), /Which format\?/);
@@ -1196,8 +1285,8 @@ test("R-55: the older status marked before the follow-up, a planned step, not de
     page.block(60).querySelector('.request-block-foot > .request-block-more[data-view="cards"]').click();
     await tick();
     assert.equal(page.text(page.block(60).querySelector(".request-bar-label")), t("Done 1/3", "完成 1/3"));
-    const bar = page.block(60).querySelector(".request-bar");
-    assert.equal(bar.querySelector(".request-bar-seg:last-child").dataset.state, "todo");
+    const bar = page.block(60).querySelector(".request-progress");
+    assert.equal(bar.querySelector(".request-bar-cells > .request-bar-seg:last-child").dataset.state, "todo");
     assert.ok(bar.getAttribute("aria-label").endsWith(t("Windows check: planned", "Windows check：计划")));
     const planned = page.block(60).querySelector('.request-details li[data-plan][data-state="todo"]');
     assert.match(page.text(planned), t(/^Windows check — planned/, /^Windows check — 计划/));
@@ -1844,43 +1933,76 @@ test("R-87 an older Core without the read: the conversation as before, its Done 
   assert.deepEqual(page.errors, []);
 });
 
-test("R-105 the progress popup reads its own records on demand and opens the same conversation", async () => {
+// R-113 §2.3 (A): the popup reads nothing; its foot opens the request's conversation landed on its newest progress, the
+// one its first look shows, else the last there, once its tasks' updates are read; with none to read, on the conversation.
+test("R-113 the popup's Progress history opens the conversation landed on its newest progress; an older Core, on the list", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const reads = [];
+    page.window.fetch = async (url) => {
+      reads.push(String(url));
+      const body = { items: [
+        { task: "YN-231", kind: "progress", seq: 1, text: "First version", at: ago(10), by: desk },
+        { task: "YN-231", kind: "progress", seq: 2, text: "CSV verified", at: ago(2), by: designer },
+      ], more: [{ task: "YN-231" }] };
+      return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
+    };
+    page.window.renderPage(yn245());
+    await tick();
+    const history = () => reads.filter((url) => url.endsWith("/updates"));
+    const button = page.block(41).querySelector(".request-progress");
+    const popup = () => page.document.querySelector(".request-progress-menu");
+    button.click();
+    await tick();
+    assert.deepEqual(history(), [], "opening the popup reads nothing");
+    const foot = popup().querySelector(".request-progress-foot button.talk-link");
+    assert.equal(page.text(foot), lang === "en" ? "Progress history →" : "查看进展记录 →");
+    foot.click();
+    await tick(60);
+    assert.equal(popup(), null);
+    assert.equal(history().length, 1);
+    assert.match(history()[0], /\/projects\/p1\/requests\/41\/updates$/);
+    const landed = page.block(41).querySelector('.request-thread > li[data-who="progress"][data-update="progress:YN-231:2"]');
+    assert.ok(landed, "its newest progress is in the conversation");
+    assert.equal(page.document.activeElement, landed, "landed on its newest progress");
+    assert.ok(landed.hasAttribute("data-focus"));
+    assert.equal(page.block(41).querySelectorAll(".request-thread [data-focus]").length, 1, "only it is marked, not the request's words");
+    assert.equal(page.block(42).querySelector(".request-thread"), null);
+    assert.deepEqual(page.errors, []);
+  }
+  // The entry its first look's Now shows, when Core gives one: that one, though a later one is listed.
   const page = mount();
-  const reads = [];
-  page.window.fetch = async (url) => {
-    reads.push(String(url));
+  const data = yn245();
+  const [card41] = data.sections;
+  page.window.fetch = async () => {
     const body = { items: [
-      { task: "YN-231", kind: "progress", seq: 1, text: "First version", at: ago(10), by: desk },
-      { task: "YN-231", kind: "progress", seq: 2, text: "CSV verified", at: ago(2), by: designer },
-    ], more: [{ task: "YN-231" }] };
+      { task: "YN-231", kind: "status", sectionId: card41.id, key: card41.key, version: card41.version, title: card41.title,
+        lead: "Exporting.", at: card41.updatedAt, by: designer },
+      { task: "YN-231", kind: "progress", seq: 2, text: "JSON started", at: ago(1), by: desk },
+    ], more: [] };
     return { ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) };
   };
-  page.window.renderPage(yn245());
+  page.window.renderPage(data);
   await tick();
-  const history = () => reads.filter((url) => url.endsWith("/updates"));
-  assert.deepEqual(history(), []);
-  const button = page.block(41).querySelector(".request-bar");
-  const popup = () => page.document.querySelector(".request-progress-menu");
-  button.click();
+  page.block(41).querySelector(".request-progress").click();
   await tick();
-  assert.equal(history().length, 1);
-  assert.match(history()[0], /\/projects\/p1\/requests\/41\/updates$/);
-  const panel = popup();
-  assert.deepEqual([...panel.querySelectorAll(".request-recent li p")].map(page.text),
-    ["CSV verified", "First version", "Earlier records are on the task"]);
-  assert.equal(panel.querySelectorAll(".request-recent time").length, 2, "no invented time on the continuation");
-  assert.equal(page.document.activeElement, panel.querySelector("button"));
-  page.document.body.dispatchEvent(new page.window.Event("pointerdown", { bubbles: true }));
+  page.document.querySelector(".request-progress-foot button").click();
+  await tick(60);
+  const now = page.block(41).querySelector(".request-thread > li[data-now]");
+  assert.equal(now?.dataset.update, `status:${card41.id}:${card41.version}`, "its first look's Now, marked in the conversation");
+  assert.ok(page.block(41).querySelector('.request-thread > li[data-update="progress:YN-231:2"]'), "a later progress is listed too");
+  assert.equal(page.document.activeElement, now, "landed on the progress its first look shows, not the later one");
+  // An older Core without the read: the conversation itself.
+  const old = mount();
+  old.window.fetch = async () => ({ ok: false, status: 404, json: async () => ({ error: "not found" }), text: async () => "not found" });
+  old.window.renderPage(yn245());
   await tick();
-  assert.equal(popup(), null);
-  button.click();
+  old.block(41).querySelector(".request-progress").click();
   await tick();
-  popup().querySelector("button.talk-link").click();
-  await tick();
-  assert.equal(popup(), null);
-  assert.equal(page.document.activeElement, page.block(41).querySelector('.request-thread [data-reply="1"]'));
-  assert.equal(page.block(42).querySelector(".request-thread"), null);
-  assert.deepEqual(page.errors, []);
+  old.document.querySelector(".request-progress-foot button").click();
+  await tick(60);
+  assert.equal(old.document.activeElement, old.block(41).querySelector("ol.request-thread"));
+  assert.deepEqual([...page.errors, ...old.errors], []);
 });
 
 test("R-105 one panel keeps previews, earlier delivery, and the user's original and follow-up inputs distinct", async () => {
@@ -1919,4 +2041,180 @@ test("R-105 one panel keeps previews, earlier delivery, and the user's original 
   await tick();
   assert.equal(page.document.activeElement, block.querySelector('[data-thread-item="reply:1"]'));
   assert.deepEqual(page.errors, []);
+});
+
+// R-124: Core closes a question answered as one, or the one setting a request asked for, on its own (state "done" with
+// autoClosed). Its block says so, with when Core closed it, never as the user's confirmation, whatever an earlier round's
+// confirmedAt says; the user's own confirmation and an older Core's requests read as before. The same short answer is
+// said once in the first look, closed on its own or still to confirm (never told apart by autoClosed); different answers,
+// follow-ups, Confirm done and the conversation stay.
+function r124() {
+  id = 1240;
+  const desk1 = { agentId: "d", name: "Dev Lead" };
+  const answerRoute = (n, minutes) => ({ kind: "answer", index: 0, request: n, at: ago(minutes), state: "done", why: "One line answers it", by: desk1,
+    to: null, task: null, cardKey: null, sectionId: null });
+  const asked = (n, minutes, state, note, extra = {}) => request(n, minutes, state, [], {
+    notes: [{ note, by: desk, at: ago(minutes - 2) }], routes: [answerRoute(n, minutes - 2)], ...extra });
+  const SET = "New design executors use high effort; existing ones are unchanged.";
+  const LA = "From now on new LA executors default to Auto; existing ones are unchanged.";
+  const setCard = (key, task, title) => section(key, "status", title, 60, { status: { asOf: ago(60), validFor: 3600, stale: false },
+    card: { ...bind(task, "done", null), placeholder: true } });
+  const card42 = setCard("yn-12", "YN-12", "Design template: high effort");
+  const card43 = setCard("yn-13", "YN-13", "LA executors: Auto by default");
+  const card49 = setCard("yn-15", "YN-15", "Design template: fast tier");
+  const card48 = section("yn-14", "status", "Switching the export default to Excel", 5, { status: { asOf: ago(5), validFor: 3600, stale: false }, card: bind("YN-14") });
+  const said = (card, task, text, progress) => ({ ...routed(card, task, "done", null, [{ kind: "answer", title: "Set", text }], 20),
+    task: { id: task, status: "done", archived: false, ...(progress ? { progress, progressAt: ago(15) } : {}) } });
+  const ended = (task, card) => [{ kind: "done", task, status: "done", at: ago(20), cardSectionId: card.id, title: card.title }];
+  const followUp = (n, minutes, text) => ({ n, text, textBlocks: null, images: [], files: [], at: ago(minutes), messageId: `f${n}`,
+    deliveredTo: [{ agentId: "d", delivery: "accepted" }] });
+  const requests = [
+    asked(41, 40, "done", "Settings → Export; files are named by date.", { confirmedAt: null, autoClosed: { at: ago(38), kind: "answer" } }),
+    request(42, 70, "done", [said(card42, "YN-12", SET, SET)], { lines: ended("YN-12", card42),
+      autoClosed: { at: ago(20), kind: "setting", task: "YN-12", setting: { kind: "executorTemplate", version: 33, template: "design" } } }),
+    request(43, 70, "ended", [said(card43, "YN-13", LA, LA)], { lines: ended("YN-13", card43), autoClosed: null }),
+    asked(44, 400, "done", "Settings → Export.", {
+      replies: [followUp(1, 100, "What is the file named?")],
+      notes: [{ note: "Settings → Export.", by: desk, at: ago(398) }, { note: "By date, such as 2026-12-24.csv.", by: desk, at: ago(90), replyTo: [1], answerOnly: true }],
+      confirmedAt: ago(250), autoClosed: { at: ago(90), kind: "answer" } }),
+    asked(45, 30, "done", "The build takes about ten minutes.", { confirmedAt: ago(10), autoClosed: null }),
+    asked(46, 30, "answered", "Tests are included."),
+    asked(47, 600, "done", "Yes, on both.", { confirmedAt: ago(500) }),
+    asked(48, 300, "doing", "Both are there.", { cards: [routed(card48, "YN-14")], replies: [followUp(1, 60, "Make Excel the default")], autoClosed: null }),
+    request(49, 70, "ended", [said(card49, "YN-15", "The design template now uses the fast tier.", null)], { lines: ended("YN-15", card49), autoClosed: null }),
+  ];
+  return { requests, sections: [card42, card43, card48, card49], SET, LA };
+}
+
+test("R-124 closed on its own is said so with Core's time, never as yours; one answer once; Confirm done and history stay", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const t = (en, zh) => (lang === "en" ? en : zh);
+    const data = r124();
+    page.window.renderPage(data);
+    await tick();
+    const b = page.block;
+    const meta = (n) => b(n).querySelector(".request-block-fact-meta");
+    const settled = (n) => page.text(b(n).querySelector(".request-block-settle"));
+    const when = (n) => meta(n)?.querySelector("time")?.getAttribute("datetime") ?? null;
+    const times = (n, words) => page.text(look(page, n)).split(words).length - 1;
+    const closedAt = (n) => data.requests.find((r) => r.n === n).autoClosed.at;
+    const confirmedAt = (n) => data.requests.find((r) => r.n === n).confirmedAt;
+    const confirm = (n) => b(n).querySelector('.request-block-action[data-action="confirm"]');
+    // A question answered as one: its answer, closed on its own when Core closed it; no task said to have ended.
+    assert.equal(page.text(b(41).querySelector(".request-block-fact-line")), t("The project answered: Settings → Export; files are named by date.",
+      "项目答复：Settings → Export; files are named by date."));
+    assert.equal(settled(41), t("Closed on its own", "已自动结束"));
+    assert.equal(when(41), closedAt(41));
+    assert.equal(times(41, "files are named by date"), 1);
+    // The one setting asked for: its short answer once, the same words of its task's progress not again; when Core closed it.
+    assert.equal(settled(42), t("Closed on its own", "已自动结束"));
+    assert.equal(when(42), closedAt(42));
+    assert.equal(times(42, data.SET), 1, "the delivery says it; the progress in the same words is not said again");
+    // The same answer Core did not close (a multi-step setting): once, still yours to confirm, Follow up beside it.
+    assert.equal(times(43, data.LA), 1);
+    assert.ok(confirm(43), "Confirm done stays");
+    assert.equal(b(43).querySelector(".request-block-settle"), null, "its state and Confirm done say it waits for you");
+    assert.equal(b(43).dataset.group, "needs");
+    // Confirmed in an earlier round, then a question answered as one: closed on its own now, at Core's time, never the
+    // earlier confirmation; the follow-up and its reply, a different answer, stay.
+    assert.equal(settled(44), t("Closed on its own", "已自动结束"));
+    assert.equal(when(44), closedAt(44));
+    assert.notEqual(when(44), confirmedAt(44));
+    assert.match(page.text(lineOf(page, 44, "follow")), /What is the file named\?/);
+    assert.equal(times(44, "By date, such as 2026-12-24.csv."), 1);
+    // The user's own confirmation, on this Core and an older one, as before: when they confirmed it.
+    for (const n of [45, 47]) {
+      assert.equal(settled(n), t("Confirmed by you", "你已确认"), `R-${n}`);
+      assert.equal(when(n), confirmedAt(n), `R-${n}`);
+    }
+    assert.match(page.text(b(45).querySelector(".request-block-fact-line")), /about ten minutes/, "a confirmed answer keeps its words");
+    // An older Core's answered one, a failed or not taken setting: Confirm done, in Needs you.
+    for (const n of [46, 49]) {
+      assert.ok(confirm(n), `R-${n}`);
+      assert.equal(b(n).dataset.group, "needs", `R-${n}`);
+    }
+    // A follow-up that became work: in progress, nothing settled.
+    assert.equal(b(48).dataset.group, "doing");
+    assert.equal(b(48).querySelector(".request-block-settle"), null);
+    for (const n of [41, 42, 44]) {
+      assert.equal(confirm(n), null, `R-${n}: nothing to confirm`);
+      assert.equal(b(n).dataset.group, "done", `R-${n}`);
+    }
+    assert.doesNotMatch(page.text(b(41)) + page.text(b(42)) + page.text(b(44)), /Confirmed by you|你已确认/);
+    // Its conversation keeps the answer (R-124: the result stays in the request's history).
+    b(41).querySelector('.request-block-more[data-view="thread"]').click();
+    await tick();
+    assert.match(page.text(b(41).querySelector(".request-block-body")), /files are named by date/);
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-124 closed on its own keeps the foot's Follow up, never Confirm done; the user's own, an older Core's and read-only as before", async () => {
+  for (const lang of ["en", "zh"]) {
+    const page = mount({ lang });
+    const data = r124();
+    page.window.renderPage(data);
+    await tick();
+    page.window.calls.length = 0;
+    const foot = (n) => page.block(n).querySelector(".request-block-foot .request-block-follow");
+    const actions = (n) => [...page.block(n).querySelectorAll(".request-block-action")].map((b) => b.dataset.action);
+    for (const n of [41, 42, 44]) {
+      assert.ok(foot(n), `R-${n}: its foot's Follow up`);
+      assert.equal(page.text(foot(n)), lang === "en" ? "↩ Follow up" : "↩ 追问", `R-${n}`);
+      assert.equal(foot(n).getAttribute("aria-label"), lang === "en" ? `Follow up: R-${n}` : `追问：R-${n}`, `R-${n}`);
+      assert.deepEqual(actions(n), [], `R-${n}: no Confirm done`);
+      assert.equal(page.block(n).dataset.group, "done", `R-${n}`);
+    }
+    // The user's own confirmation, an older Core's done: no way in it did not have; still to confirm, its Follow up beside
+    // Confirm done, not twice.
+    for (const n of [45, 47]) assert.equal(foot(n), null, `R-${n}`);
+    for (const n of [43, 46, 49]) {
+      assert.equal(foot(n), null, `R-${n}`);
+      assert.deepEqual(actions(n), ["confirm", "follow"], `R-${n}`);
+    }
+    // Pressed, it asks the composer to follow that request up and nothing else: nothing confirmed, the block as it was.
+    foot(42).click();
+    await tick();
+    assert.deepEqual(page.calls(), [{ action: "follow", n: 42, key: null }]);
+    assert.equal(page.block(42).dataset.group, "done");
+    assert.equal(page.text(page.block(42).querySelector(".request-block-settle")), lang === "en" ? "Closed on its own" : "已自动结束");
+    // Followed up (Core keeps it on R-41, its answer taken back): in progress, the earlier round's closed mark gone; answered
+    // again as a question only, closed on its own again at that answer's time.
+    const r41 = data.requests.find((r) => r.n === 41);
+    const asked = { n: 1, text: "Per project too?", textBlocks: null, images: [], files: [], at: ago(5), messageId: "f41",
+      deliveredTo: [{ agentId: "d", delivery: "accepted" }] };
+    const reopened = { ...r41, state: "waiting", autoClosed: null, replies: [asked] };
+    const at41 = (r) => ({ ...data, requests: data.requests.map((one) => (one.n === 41 ? r : one)) });
+    page.window.renderPage(at41(reopened));
+    await tick();
+    assert.equal(page.block(41).dataset.group, "doing");
+    assert.equal(page.block(41).querySelector(".request-block-settle"), null);
+    assert.ok(foot(41), "its follow-up waits: Follow up as for any request going");
+    const again = { ...reopened, state: "done", autoClosed: { at: ago(2), kind: "answer" },
+      notes: [...r41.notes, { note: "Yes, per project too.", by: desk, at: ago(2), replyTo: [1], answerOnly: true }] };
+    page.window.renderPage(at41(again));
+    await tick();
+    assert.equal(page.block(41).dataset.group, "done");
+    assert.equal(page.text(page.block(41).querySelector(".request-block-settle")), lang === "en" ? "Closed on its own" : "已自动结束");
+    assert.equal(page.block(41).querySelector(".request-block-fact-meta time")?.getAttribute("datetime"), again.autoClosed.at);
+    assert.ok(foot(41));
+    // Read-only: no Follow up.
+    page.window.renderPage({ ...data, readOnly: true });
+    await tick();
+    for (const n of [41, 42, 44]) assert.equal(foot(n), null, `R-${n} read-only`);
+    assert.deepEqual(page.errors, []);
+  }
+});
+
+test("R-124 the request's trail keeps the user's confirmation at its time and Core's closing apart", async () => {
+  const page = mount();
+  const data = r124();
+  // Read out of the page's realm, so its arrays compare as plain values.
+  const trail = (n) => JSON.parse(JSON.stringify(page.window.requestTrail(data.requests.find((r) => r.n === n)).map((e) => [e.kind, e.at])));
+  const r44 = data.requests.find((r) => r.n === 44);
+  assert.deepEqual(trail(44).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["confirmed", r44.confirmedAt], ["closed", r44.autoClosed.at]]);
+  assert.deepEqual(trail(41).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["closed", data.requests[0].autoClosed.at]]);
+  assert.deepEqual(trail(45).filter(([kind]) => kind === "confirmed" || kind === "closed").map(([kind]) => kind), ["confirmed"]);
+  assert.deepEqual(trail(43).filter(([kind]) => kind === "confirmed" || kind === "closed"), []);
 });

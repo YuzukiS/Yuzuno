@@ -39,6 +39,13 @@
   /* The whole pane; the layout below follows its width, not the window's. */
   container: home / inline-size;
 }
+/* While a selecting drag holds its words (selection-hold.ts, YN-299), that
+   hold keeps them in place; the browser's anchoring waits, so one change is
+   never corrected twice. */
+.home-view.is-holding-selection,
+.home-report.is-holding-selection {
+  overflow-anchor: none;
+}
 /* One column (YN-86 §2.1): what needs you, answered here, only while
    something does; then the projects, each the way to its page
    (project-list.css, R-70); then My widgets, Yuzuno's own watch over its
@@ -2796,4 +2803,52 @@ fieldset.home-ask-options {
 }
 .home-needs-more[open] > .home-section {
   border: 0;
+}
+/* R-112 M9: a lead's proposal of one dispatch's model, whole above its answer, in the Ask's attention tone. */
+.home-designation {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border: 1px dashed color-mix(in srgb, var(--home-attention) 55%, var(--line));
+  border-radius: 8px;
+}
+.home-designation-head {
+  margin: 0;
+  color: var(--home-attention-ink);
+  font-weight: 600;
+}
+.home-designation-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 12px;
+  margin: 0;
+}
+.home-designation-facts > div {
+  display: contents;
+}
+.home-designation-facts dt {
+  color: var(--home-ink-2);
+}
+.home-designation-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.home-designation[data-expired] [data-fact="until"] dd,
+.home-designation-expired {
+  color: var(--home-error-ink);
+}
+.home-designation .home-note {
+  display: block;
+  margin: 0;
+}
+@media (max-width: 520px) {
+  .home-designation-facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+  .home-designation-facts dd {
+    margin-bottom: 4px;
+  }
 }

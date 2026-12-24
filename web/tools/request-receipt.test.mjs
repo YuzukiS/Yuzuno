@@ -46,3 +46,20 @@ test("a receipt from a Core before R-86 shows neither", () => {
   assert.deepEqual(requestLines({ task: { id: "T-1" } }, "en"), []);
   assert.equal(mailLine({ task: { id: "T-1" } }, "en"), null);
 });
+
+// R-124: Core closed the request on its own (receipt.rs `closed`, with `autoClosed`): said so, never as the user's
+// confirmation, and a follow-up reopens it; a Core before it sends no `closed` and reads as before.
+test("a request closed on its own says so, never as confirmed by the user", () => {
+  const closed = { n: 9, delivered: true, acceptable: false, confirmed: false, closed: true, deliveredAt: "t",
+    autoClosed: { at: "t", kind: "setting", task: "YN-9", setting: { kind: "executorTemplate", version: 33, template: "design" } },
+    waitingOn: [], next: null };
+  assert.deepEqual(requestLines({ requests: [closed, { ...closed, n: 10, delivered: false }] }, "zh-Hans"), [
+    { label: "R-9", value: "本次算新交付 · 已自动结束，无需你确认；追问会重新打开" },
+    { label: "R-10", value: "本次不算新交付 · 已自动结束，无需你确认；追问会重新打开" },
+  ]);
+  assert.deepEqual(requestLines({ requests: [closed] }, "en"),
+    [{ label: "R-9", value: "delivered now · closed on its own, nothing for you to confirm; a follow-up reopens it" }]);
+  const { closed: _, autoClosed: __, ...older } = closed;
+  assert.deepEqual(requestLines({ requests: [{ ...older, acceptable: true }] }, "en"),
+    [{ label: "R-9", value: "delivered now · waits for your Confirm done" }]);
+});

@@ -39,6 +39,10 @@ const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
 const report = { task: "YN-212", slice: "W3", engine, runs: [], posts: [], unexpected: [], errors: [] };
 const HOST = "localhost:47398";
+// R-7's Asks up front (W5): since YN-287 the first one, answerable where it stands, is in the first look's "Needs you"
+// line, the others in the open block's cards view as before. Read only in the cards view, the first look's Ask was
+// missed, and the check failed as "asked: asks [] for ['yn-181/sign']" on main as on this branch.
+const UP_FRONT = '.request-look-line[data-look="ask"] .request-look-card, .request-block-asks';
 const PROJECT = "p-next";
 const NOW = Date.now();
 const at = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
@@ -315,7 +319,7 @@ async function check(run) {
     await (locator ?? page).screenshot({ path: join(output, file) });
     result.shots.push(file);
   };
-  const read = () => page.evaluate(() => {
+  const read = () => page.evaluate((UP_FRONT) => {
     const block = (n) => document.querySelector(`[data-request-block="${n}"]`);
     const r7 = block(7);
     const view = document.querySelector(".home-view");
@@ -328,14 +332,14 @@ async function check(run) {
       actions: [...r7.querySelectorAll(".request-block-action")].map((el) => el.textContent.trim()),
       settle: r7.querySelector(".request-block-settle")?.textContent.trim() ?? null,
       delivered: r7.querySelectorAll(".request-block-delivered li").length,
-      asks: [...r7.querySelectorAll(".request-block-asks [data-section-key]")].map((el) => el.dataset.sectionKey),
+      asks: [...r7.querySelectorAll(UP_FRONT.split(", ").map((up) => `${up} [data-section-key]`).join(", "))].map((el) => el.dataset.sectionKey),
       words: document.body.innerText.split("Mac 版也要能在应用里更新").length - 1,
       pageWidth: document.scrollingElement.scrollWidth, innerWidth,
       viewWidth: view.scrollWidth, viewClient: view.clientWidth,
       dock: !!document.querySelector(".home-dock .project-talk-compose"),
       wider: [...document.querySelectorAll(".request-block, .request-block *")].filter((el) => el.getBoundingClientRect().right > view.getBoundingClientRect().right + 1).length,
     };
-  });
+  }, UP_FRONT);
   try {
     for (const stage of ["asked", "approved", "working", "result", "confirmed"]) {
       await open(stage);
@@ -354,7 +358,7 @@ async function check(run) {
     // W5: R-7's Ask in its first look, answerable there; nothing opened, the focus not taken.
     await open("asked");
     const askId = `home-section-${PROJECT}-yn-181/sign`;
-    const ask = page.locator(`[data-request-block="7"] .request-block-asks [id="${askId}"]`);
+    const ask = page.locator(`[data-request-block="7"] :is(${UP_FRONT}) [id="${askId}"]`);
     await ask.waitFor({ timeout: 10_000 });
     await page.waitForTimeout(300);
     const first = await page.evaluate((id) => {
@@ -423,7 +427,7 @@ async function check(run) {
     // above it may change (a phone's header loses a row when "1 needs you" goes), and an Ask folded to its short form
     // near the page's end lowers how far the page scrolls; either moves the page, not the block. Where it is on the
     // screen is recorded beside: scroll anchoring keeps it there when the page above changes out of view.
-    const placed = () => page.evaluate((id) => {
+    const placed = () => page.evaluate(({ id, UP_FRONT }) => {
       const view = document.querySelector(".home-view");
       const r7 = document.querySelector('[data-request-block="7"]');
       const ask = document.getElementById(id);
@@ -433,9 +437,9 @@ async function check(run) {
         group: r7.closest(".request-group")?.dataset.group ?? null,
         screen: Math.round(r7.getBoundingClientRect().top),
         page: Math.round(r7.getBoundingClientRect().top - view.getBoundingClientRect().top + view.scrollTop),
-        upFront: !!r7.querySelector(`.request-block-asks [id="${id}"]`), cards: document.querySelectorAll(`[id="${id}"]`).length,
+        upFront: !!r7.querySelector(`:is(${UP_FRONT}) [id="${id}"]`), cards: document.querySelectorAll(`[id="${id}"]`).length,
       };
-    }, askId);
+    }, { id: askId, UP_FRONT });
     const before = await placed();
     await ask.getByRole("button", { name: w.submit, exact: true }).click();
     // Replied: the reply block until Home's read has the reply, then the answer card with it (AskReply.tsx); a quick

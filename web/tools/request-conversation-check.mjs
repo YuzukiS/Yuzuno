@@ -10,11 +10,13 @@
 // At 1360 px with the mouse and the keyboard, and on a 390 px phone by touch (a pinch in the viewer), in Chinese and in
 // English. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-conversation-check.mjs
-// Add --cards to exercise the R-105 progress popup and outputs on the same real page, or --stage-checks for R-107's
-// checks and decisions on a report (stage-check-cases.mjs).
+// Add --cards to exercise the R-105 progress popup and outputs on the same real page, --stage-checks for R-107's
+// checks and decisions on a report (stage-check-cases.mjs), or --reply-details for R-118's whole answers under the
+// front desk's notes (reply-detail-cases.mjs).
 import assert from "node:assert/strict";
 import { addCardCases, cardRuns, checkCards } from "./request-card-cases.mjs";
 import { addStageCases, checkStages, stageAgents, stageRoute, stageRuns } from "./stage-check-cases.mjs";
+import { addReplyCases, checkReplies, replyRuns } from "./reply-detail-cases.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -29,7 +31,8 @@ const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
 const cards = process.argv.includes("--cards");
 const stages = process.argv.includes("--stage-checks");
-const report = { task: stages ? "YN-290" : cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], writes: [], unexpected: [], errors: [] };
+const replies = process.argv.includes("--reply-details");
+const report = { task: replies ? "YN-298" : stages ? "YN-290" : cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], writes: [], unexpected: [], errors: [] };
 const HOST = "localhost:47399";
 let now = Date.now();
 const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
@@ -183,7 +186,7 @@ const near = (a, b, slack, what) => assert.ok(Math.abs(a - b) <= slack, `${what}
 const touch = (cdp, type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-const runs = stages ? stageRuns : cards ? cardRuns : [
+const runs = replies ? replyRuns : stages ? stageRuns : cards ? cardRuns : [
   { name: "zh-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "zh-Hans" },
   { name: "en-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "en" },
   { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
@@ -195,14 +198,14 @@ try {
     try {
       await check(run);
     } catch (error) {
-      if (!cards && !stages) throw error;
+      if (!cards && !stages && !replies) throw error;
       report.errors.push(`${run.name}: ${error.stack}`);
       console.error(run.name, error);
     }
   }
 } finally {
   await browser.close();
-  await writeFile(join(output, stages ? "stage-checks.json" : cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(output, replies ? "reply-details.json" : stages ? "stage-checks.json" : cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
@@ -224,14 +227,34 @@ async function check(run) {
     colorScheme: run.theme ?? (run.language === "en" ? "dark" : "light"), reducedMotion: "reduce",
     ...(run.phone ? { isMobile: true, hasTouch: true } : {}),
   });
-  await context.addInitScript((language) => {
+  await context.addInitScript(({ language, stream }) => {
     if (window !== window.top) return;
     window.EventSource = class { close() {} };
+    if (stream) {
+      // --reply-details: Core's live stream, played by the check as in home-selection-check.mjs: `__fire(event)` sends
+      // one message to every open stream, so Home reads again as a live Workspace makes it.
+      const streams = new Set();
+      let id = 0;
+      window.EventSource = class {
+        constructor(url) {
+          this.url = url;
+          this.readyState = 0;
+          streams.add(this);
+          setTimeout(() => { this.readyState = 1; this.onopen?.(); }, 0);
+        }
+        addEventListener() {}
+        close() { this.readyState = 2; streams.delete(this); }
+      };
+      window.__fire = (event) => {
+        for (const one of streams) one.onmessage?.({ data: JSON.stringify(event), lastEventId: String(++id) });
+      };
+    }
     localStorage.setItem("yuzuno.language", JSON.stringify({ language }));
     localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "system" }));
-  }, run.language);
+  }, { language: run.language, stream: replies });
   const d = data();
   if (cards) addCardCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
+  if (replies) addReplyCases(d, { section, request, node, follow, desk, bind, who, ownerOf, at });
   if (stages) {
     stageAgents(agents, base);
     addStageCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
@@ -275,6 +298,7 @@ async function check(run) {
     if (path === "/api/projects/p-dev/front-desk") return route.fulfill({ json: { version: 1, agentId: "l", effectiveAgentId: "l" } });
     if (path === "/api/projects/p-dev/requests") {
       if (url.searchParams.get("before")) return route.fulfill({ json: { requests: [], hasMore: false } });
+      if (replies) report.reads.push({ run: run.name, requests: true });
       return route.fulfill({ json: d.requests });
     }
     const json = {
@@ -339,6 +363,11 @@ async function check(run) {
     await block(87).waitFor({ timeout: 15_000 });
     await page.waitForTimeout(500);
 
+    if (replies) {
+      await checkReplies({ run, page, block, tap, shot, result, pass: (what, facts) => pass(run, what, facts),
+        reads: () => report.reads.filter((r) => r.run === run.name && r.requests).length });
+      return;
+    }
     if (cards) {
       await checkCards({ run, page, block, tap, shot, result, reads: report.reads, pass: (what) => pass(run, what) });
       return;

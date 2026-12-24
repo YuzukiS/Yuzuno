@@ -35,6 +35,8 @@ import { useReportOpen } from "./report/report-open";
 import { reportText } from "./report/report-text";
 import type { AskNote, Section } from "./types";
 import { CleanupApprovalNote, cleanupOptionView, useCleanupApproval } from "./cleanup-approval";
+import { proposalOf } from "../designation";
+import { answeredByChoice, proposalText, useProposalExpired } from "./DesignationProposal";
 import { Tip, TipText } from "../Tip";
 
 type ReplyContext = {
@@ -802,9 +804,20 @@ export function AskReply({
   // to the same question offering the same option, worded the same (T-9).
   // Each says what it leads to (`detail`) and whether its author recommends it (R-107); a check's one option is said
   // in the user's language.
-  type Pick = { id: string; label: string; shown: string; detail?: string; side?: "a" | "b"; recommended: boolean };
+  type Pick = { id: string; label: string; shown: string; detail?: string; side?: "a" | "b"; recommended: boolean; off?: boolean };
+  // A lead's designation (R-112 M9): its two replies said as Core takes them, whatever the lead labelled them, and an
+  // approve that could no longer be used (its time is up, here too while the page stays open) not offered as if it could.
+  const designation = proposalOf(ask);
+  const pt = proposalText(language);
+  const { expired, recheck: expiredNow } = useProposalExpired(designation);
   const picks: Pick[] = [
     ...(reply.options ?? []).map((option) => {
+      if (designation && (option.id === "approve" || option.id === "decline")) {
+        const approve = option.id === "approve";
+        const label = approve ? pt.approve : pt.decline;
+        return { id: option.id, label, shown: label, detail: approve ? pt.approveDetail : pt.declineDetail,
+          recommended: ask.recommend === option.id, off: approve && expired };
+      }
       const label = check && option.id === "ok" ? t.checkOk : option.label;
       return { id: option.id, label, shown: label, detail: option.detail, recommended: ask.recommend === option.id };
     }),
@@ -818,14 +831,15 @@ export function AskReply({
   // An ask with a decision to make (options, A/B or a form) has one button that sends it, the user's words and
   // what they attach together, and "Wait, what?" beside it. Free text alone is answered as before.
   const decides = picks.length > 0 || form !== null;
-  const picked = picks.find((p) => p.id === draft?.pick) ?? null;
+  const picked = picks.find((p) => p.id === draft?.pick && !p.off) ?? null;
   const words = draft?.text ?? "";
   const attached = { ...(draft?.images?.length ? { images: draft.images.map((image) => image.id) } : {}), ...(draft?.files?.length ? { files: draft.files } : {}) };
   const attachments = (images?: HomeImage[], files?: HomeFile[]) =>
     ((images?.length ?? 0) > 0 && !!refusal) || ((files?.length ?? 0) > 0 && !!filesRefusal);
   // Words alone answer only an ask that asks for them (`freeText`), or one whose form can't be shown here;
   // otherwise they go as a note ("Wait, what?").
-  const wordsAnswer = (!!freeText || form === undefined) && !picked && !form
+  // A designation is answered only by one of its two choices (R-112 M9): words go with it, never in its place.
+  const wordsAnswer = (!!freeText || form === undefined) && !picked && !form && !designation
     && (!!words.trim() || !!draft?.images?.length || !!draft?.files?.length);
   const held = disabled || busy || !!pending || uploading || attachments(draft?.images, draft?.files);
   const decideLabel = confirmLabel
@@ -834,6 +848,9 @@ export function AskReply({
   // The decision, the user's words and what they attached, as one reply; only what was sent leaves the draft.
   const sendPick = async () => {
     if (!picked || held || replyTooLong(words)) return;
+    // Its time up since it was drawn (a timer may come late, a tab sleep): no approve goes. Core would refuse to use
+    // it, but a reply sent would read as approved. Sending one again that already went is `sendAgain`, never this.
+    if (designation && picked.id === "approve" && expiredNow()) return;
     const text = words.trim();
     const shown = text ? `${picked.shown}\n\n${text}` : picked.shown;
     const sent = { text, choice: picked.id, shown, ...attached };
@@ -890,6 +907,8 @@ export function AskReply({
     ...(sentNote && !(ask.notes ?? []).some((n) => n.text === sentNote.text.trim() && n.version === sentNote.version) ? [sentNote] : []),
     ...(ask.notes ?? []),
   ];
+  // The reply as Core keeps it; a designation's by the id chosen, in Core's meaning, never the lead's label for it.
+  const shownReply = designation ? answeredByChoice(ask, language).replyText : ask.replyText;
   // On the answer card, the reply is on its face: only a draft kept since is said here.
   if (replied && face && delivered === 0)
     return draft?.text.trim() ? <p className="home-note">{t.askDraftAfterReply}</p> : null;
@@ -901,7 +920,7 @@ export function AskReply({
           <strong>{inRow ? t.yourReply.trim() : t.repliedWaiting(ask.state === "replied" ? section.owner.name : targetName)}</strong>
           {/* A decision answered is a conclusion on the version it was asked on (R-107), never moved to a newer one. */}
           {ask.about && <small className="home-ask-conclusion">{t.conclusionOn(ask.about.version)}</small>}
-          {(ask.replyText || sentText) && <p>{withoutFormIds(ask.replyText || sentText)}</p>}
+          {(shownReply || sentText) && <p>{withoutFormIds(shownReply || sentText)}</p>}
           <ImageAttachments
             images={(ask.replyText ? ask.replyImages ?? [] : sentImages).map((id) => ({ id }))}
             imageUrl={(id, thumb) => homeImageUrl(context.projectId, id, thumb)}
@@ -1060,7 +1079,7 @@ export function AskReply({
                     name={`${slot}:pick`}
                     value={option.id}
                     checked={picked?.id === option.id}
-                    disabled={disabled || busy || !!pending}
+                    disabled={disabled || busy || !!pending || option.off}
                     onChange={() => write({ pick: option.id })}
                   />
                   {option.side ? (
@@ -1085,6 +1104,10 @@ export function AskReply({
                 </label>
               ))}
             </fieldset>
+          )}
+          {designation && <p className="home-note home-designation-words">{pt.wordsWithChoice}</p>}
+          {designation && expired && draft?.pick === "approve" && (
+            <p className="home-note home-designation-lapsed" role="alert">{pt.lapsed}</p>
           )}
           {form && carried && !pending && (
             <p className="home-note home-ask-carried" role="status">{t.askAnswersCarried(section.version)}</p>

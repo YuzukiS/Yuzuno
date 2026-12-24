@@ -9,6 +9,7 @@ import {
   type LevelInfo, type ModelTier, type PermissionLevel, type StepKind, type TemplateChange, type TemplateStep,
 } from "./executor-templates";
 import { ExecutorSlots } from "./ExecutorSlots";
+import { TemplateHolds, factsText } from "./TemplateFacts";
 import { moment } from "./conversation-time";
 import { langTag, strings, useLanguage, type Language } from "./i18n";
 import { useSaveBarPart } from "./SettingsSaveBar";
@@ -68,7 +69,7 @@ const text = strings({
   fixedHelp: (name: string) => `Fixed: always ${name} on this host's login, whatever routing says.`,
   fixedDshHelp: "Fixed: always DeepSeek Harness on this Core host, whatever routing says. Its DeepSeek key comes only from a routing candidate, so Core refuses to dispatch a fixed one (dsh_needs_key): use a template that follows routing, with a DeepSeek Harness candidate.",
   whenToChoose: "When to choose it",
-  whenToChooseHelp: "One line a lead reads to choose this template. Not sent to the executor.",
+  whenToChooseHelp: "One line a lead reads to choose this template. Its executors find it in their dispatch materials too, not in their assignment mail. Nothing checks it.",
   model: "Model",
   inheritModel: "Inherit the default for new Agents",
   modelHint: (hint: string) => `The preset suggests: ${hint}`,
@@ -197,7 +198,7 @@ const text = strings({
   fixedHelp: (name) => `固定：总用 ${name} 和这台主机的登录，不看路由。`,
   fixedDshHelp: "固定：总在此 Core 主机上用 DeepSeek Harness，不看路由。它的 DeepSeek 密钥只来自路由候选，所以固定模板派发时会被拒绝（dsh_needs_key）：请用跟随路由的模板，加一个 dsh 候选。",
   whenToChoose: "何时选它",
-  whenToChooseHelp: "一行字，负责人据此选模板。不会发给执行者。",
+  whenToChooseHelp: "一行字，负责人据此选模板。执行者的派发材料里也有它，派发邮件正文里没有。Core 不据此检查什么。",
   model: "模型",
   inheritModel: "沿用新 Agent 默认值",
   modelHint: (hint) => `预设建议：${hint}`,
@@ -210,15 +211,15 @@ const text = strings({
   toolLevel: (name, what) => `${name}：${what}`,
   notKept: "不支持",
   levelSkips: (names) => `路由不会把这个模板派给 ${names}。`,
-  tier: "哪种活",
+  tier: "档位",
   tierAny: "不限",
-  tierStrong: "强：设计、调查、决定、核查",
-  tierFast: "快：照定下的做",
+  tierStrong: "强档：设计、调查、决定、核查",
+  tierFast: "快档：照定下的做",
   tierAnyHelp: "路由可以给它的执行者任何候选。",
-  tierHelp: (kind) => `路由只给它的执行者接「${kind}」活的候选（设置 → 执行者路由）。负责人派发时可以为这一次改。`,
-  tierFixedHelp: "固定了运行环境，不经过路由；执行者仍会被告知是哪种活。",
-  tierKind: { strong: "强", fast: "快" },
-  tierWord: { strong: "强活", fast: "快活" },
+  tierHelp: (kind) => `路由只给它的执行者接${kind}的候选（设置 → 执行者路由）。负责人派发时可以为这一次另指定。`,
+  tierFixedHelp: "固定了运行环境，不经过路由；执行者仍会被告知它的档位。",
+  tierKind: { strong: "强档", fast: "快档" },
+  tierWord: { strong: "强档", fast: "快档" },
   levelNotKept: (name) => `${name} 不支持这个等级：请换一个。`,
   levelNotKeptOption: "不支持",
   refusedOff: (tool, level) => `路由关着时会被拒绝：这里新 Agent 的默认工具 ${tool} 不支持「${level}」。`,
@@ -498,7 +499,7 @@ function PresetPicker({ presets, taken, room, limit, t, onAdd, onCancel }: {
 }
 
 /** A template's steps (YN-23): its delivery's default, or its own rows. */
-function StepsField({ d, t, edit }: { d: Draft; t: Text; edit: (change: Partial<Draft>) => void }) {
+function StepsField({ d, t, language, edit }: { d: Draft; t: Text; language: Language; edit: (change: Partial<Draft>) => void }) {
   const steps = d.steps;
   const change = (key: string, next: Partial<DraftStep>) =>
     edit({ steps: (steps ?? []).map((s) => (s.key === key ? { ...s, ...next } : s)) });
@@ -512,6 +513,9 @@ function StepsField({ d, t, edit }: { d: Draft; t: Text; edit: (change: Partial<
     <fieldset className="appearance-field executor-template-steps">
       <legend>{t.steps}</legend>
       <p className="appearance-help">{t.stepsHelp}</p>
+      {(steps ?? defaultSteps(d.deliveryMode || "pr")).some((s) => s.kind === "gate") && (
+        <p className="appearance-help executor-steps-gate">{factsText(language).gateTold}</p>
+      )}
       {!steps ? (
         <div className="executor-steps-default">
           <p className="settings-row-help">{t.defaultSteps} {stepsLine(defaultSteps(d.deliveryMode || "pr"), t)}</p>
@@ -770,7 +774,7 @@ export function ExecutorTemplates({ active, disabled = false }: { active: boolea
         <>
           {open.savedId && view.lastModified?.[open.savedId] && <LastChange change={view.lastModified[open.savedId]} t={t} />}
           <TemplatePage key={open.key} d={open} t={t} language={language} view={view} locked={locked} machines={machines} routingOn={routingOn}
-            savedMachine={savedMachine} edit={(change) => edit(open.key, change)}
+            savedMachine={savedMachine} runsOn={runsOnText(open)} edit={(change) => edit(open.key, change)}
             remove={() => { setDone(false); setOpenKey(null); setDrafts(list => list.filter(x => x.key !== open.key)); }} />
           {saveLine}
         </>
@@ -793,7 +797,7 @@ export function ExecutorTemplates({ active, disabled = false }: { active: boolea
                         <span className="settings-list-main">
                           <span className="settings-list-title">{d.label.trim() || t.newTemplate}</span>
                           <span className="settings-list-sub">
-                            {[d.harness ? harnessName(d.harness) : t.followsRouting, d.level && levelName(view.levels, d.level, language),
+                            {[d.harness ? harnessName(d.harness) : t.followsRouting, d.tier && t.tierWord[d.tier], d.level && levelName(view.levels, d.level, language),
                               t.deliveries[d.deliveryMode || "pr"][0], runsOnText(d)].filter(Boolean).join(" · ")}
                           </span>
                         </span>
@@ -932,9 +936,12 @@ function TierField({ d, t, edit }: { d: Draft; t: Text; edit: (change: Partial<D
 /** One template's page (YN-8 S5b), in the design's order: its name and
  * purpose and how it runs, its delivery and steps, where it runs and its
  * instructions, then removing it on a card of its own. */
-function TemplatePage({ d, t, language, view, locked, machines, routingOn, savedMachine, edit, remove }: {
+function TemplatePage({ d, t, language, view, locked, machines, routingOn, savedMachine, runsOn, edit, remove }: {
   d: Draft; t: Text; language: Language; view: ExecutorTemplatesView; locked: boolean; machines: WorkspaceMachine[]; routingOn: boolean | null;
-  savedMachine: (id: string) => string; edit: (change: Partial<Draft>) => void; remove: () => void;
+  savedMachine: (id: string) => string;
+  /** Where its executors run, as its list row says it. */
+  runsOn: string;
+  edit: (change: Partial<Draft>) => void; remove: () => void;
 }) {
   const name = d.label.trim() || t.newTemplate;
   const noLabel = !d.label.trim();
@@ -948,6 +955,8 @@ function TemplatePage({ d, t, language, view, locked, machines, routingOn, saved
   }));
   return (
     <div className="executor-template" aria-label={name}>
+      {/* What Core enforces, what applies only when routing does, and what is only told (R-112 M7). */}
+      <TemplateHolds template={templateOf(d)} routingOn={routingOn} levels={view.levels} runsOn={runsOn} />
       <fieldset className="settings-group appearance-group" disabled={locked}>
         <fieldset className="appearance-field executor-template-basics">
           <legend>{t.nameAndPurpose}</legend>
@@ -1033,7 +1042,7 @@ function TemplatePage({ d, t, language, view, locked, machines, routingOn, saved
           <ChoiceCards<DeliveryMode> name={`delivery-${d.key}`} value={d.deliveryMode || "pr"} choices={deliveries}
             className="executor-delivery-choice" onChange={(deliveryMode) => edit({ deliveryMode })} />
         </fieldset>
-        <StepsField d={d} t={t} edit={edit} />
+        <StepsField d={d} t={t} language={language} edit={edit} />
       </fieldset>
       <fieldset className="settings-group appearance-group" disabled={locked}>
         <fieldset className="appearance-field executor-template-where">

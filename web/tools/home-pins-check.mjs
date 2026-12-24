@@ -1,7 +1,12 @@
-// Brief sections pinned to Home's widget column (T-115), in a browser.
-// - A status section pins from its card; the widget shows the same body as
-//   the project (Columns included), its project, author and update time, and
-//   leads back to the source. Asks and team content offer no pin.
+// Brief sections pinned to Home's widget column (T-115), in a browser, by the
+// way a user reaches them since R-70 (YN-254): the whole of Home lists each
+// project by name, and a project's cards of no request are under Other on its
+// page, folded; My widgets is on the whole of Home only.
+// - A status section pins from its card under Other (its More actions); the
+//   widget on Home shows the same body as the project (Columns included), its
+//   project, author and update time, and leads back to the source on the
+//   project's page, Other opened there. Asks (in the page's Needs you) and
+//   team content (under Other) offer no pin.
 // - Pinning, viewing and reloading post nothing to Core (no Seen), and the
 //   needs-you count is the same; the layout holds through a reload and an
 //   Agent's new version, which changes only the content.
@@ -9,6 +14,8 @@
 //   written again under its key, or an ask now under it, is not shown as it.
 // - Another workspace on the same device has its own layout.
 // - Light and dark, 1440 and 390 px: no sideways scroll; screenshots.
+// - On a phone (390 px), Unpin on the card under Other takes the widget off
+//   Home, and the card offers Pin again.
 // Production bundle in an isolated browser with an explicit API fixture; no
 // Core, daily window or real Agent.
 import assert from "node:assert/strict";
@@ -79,6 +86,10 @@ const f = {
   ],
   teamSections: [section({ id: 13, key: "old", kind: "report", title: "Earlier notes", version: 1, body: body(["n"], { n: md("Before editors were chosen.") }) })],
 };
+// R-1, in progress, no card of it yet: the page leads with it, and every card here is of no request (under Other).
+const projectRequest = { id: "q-1", n: 1, text: "Run the 13th split, please", textBlocks: null, images: [], files: [], title: "Run the 13th split",
+  createdAt: iso(-60 * MIN), messageId: "m1", delivery: "accepted", frontAgentId: "sora", state: "doing", replies: [], routes: [], cards: [],
+  progress: { cards: 0, ended: 0 }, lines: [], notes: [{ note: "Sora takes it.", by: { agentId: "sora", name: "Sora" }, at: iso(-50 * MIN) }] };
 const home = () => ({
   generatedAt: new Date().toISOString(),
   order: ["p1"],
@@ -131,6 +142,20 @@ const serve = (workspaceId) => async (route) => {
     "/api/backlog": () => ({ observedAt: new Date().toISOString(), agents: {} }),
     "/api/machines": () => ({ machines: [{ id: "local", name: "Core host", kind: "local", defaultCwd: "/fixture" }] }),
     "/api/models": () => ({ models: [] }),
+    // The whole of Home since R-70 (YN-254): Needs you read on its own, and the Home widgets Core reads in the
+    // background (YN-296), none here.
+    "/api/home/needs": () => ({ generatedAt: new Date().toISOString(), needsYou: home().needsYou }),
+    "/api/widgets": () => ({ widgets: [] }),
+    "/api/widget-keys": () => ({ keys: [] }),
+    "/api/machine-live": () => ({ machines: [] }),
+    "/api/brief-refreshes": () => ({ total: { cards: 0, active: 0, weeklyRuns: 0 }, items: [] }),
+    // The Agent list's waits (YN-51) and the accounts' allowances (none here).
+    "/api/waits/live": () => ({ agents: {} }),
+    "/api/routing/allowances": () => ({ at: new Date().toISOString(), codex: [] }),
+    // A project's page (YN-86, R-70): its requests, one in progress with no card yet, so that the cards of no request
+    // are under Other, folded on each visit; and its front desk.
+    "/api/projects/p1/requests": () => ({ requests: [projectRequest], hasMore: false }),
+    "/api/projects/p1/front-desk": () => ({ version: 1, agentId: "sora", effectiveAgentId: "sora" }),
   }[path];
   if (json) return route.fulfill({ json: json() });
   if (path.startsWith("/api/")) {
@@ -166,12 +191,27 @@ async function open(ctx, workspaceId, theme = "light", width = 1440) {
   await toHome(tab);
   return tab;
 }
-/** The app reopens the last conversation on a reload; Home is one click away. */
+/** The app reopens the last conversation (or a project's page) on a reload; the whole of Home is one click away, the
+ * toolbar's Home, and lists each project by name (R-70). */
 async function toHome(tab) {
+  const projectRow = tab.locator('.home-view .project-list-row[data-project-row="p1"]');
   await tab.locator(".toolbar-nav .catchup-nav").first().waitFor();
-  if (!(await tab.locator(".home-view").isVisible())) await tab.locator(".toolbar-nav .catchup-nav").first().click();
-  await tab.locator('.home-view [data-section-key="overview"]').waitFor();
+  if (!(await projectRow.isVisible())) await tab.locator(".toolbar-nav .catchup-nav").first().click();
+  await projectRow.waitFor();
 }
+/** The project's page, from its name on the whole of Home; its cards of no request under Other, opened. */
+async function toProject(tab) {
+  await toHome(tab);
+  await tab.locator('.home-view .project-list-row[data-project-row="p1"] .project-list-open').click();
+  const project = tab.locator('.home-view [data-project-home="p1"]');
+  const other = project.locator(".project-others");
+  await other.waitFor();
+  assert.equal(await other.evaluate((el) => el.open), false, "Other starts folded on a page with a request");
+  await other.locator(":scope > summary").click();
+  await other.locator('[data-section-key="overview"]').waitFor();
+  return project;
+}
+const projectCard = (tab, key) => tab.locator(`.home-view [data-project-home="p1"] .project-others [data-section-key="${key}"]`);
 const column = () => page.locator(".home-widget-column");
 const pinned = () => column().locator(".home-pinned");
 const layout = (workspaceId) => page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "null"), `yuzuno.homeWidgets.${workspaceId}`);
@@ -182,20 +222,31 @@ const needs = () => page.locator(".home-needs-you h2").innerText();
 try {
   page = await open(context, "ws-a");
   const before = await needs();
-  await step("a status pins from its card; asks and team content offer no pin", async () => {
-    const card = (key) => page.locator(`.home-view .home-main [data-section-key="${key}"]`);
-    assert.equal(await card("decide").locator(".home-pin").count(), 0, "an ask offers no pin");
-    assert.equal(await page.locator('.home-view [data-section-key="old"] .home-pin').count(), 0, "team content offers no pin");
+  await step("a status pins from its card under Other on its project's page; asks and team content offer no pin; the widget is on Home", async () => {
+    const project = await toProject(page);
+    // The page leads with its request; Other, opened by hand above, starts folded.
+    assert.equal(await project.locator('[data-block-key="r1"]').count(), 1, "the request on the page");
+    // The project's own open Ask is in its page's Needs you, answered there: never pinned.
+    const needs = project.locator('.request-group[data-group="needs"]');
+    await needs.locator('[data-section-key="decide"]').first().waitFor();
+    assert.equal(await needs.locator(".home-pin").count(), 0, "an ask offers no pin");
+    assert.equal(await project.locator('[data-section-key="decide"] .home-pin').count(), 0, "an ask offers no pin anywhere on the page");
+    // Team content is under Other too, as a card of no request, and offers no pin; the lead's status there does.
+    await projectCard(page, "old").waitFor();
+    assert.equal(await projectCard(page, "old").locator(".home-pin").count(), 0, "team content offers no pin");
+    assert.equal(await projectCard(page, "overview").locator(".home-pin").count(), 1, "the status offers its pin");
     // Pin is in the summary card's More actions (T-18).
-    await card("overview").getByRole("button", { name: "More actions for “Curve study overview”" }).click();
-    await card("overview").getByRole("button", { name: "Pin “Curve study overview” to My widgets" }).click();
+    await projectCard(page, "overview").getByRole("button", { name: "More actions for “Curve study overview”" }).click();
+    await projectCard(page, "overview").getByRole("button", { name: "Pin “Curve study overview” to My widgets" }).click();
+    await until("the card pinned", async () => (await projectCard(page, "overview").locator(".home-pin").getAttribute("aria-pressed")) === "true");
+    assert.deepEqual((await layout("ws-a")).pins, [{ projectId: "p1", key: "overview", id: 11, title: "Curve study overview", projectName: "Curve study" }]);
+    // My widgets is on the whole of Home (YN-86): the pin is there.
+    await toHome(page);
     await pinned().waitFor();
-    assert.equal(await card("overview").locator(".home-pin").getAttribute("aria-pressed"), "true");
     assert.match(await pinned().locator(".home-pinned-from").innerText(), /^Curve study · Sora · Updated /);
     // The same body as in the project: its columns stack in the narrow column.
     assert.equal(await pinned().locator(".brief-columns").count(), 1);
     assert.match(await pinned().locator(".home-pinned-body").innerText(), /Run 12 is running\./);
-    assert.deepEqual((await layout("ws-a")).pins, [{ projectId: "p1", key: "overview", id: 11, title: "Curve study overview", projectName: "Curve study" }]);
     await column().screenshot({ path: resolve(output, "pinned-light-1440.png") });
   });
   await step("pinning, reading and reloading tell Core nothing; Needs you counts the same; the layout holds", async () => {
@@ -228,8 +279,12 @@ try {
     assert.equal((await layout("ws-a")).pins.length, 1);
     await dialog.getByRole("button", { name: "Done" }).click();
     await dialog.waitFor({ state: "detached" });
+    // Open goes to the source on its project's page: Other, folded on a new visit, opened there at the card.
     await pinned().getByRole("button", { name: "Open in Curve study" }).click();
-    await until("the source highlighted", () => page.locator('.home-main [data-section-key="overview"][data-home-highlight]').count());
+    await until("the source highlighted", () => page.locator('.home-view [data-project-home="p1"] .project-others [data-section-key="overview"][data-home-highlight]').count());
+    assert.equal(await page.locator('.home-view [data-project-home="p1"] .project-others').evaluate((el) => el.open), true, "Other opened at the card");
+    await toHome(page);
+    await pinned().waitFor();
   });
   await step("a section written again under the key is another section; an ask under it is not offered", async () => {
     const original = { ...f.sections[0] };
@@ -272,6 +327,21 @@ try {
       await tab.close();
     }
     return { shots };
+  });
+  await step("on a phone, Unpin on the card under Other takes the widget off Home; the card offers Pin again", async () => {
+    const tab = await open(context, "ws-a", "light", 390);
+    await tab.locator(".home-widget-column .home-pinned").waitFor();
+    await toProject(tab);
+    const card = projectCard(tab, "overview");
+    await card.getByRole("button", { name: "More actions for “Curve study overview”" }).click();
+    await card.getByRole("button", { name: "Unpin “Curve study overview” from My widgets" }).click();
+    await until("the card unpinned", async () => (await card.locator(".home-pin").getAttribute("aria-pressed")) === "false");
+    assert.deepEqual(await tab.evaluate(() => JSON.parse(localStorage.getItem("yuzuno.homeWidgets.ws-a")).pins), [], "nothing pinned");
+    assert.equal(await card.getByRole("button", { name: "Pin “Curve study overview” to My widgets" }).count(), 1, "Pin offered again");
+    await toHome(tab);
+    assert.equal(await tab.locator(".home-widget-column .home-pinned").count(), 0, "the widget is off Home");
+    await tab.screenshot({ path: resolve(output, "unpinned-light-390.png") });
+    await tab.close();
   });
   if (report.errors.length) report.failures.push({ name: "console", error: report.errors.join("\n") });
   if (report.writes.length) report.failures.push({ name: "writes", error: report.writes.join("\n") });

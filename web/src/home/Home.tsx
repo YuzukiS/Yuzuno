@@ -16,6 +16,7 @@ import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadE
 import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
+import { useSelectionHold } from "./selection-hold";
 import { ProjectHome } from "./ProjectHome";
 import { ProjectTalk, type TalkArrival, type TalkCommand } from "./ProjectTalk";
 import { RefreshHome } from "./home-tools";
@@ -253,6 +254,8 @@ export function Home({
   const view = useRef<HTMLDivElement>(null);
   const phone = usePhone();
   useSurfaceIn(view, "home", "medium", !phone);
+  // A selecting drag's words stay under the pointer while Home lays out again (YN-299).
+  useSelectionHold();
   const [errorState, setErrorState] = useState<(HomeError & { workspaceId: string }) | null>(null);
   const error = errorState?.workspaceId === workspaceId ? errorState : null;
   // The error floats over the top of what is below it, which stays where it was as it comes and goes; it fades in
@@ -319,8 +322,11 @@ export function Home({
   const historyEvents = useRef(historyChanges);
   historyEvents.current = historyChanges;
   const manualReads = useRef(0);
+  // The same presses, for the projects' cards: each reads every project's requests again (R-115).
+  const [refreshes, setRefreshes] = useState(0);
   const explicitRefresh = () => {
     manualReads.current++;
+    setRefreshes((n) => n + 1);
     setRefreshing(true);
     reload();
   };
@@ -1200,6 +1206,9 @@ export function Home({
               panels={panels}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
               onOpen={(projectId) => onOpenProject?.(projectId)}
+              workspaceId={workspaceId}
+              summaries={!readOnly && !!workspaceId}
+              refreshes={refreshes}
             />
           </div>
           {/* The design preview has no workspace: its own default layout, not changed. */}

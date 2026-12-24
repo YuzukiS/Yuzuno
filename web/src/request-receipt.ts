@@ -21,6 +21,7 @@ const words = {
     notNew: "nothing new delivered",
     acceptable: "waits for your Confirm done",
     confirmed: "you confirmed it; it stays confirmed",
+    closed: "closed on its own, nothing for you to confirm; a follow-up reopens it",
     waiting: "not yours to confirm yet",
     because: (why: string) => `not yours to confirm yet: ${why}`,
     review: (task: string, who: string) => `${task} awaits ${who}'s review`,
@@ -46,6 +47,7 @@ const words = {
     notNew: "本次不算新交付",
     acceptable: "等你确认完成",
     confirmed: "你已确认，仍为已确认",
+    closed: "已自动结束，无需你确认；追问会重新打开",
     waiting: "还不能确认",
     because: (why: string) => `还不能确认：${why}`,
     review: (task: string, who: string) => `${task} 等 ${who} 审阅`,
@@ -84,6 +86,9 @@ export function requestLines(answer: Answer, language: Language): ReceiptLine[] 
     const parts: string[] = [];
     if (request.confirmed === true) {
       parts.push(t.confirmed, request.delivered === true ? t.delivered : t.notNew);
+    } else if (request.closed === true) {
+      // Core closed it on its own (R-124, receipt.rs): never said as the user's confirmation.
+      parts.push(request.delivered === true ? t.delivered : t.notNew, t.closed);
     } else if (request.acceptable === true) {
       parts.push(request.delivered === true ? t.delivered : t.notNew, t.acceptable);
     } else {
