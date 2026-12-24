@@ -212,6 +212,8 @@
   color: var(--ink);
   font-size: calc(12px + var(--font-adjust, 3px));
   font-weight: 650;
+  /* The name button's padding above and below its lines. */
+  --project-card-pad: 6px;
 }
 .project-group-cards .project-group-toggle {
   display: grid;
@@ -221,7 +223,7 @@
   grid-template-rows: subgrid;
   align-items: center;
   align-self: stretch;
-  padding: 6px 4px 6px 10px;
+  padding: var(--project-card-pad) 4px var(--project-card-pad) 10px;
   border: 1px solid transparent;
   border-radius: 9px;
 }
@@ -363,16 +365,23 @@
 /* A narrow rail (R-58): the name has the first line to itself; the fold
    button, without its count, and + go to the second line's end, and the
    count to the start of that line, where a folded card's marks take its
-   place. */
+   place.
+   That line is as tall as its buttons, 40 px on a touch screen (styles.css).
+   The count or marks centre in it, and the buttons end where the count's
+   room ends, above the name button's padding and border, so all three share
+   one centre at any target size (R-123). */
 .project-group-agents {
   display: none;
 }
 .rail[data-rail-width] .project-group-cards .project-group-name {
   grid-column: 2 / -1;
 }
+.rail[data-rail-width] .project-group-cards .project-group-sub {
+  align-self: center;
+}
 .rail[data-rail-width] .project-group-cards :is(.project-group-fold, .project-group-add) {
   grid-row: 2;
-  margin-bottom: 4px;
+  margin-bottom: calc(var(--project-card-pad) + 1px);
 }
 .rail[data-rail-width] .project-group-cards .project-group-fold {
   width: 26px;
@@ -399,8 +408,6 @@
 }
 .rail[data-rail-width="tight"] .project-group-sub:has(.project-group-summary) {
   grid-column: 1 / 3;
-  align-self: center;
-  margin-bottom: 4px;
 }
 .rail[data-rail-width="tight"] .project-group-sub .project-group-summary {
   column-gap: 4px;
