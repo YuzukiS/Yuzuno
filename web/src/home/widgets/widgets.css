@@ -285,6 +285,17 @@
 .home-bg-review .modal-actions {
   flex-wrap: wrap;
 }
+/* Each action says what it does and what it sends (WidgetReview: a trial's requests and its process, timed updates'
+   interval and count, a wait's seconds, Enabling…), so its words are long: they wrap inside a button no wider than
+   the row, over `.primary-button`'s nowrap (styles.css). Kept to one line, such a button was wider than the row, and
+   a row that ends on the right (`.modal-actions`) pushed it out past the dialog's left edge, where it was cut. */
+.home-bg-review .modal-actions > button {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: break-word;
+  text-align: center;
+}
 /* Names, paths and values in a fixed-width face, the words around them in the text's own (WidgetReview `Line`). Any
    Chinese in them (a city sent, a definition's title) is drawn in Yuzuno Han, which a machine without Han coverage
    has only from this page: a fixed-width face without it drew each such character as a box. */
@@ -497,4 +508,23 @@
   .widget-settings button {
     min-height: 40px;
   }
+}
+/* The code switch (WidgetSettings): Settings' own track (`.settings-switch`, updates.css), 36 × 21 at every width, to
+   the right of its words as on a wide screen. A phone's 40 px is its target, not its track: stretched to 40 px high
+   (the rule above) it was drawn as an upright oval with its dot at the top. The target is an invisible margin of the
+   switch itself, 56 × 41, inside the row's padding. Only this row: the other switches in Settings are as they were. */
+.settings-row.widget-code-switch {
+  flex-wrap: nowrap;
+}
+.widget-code-switch > .settings-row-main {
+  flex: 1 1 0;
+}
+.widget-settings .widget-code-switch > .settings-switch {
+  min-height: 0;
+  margin-top: 1px;
+}
+.widget-code-switch > .settings-switch::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
 }
