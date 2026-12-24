@@ -83,6 +83,13 @@ def public_build_environment(inherited, root, target):
     for source, public in mappings:
         flags.append(f'--remap-path-prefix={source.resolve()}={public}')
     env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(flags)
+    # The same for the C that build scripts compile with the cc crate
+    # (SQLite; QuickJS-NG in the widget runner, whose assertions keep
+    # __FILE__): -ffile-prefix-map, the most specific last as above. Quoted
+    # for paths with spaces, which CC_SHELL_ESCAPED_FLAGS tells cc to read.
+    c_flags = [shlex.quote(f'-ffile-prefix-map={source.resolve()}={public}') for source, public in mappings]
+    env['CFLAGS'] = ' '.join([*filter(None, [env.get('CFLAGS', '').strip()]), *c_flags])
+    env['CC_SHELL_ESCAPED_FLAGS'] = '1'
     return env
 
 

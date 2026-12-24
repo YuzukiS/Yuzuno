@@ -10,6 +10,8 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -254,6 +256,47 @@ class BuiltRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'over its budget of 3000000'):
             builder.check_runner(runner)
         self.assertFalse(Path(str(runner) + '.ran').exists())
+
+
+class PublicCPathsTests(unittest.TestCase):
+    """QuickJS-NG's assertions keep __FILE__, the path cc compiled it from:
+    the release build maps it as rustc's paths are, or check_public_paths
+    refuses the runner."""
+
+    def test_the_c_flags_map_the_build_paths_most_specific_last(self):
+        env = builder.public_build_environment({
+            'HOME': '/private/example home', 'CARGO_HOME': '/private/cache', 'CFLAGS': ' -O1 ',
+        }, Path('/private/example home/project'), Path('/private/build'))
+        self.assertEqual(shlex.split(env['CFLAGS']), [
+            '-O1', '-ffile-prefix-map=/private/example home=/home/builder', '-ffile-prefix-map=/private/cache=/opt/cargo',
+            '-ffile-prefix-map=/private/example home/project=/workspace/yuzuno',
+            '-ffile-prefix-map=/private/build=/build/target'])
+        self.assertEqual(env['CC_SHELL_ESCAPED_FLAGS'], '1')
+
+    @unittest.skipUnless(shutil.which('cc'), 'requires a local C compiler')
+    def test_an_assertion_in_c_keeps_no_build_machine_path(self):
+        with tempfile.TemporaryDirectory(prefix='private-c-path-') as tmp:
+            home = Path(tmp) / 'builder home'
+            root, target = home / 'checkout', home / 'checkout/target'
+            out = target / 'release/build/rquickjs-sys-0/out'
+            out.mkdir(parents=True)
+            source = out / 'quickjs.c'
+            source.write_text('#include <assert.h>\n#include <stdio.h>\n'
+                              'int main(int argc, char **argv) { assert(argc > 0); puts(__FILE__); return 0; }\n')
+            env = builder.public_build_environment(dict(os.environ, HOME=str(home), CARGO_HOME=str(home / 'cargo')),
+                                                   root, target)
+            for mapped in (False, True):
+                binary = home / ('mapped' if mapped else 'plain')
+                flags = shlex.split(env['CFLAGS']) if mapped else []
+                subprocess.run(['cc', '-O2', *flags, str(source), '-o', str(binary)], check=True, capture_output=True,
+                               timeout=60)
+                shown = subprocess.run([str(binary)], capture_output=True, text=True, check=True, timeout=60).stdout
+                if mapped:
+                    self.assertEqual(shown.strip(), '/build/target/release/build/rquickjs-sys-0/out/quickjs.c')
+                    builder.check_public_paths(binary, [home])
+                else:
+                    with self.assertRaisesRegex(ValueError, 'Build-machine path remains'):
+                        builder.check_public_paths(binary, [home])
 
 
 if __name__ == '__main__':
