@@ -235,6 +235,7 @@ assembles existing artifacts; it does not build, install or restart anything:
 python3 tools/package-release.py \
   --core "$artifacts/yuzuno-workspace" \
   --helper "$artifacts/yuzuno-update-helper" \
+  --runner "$artifacts/yuzuno-widget-run" \
   --web "$artifacts/web" \
   --claude "$artifacts/claude" \
   --result-validator "$artifacts/result-validator" \

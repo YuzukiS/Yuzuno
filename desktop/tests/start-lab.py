@@ -299,6 +299,8 @@ def main():
                 # A development build carries no pinned validator (YN-22): run
                 # npm --prefix web run build:result-validator first.
                 result_validator=ROOT / "runtimes/result-validator", unpinned_validator=True,
+                # Nor a widget runner, as releases before it (YN-296) did.
+                without_runner=True,
                 windows_helper=ROOT / "runtimes/windows-jobs",
                 out=lab / "bundle", notes_file=inputs / "notes.txt", release_id=f"t171-{args.run}",
                 version="T-171 lab fixture", git_sha=git_sha))
