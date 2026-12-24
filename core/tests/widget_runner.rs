@@ -8,9 +8,15 @@
 //! a release started the way users start Core. Every code and input here is
 //! made up for these tests.
 //!
-//! Each test prints what it observed (`--nocapture` shows it). On macOS,
-//! where /proc is not there, a few observations are only recorded, as each
-//! test says (design r2 §8: S5 records what macOS does).
+//! Each test prints what it observed (`--nocapture` shows it).
+//!
+//! On macOS no runner starts: XNU refuses the recipe's RLIMIT_AS with
+//! EINVAL, and a limit that cannot be set means no exec (design r2 §4.5).
+//! There `macos_refuses_the_address_space_limit_before_exec` checks exactly
+//! that, the checks that need no runner to start (S8, the unit tests) run as
+//! everywhere, and each test that needs one to start is ignored, saying why.
+//! Should macOS ever start it, that test fails, and the ignored ones are to
+//! run there again. A refusal passing is not a runner working on macOS.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -67,6 +73,7 @@ fn record(test: &str, seen: Value) {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn a_transform_returns_its_output() {
     let runner = runner();
     let code = r#"
@@ -91,6 +98,7 @@ async fn a_transform_returns_its_output() {
 }
 
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn the_code_and_the_request_fail_as_the_protocol_says() {
     let runner = runner();
     let failure = |result: Result<String, Failure>| result.unwrap_err();
@@ -125,6 +133,7 @@ async fn the_code_and_the_request_fail_as_the_protocol_says() {
 
 /// S1: an endless loop ends at its deadline, apart from Core.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s1_an_endless_loop_ends_at_its_deadline() {
     let runner = runner();
     let before = rss_kib(std::process::id());
@@ -142,6 +151,7 @@ async fn s1_an_endless_loop_ends_at_its_deadline() {
 /// S2: a memory bomb stops at the engine's limit, under 80 MiB, and the
 /// code cannot catch the engine's out of memory.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s2_a_memory_bomb_stops_at_the_engine_limit() {
     let runner = runner();
     assert_eq!(runner.run(&request(BOMB)).await, Err(Failure::Memory));
@@ -159,6 +169,7 @@ async fn s2_a_memory_bomb_stops_at_the_engine_limit() {
 
 /// S3: deep recursion stops at the engine's stack limit.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s3_deep_recursion_stops_at_the_stack_limit() {
     let code = "function down(n) { return down(n + 1) + 1; } function transform() { return down(0); }";
     assert_eq!(runner().run(&request(code)).await, Err(Failure::Stack));
@@ -167,6 +178,7 @@ async fn s3_deep_recursion_stops_at_the_stack_limit() {
 /// S4: an output over its limit is refused, and Core reads no more of an
 /// answer than its cap.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s4_an_output_flood_is_refused() {
     let runner = runner();
     let flood = "function transform() { return 'x'.repeat(300 << 10); }";
@@ -192,6 +204,7 @@ async fn s4_an_output_flood_is_refused() {
 
 /// S5: with the engine's limits above the OS limits, the OS limits stop it.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s5_the_os_limits_stop_what_the_engine_does_not() {
     let runner = runner();
     let os = Limits::default().os();
@@ -221,6 +234,7 @@ async fn s5_the_os_limits_stop_what_the_engine_does_not() {
 
 /// S6: no I/O among the globals, and no pending job ever runs.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s6_no_io_and_no_async() {
     let runner = runner();
     let names = runner
@@ -268,6 +282,7 @@ const GLOBALS: [&str; 64] = [
 
 /// S7: what the runner gets from the recipe, and what it does not inherit.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s7_the_launch_recipe() {
     let runner = runner();
     let request = with_deadline(ENDLESS, Duration::from_millis(2000));
@@ -311,7 +326,13 @@ async fn s8_checks_and_launch_failures() {
     let unrunnable = ProcessRunner::new(Some(Configured { path: plain.clone(), sha256: sha256_of(&plain) }));
     let launch = unrunnable.run(&request).await;
     record("s8", json!({"notExecutable": format!("{launch:?}")}));
-    assert!(matches!(&launch, Err(Failure::Launch(_))), "{launch:?}");
+    if cfg!(target_os = "macos") {
+        // The recipe is refused before exec, so the right to execute is
+        // never asked there.
+        assert_eq!(launch, address_space_refused());
+    } else {
+        assert_eq!(launch, Err(Failure::Launch(std::io::Error::from_raw_os_error(libc::EACCES).to_string())));
+    }
     assert_eq!((untrusted.launched(), missing.launched(), unrunnable.launched()), (0, 0, 0));
     lower_hard_limits().await;
 }
@@ -334,6 +355,7 @@ async fn lower_hard_limits() {
 
 /// S9: a run dropped ends its runner within 100 ms, reaped, its group gone.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s9_a_dropped_run_ends_its_runner() {
     let runner = Arc::new(runner());
     // Dropped before its request was written.
@@ -367,6 +389,7 @@ async fn s9_a_dropped_run_ends_its_runner() {
 /// At most two runners at once; a third waits for a turn, and one dropped
 /// while waiting starts nothing.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn at_most_two_run_at_once() {
     let runner = Arc::new(runner());
     let request = with_deadline(ENDLESS, Duration::from_millis(5000));
@@ -407,6 +430,7 @@ async fn at_most_two_run_at_once() {
 /// S10: a runner whose Core is gone ends by its own alarm, within the wall
 /// time and half a second.
 #[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
 async fn s10_an_orphaned_runner_ends_by_its_alarm() {
     let mut core = None;
     // The intermediate Core is killed as soon as it named its runner.
@@ -424,6 +448,37 @@ async fn s10_an_orphaned_runner_ends_by_its_alarm() {
     assert!(alive_after_core, "the runner ended with its Core, not by its alarm");
     let age = age.expect("the orphaned runner did not end");
     assert!(age <= wall + Duration::from_millis(500), "it ended {age:?} after it started");
+}
+
+/// What every start comes to on macOS: the recipe's address space limit
+/// refused with EINVAL, and so no exec.
+fn address_space_refused() -> Result<String, Failure> {
+    Err(Failure::Launch(format!("limiting the address space failed: {}", std::io::Error::from_raw_os_error(libc::EINVAL))))
+}
+
+/// macOS: XNU refuses the recipe's RLIMIT_AS (EINVAL), so neither the
+/// runner nor a stand-in that would leave a mark is ever executed, and no
+/// process is counted. Runs by default: if macOS ever starts the runner,
+/// this fails, and the tests ignored on macOS are to run there again.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_refuses_the_address_space_limit_before_exec() {
+    let runner = runner();
+    let result = runner.run(&request("function transform(input) { return input; }")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("executed");
+    let script = dir.path().join("marker");
+    std::fs::write(&script, format!("#!/bin/sh\n: > '{}'\n", mark.display())).unwrap();
+    executable(&script, 0o755);
+    let marker = ProcessRunner::new(Some(Configured { path: script.clone(), sha256: sha256_of(&script) }));
+    let marked = marker.run(&request(ENDLESS)).await;
+    record("macos-address-space", json!({"runner": format!("{result:?}"), "marker": format!("{marked:?}"),
+                                         "launched": [runner.launched(), marker.launched()], "executed": mark.exists()}));
+    assert_eq!(result, address_space_refused());
+    assert_eq!(marked, address_space_refused());
+    assert_eq!((runner.launched(), marker.launched()), (0, 0));
+    assert_eq!((runner.running(), marker.running()), (0, 0));
+    assert!(!mark.exists(), "the stand-in was executed");
 }
 
 /// The role a copy of this test binary plays as an intermediate Core
