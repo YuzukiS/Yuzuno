@@ -219,8 +219,11 @@ test("each card counts its requests from Core's raw answer: every case of design
     const retry = p.cardOf("p-fail").querySelector(".project-list-retry");
     assert.equal(retry.closest(".project-list-open"), null);
     assert.equal(retry.getAttribute("aria-label"), "Read Grove's requests again");
-    // The whole card still opens the page; its name in full for the tip.
-    assert.equal(p.cardOf("p-full").querySelector(".project-list-name").title, "Delta");
+    // The whole card still opens the page; its name in full for the app's tip (Tip, shown while the name is cut, which
+    // project-summary-check opens in Chromium), never a native title (YN-44, native-titles.test.mjs).
+    const name = p.cardOf("p-full").querySelector(".project-list-name");
+    assert.equal(name.textContent, "Delta");
+    assert.equal(name.hasAttribute("title"), false);
     assert.deepEqual(p.errors, []);
   } finally {
     await p.close();

@@ -2,6 +2,7 @@ import { ArrowDown, ArrowRight, ArrowUp, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import { useLanguage } from "../i18n";
 import { projectColour } from "../project-groups";
+import { Tip, TipText } from "../Tip";
 import { projectDomId } from "./brief-layout";
 import { homeText } from "./home-text";
 import { projectSummary } from "./project-summary";
@@ -144,7 +145,10 @@ function ProjectRow({ panel, entry, onOpen, onRetry, t, arrows }: {
         >
           <span className="project-list-head">
             <span className="project-dot" style={{ background: projectColour(id) }} aria-hidden />
-            <span className="project-list-name" title={name}>{name}</span>
+            {/* Its whole name, when the card cuts it; the button's label already says it. */}
+            <Tip content={<TipText title={name} />} cut describe={false}>
+              <span className="project-list-name">{name}</span>
+            </Tip>
             <ArrowRight size={13} aria-hidden className="project-list-go" />
           </span>
           {look && <SummaryBody look={look} t={t} />}

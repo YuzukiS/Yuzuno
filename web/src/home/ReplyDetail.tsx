@@ -3,6 +3,7 @@ import { ChevronRight } from "lucide-react";
 import { strings, useLanguage, type Language } from "../i18n";
 import { ResultUnavailable, ShownResult } from "../intelligent-ui/AgentReply";
 import { parseResultSpec, ResultError, type ResultProblem, type ResultSpec } from "../intelligent-ui/contract";
+import { Tip, TipText } from "../Tip";
 import { useTimeDisplay } from "../time-preferences";
 import { BriefMarkdown } from "./brief/Markdown";
 import { absolute } from "./format";
@@ -135,10 +136,13 @@ function ReplyIndex({ points }: { points: readonly ReplyPoint[] | undefined }) {
         <div key={group.verdict ?? "none"} className="reply-index-group" role="listitem" data-verdict={group.verdict ?? "none"}>
           <span className="reply-index-name">{t.groups[group.verdict ?? "none"]}</span>
           {group.points.map((point) => (
-            <span key={point.n} className="reply-index-item" title={`${point.n}. ${point.title}`}>
-              <PointNumber n={point.n} />
-              {point.title}
-            </span>
+            // The whole title, when the row's ellipsis cuts it; the row's own words already say it.
+            <Tip key={point.n} content={<TipText body={`${point.n}. ${point.title}`} />} cut describe={false}>
+              <span className="reply-index-item">
+                <PointNumber n={point.n} />
+                {point.title}
+              </span>
+            </Tip>
           ))}
         </div>
       ))}

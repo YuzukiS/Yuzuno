@@ -392,11 +392,20 @@ async function looks(run) {
       const name = c.querySelector(".project-list-name");
       const go = c.querySelector(".project-list-go").getBoundingClientRect();
       const box = c.getBoundingClientRect();
-      return { name: name.textContent, cut: name.scrollWidth > name.clientWidth + 1, title: name.title, arrowInside: go.right <= box.right + 0.5 && go.width > 0 };
+      return { name: name.textContent, cut: name.scrollWidth > name.clientWidth + 1, native: name.hasAttribute("title"), arrowInside: go.right <= box.right + 0.5 && go.width > 0 };
     }));
     assert.equal(names.find((n) => n.name === "yuzuno-next").cut, false, "yuzuno-next is never cut");
     const long = names.find((n) => n.name.startsWith("Synthetic"));
-    assert.ok(long.cut && long.title === long.name, "the long name cut, whole in its tip");
+    assert.ok(long.cut && names.every((n) => !n.native), "the long name cut; no name has a native title");
+    // Its whole name in the app's tip (Tip, cut), as every tip is (YN-44): on a pointer's hover while the name is cut.
+    // Nothing opens on touch, where a native title showed nothing either.
+    if (!run.phone) {
+      await page.locator(".project-list-name", { hasText: /^Synthetic/ }).hover();
+      const tip = page.locator(".tip").filter({ hasText: long.name });
+      await tip.first().waitFor({ state: "visible", timeout: 5000 });
+      await page.mouse.move(0, 0);
+      await tip.first().waitFor({ state: "hidden", timeout: 5000 });
+    }
     assert.ok(names.every((n) => n.arrowInside), "every arrow inside its card");
     result.facts.names = names.map(({ name, cut }) => ({ name: name.slice(0, 24), cut }));
     pass(run.name, "names: short whole, long cut with a tip, arrows kept", null);
