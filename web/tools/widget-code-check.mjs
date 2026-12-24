@@ -7,8 +7,13 @@
 // with the code's digest, Enable sends its trial's ID, each once, by keyboard or tap; the paused widget is resumed by
 // the user; a refresh Core started whose code failed says so and keeps the data; and Settings shows the code switch
 // and its limits, turned off by keyboard or tap and saved against the version read. At 1440 light English, 1440 dark
-// Chinese, 390 light Chinese and 390 dark English: nothing wider than its box, a phone's targets 40 px, Chinese in a
-// face that has it, and no request to anywhere but this page's own origin (W8).
+// Chinese, 390 light Chinese, 390 dark English, 320 light English and 320 dark Chinese: nothing wider than its box, a
+// phone's targets 40 px, Chinese in a face that has it, and no request to anywhere but this page's own origin (W8).
+// The review's actions, their buttons and their words are measured against what is visible of the dialog, left and
+// right, before a trial (off, then on), while it is sent, after it, while a cooldown is counted down and while Enable
+// is sent: a scrollWidth sees nothing that sticks out on the left. The code switch, on and off: a track wider than
+// high, its dot centred, a target 40 px high on a phone, and its focus drawn. Those measures don't stop a run: each
+// state is measured, and any that fails fails the check, so a build from before the fix shows every one it fails.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/widget-code-check.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -24,8 +29,14 @@ assert.notEqual(dist, resolve("dist"));
 assert.ok(process.env.YUZUNO_BROWSER_OUTPUT, "Give an output directory");
 const output = resolve(process.env.YUZUNO_BROWSER_OUTPUT);
 await mkdir(output, { recursive: true });
-const report = { task: "YN-295 R-114", checks: [], screenshots: [], writes: [], unexpected: [], fallback: [], errors: [] };
+const report = { task: "YN-295 R-114", checks: [], failures: [], bounds: [], switches: [], screenshots: [], writes: [], unexpected: [], fallback: [], errors: [] };
 const check = (name, extra = {}) => { report.checks.push({ name, ...extra }); console.log(`PASS ${name}`); };
+/** A measure that doesn't stop the run: what it found wrong fails the check at its end. */
+const soft = (name, problems, extra = {}) => {
+  if (!problems.length) return check(name, extra);
+  report.failures.push({ name, problems, ...extra });
+  console.log(`FAIL ${name}\n  ${problems.join("\n  ")}`);
+};
 const HOST = "yuzuno-widget-code.test";
 const ago = (minutes) => new Date(Date.now() - minutes * 60_000).toISOString();
 const agent = { id: "agent-1", name: "Mori", status: "idle", harness: "codex", cwd: "/fixture", model: "gpt-6", projectId: "p1", color: "sage",
@@ -71,14 +82,14 @@ function seeded() {
 const words = {
   en: { review: "Review", tryCode: "Try and run this code once (sends 2 requests, starts 1 process)", enable: "Enable timed updates (every 30 min, about 49 a day)",
     title: "Code it runs on what it reads", facts: `JavaScript · ${codeBytes(CODE_TEXT)} bytes · sha256 ${SHA.slice(0, 8)}`,
-    unsupported: "Code doesn't run on this platform yet. Read it here; it can't be tried, enabled or resumed until a Core release opens it.",
+    unsupported: "Code doesn't run on this platform yet. Read it here; it can't be tried, enabled or resumed until a Core release opens it.", enabling: "Enabling…",
     pausedCode: "Paused: code can't run on this Core now; its last data stays below.",
     pausedRuns: "Paused when its code couldn't run. Code runs here now: Resume reads it again.", resume: "Resume",
     refreshFailed: "This refresh didn't update it: its code threw an error. Showing the last data.",
     codeSwitch: "Run widgets' code", save: "Save" },
   zh: { review: "审阅", tryCode: "试读并运行这段代码一次（发出 2 个请求，启动 1 个进程）", enable: "启用定时更新（每 30 分钟，约 49 次/天）",
     title: "对读到的数据运行的代码", facts: `JavaScript · ${codeBytes(CODE_TEXT)} 字节 · sha256 ${SHA.slice(0, 8)}`,
-    unsupported: "这个平台还不能运行代码。可以在这里查看；在 Core 版本开放之前，不能试读、启用或恢复。",
+    unsupported: "这个平台还不能运行代码。可以在这里查看；在 Core 版本开放之前，不能试读、启用或恢复。", enabling: "正在启用…",
     pausedCode: "已暂停：这个 Core 现在不能运行代码，下面保留上次的数据。",
     pausedRuns: "曾因代码不能运行而暂停。现在可以运行了：点「恢复」后会再读取。", resume: "恢复",
     refreshFailed: "这次刷新没有更新：代码运行时出错。先显示上次的数据。",
@@ -93,6 +104,14 @@ async function run({ width, height, theme, lang }) {
   const w = words[lang];
   const core = seeded();
   const requests = [];
+  // A write held until the check has measured the page while it is out: path → {release}.
+  const held = new Map();
+  const hold = (path) => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    held.set(path, gate);
+    return () => release();
+  };
   const context = await browser.newContext({ viewport: { width, height }, locale: lang === "zh" ? "zh-CN" : "en-US", timezoneId: "Asia/Shanghai",
     reducedMotion: "reduce", colorScheme: theme, ...(phone ? { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } : {}) });
   await context.addInitScript(({ theme, lang }) => {
@@ -108,6 +127,11 @@ async function run({ width, height, theme, lang }) {
     const body = raw ? JSON.parse(raw) : undefined;
     requests.push({ method, path });
     if (method !== "GET") report.writes.push({ tag, method, path, body });
+    if (method !== "GET" && held.has(path)) {
+      const gate = held.get(path);
+      held.delete(path);
+      await gate;
+    }
     const json = (value, status = 200) => r.fulfill({ status, json: value });
     if (/^\/api\/widget(s|-keys)\b/.test(path) || path === "/api/routing/allowances") {
       const answer = core.handle(method, path.slice(4), body);
@@ -170,6 +194,71 @@ async function run({ width, height, theme, lang }) {
   const short = (selector) => page.evaluate((selector) => [...document.querySelectorAll(`${selector} button, ${selector} input:not([type=checkbox]), ${selector} select`)]
     .filter((c) => c.offsetParent).map((c) => ({ name: c.getAttribute("aria-label") || c.textContent.trim(), h: Math.round(c.getBoundingClientRect().height) }))
     .filter((c) => c.h < 40), selector);
+  /** The review's actions, each button and its words, left and right, against what is visible of them: the viewport
+   * cut by each box around them that clips (the dialog's scroll box). Recorded for each state. */
+  const actions = async (state) => {
+    const seen = await page.evaluate(() => {
+      const area = document.querySelector(".home-bg-review .modal-actions");
+      let left = 0, right = innerWidth;
+      for (let a = area.parentElement; a && a !== document.documentElement; a = a.parentElement) {
+        if (getComputedStyle(a).overflowX === "visible") continue;
+        const r = a.getBoundingClientRect();
+        left = Math.max(left, r.left + a.clientLeft);
+        right = Math.min(right, r.left + a.clientLeft + a.clientWidth);
+      }
+      const at = (n) => Math.round(n * 10) / 10;
+      const problems = [];
+      const past = (what, l, r, from, to) => {
+        if (l < from - 0.5 || r > to + 0.5) problems.push(`${what} ${at(l)}–${at(r)} past ${at(from)}–${at(to)}`);
+      };
+      const box = area.getBoundingClientRect();
+      past("the actions", box.left, box.right, left, right);
+      const buttons = [...area.querySelectorAll("button")].filter((b) => b.offsetParent).map((b) => {
+        const r = b.getBoundingClientRect();
+        const name = b.textContent.trim().replace(/\s+/g, " ");
+        const range = document.createRange();
+        range.selectNodeContents(b);
+        const rects = [...range.getClientRects()].filter((x) => x.width > 0);
+        const words = rects.length ? { left: Math.min(...rects.map((x) => x.left)), right: Math.max(...rects.map((x) => x.right)) } : null;
+        past(`button “${name}”`, r.left, r.right, left, right);
+        if (words) past(`the words of “${name}”`, words.left, words.right, Math.max(left, r.left), Math.min(right, r.right));
+        return { name, disabled: b.disabled, left: at(r.left), right: at(r.right), height: at(r.height),
+          words: words && { left: at(words.left), right: at(words.right) }, lines: new Set(rects.map((x) => Math.round(x.top))).size };
+      });
+      return { visible: { left: at(left), right: at(right) }, actions: { left: at(box.left), right: at(box.right) }, buttons, problems };
+    });
+    const { problems, ...measured } = seen;
+    report.bounds.push({ tag, state, ...measured });
+    soft(`${tag}: the review's actions within the dialog, ${state}`, problems);
+  };
+  /** The code switch as drawn: its track, its dot (after its move), the target a finger has, its focus ring. */
+  const switchDrawn = (toggle) => toggle.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const dot = getComputedStyle(el, "::after");
+    const move = dot.transform && dot.transform !== "none" ? new DOMMatrixReadOnly(dot.transform) : new DOMMatrixReadOnly();
+    const pad = getComputedStyle(el, "::before");
+    const out = (side) => (pad.content !== "none" && pad.position === "absolute" ? Math.max(0, -parseFloat(pad[side]) || 0) : 0);
+    const target = { left: r.left - out("left"), right: r.right + out("right"), top: r.top - out("top"), bottom: r.bottom + out("bottom") };
+    const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    const hits = [[cx, target.top + 1], [cx, target.bottom - 1], [target.left + 1, cy], [target.right - 1, cy]]
+      .every(([x, y]) => document.elementFromPoint(x, y) === el);
+    const outline = getComputedStyle(el);
+    const at = (n) => Math.round(n * 10) / 10;
+    return { checked: el.getAttribute("aria-checked"), width: at(r.width), height: at(r.height),
+      dot: { top: at(parseFloat(dot.top) + move.m42), left: at(parseFloat(dot.left) + move.m41), size: at(parseFloat(dot.height)) },
+      target: { width: at(target.right - target.left), height: at(target.bottom - target.top), hits },
+      focus: el === document.activeElement && el.matches(":focus-visible") ? { style: outline.outlineStyle, width: outline.outlineWidth } : null };
+  });
+  const switchProblems = (drawn) => {
+    const problems = [];
+    if (drawn.width <= drawn.height) problems.push(`the track is ${drawn.width}×${drawn.height}, not wider than high`);
+    const off = Math.abs(drawn.dot.top + drawn.dot.size / 2 - drawn.height / 2);
+    if (off > 0.5) problems.push(`the dot is ${Math.round(off * 10) / 10} px off the track's middle (top ${drawn.dot.top}, ${drawn.dot.size} px, track ${drawn.height} px)`);
+    if (drawn.dot.left < 0 || drawn.dot.left + drawn.dot.size > drawn.width) problems.push(`the dot at ${drawn.dot.left} is out of the track`);
+    if (!drawn.target.hits) problems.push(`a press at the edges of the ${drawn.target.width}×${drawn.target.height} target misses the switch`);
+    if (phone && (drawn.target.height < 40 || drawn.target.width < 40)) problems.push(`a finger's target is ${drawn.target.width}×${drawn.target.height}, under 40 px`);
+    return problems;
+  };
   const openHome = async () => {
     await page.goto(`https://${HOST}/`);
     await page.locator(".toolbar-nav .catchup-nav").first().click();
@@ -215,6 +304,9 @@ async function run({ width, height, theme, lang }) {
     assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the review fits`);
     if (lang === "zh") assert.deepEqual(await hanWithoutFace(".home-bg-review"), [], `${tag}: the review's Chinese in a face that has it`);
     if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: the review's buttons are 40 px`);
+    await dialog.locator(".modal-actions").scrollIntoViewIfNeeded();
+    await actions("before a trial, both off (code can't run)");
+    await shot("review-unsupported-actions");
     await section.scrollIntoViewIfNeeded();
     await shot("review-unsupported");
     // Tab through it: the code is reached (to scroll it by keyboard), Try and Enable never; Enter and Space on them,
@@ -265,30 +357,60 @@ async function run({ width, height, theme, lang }) {
     await openReview();
     assert.equal(await dialog.locator(".home-bg-gate").count(), 0, `${tag}: no gate while code runs`);
     const tryReady = dialog.getByRole("button", { name: w.tryCode, exact: true });
-    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.tryCode);
+    const enableReady = dialog.getByRole("button", { name: w.enable, exact: true });
+    const enabledNamed = (label) => page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")]
+      .some((b) => b.textContent.trim() === label && !b.disabled), label);
+    await enabledNamed(w.tryCode);
+    await dialog.locator(".modal-actions").scrollIntoViewIfNeeded();
+    await actions("before a trial, Try on");
+    // While the trial is out: Try draws its spinner, both are off.
+    const releaseTrial = hold("/api/widgets/code/versions/1/trial");
     if (phone) await tryReady.tap();
     else { await tryReady.focus(); await page.keyboard.press("Enter"); }
+    await dialog.locator(".modal-actions .secondary-button .spin").waitFor({ timeout: 10_000 });
+    await actions("while the trial is sent");
+    await shot("review-trying");
+    releaseTrial();
     await dialog.locator(".home-bg-trial-view").waitFor({ timeout: 10_000 });
-    const enableReady = dialog.getByRole("button", { name: w.enable, exact: true });
-    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.enable);
+    await enabledNamed(w.enable);
     assert.match(await dialog.locator(".home-bg-trial-view").innerText(), /6\.5/);
+    await dialog.locator(".modal-actions").scrollIntoViewIfNeeded();
+    await actions("after the trial, Enable on");
     await dialog.locator(".home-bg-trial").scrollIntoViewIfNeeded();
     await shot("review-tried");
+    await dialog.locator(".modal-actions").scrollIntoViewIfNeeded();
+    await shot("review-tried-actions");
+    // Tried again at once: Core's cooldown refuses it, Try counts the seconds down, and the trial before stands.
+    await enabledNamed(w.tryCode);
+    if (phone) await tryReady.tap();
+    else { await tryReady.focus(); await page.keyboard.press("Enter"); }
+    const waiting = await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review .modal-actions button")]
+      .map((b) => b.textContent.trim()).find((text) => text.startsWith(`${label} · `) && / s$/.test(text)), w.tryCode, { timeout: 10_000 });
+    const waitLabel = await waiting.jsonValue();
+    await actions(`while a cooldown is counted down (“… · ${waitLabel.split(" · ").pop()}”)`);
+    await shot("review-waiting");
+    await enabledNamed(w.enable);
+    // While Enable is sent: it says so, with its spinner.
+    const releaseEnable = hold("/api/widgets/code/enable");
     if (phone) await enableReady.tap();
-    else {
-      await page.waitForFunction((label) => document.activeElement?.textContent?.trim() === label, w.enable, { timeout: 3000 });
-      await page.keyboard.press("Enter");
-    }
+    else { await enableReady.focus(); await page.keyboard.press("Enter"); }
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review .modal-actions button")].some((b) => b.textContent.trim() === label), w.enabling, { timeout: 10_000 });
+    await actions("while Enable is sent");
+    await shot("review-enabling");
+    releaseEnable();
     await dialog.waitFor({ state: "detached" });
     const sent = writes(/\/api\/widgets\/code\//);
-    assert.deepEqual(sent.map((x) => x.path), ["/api/widgets/code/versions/1/trial", "/api/widgets/code/enable"], `${tag}: one trial, one enable`);
+    assert.deepEqual(sent.map((x) => x.path), ["/api/widgets/code/versions/1/trial", "/api/widgets/code/versions/1/trial", "/api/widgets/code/enable"],
+      `${tag}: a trial, one tried again in its cooldown, one enable`);
     assert.deepEqual(sent[0].body.runCode, { sha256: SHA }, `${tag}: the trial confirms the code shown`);
     assert.deepEqual(Object.keys(sent[0].body).sort(), ["account", "flowDigest", "hash", "runCode", "targets"]);
-    assert.deepEqual(Object.keys(sent[1].body).sort(), ["account", "flowDigest", "hash", "targets", "trialId", "version"]);
+    assert.deepEqual(Object.keys(sent[2].body).sort(), ["account", "flowDigest", "hash", "targets", "trialId", "version"]);
+    const codeTrials = [...core.state.trialIds].filter(([, x]) => JSON.parse(x.scope)[0] === "code").map(([id]) => id);
+    assert.deepEqual(codeTrials, [sent[2].body.trialId], `${tag}: enabled with its one trial's ID`);
     await press(card("kept").getByRole("button", { name: w.resume, exact: true }));
     await page.waitForFunction(() => document.querySelector('.home-view [data-bg-widget="kept"]')?.getAttribute("data-state") === "active", null, { timeout: 10_000 });
     assert.equal(writes(/\/api\/widgets\/kept\/resume$/).length, 1);
-    check(`${tag}: ready (stand-in only): tried with the code's digest and enabled with its trial, once each; resumed by the user`);
+    check(`${tag}: ready (stand-in only): tried with the code's digest, its cooldown counted down, enabled once with its trial; resumed by the user`);
 
     // A refresh Core started whose code failed: said, its data kept, never as updated.
     core.run(core.state.widgets.get("code"));
@@ -323,11 +445,24 @@ async function run({ width, height, theme, lang }) {
     if (lang === "zh") assert.deepEqual(await hanWithoutFace(".widget-run-limits"), [], `${tag}: the limits' Chinese in a face that has it`);
     // The switch is Settings' own (`settings-switch`, as every other one there): its height recorded, not this check's to set.
     const switchHeight = Math.round(await toggle.evaluate((el) => el.getBoundingClientRect().height));
-    await group.scrollIntoViewIfNeeded();
+    // In the middle of the pane, so a press at its target's edge meets nothing drawn over it.
+    await toggle.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.mouse.move(0, 0);
+    const on = await switchDrawn(toggle);
+    report.switches.push({ tag, ...on });
+    soft(`${tag}: the code switch on: a track wider than high, its dot centred, a target a finger can press`, switchProblems(on), { switch: on });
     await shot("settings-code");
     if (phone) await toggle.tap();
     else { await toggle.focus(); await page.keyboard.press("Space"); }
     assert.equal(await toggle.getAttribute("aria-checked"), "false");
+    await page.waitForTimeout(300);
+    const off = await switchDrawn(toggle);
+    report.switches.push({ tag, ...off });
+    const offProblems = switchProblems(off);
+    // Reached and pressed by keyboard, its focus is drawn.
+    if (!phone && (!off.focus || off.focus.style === "none" || parseFloat(off.focus.width) < 2)) offProblems.push(`its keyboard focus is not drawn (${JSON.stringify(off.focus)})`);
+    soft(`${tag}: the code switch off${phone ? "" : ", focused by keyboard"}: the same track, its dot centred${phone ? "" : ", its focus drawn"}`, offProblems, { switch: off });
+    await shot("settings-code-off");
     const saveBar = settings.locator(".settings-savebar:not([hidden])");
     await saveBar.waitFor({ state: "visible", timeout: 10_000 });
     await press(saveBar.getByRole("button", { name: w.save, exact: true }));
@@ -355,13 +490,15 @@ try {
     { width: 1440, height: 900, theme: "dark", lang: "zh" },
     { width: 390, height: 844, theme: "light", lang: "zh" },
     { width: 390, height: 844, theme: "dark", lang: "en" },
+    { width: 320, height: 640, theme: "light", lang: "en" },
+    { width: 320, height: 640, theme: "dark", lang: "zh" },
   ]) await run(viewport);
 } finally {
   await browser.close();
   await writeFile(join(output, "report.json"), JSON.stringify(report, null, 2));
 }
-if (report.errors.length || report.unexpected.length) {
-  console.error(JSON.stringify({ errors: report.errors, unexpected: report.unexpected }, null, 2));
+if (report.errors.length || report.unexpected.length || report.failures.length) {
+  console.error(JSON.stringify({ errors: report.errors, unexpected: report.unexpected, failures: report.failures.map((f) => `${f.name}: ${f.problems.join("; ")}`) }, null, 2));
   process.exit(1);
 }
 console.log(`OK ${report.checks.length} checks, ${report.screenshots.length} screenshots`);
