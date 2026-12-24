@@ -1,7 +1,8 @@
 // R-70 (YN-254) in Chromium, every API answered here (no Core, no daily configuration), through the production build
 // of #1168, #1169 and this change together:
-//  - the whole of Home: Needs you first, then each project by name in Project Priority, nothing else of a project; the
-//    jumps only while an Ask waits, no Latest report among them; a new (default) layout puts no widget there;
+//  - the whole of Home: Needs you first, then each project by name in Project Priority, with its requests counted as
+//    its page counts them (R-115, YN-297) once read, nothing else of a project (no request's title); the jumps only
+//    while an Ask waits, no Latest report among them; a new (default) layout puts no widget there;
 //  - with nothing waiting, no Needs you, no jumps and no widgets: the projects alone, no empty state;
 //  - a layout the user arranged earlier keeps what it shows: a pinned card is on Home, and nothing else;
 //  - a request to accept names what it delivered: the report's name opens it over Home, Back returning to the name,
@@ -69,9 +70,10 @@ const ask = {
 };
 const accept = (projectId, projectName, n, title, result, minutes) => ({ kind: "request", projectId, projectName, agentId: projectId === "p-dev" ? "l" : "n",
   agentName: projectId === "p-dev" ? "lead-1" : "notes-1", n, title, untitled: false, result, since: at(minutes) });
+// As Core answers a request (progress.rs): its lists always there, empty when nothing is in them (`notes` included).
 const request = (n, title, extra) => ({
   id: `q-${n}-${title.length}`, n, text: `${title}, please`, textBlocks: null, images: [], files: [], title, createdAt: at(300 - n * 10), messageId: `m${n}`,
-  delivery: "accepted", replies: [], routes: [], cards: [], progress: { cards: 0, ended: 0 }, lines: [], ...extra,
+  delivery: "accepted", replies: [], notes: [], routes: [], cards: [], progress: { cards: 0, ended: 0 }, lines: [], ...extra,
 });
 const desk = (agentId, name) => ({ agentId, name });
 const panel = (id, name, editor, sections, unseen = 0) => ({
@@ -127,11 +129,27 @@ function fixture(waiting) {
   };
 }
 
+// Each project's card once its requests are read (R-115): [id, name, its look, its words as shown, its name to assistive
+// technology]. Atlas app's first page is R-4, R-3 and R-2, with more pages and no `kept`, so at least: R-4 (answered)
+// and R-2 (ended) need the user, R-3 is done; Field notes' R-1 ended; Site has none.
+const rows = {
+  en: [
+    ["p-dev", "Atlas app", "open", ["2+ open", "2 need you", "Counted from the 3 requests read"],
+      "Open Atlas app's project page. 2+ open, 2 need you, Counted from the 3 requests read."],
+    ["p-notes", "Field notes", "open", ["1 open", "1 needs you"], "Open Field notes's project page. 1 open, 1 needs you."],
+    ["p-site", "Site", "empty", ["No requests yet"], "Open Site's project page. No requests yet."],
+  ],
+  "zh-Hans": [
+    ["p-dev", "Atlas app", "open", ["2+ 项未完成", "2 等你", "只数了读到的 3 条请求"], "打开 Atlas app 的项目页。2+ 项未完成，2 等你，只数了读到的 3 条请求。"],
+    ["p-notes", "Field notes", "open", ["1 项未完成", "1 等你"], "打开 Field notes 的项目页。1 项未完成，1 等你。"],
+    ["p-site", "Site", "empty", ["还没有请求"], "打开 Site 的项目页。还没有请求。"],
+  ],
+};
 const words = {
   en: { projects: "Projects", openReport: "Open the report “Settings layout v2”", openPr: "Open the PR “Export as CSV” on GitHub", confirm: "Confirm done",
-    follow: "Follow up", other: /^Other\s*1/, show: "Show R-3", runDetails: "Run details", release: "Running 2026.12.1-core.40" },
+    follow: "Follow up", other: /^Other\s*1/, show: "Show R-3", runDetails: "Run details", release: "Running 2026.12.1-core.40", rows: rows.en },
   "zh-Hans": { projects: "项目", openReport: "打开报告「Settings layout v2」", openPr: "在 GitHub 打开 PR「Export as CSV」", confirm: "确认完成",
-    follow: "继续跟进", other: /^其他\s*1/, show: "查看 R-3", runDetails: "运行详情", release: "运行 2026.12.1-core.40" },
+    follow: "继续跟进", other: /^其他\s*1/, show: "查看 R-3", runDetails: "运行详情", release: "运行 2026.12.1-core.40", rows: rows["zh-Hans"] },
 };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
@@ -290,15 +308,24 @@ async function check(run) {
     await page.goto(`${ORIGIN}/#/home?w=ws-nav`);
     await card("p-dev", 2).waitFor({ timeout: 15_000 });
 
-    // 1. The whole of Home: Needs you, then the projects by name in their order; jumps while an Ask waits; this new
-    //    (default) layout puts no widget there, Machines included.
+    // 1. The whole of Home: Needs you, then the projects by name in their order, each with its requests counted once
+    //    read; jumps while an Ask waits; this new (default) layout puts no widget there, Machines included.
+    await page.waitForFunction(() => {
+      const cards = [...document.querySelectorAll(".project-list-row .project-list-card")];
+      return cards.length === 3 && cards.every((card) => card.dataset.summary && card.dataset.summary !== "reading");
+    }, null, { timeout: 15_000 });
     const home = await page.evaluate(() => {
       const needs = document.querySelector(".home-needs-you");
       const list = document.querySelector(".project-list");
       return {
         needsFirst: !!needs && !!list && !!(needs.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING),
         title: list?.querySelector(".project-list-title")?.firstChild?.textContent ?? null,
-        rows: [...document.querySelectorAll(".project-list-row")].map((row) => [row.dataset.projectRow, row.querySelector(".project-list-name").textContent, row.textContent.trim()]),
+        rows: [...document.querySelectorAll(".project-list-row")].map((row) => [row.dataset.projectRow, row.querySelector(".project-list-name").textContent,
+          row.querySelector(".project-list-card").dataset.summary,
+          [...row.querySelectorAll(".project-summary-total, .project-summary-key, .project-summary-note")].map((el) => el.textContent),
+          row.querySelector(".project-list-open").getAttribute("aria-label")]),
+        // The whole of a row's text: its name and those words, nothing else.
+        texts: [...document.querySelectorAll(".project-list-row")].map((row) => row.textContent.trim()),
         jumps: [...document.querySelectorAll(".home-jumps [data-jump]")].map((jump) => jump.dataset.jump),
         glance: document.querySelectorAll("[data-glance-project], .project-glance").length,
         widgets: document.querySelectorAll(".home-widget-column, .home-machines").length,
@@ -308,7 +335,8 @@ async function check(run) {
     });
     assert.equal(home.needsFirst, true, JSON.stringify(home));
     assert.equal(home.title, w.projects);
-    assert.deepEqual(home.rows, [["p-dev", "Atlas app", "Atlas app"], ["p-notes", "Field notes", "Field notes"], ["p-site", "Site", "Site"]], "a row is its name, nothing else");
+    assert.deepEqual(home.rows, w.rows, "each project in its order, by name, with its requests as the fixture has them");
+    assert.deepEqual(home.texts, w.rows.map(([, name, , said]) => `${name}${said.join("")}`), "a row is its name and its count, nothing else");
     assert.equal(home.jumps.includes("report"), false, "no Latest report on the whole of Home");
     assert.equal(home.glance, 0);
     assert.deepEqual([home.widgets, home.organize, home.layout], [0, true, null], "no widget; Organize in the header; no layout saved");
