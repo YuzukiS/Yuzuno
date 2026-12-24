@@ -473,7 +473,19 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     return runId;
   }
 
+  /** `GET /api/routing/allowances` as far as a usage widget meets it: a read wakes the quota reader when it hasn't read
+   * the accounts (as Core's does), and says "reading" until it has; then Claude's accounts, as read at `observedAt`. */
+  function allowances() {
+    if (!state.usage.read) state.usage.woken = (state.usage.woken ?? 0) + 1;
+    const claude = state.usage.read ? {
+      observedAt: state.usage.observedAt ?? at(now()), stale: false,
+      accounts: state.usage.accounts.filter((a) => a.scope === "claude").map((a, i) => ({ number: i + 1, fingerprint: a.account.split(":").pop(), active: i === 0 })),
+    } : null;
+    return { at: at(now()), reading: !state.usage.read, nextAt: null, claude, codex: [], deepseek: [], noAllowance: [] };
+  }
+
   const routes = [
+    ["GET", /^\/routing\/allowances$/, () => ({ body: allowances() })],
     ["GET", /^\/widgets$/, () => ({ body: { widgets: list(), ...(chains() ? { capabilities: { specs: state.specs, transforms: "unsupported" } } : {}) } })],
     ["GET", /^\/widgets\/run-limits$/, () => (chains() ? { body: runLimits() } : { status: 404, body: { error: "", message: "no route" }, missing: true })],
     ["PUT", /^\/widgets\/run-limits$/, (_m, body) => {

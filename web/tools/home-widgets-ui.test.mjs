@@ -30,11 +30,15 @@ import {createRoot} from 'react-dom/client';
 import {Home} from ${JSON.stringify(path.join(root, "src/home/Home.tsx"))};
 import {WidgetSettings} from ${JSON.stringify(path.join(root, "src/WidgetSettings.tsx"))};
 import {MessageLinks} from ${JSON.stringify(path.join(root, "src/deep-link.ts"))};
+import {useAllowances} from ${JSON.stringify(path.join(root, "src/account-allowances.ts"))};
 const root=createRoot(document.getElementById('root'));
 const links={href:()=>null,open:()=>{},reportHref:()=>null,openReport:()=>{}};
-window.renderHome=({revision=0,widgetsRevision=0}={})=>root.render(<MessageLinks.Provider value={links}><Home workspaceId="ws-1"
+// The status bar's read of the allowances, as the app has it beside Home (StatusBar useAllowances), for the tests that need it.
+function StatusBarReads(){useAllowances(true);return null;}
+window.renderHome=({revision=0,widgetsRevision=0,allowances=false}={})=>root.render(<MessageLinks.Provider value={links}><Home workspaceId="ws-1"
   revision={revision} refreshRevision={0} jobsRevision={0} widgetsRevision={widgetsRevision} agents={[]} projects={[]} readOnly={false}
-  onNavigate={()=>{}} onChanged={()=>{}} onNeedsYou={()=>{}} visit={0} project={null} onOpenProject={()=>{}} onCloseProject={()=>{}}/></MessageLinks.Provider>);
+  onNavigate={()=>{}} onChanged={()=>{}} onNeedsYou={()=>{}} visit={0} project={null} onOpenProject={()=>{}} onCloseProject={()=>{}}/>
+  {allowances && <StatusBarReads/>}</MessageLinks.Provider>);
 window.renderSettings=()=>root.render(<WidgetSettings />);`,
   );
   const result = await build({
@@ -99,6 +103,10 @@ function mount(core, { old = false, language } = {}) {
     const body = init.body ? JSON.parse(init.body) : null;
     requests.push({ url: where, method, body, raw: init.body ?? "" });
     const api = where.slice(where.indexOf("/api") + 4);
+    if (/^\/routing\/allowances\b/.test(api)) {
+      const answer = old ? null : core.handle(method, api, body);
+      return answer ? reply(answer.status, answer.body) : reply(404, "<!doctype html>");
+    }
     if (/^\/widget(s|-keys)\b/.test(api)) {
       // An older Core: the page's own HTML, as 404, for a path it has no route for.
       if (old) return reply(404, "<!doctype html><title>Yuzuno</title>");
@@ -141,9 +149,9 @@ function mount(core, { old = false, language } = {}) {
   };
   return page;
 }
-async function openHome(core, options) {
+async function openHome(core, options = {}) {
   const page = mount(core, options);
-  page.window.renderHome();
+  page.window.renderHome({ allowances: !!options.allowances });
   await until(() => page.document.querySelector(".home-layout [data-project-row]"), "Home read", page);
   await tick(60);
   return page;
@@ -1230,6 +1238,10 @@ function enableChainNow(core, id, version = 1) {
 const TRY_CHAIN = "Try once (sends 2 requests)";
 const ENABLE_CHAIN = "Enable timed updates (every 30 min, about 49 a day)";
 const enabled = (page, label) => { const b = page.button(label, page.dialog()); return b && !b.disabled && b; };
+/** A step's lines of what it sends and keeps, and the code in one of them. */
+const stepLines = (step) => [...step.querySelectorAll(".home-bg-step-sends > li")];
+const codes = (line) => [...line.querySelectorAll("code")].map(words);
+const HAN = /[\u3000-\u9fff\uff00-\uffef]/;
 async function openChain(page, id, label = "Review") {
   page.button(label, await until(() => page.card(id), `the card ${id}`, page)).click();
   return until(() => page.dialog()?.querySelector(".home-bg-steps") && page.dialog(), "the chain's review", page);
@@ -1249,12 +1261,15 @@ test("2-1w · a chain's review shows each step, where each value comes from, wha
   assert.deepEqual(steps.map((step) => step.dataset.step), ["geo", "source"]);
   assert.equal(words(steps[0].querySelector(".home-bg-step-name")), "1. geo");
   assert.equal(words(steps[0].querySelector(".home-bg-url")), "GET https://weather.example.test/v1/geocode");
-  assert.deepEqual([...steps[0].querySelectorAll(".home-bg-step-sends code")].map(words),
+  assert.deepEqual(stepLines(steps[0]).map(words),
     ["name ← input city = Berlin", "count = 1 (as written)", "lat: number -90 to 90", "lon: number -180 to 180"]);
+  // The names and values as code; the words between them in the text's own face.
+  assert.deepEqual(stepLines(steps[0]).map(codes), [["name", "city", "Berlin"], ["count", "1"], ["lat"], ["lon"]]);
   assert.match(words(steps[0]), /Reused for 24 hours before it is read again/);
   assert.equal(words(steps[1].querySelector(".home-bg-step-name")), "2. source · what it shows");
   assert.equal(words(steps[1].querySelector(".home-bg-url")), "GET https://weather.example.test/v1/now");
-  assert.deepEqual([...steps[1].querySelectorAll(".home-bg-step-sends code")].map(words), ["lat ← lat kept by geo", "lon ← lon kept by geo"]);
+  assert.deepEqual(stepLines(steps[1]).map(words), ["lat ← lat kept by geo", "lon ← lon kept by geo"]);
+  assert.deepEqual(stepLines(steps[1]).map(codes), [["lat", "lat", "geo"], ["lon", "lon", "geo"]]);
   assert.doesNotMatch(words(steps[1]), /Reused|Read again/, "the source is read each time; no cache to speak of");
   assert.match(words(dialog), /Sends to\s*weather\.example\.test/);
   assert.match(words(dialog), /Requests\s*Every 30 min · about 49 a day while kept values are reused, at most 96 a day\s*A trial sends 2 requests; a refresh now, 2 requests/);
@@ -1580,6 +1595,169 @@ test("2-1w · a usage widget of spec 2 keeps its group confirmation, and its tri
   assert.deepEqual(page.errors, []);
 });
 
+/** Claude and Codex accounts the quota reader hasn't read yet (`read: false`): Core offers no usage widget until it has. */
+const unreadUsage = (core) => {
+  core.state.usage = { read: false, left: { claude: 62, codex: 48 }, accounts: [
+    { scope: "claude", label: "Claude · account A", account: "claude:fp-a" },
+    { scope: "codex", label: "Codex · work", account: "codex:home-1:fp-b" },
+  ] };
+};
+/** The quota reader has read: the status bar's next read of the allowances finds the accounts (a key changed is one
+ * of the times it reads, account-allowances.ts). */
+function readerReads(page, core, at = new Date().toISOString()) {
+  core.state.usage.read = true;
+  core.state.usage.observedAt = at;
+  page.window.dispatchEvent(new page.window.Event("yuzuno:routing-credentials-changed"));
+}
+const usageReads = (page, version = 1) => page.sent("GET", `/api/widgets/usage/versions/${version}`).length;
+
+test("2-1w · a spec 2 usage version Core can't offer before the quota reader has read: checked again in place, then tried by the user", async (t) => {
+  const core = chainCore();
+  unreadUsage(core);
+  core.draft("usage", usageSpec({ spec: 2 }));
+  const page = await openHome(core, { allowances: true });
+  t.after(page.close);
+  await until(() => core.state.usage.woken >= 1, "the status bar's read", page);
+  page.button("Review", await until(() => page.card("usage"), "the usage draft", page)).click();
+  const block = await until(() => page.dialog()?.querySelector(".home-bg-unread"), "why it can't be offered yet", page);
+  assert.match(words(block), /Core can't name what this version would read yet: the quota reader hasn't read these accounts\. Once it has, this checks again by itself, or press Check again\. Nothing is tried or enabled before that, and you still confirm the accounts\./);
+  assert.match(words(block), /The quota reader is reading them now\./);
+  assert.equal(usageReads(page), 1);
+  assert.equal(page.dialog().querySelector(".home-bg-accounts"), null, "no accounts listed before Core names them");
+  for (const label of ["Try once", "Enable version 1"]) {
+    const button = page.button(label, page.dialog());
+    assert.ok(button.disabled, `${label} waits`);
+    await pressEveryWay(page, button);
+  }
+  // Checked again by hand: one read, pressed twice.
+  const again = page.button("Check again", page.dialog());
+  again.click();
+  again.click();
+  await until(() => page.button("Check again", page.dialog()) && !page.button("Check again", page.dialog()).disabled, "checked", page);
+  assert.equal(usageReads(page), 2);
+  assert.ok(page.dialog().querySelector(".home-bg-unread"), "still not offered");
+  // The reader has read: the status bar's next read finds the accounts, and the review reads this version once more.
+  readerReads(page, core);
+  await until(() => page.dialog()?.querySelector(".home-bg-accounts"), "the accounts, once Core names them", page);
+  assert.equal(page.dialog().querySelector(".home-bg-unread"), null);
+  assert.equal(usageReads(page), 3, "read once more, by itself");
+  // Nothing tried, confirmed or enabled for the user: they try it, confirm the group and enable it.
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.equal(page.dialog().querySelector(".home-bg-group input").checked, false);
+  assert.ok(page.button("Enable version 1", page.dialog()).disabled);
+  page.button("Try once", page.dialog()).click();
+  await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
+  const offer = offerOf(core, "usage");
+  assert.deepEqual(page.sent("POST", "/api/widgets/usage/versions/1/trial")[0].body, scopeOf(offer));
+  await tick(60);
+  assert.ok(page.button("Enable version 1", page.dialog()).disabled, "not before the group is confirmed");
+  page.dialog().querySelector(".home-bg-group input").click();
+  (await until(() => enabled(page, "Enable version 1"), "enable", page)).click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.deepEqual(page.sent("POST", "/api/widgets/usage/enable")[0].body, { version: 1, ...scopeOf(offer), trialId: [...core.state.trialIds.keys()][0] });
+  assert.equal(triesAndEnables(page).length, 2);
+  // Only the status bar's plain reads of the allowances: none for the list of accounts, none that reads 1Password.
+  const reads = page.requests.filter((r) => r.url.includes("/api/routing/allowances"));
+  assert.ok(reads.length >= 2 && reads.every((r) => r.method === "GET" && !r.url.includes("?")), JSON.stringify(reads.map((r) => r.url)));
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · a check again still out as the review closes or moves to another version counts for neither, and sends nothing", async (t) => {
+  const core = chainCore();
+  core.state.usage = { read: true, left: { claude: 62 }, accounts: [{ scope: "claude", label: "Claude · account A", account: "claude:fp-a" }] };
+  core.draft("usage", usageSpec({ source: { type: "quota", show: ["claude"] } }));
+  core.run(enableNow(core, "usage"));
+  core.draft("usage", usageSpec({ spec: 2, source: { type: "quota", show: ["claude"] } }), { author: "agent-2" });
+  // Core restarted: its reader hasn't read the accounts again yet.
+  core.state.usage.read = false;
+  const page = await openHome(core, { allowances: true });
+  t.after(page.close);
+  page.button("Review version 2", await until(() => page.card("usage"), "the card", page)).click();
+  await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered yet", page);
+  // Asked again, and closed before Core answers; the reader reads meanwhile.
+  const late = page.hold("GET", "/api/widgets/usage/versions/2");
+  page.button("Check again", page.dialog()).click();
+  await until(() => late.taken, "asked again", page);
+  page.button("Keep version 1", page.dialog().querySelector(".modal-actions")).click();
+  await until(() => !page.dialog(), "closed", page);
+  readerReads(page, core);
+  late.release();
+  await tick(150);
+  const afterClose = usageReads(page, 2);
+  readerReads(page, core, new Date(Date.now() + 60_000).toISOString());
+  await tick(150);
+  assert.equal(page.dialog(), null, "nothing opened by itself");
+  assert.equal(usageReads(page, 2), afterClose, "nothing read again for a closed review");
+  // Opened again, then on to version 1 while version 2's check is out: what comes back is version 2's only.
+  core.state.usage.read = false;
+  page.button("Review version 2", page.card("usage")).click();
+  await until(() => page.dialog()?.querySelector(".home-bg-unread"), "version 2 not offered", page);
+  const late2 = page.hold("GET", "/api/widgets/usage/versions/2");
+  page.button("Check again", page.dialog()).click();
+  await until(() => late2.taken, "asked again", page);
+  await menu(page, page.card("usage"), "View definition");
+  await until(() => /Version 1/.test(words(page.dialog()?.querySelector("h2, .modal-title"))), "version 1", page);
+  core.state.usage.read = true;
+  late2.release();
+  await tick(150);
+  assert.match(words(page.dialog().querySelector("h2, .modal-title")), /Version 1/, "still version 1");
+  assert.equal(page.dialog().querySelector(".home-bg-unread"), null, "version 2's wait is not version 1's");
+  assert.equal(page.dialog().querySelector(".home-bg-accounts"), null, "nor version 2's accounts");
+  assert.deepEqual(triesAndEnables(page), [], "nothing tried or enabled for either version by itself");
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · Core still can't offer it after the reader has read: read again by itself a few times at most, then it says to check later", async (t) => {
+  const core = chainCore();
+  unreadUsage(core);
+  core.state.usage.read = true;
+  core.state.usage.observedAt = new Date(Date.now() - 60_000).toISOString();
+  core.draft("usage", usageSpec({ spec: 2 }));
+  // As a Core that keeps saying its reader hasn't read them, whatever the allowances say.
+  const handle = core.handle;
+  core.handle = (method, route, body) => {
+    const answer = handle(method, route, body);
+    if (method !== "GET" || !/^\/widgets\/usage\/versions\/1$/.test(route) || !answer?.body?.offer) return answer;
+    const { offer: _offer, ...rest } = answer.body;
+    return { ...answer, body: { ...rest, offerError: { error: "quota_unread", message: "quota_unread: claude-swap's accounts have not been read yet; try the widget first" } } };
+  };
+  const page = await openHome(core, { allowances: true });
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("usage"), "the usage draft", page)).click();
+  await until(() => page.dialog()?.querySelector(".home-bg-unread"), "not offered", page);
+  // Read at a time the review hadn't seen: read again at once, and once for each new reading after, three in all.
+  await until(() => usageReads(page) === 2, "read again for the reading already there", page);
+  for (let i = 1; i <= 5; i++) {
+    readerReads(page, core, new Date(Date.now() + i * 300_000).toISOString());
+    await tick(120);
+  }
+  assert.equal(usageReads(page), 4, "three reads again by itself, no more");
+  assert.match(words(page.dialog().querySelector(".home-bg-unread")), /Still not read\. The quota reader reads every 5 minutes: check again in a while\./);
+  assert.equal(page.button("Check again", page.dialog()).disabled, false, "the user can still check");
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.deepEqual(page.errors, []);
+});
+
+test("2-1w · in Chinese: a usage version the quota reader hasn't read yet, checked again in place", async (t) => {
+  const core = chainCore();
+  unreadUsage(core);
+  core.draft("usage", usageSpec({ spec: 2 }));
+  const page = await openHome(core, { allowances: true, language: "zh-Hans" });
+  t.after(page.close);
+  page.button("审阅", await until(() => page.card("usage"), "the usage draft", page)).click();
+  const block = await until(() => page.dialog()?.querySelector(".home-bg-unread"), "unread in Chinese", page);
+  assert.match(words(block), /额度读取器还没读到这些账号，所以 Core 还说不出这一版会读什么。读到后这里会自动再检查一次，也可以点「重新检查」。在那之前不会试读或启用，之后仍要你确认账号。/);
+  assert.match(words(block), /之后仍要你确认账号。额度读取器正在读取这些账号。/, "one Chinese sentence after another, no space between");
+  assert.ok(page.button("试读一次", page.dialog()).disabled);
+  page.button("重新检查", page.dialog()).click();
+  await until(() => !page.button("重新检查", page.dialog()).disabled, "checked", page);
+  readerReads(page, core);
+  await until(() => page.dialog()?.querySelector(".home-bg-accounts"), "the accounts", page);
+  assert.ok(!page.button("试读一次", page.dialog()).disabled, "tried by the user now");
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.deepEqual(page.errors, []);
+});
+
 test("2-1w · in Chinese: each step, the requests, both buttons, a step's failure and a trial run elsewhere", async (t) => {
   const core = chainCore();
   core.draft("city", chainSpec({ title: "按城市查天气" }));
@@ -1587,11 +1765,16 @@ test("2-1w · in Chinese: each step, the requests, both buttons, a step's failur
   t.after(page.close);
   const dialog = await openChain(page, "city", "审阅");
   const steps = [...dialog.querySelectorAll(".home-bg-steps > li")];
-  assert.deepEqual([...steps[0].querySelectorAll(".home-bg-step-sends code")].map(words),
+  assert.deepEqual(stepLines(steps[0]).map(words),
     ["name ← 输入 city = Berlin", "count = 1（固定值）", "lat: 数字 -90 到 90", "lon: 数字 -180 到 180"]);
   assert.match(words(steps[0]), /复用 24 小时后再读/);
   assert.equal(words(steps[1].querySelector(".home-bg-step-name")), "2. source · 显示的数据");
-  assert.deepEqual([...steps[1].querySelectorAll(".home-bg-step-sends code")].map(words), ["lat ← geo 保留的 lat", "lon ← geo 保留的 lon"]);
+  assert.deepEqual(stepLines(steps[1]).map(words), ["lat ← geo 保留的 lat", "lon ← geo 保留的 lon"]);
+  // The Chinese words of each line are never in code: a fixed-width face may have no Han at all (the Chromium check
+  // looks at the faces drawn); only the names and values are.
+  assert.deepEqual([...steps[0].querySelectorAll(".home-bg-step-sends > li")].map(codes), [["name", "city", "Berlin"], ["count", "1"], ["lat"], ["lon"]]);
+  assert.deepEqual(stepLines(steps[1]).map(codes), [["lat", "geo", "lat"], ["lon", "geo", "lon"]]);
+  assert.deepEqual([...dialog.querySelectorAll("code")].map(words).filter((text) => HAN.test(text)), []);
   assert.match(words(dialog), /请求次数\s*每 30 分钟 · 复用保留值时约 49 次\/天，最多 96 次\/天\s*试读一次发 2 个请求；立即刷新一次发 2 个请求/);
   assert.match(words(dialog), /请先试读一次：启用要用这次显示范围的试读，30 分钟内有效，只能用一次。/);
   assert.ok(page.button("启用定时更新（每 30 分钟，约 49 次/天）", dialog).disabled);
@@ -1732,14 +1915,31 @@ test("2-1w · Settings: a chain's run limits are their own group, saved against 
   assert.equal(page.sent("PUT", "/api/widgets/limits").length, 0, "the widget limits are not written with them");
   assert.equal(core.state.limits.version, 1);
   // Saved elsewhere meanwhile: Core's values read again, the user's own change kept to save again.
+  const scrolled = [];
+  page.window.HTMLElement.prototype.scrollIntoView = function () { scrolled.push(this.className); };
   core.handle("PUT", "/widgets/run-limits", { version: 1, maxSteps: 4, runTimeoutSeconds: 60, maxRunKiB: 2048 });
   setRange(page, "widget-run-maxRunKiB", 4096);
   page.button("Save step limits").click();
   await until(() => /The step limits changed meanwhile and were read again\. Save again to apply yours\./.test(words(page.document.body)), "the conflict", page);
+  // Said as an alert under the group's name, above its sliders (not at its foot, where a page's save bar sits), and
+  // brought into view.
+  const said = page.document.querySelector(".widget-run-limits .widget-run-error");
+  assert.equal(said.getAttribute("role"), "alert");
+  assert.equal(said.previousElementSibling, page.document.querySelector(".widget-run-limits > .settings-row"), "right under the group's name");
+  assert.ok(said.nextElementSibling.querySelector('input[name="widget-run-maxSteps"]'), "before the sliders");
+  assert.deepEqual(scrolled, ["inline-error widget-run-error"]);
+  assert.equal(page.document.querySelector('input[name="widget-run-maxRunKiB"]').value, "4096", "the user's change kept, not saved by itself");
+  assert.equal(page.sent("PUT", "/api/widgets/run-limits").length, 2);
+  // Refused again for the same reason: said anew (a new alert, read out again) and brought into view again.
+  core.handle("PUT", "/widgets/run-limits", { version: 2, maxSteps: 4, runTimeoutSeconds: 75, maxRunKiB: 2048 });
+  page.button("Save step limits").click();
+  await until(() => { const now = page.document.querySelector(".widget-run-error"); return now && now !== said; }, "said again", page);
+  assert.equal(scrolled.length, 2);
   page.button("Save step limits").click();
   await until(() => core.state.runLimitsStored?.maxRunKiB === 4096, "saved again", page);
-  assert.equal(core.state.runLimitsStored.runTimeoutSeconds, 60, "the other change stays");
-  assert.equal(page.sent("PUT", "/api/widgets/run-limits").length, 3);
+  assert.equal(core.state.runLimitsStored.runTimeoutSeconds, 75, "the other change stays");
+  assert.equal(page.sent("PUT", "/api/widgets/run-limits").length, 4);
+  assert.equal(page.document.querySelector(".widget-run-error"), null, "saved: nothing left to say");
   assert.deepEqual(page.errors, []);
 });
 

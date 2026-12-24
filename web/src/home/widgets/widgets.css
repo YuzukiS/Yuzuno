@@ -285,6 +285,28 @@
 .home-bg-review .modal-actions {
   flex-wrap: wrap;
 }
+/* Names, paths and values in a fixed-width face, the words around them in the text's own (WidgetReview `Line`). Any
+   Chinese in them (a city sent, a definition's title) is drawn in Yuzuno Han, which a machine without Han coverage
+   has only from this page: a fixed-width face without it drew each such character as a box. */
+.home-bg-review code,
+.home-bg-review pre {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Yuzuno Han", monospace;
+}
+.home-bg-step-sends code {
+  font-size: 0.92em;
+}
+/* A usage version Core can't offer before the quota reader has read its accounts: why, and checking again in place. */
+.home-bg-unread {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 6px 0;
+}
+.home-bg-unread .home-bg-warn {
+  flex: 1 1 18em;
+  margin: 0;
+}
 @media (max-width: 560px) {
   .home-bg-facts {
     grid-template-columns: minmax(0, 1fr);
@@ -304,7 +326,8 @@
   }
   .home-bg-state .quiet-button,
   .home-bg-note .quiet-button,
-  .home-bg-draft-actions > button {
+  .home-bg-draft-actions > button,
+  .home-bg-unread > button {
     min-height: 40px;
   }
 }
@@ -352,6 +375,11 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+/* Why a run-limit save didn't take, under the group's name: inset like the rows around it (over `.inline-error`'s own
+   margin, styles.css). */
+.widget-run-limits > .widget-run-error {
+  margin: 2px 16px 8px;
 }
 @media (max-width: 560px) {
   .widget-key-row {

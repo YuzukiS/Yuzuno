@@ -13,6 +13,10 @@
 // (design r2 §5.4, 2-1w) on the Core PR 2-1 merged (5a189c17, as the stand-in has it): each step, its requests and the
 // two buttons, tried and enabled by keyboard or tap with the offer, its digest and the trial's ID, once each; the
 // paused widget resumed by the user once Core reads its format; and a chain's run limits in Settings, their own group.
+// Each piece of Chinese in the review and the run limits drawn in a face that has it (Yuzuno Han, not a fixed-width
+// face without Han); Try once and Enable reached by Tab and seen where they are; a run-limit save Core refused says
+// why in view, above the page's save bar; a spec 2 usage version Core can't offer before the quota reader has read is
+// checked again in place, by itself once the status bar's read finds the accounts, and then tried by the user.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-widgets-check.mjs
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -98,7 +102,9 @@ const words = {
     intro: "Check what it reads, where it sends it and how often. Try it once; then enable this exact version.",
     introCore: "This version can't be tried or enabled with this Core; only its definition can be read here.",
     introPage: "This page can't review this version yet, so it can't be tried or enabled here.",
-    resume: "Resume" },
+    resume: "Resume", save: "Save", conflict: "The step limits changed meanwhile and were read again. Save again to apply yours.",
+    unread: "Core can't name what this version would read yet: the quota reader hasn't read these accounts.",
+    unreadReading: "The quota reader is reading them now.", checkAgain: "Check again", enableUsage2: "Enable version 1" },
   zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
     authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
     section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
@@ -113,7 +119,10 @@ const words = {
     stepGeo: "name ← 输入 city = Berlin", stepSource: "lat ← geo 保留的 lat", kept: "geo（weather.example.test）保留了 lat = 52.52, lon = 13.41",
     intro: "看清它读什么、发往哪里、多久一次。先试读一次，再启用这个确切的版本。",
     introCore: "这个版本在当前 Core 上不能试读或启用，这里只能查看它的定义原文。",
-    introPage: "这个页面还不能审阅这个版本，所以这里不能试读或启用它。", resume: "恢复" },
+    introPage: "这个页面还不能审阅这个版本，所以这里不能试读或启用它。", resume: "恢复", save: "保存",
+    conflict: "多步上限已被更改，已重新读取。再次保存以应用你的值。",
+    unread: "额度读取器还没读到这些账号，所以 Core 还说不出这一版会读什么。", unreadReading: "额度读取器正在读取这些账号。",
+    checkAgain: "重新检查", enableUsage2: "启用版本 1" },
 };
 
 async function run({ width, height, theme, lang, old = false }) {
@@ -134,7 +143,7 @@ async function run({ width, height, theme, lang, old = false }) {
     if (url.hostname !== HOST) { report.unexpected.push(`${tag} ${request.url()}`); return r.abort(); }
     const raw = request.postData() ?? "";
     const body = raw ? JSON.parse(raw) : undefined;
-    requests.push({ method, path });
+    requests.push({ method, path, search: url.search });
     if (method !== "GET") report.writes.push({ tag, method, path, body: /widget-keys/.test(path) ? { host: body?.host, value: "(written)" } : body });
     if (raw.includes(SECRET) && !(method === "PUT" && /^\/api\/widget-keys\/[a-z0-9-]+$/.test(path))) report.errors.push(`${tag}: a key sent to ${method} ${path}`);
     if (request.url().includes(SECRET)) report.errors.push(`${tag}: a key in a URL`);
@@ -143,6 +152,12 @@ async function run({ width, height, theme, lang, old = false }) {
       if (old) return r.fulfill({ status: 404, contentType: "text/html", body: "<!doctype html><title>Yuzuno</title>" });
       const answer = core.handle(method, path.slice(4), body);
       return answer ? json(answer.body, answer.status) : r.fulfill({ status: 404, contentType: "text/html", body: "<!doctype html>" });
+    }
+    // The status bar's read of the allowances, as the stand-in's Core answers it (a read wakes its quota reader).
+    if (path === "/api/routing/allowances") {
+      if (old) return r.fulfill({ status: 404, contentType: "text/html", body: "<!doctype html>" });
+      const answer = core.handle(method, path.slice(4));
+      return json(answer.body, answer.status);
     }
     if (method === "POST" && path === "/api/collaboration/github_repositories") return json({ repositories: [], links: [] });
     if (method !== "GET") return json({ error: "not answered by this fixture" }, 500);
@@ -226,6 +241,28 @@ async function run({ width, height, theme, lang, old = false }) {
       && !el.closest(".sr-only"))
     .map((el) => `${el.tagName.toLowerCase()}.${(el.getAttribute("class") ?? "").split(" ")[0]} ${el.scrollWidth}>${el.clientWidth}`), selector);
   const sideways = () => page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth));
+  /** Each piece of Chinese in `selector` whose face can't draw it: one whose font stack doesn't name Yuzuno Han, the
+   * Han this page ships, so on a machine with no Han of its own (this one) it would be boxes. Looked at, too: the
+   * screenshots are read by eye, not taken as drawn because the DOM holds the characters. */
+  const hanWithoutFace = (selector) => page.evaluate((selector) => {
+    const out = [];
+    for (const root of document.querySelectorAll(selector)) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (!/[\u3000-\u9fff\uff00-\uffef]/.test(node.textContent)) continue;
+        const family = getComputedStyle(node.parentElement).fontFamily;
+        if (!family.includes("Yuzuno Han")) out.push(`${node.parentElement.tagName.toLowerCase()} “${node.textContent.trim().slice(0, 30)}” in ${family}`);
+      }
+    }
+    return out;
+  }, selector);
+  /** Whether `locator` is seen where it is: inside the window, and what is under its middle is it (no layer over it). */
+  const seenAt = (locator) => locator.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { seen: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight && !!hit && (hit === el || el.contains(hit)),
+      top: Math.round(r.top), bottom: Math.round(r.bottom), innerHeight };
+  });
   /** Every control a finger presses is 40 px tall at least. */
   const short = (selector) => page.evaluate((selector) => [...document.querySelectorAll(`${selector} button, ${selector} input:not([type=checkbox]), ${selector} select`)]
     .filter((c) => c.offsetParent).map((c) => ({ name: c.getAttribute("aria-label") || c.textContent.trim(), h: Math.round(c.getBoundingClientRect().height) }))
@@ -493,7 +530,27 @@ async function run({ width, height, theme, lang, old = false }) {
     assert.equal(await enableChain.isDisabled(), true, `${tag}: no enable before a trial`);
     assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: the chain's review fits`);
     if (phone) assert.deepEqual(await short(".home-bg-review .modal-actions"), [], `${tag}: its buttons are 40 px`);
+    // Its Chinese in a face that has it; its names and values as code, the words around them not.
+    assert.deepEqual(await hanWithoutFace(".home-bg-review"), [], `${tag}: no Chinese in a face without it`);
+    assert.deepEqual(await dialog.locator(".home-bg-step-sends code").evaluateAll((els) => els.map((el) => el.textContent).filter((t) => /[\u3000-\u9fff]/.test(t))), [],
+      `${tag}: the words of a step's lines are not code`);
+    await dialog.locator(".home-bg-steps").scrollIntoViewIfNeeded();
     await shot("chain-review");
+    await shot("chain-steps", dialog.locator(".home-bg-steps"));
+    // Try once reached as the user reaches it (Tab on a desktop, scrolled to on a phone), and seen there.
+    if (phone) await tryChain.scrollIntoViewIfNeeded();
+    else {
+      await dialog.locator(".modal-heading").click({ position: { x: 4, y: 4 } });
+      let reached = false;
+      for (let i = 0; i < 60 && !reached; i++) {
+        await page.keyboard.press("Tab");
+        reached = await tryChain.evaluate((el) => document.activeElement === el);
+      }
+      assert.ok(reached, `${tag}: Tab reaches Try once`);
+    }
+    const trySeen = await seenAt(tryChain);
+    assert.ok(trySeen.seen, `${tag}: Try once seen where it is reached ${JSON.stringify(trySeen)}`);
+    await shot("chain-try-reached");
     if (phone) await enableChain.tap({ force: true }); else await enableChain.click({ force: true });
     await page.waitForTimeout(200);
     const cityWrites = () => report.writes.filter((x) => x.tag === tag && /\/api\/widgets\/city\/(versions\/1\/trial|enable)$/.test(x.path));
@@ -506,6 +563,10 @@ async function run({ width, height, theme, lang, old = false }) {
     assert.ok((await dialog.innerText()).includes(w.kept), `${tag}: what the first step kept, shown`);
     assert.equal(core.state.reads.length - readsBefore, 2, `${tag}: the trial's two requests, once`);
     if (!phone) assert.equal(await enableChain.evaluate((el) => document.activeElement === el), true, `${tag}: focus moves to Enable`);
+    if (phone) await enableChain.scrollIntoViewIfNeeded();
+    const enableSeen = await seenAt(enableChain);
+    assert.ok(enableSeen.seen, `${tag}: Enable seen where focus or the finger finds it ${JSON.stringify(enableSeen)}`);
+    assert.deepEqual(await hanWithoutFace(".home-bg-review"), [], `${tag}: no Chinese in a face without it, tried`);
     await dialog.locator(".home-bg-trial").scrollIntoViewIfNeeded();
     await shot("chain-trial");
     if (phone) await enableChain.tap(); else await page.keyboard.press("Enter");
@@ -535,7 +596,101 @@ async function run({ width, height, theme, lang, old = false }) {
     await runGroup.scrollIntoViewIfNeeded();
     await shot("settings-run-limits");
     assert.ok(!report.writes.some((x) => x.tag === tag && /run-limits/.test(x.path)), `${tag}: nothing saved by opening them`);
+    assert.deepEqual(await hanWithoutFace(".widget-run-limits"), [], `${tag}: the run limits' Chinese in a face that has it`);
     check(`${tag}: Settings shows a chain's run limits as their own group`);
+
+    // Changed here while changed elsewhere: Save (the page's bar) says why in view, above the bar, as an alert; the
+    // user's change stays to save again, and nothing is saved by itself.
+    const maxSteps = runGroup.locator('input[name="widget-run-maxSteps"]');
+    await maxSteps.focus();
+    await page.keyboard.press("ArrowRight");
+    const elsewhere = core.handle("GET", "/widgets/run-limits").body;
+    core.handle("PUT", "/widgets/run-limits", { ...elsewhere, runTimeoutSeconds: 60 });
+    const saveBar = runSettings.locator(".settings-savebar:not([hidden])");
+    await saveBar.waitFor({ state: "visible", timeout: 10_000 });
+    const putsBefore = report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/run-limits").length;
+    await press(saveBar.getByRole("button", { name: w.save, exact: true }));
+    const runSaid = runGroup.locator(".widget-run-error");
+    await runSaid.waitFor({ timeout: 10_000 });
+    await page.waitForTimeout(400);
+    assert.equal(await runSaid.innerText(), w.conflict);
+    assert.equal(await runSaid.getAttribute("role"), "alert");
+    const where = await runSaid.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const bar = [...document.querySelectorAll(".settings-savebar:not([hidden])")].find((b) => b.parentElement?.contains(el))?.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + Math.min(24, r.width / 2), r.top + r.height / 2);
+      const group = el.closest(".widget-run-limits")?.getBoundingClientRect();
+      return { top: Math.round(r.top), bottom: Math.round(r.bottom), barTop: bar ? Math.round(bar.top) : null, innerHeight, onTop: !!hit && (hit === el || el.contains(hit)),
+        inset: group ? [Math.round(r.left - group.left), Math.round(group.right - r.right)] : null };
+    });
+    assert.ok(where.onTop && where.top >= 0 && where.barTop !== null && where.bottom <= where.barTop, `${tag}: the reason in view, above the save bar ${JSON.stringify(where)}`);
+    assert.ok(where.inset && where.inset.every((x) => x >= 12), `${tag}: the reason inset like the group's rows ${JSON.stringify(where)}`);
+    await shot("settings-run-conflict");
+    assert.equal(report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/run-limits").length, putsBefore + 1, `${tag}: one save, none by itself`);
+    await press(saveBar.getByRole("button", { name: w.save, exact: true }));
+    await page.waitForFunction(() => !document.querySelector(".widget-run-limits .widget-run-error"), null, { timeout: 10_000 });
+    const runPuts = report.writes.filter((x) => x.tag === tag && x.path === "/api/widgets/run-limits");
+    assert.equal(runPuts.length, putsBefore + 2);
+    const resaved = runPuts.at(-1).body;
+    assert.equal(resaved.maxSteps, elsewhere.maxSteps + 1, `${tag}: the user's change saved`);
+    assert.equal(resaved.runTimeoutSeconds, 60, `${tag}: the change made elsewhere kept`);
+    check(`${tag}: a run-limit save Core refused says why in view, above the save bar, and keeps the user's change to save again`,
+      { where, resaved });
+
+    // A spec 2 usage version on a Core whose quota reader hasn't read the accounts (a fresh Core): the review says why
+    // and checks again in place; once the status bar's read finds the accounts read, it reads the version once more,
+    // and the user tries it, confirms the accounts and enables it. Nothing of it by itself.
+    core.state.usage.read = false;
+    core.draft("quota2", usageSpec({ spec: 2, title: "Usage, read in steps", source: { type: "quota", show: ["claude"] } }), { author: "agent-1" });
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    await card("quota2").waitFor({ timeout: 20_000 });
+    await card("quota2").scrollIntoViewIfNeeded();
+    const reviewQuota = card("quota2").getByRole("button", { name: w.review, exact: true });
+    if (phone) await reviewQuota.tap();
+    else { await reviewQuota.focus(); await page.keyboard.press("Enter"); }
+    const unreadBlock = dialog.locator(".home-bg-unread");
+    await unreadBlock.waitFor({ timeout: 10_000 });
+    const unreadText = await unreadBlock.innerText();
+    assert.ok(unreadText.includes(w.unread), `${tag}: why it can't be offered yet`);
+    assert.ok(unreadText.includes(w.unreadReading), `${tag}: the reader is reading`);
+    assert.equal(await dialog.getByRole("button", { name: w.tryOnce, exact: true }).isDisabled(), true);
+    assert.deepEqual(await hanWithoutFace(".home-bg-review"), [], `${tag}: that review's Chinese in a face that has it`);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: that review fits`);
+    if (phone) assert.deepEqual(await short(".home-bg-unread"), [], `${tag}: Check again is 40 px`);
+    await unreadBlock.scrollIntoViewIfNeeded();
+    await shot("quota-unread");
+    const quotaReads = () => requests.filter((x) => x.method === "GET" && x.path === "/api/widgets/quota2/versions/1").length;
+    const checkAgain = dialog.getByRole("button", { name: w.checkAgain, exact: true });
+    const readsBefore2 = quotaReads();
+    await press(checkAgain);
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-unread button")].some((b) => b.textContent.trim() === label && !b.disabled), w.checkAgain);
+    assert.equal(quotaReads(), readsBefore2 + 1, `${tag}: checked again once`);
+    // The reader reads; the status bar reads again while Core said it was reading (5 s), and the review follows.
+    core.state.usage.read = true;
+    core.state.usage.observedAt = new Date().toISOString();
+    await dialog.locator(".home-bg-accounts").waitFor({ timeout: 20_000 });
+    assert.equal(await unreadBlock.count(), 0);
+    assert.ok(!report.writes.some((x) => x.tag === tag && /\/api\/widgets\/quota2\//.test(x.path)), `${tag}: nothing tried or enabled by itself`);
+    const tryQuota = dialog.getByRole("button", { name: w.tryOnce, exact: true });
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.tryOnce);
+    await dialog.locator(".home-bg-accounts").scrollIntoViewIfNeeded();
+    await shot("quota-offered");
+    await press(tryQuota);
+    await dialog.locator(".home-bg-trial-view").waitFor({ timeout: 10_000 });
+    await press(dialog.locator(".home-bg-group input"));
+    const enableQuota = dialog.getByRole("button", { name: w.enableUsage2, exact: true });
+    await page.waitForFunction((label) => [...document.querySelectorAll(".home-bg-review button")].some((b) => b.textContent.trim() === label && !b.disabled), w.enableUsage2);
+    await press(enableQuota);
+    await dialog.waitFor({ state: "detached" });
+    const quotaWrites = report.writes.filter((x) => x.tag === tag && /\/api\/widgets\/quota2\//.test(x.path));
+    assert.deepEqual(quotaWrites.map((x) => x.path), ["/api/widgets/quota2/versions/1/trial", "/api/widgets/quota2/enable"], `${tag}: one trial, one enable, by the user`);
+    assert.deepEqual(Object.keys(quotaWrites[1].body).sort(), ["account", "flowDigest", "hash", "targets", "trialId", "version"]);
+    const allowanceReads = requests.filter((x) => x.path === "/api/routing/allowances");
+    assert.ok(allowanceReads.length > 0 && allowanceReads.every((x) => x.method === "GET" && x.search === ""),
+      `${tag}: only the status bar's plain reads of the allowances, none that reads 1Password ${JSON.stringify(allowanceReads.map((x) => x.search))}`);
+    check(`${tag}: a spec 2 usage version the quota reader hadn't read: said, checked again in place, then tried and enabled by the user`,
+      { versionReads: quotaReads(), checkedByHand: 1 });
 
     // A format past this page's on a newer Core still, as a page opened before it was updated sees it: refresh the page.
     core.state.specs = [1, 2, 3];

@@ -43,8 +43,9 @@
  *   runs code (`transform`) is never tried or enabled here: this Core runs
  *   none, and this page reviews none.
  */
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
+import { useAllowancesSeen } from "../../account-allowances";
 import { Modal } from "../../components";
 import { useStrings } from "../../i18n";
 import { useTimeDisplay } from "../../time-preferences";
@@ -87,8 +88,8 @@ import {
   type WidgetTrial,
   type WidgetVersion,
 } from "./widget-api";
-import type { WidgetText } from "./widget-text";
-import { widgetText } from "./widget-text";
+import type { Part, WidgetText } from "./widget-text";
+import { partsText, widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
 
 /** Refusals after which the version and its offer are read again: what the user saw no longer stands. */
@@ -98,6 +99,9 @@ const REREAD = new Set(["hash_mismatch", "offer_changed", "secret_missing", "sec
 const TRY_AGAIN = new Set(["trial_missing", "trial_expired", "trial_used"]);
 /** A trial's ID is taken as expired this long before Core's 30 minutes, which began as Core recorded it. */
 const TRIAL_MARGIN_MS = 30_000;
+/** How many times a usage version Core couldn't offer yet (`quota_unread`) is read again by itself, each after the
+ * status bar's own read found the accounts read at a time not seen before: a few, never a poll of its own. */
+const UNREAD_CHECKS = 3;
 /** The longest raw answer shown, in characters: the rest is still Core's, never kept here. */
 const ANSWER_SHOWN = 4000;
 
@@ -278,6 +282,32 @@ export function WidgetReview({
   const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin && (!chain || !!trialScope);
   const canTry = readable && settled && !trying && !enabling && wait === 0 && (chain ? !!trialScope : !!offer || usage);
   const tooManySteps = !!flow && !!ready?.runLimits && flow.steps.length > ready.runLimits.maxSteps;
+
+  // A spec 2 usage version Core can't offer before its quota reader has read the accounts (`quota_unread`): its trial
+  // names the offer, so none can be made yet. It is read again here, in place: when the user asks, or when the status
+  // bar's own read of the allowances (StatusBar `useAllowances`) finds the accounts read at a time not seen before, a
+  // few times at most. Nothing here reads the allowances, opens the list of accounts or reads a key: the read again is
+  // the review's own, of this version only, and goes with it when the review closes or moves to another version.
+  const unread = chain && usage && !offer && shown?.offerError?.error === "quota_unread";
+  const allowances = useAllowancesSeen();
+  const readerAt = allowances.view?.claude?.observedAt ?? null;
+  const unreadChecks = useRef<{ of: string; at: string[] }>({ of: versionKey, at: [] });
+  if (unreadChecks.current.of !== versionKey) unreadChecks.current = { of: versionKey, at: [] };
+  const [checksAsked, setChecksAsked] = useState<{ of: string; n: number }>({ of: versionKey, n: 0 });
+  const askedChecks = checksAsked.of === versionKey ? checksAsked.n : 0;
+  const checkedAgain = askedChecks + unreadChecks.current.at.length;
+  useEffect(() => {
+    const seen = unreadChecks.current;
+    if (!unread || !settled || !readerAt || seen.of !== versionKey || seen.at.includes(readerAt) || seen.at.length >= UNREAD_CHECKS) return;
+    seen.at.push(readerAt);
+    reread();
+  }, [unread, settled, readerAt, versionKey, reread]);
+  function checkAgain() {
+    // One read at a time: pressed again while it is out, nothing more is asked.
+    if (!unread || !settled) return;
+    setChecksAsked({ of: versionKey, n: askedChecks + 1 });
+    reread();
+  }
 
   // Once the version is read as it is now, a confirmation or a trial of another scope counts no more: it is
   // cleared, not kept for when that scope comes back, and the page says what to do again.
@@ -579,7 +609,18 @@ export function WidgetReview({
                 </>
               )}
             </dl>
-            {shown.offerError && <p className="home-bg-warn" role="status">{t.offerRefused(t.reason(shown.offerError.error))}</p>}
+            {unread ? (
+              <div className="home-bg-unread">
+                <p className="home-bg-warn" role="status">
+                  {t.quotaUnread(!settled ? t.quotaUnreadChecking : allowances.view?.reading ? t.quotaUnreadReading : checkedAgain > 0 ? t.quotaUnreadStill : null)}
+                </p>
+                <button type="button" className="secondary-button" disabled={!settled} onClick={checkAgain}>
+                  {!settled && <LoaderCircle size={13} className="spin" />} {t.checkAgain}
+                </button>
+              </div>
+            ) : (
+              shown.offerError && <p className="home-bg-warn" role="status">{t.offerRefused(t.reason(shown.offerError.error))}</p>
+            )}
             </>
           )}
           {diff && ready?.running && (
@@ -719,7 +760,7 @@ export function WidgetReview({
 const valueText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value) ?? "");
 /** Where a query parameter's value comes from (design r2 §5.4 1): as written, an input with its value, or a field an
  * earlier step on the same host kept. */
-function sendLine(t: WidgetText, send: ChainSend): string {
+function sendLine(t: WidgetText, send: ChainSend): Part[] {
   if (send.from === undefined) return send.value === undefined ? t.sendBare(send.param) : t.sendFixed(send.param, valueText(send.value));
   const dot = send.from.indexOf(".");
   if (dot < 0) return t.sendFrom(send.param, send.from);
@@ -728,8 +769,12 @@ function sendLine(t: WidgetText, send: ChainSend): string {
   if (origin === "inputs" && send.value !== undefined) return t.sendInput(send.param, field, valueText(send.value));
   return t.sendStep(send.param, origin, field);
 }
-const keepLine = (t: WidgetText, keep: NonNullable<ChainStep["keeps"]>[number]) =>
-  `${keep.name}: ${t.keepType(keep.type)}${t.keepRange(keep.min, keep.max)}${keep.type === "text" && keep.maxLength ? t.keepLength(keep.maxLength) : ""}`;
+const keepLine = (t: WidgetText, keep: NonNullable<ChainStep["keeps"]>[number]): Part[] =>
+  [{ code: keep.name }, `: ${t.keepType(keep.type)}${t.keepRange(keep.min, keep.max)}${keep.type === "text" && keep.maxLength ? t.keepLength(keep.maxLength) : ""}`];
+/** A line of parts: its names and values as code, its words as text. */
+const Line = ({ parts }: { parts: Part[] }) => (
+  <>{parts.map((part, index) => (typeof part === "string" ? <Fragment key={index}>{part}</Fragment> : <code key={index}>{part.code}</code>))}</>
+);
 
 /** Each read of a chain, in order, the source last, as Core's offer names it. */
 function ChainSteps({ t, steps }: { t: WidgetText; steps: ChainStep[] }) {
@@ -745,7 +790,7 @@ function ChainSteps({ t, steps }: { t: WidgetText; steps: ChainStep[] }) {
                 <>
                   <span className="home-bg-step-label">{t.stepSends}</span>
                   <ul className="home-bg-step-sends">
-                    {step.sends.map((send) => <li key={send.param}><code>{sendLine(t, send)}</code></li>)}
+                    {step.sends.map((send) => <li key={send.param}><Line parts={sendLine(t, send)} /></li>)}
                   </ul>
                 </>
               )}
@@ -755,7 +800,7 @@ function ChainSteps({ t, steps }: { t: WidgetText; steps: ChainStep[] }) {
               <li>
                 <span className="home-bg-step-label">{t.stepKeeps}</span>
                 <ul className="home-bg-step-sends">
-                  {step.keeps.map((keep) => <li key={keep.name}><code>{keepLine(t, keep)}</code></li>)}
+                  {step.keeps.map((keep) => <li key={keep.name}><Line parts={keepLine(t, keep)} /></li>)}
                 </ul>
               </li>
             )}
@@ -802,8 +847,8 @@ function chainChanges(t: WidgetText, before: WidgetOffer, after: WidgetOffer & {
   if (Array.isArray(before.steps)) {
     compare(steps(before).map(stepText), after.steps.map(stepText), (item) => item, (item) => item);
     const flows = (offer: WidgetOffer) => steps(offer).flatMap((step) => [
-      ...step.sends.map((send) => t.chainSendAdded(step.id, sendLine(t, send))),
-      ...(step.keeps ?? []).map((keep) => t.chainSendAdded(step.id, `${t.stepKeeps} ${keepLine(t, keep)}`)),
+      ...step.sends.map((send) => t.chainSendAdded(step.id, partsText(sendLine(t, send)))),
+      ...(step.keeps ?? []).map((keep) => t.chainSendAdded(step.id, `${t.stepKeeps} ${partsText(keepLine(t, keep))}`)),
       ...(step.cacheMinutes ? [t.chainSendAdded(step.id, t.stepCache(step.cacheMinutes))] : []),
     ]);
     compare(flows(before), flows(after), (item) => item, (item) => item);

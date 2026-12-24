@@ -16,7 +16,7 @@
  *   A field a later Core keeps beside them is sent back as read, and a Core
  *   without them (an older release) shows no such group.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { errorText } from "./api";
 import { useLanguage, strings } from "./i18n";
@@ -471,7 +471,18 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
+  // Each save that failed: its reason is said again (read out anew) and brought into view.
+  const [failures, setFailures] = useState(0);
+  const errorLine = useRef<HTMLParagraphElement>(null);
   const [again, setAgain] = useState(0);
+  useEffect(() => {
+    const line = errorLine.current;
+    if (!failures || !line) return;
+    // The page's save bar sits over the foot of the page: the reason is brought above it, never left under it.
+    const bar = [...document.querySelectorAll<HTMLElement>(".settings-savebar:not([hidden])")].find((el) => el.parentElement?.contains(line));
+    line.style.scrollMarginBottom = `${(bar?.offsetHeight ?? 0) + 12}px`;
+    line.scrollIntoView?.({ block: "nearest" });
+  }, [failures]);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -518,6 +529,7 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
           setAgain((n) => n + 1);
         }
       } else setError(refusal(failure, w));
+      setFailures((n) => n + 1);
       return false;
     } finally {
       setSaving(false);
@@ -550,6 +562,8 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
           <span className="settings-row-help">{t.runLimitsHelp}</span>
         </span>
       </div>
+      {/* Why the last save didn't take, under the group's name: in view after Save, wherever it was pressed. */}
+      {error && <p key={failures} ref={errorLine} className="inline-error widget-run-error" role="alert">{error}</p>}
       {RUN_LIMIT_NAMES.map((name) => (
         <div className="settings-row" key={name}>
           <span className="settings-row-main">
@@ -570,7 +584,6 @@ function RunLimitsGroup({ active, reads, t, w }: { active: boolean; reads: numbe
           </div>
         </div>
       )}
-      {error && <p className="inline-error" role="alert">{error}</p>}
     </div>
   );
 }

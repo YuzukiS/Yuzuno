@@ -6,6 +6,13 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 const formatEn = (format: number | null) => (format === null ? "a format it doesn't know" : `format ${format}`);
 const formatZh = (format: number | null) => (format === null ? "未知格式" : `格式 ${format}`);
 
+/** A line of words with the names and values in it marked (a parameter, a field, a step, what it sends): those are
+ * drawn as code, the words around them in the text's own face, which shows Chinese wherever the page runs. */
+export type Part = string | { code: string };
+const code = (text: string): Part => ({ code: text });
+/** The same line as plain text, as it is compared and read out. */
+export const partsText = (parts: Part[]) => parts.map((part) => (typeof part === "string" ? part : part.code)).join("");
+
 /** What a failed read or a refusal's code says (fetch.rs, map.rs, routes.rs); an unknown one is shown as its code. */
 const reasonsEn: Record<string, string> = {
   timeout: "the source didn't answer in time",
@@ -215,6 +222,13 @@ export const widgetText = strings(
     perDayChange: (before: number, after: number) => `About ${before.toLocaleString()} → ${after.toLocaleString()} reads a day.`,
     noChanges: "Same definition as the running version.",
     offerRefused: (why: string) => `Can't be enabled now: ${why}.`,
+    // A spec 2 usage version Core can't offer before its quota reader has read the accounts (`quota_unread`).
+    // `now`: where the check stands, said after it (none before the first check).
+    quotaUnread: (now: string | null) => `Core can't name what this version would read yet: the quota reader hasn't read these accounts. Once it has, this checks again by itself, or press Check again. Nothing is tried or enabled before that, and you still confirm the accounts.${now ? ` ${now}` : ""}`,
+    quotaUnreadReading: "The quota reader is reading them now.",
+    quotaUnreadStill: "Still not read. The quota reader reads every 5 minutes: check again in a while.",
+    quotaUnreadChecking: "Checking again…",
+    checkAgain: "Check again",
     formatPage: (format: number | null) =>
       `This version's definition is in ${formatEn(format)}, which this page doesn't know yet. Refresh the page.`,
     formatPageRefused: "Core says this page is older than it. Refresh the page.",
@@ -229,11 +243,11 @@ export const widgetText = strings(
     stepPath: (host: string, path: string) => `GET https://${host}${path}`,
     stepSends: "Sends",
     stepSendsNone: "No query parameters",
-    sendFixed: (param: string, value: string) => `${param} = ${value} (as written)`,
-    sendBare: (param: string) => `${param} (as written)`,
-    sendInput: (param: string, name: string, value: string) => `${param} ← input ${name} = ${value}`,
-    sendStep: (param: string, step: string, field: string) => `${param} ← ${field} kept by ${step}`,
-    sendFrom: (param: string, from: string) => `${param} ← ${from}`,
+    sendFixed: (param: string, value: string): Part[] => [code(param), " = ", code(value), " (as written)"],
+    sendBare: (param: string): Part[] => [code(param), " (as written)"],
+    sendInput: (param: string, name: string, value: string): Part[] => [code(param), " ← input ", code(name), " = ", code(value)],
+    sendStep: (param: string, step: string, field: string): Part[] => [code(param), " ← ", code(field), " kept by ", code(step)],
+    sendFrom: (param: string, from: string): Part[] => [code(param), " ← ", code(from)],
     stepKeys: (slots: string) => `Key ${slots}`,
     stepKeeps: "Keeps",
     keepRange: (min?: number, max?: number) =>
@@ -383,6 +397,11 @@ export const widgetText = strings(
     perDayChange: (before, after) => `约 ${before.toLocaleString()} → ${after.toLocaleString()} 次/天。`,
     noChanges: "与正在运行的版本定义相同。",
     offerRefused: (why) => `现在不能启用：${why}。`,
+    quotaUnread: (now) => `额度读取器还没读到这些账号，所以 Core 还说不出这一版会读什么。读到后这里会自动再检查一次，也可以点「重新检查」。在那之前不会试读或启用，之后仍要你确认账号。${now ?? ""}`,
+    quotaUnreadReading: "额度读取器正在读取这些账号。",
+    quotaUnreadStill: "还是没有读到。额度读取器每 5 分钟读一次，请过一会儿再检查。",
+    quotaUnreadChecking: "正在重新检查…",
+    checkAgain: "重新检查",
     formatPage: (format) => `这个版本的定义是${formatZh(format)}，这个页面还不认识。请刷新页面。`,
     formatPageRefused: "Core 表示这个页面比它旧。请刷新页面。",
     formatPageOffer: "Core 给出的这个版本的读取内容超出了这个页面能显示的范围。请刷新页面。",
@@ -394,11 +413,11 @@ export const widgetText = strings(
     stepPath: (host, path) => `GET https://${host}${path}`,
     stepSends: "发送",
     stepSendsNone: "没有查询参数",
-    sendFixed: (param, value) => `${param} = ${value}（固定值）`,
-    sendBare: (param) => `${param}（固定值）`,
-    sendInput: (param, name, value) => `${param} ← 输入 ${name} = ${value}`,
-    sendStep: (param, step, field) => `${param} ← ${step} 保留的 ${field}`,
-    sendFrom: (param, from) => `${param} ← ${from}`,
+    sendFixed: (param, value) => [code(param), " = ", code(value), "（固定值）"],
+    sendBare: (param) => [code(param), "（固定值）"],
+    sendInput: (param, name, value) => [code(param), " ← 输入 ", code(name), " = ", code(value)],
+    sendStep: (param, step, field) => [code(param), " ← ", code(step), " 保留的 ", code(field)],
+    sendFrom: (param, from) => [code(param), " ← ", code(from)],
     stepKeys: (slots) => `密钥 ${slots}`,
     stepKeeps: "保留",
     keepRange: (min, max) => (min !== undefined && max !== undefined ? ` ${min} 到 ${max}` : min !== undefined ? ` 至少 ${min}` : max !== undefined ? ` 至多 ${max}` : ""),
