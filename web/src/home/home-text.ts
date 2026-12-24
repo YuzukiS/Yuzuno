@@ -29,6 +29,9 @@ type RemoteReason =
   | "hostChanged"
   | "unknown";
 
+/** `text` ended as a sentence: with `mark`, unless it ends with one already (an ellipsis among them). */
+const stop = (text: string, mark: string) => (/[.…。!?！？]$/.test(text) ? text : `${text}${mark}`);
+
 /**
  * Home's own words in the interface language (T-189): its header, Needs you,
  * each project's frame and the cards' controls, states and replies, the
@@ -51,6 +54,8 @@ export const homeText = strings({
   reorderNote: "The order is Project Priority: higher projects come first here and in Needs you.",
   noProjects: "No projects yet. Create one from the project menu, then add its Agents.",
   machines: "Machines",
+  /** A background widget's size in Organize (YN-296): its definition's, not chosen here. */
+  definitionSize: "Size from its definition:",
   // The bar of jumps that stays at the top of Home as it scrolls (YN-86).
   jumps: "Jump to",
   jumpAsks: "Asks",
@@ -113,6 +118,23 @@ export const homeText = strings({
   // A Project's page (YN-86).
   projectOverview: "Project overview",
   openProject: (name: string) => `Open ${name}'s project page`,
+  // A project's requests on its card on the whole of Home (R-115, design D §6): counted as its page counts them.
+  summaryOpen: (count: number) => `${count} open`,
+  /** Not every request was read: `count` open among those that were, the least there is. */
+  summaryOpenAtLeast: (count: number) => `${count}+ open`,
+  summaryCounted: (read: number) => `Counted from the ${read} requests read`,
+  summaryNoneRead: (read: number) => `None open in the ${read} requests read`,
+  summaryNeeds: (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`,
+  summaryDoing: (count: number) => `${count} in progress`,
+  summaryWaiting: (count: number) => `of which ${count} waiting`,
+  summaryNoneOpen: "No open requests",
+  summaryNoRequests: "No requests yet",
+  summaryReading: "Reading requests…",
+  summaryFailed: "Couldn't read requests",
+  summaryRetry: "Retry",
+  summaryRetryLabel: (name: string) => `Read ${name}'s requests again`,
+  /** The card's name: the page it opens, then what its summary says, each part as shown. */
+  projectSummaryLabel: (name: string, said: string[]) => `Open ${name}'s project page. ${stop(said.join(", "), ".")}`,
   foldProject: (name: string) => `Collapse ${name}`,
   projectOverviewLabel: (name: string) => `Project overview: ${name}`,
   projectSettings: "Project settings",
@@ -556,6 +578,7 @@ export const homeText = strings({
   reorderNote: "顺序就是项目优先级：越靠前的项目，在这里和“需要你处理”里越先显示。",
   noProjects: "还没有项目。请从项目菜单新建一个，再添加它的 Agent。",
   machines: "机器",
+  definitionSize: "大小按定义：",
   jumps: "页内跳转",
   jumpAsks: "待回复",
   jumpAsksLabel: (count) => `等你回复的提问：${count} 个`,
@@ -608,6 +631,20 @@ export const homeText = strings({
   seenAll: "全部标为已看",
   projectOverview: "项目概览",
   openProject: (name) => `打开 ${name} 的项目页`,
+  summaryOpen: (count) => `${count} 项未完成`,
+  summaryOpenAtLeast: (count) => `${count}+ 项未完成`,
+  summaryCounted: (read) => `只数了读到的 ${read} 条请求`,
+  summaryNoneRead: (read) => `读到的 ${read} 条请求里没有未完成的`,
+  summaryNeeds: (count) => `${count} 等你`,
+  summaryDoing: (count) => `${count} 进行中`,
+  summaryWaiting: (count) => `其中 ${count} 等条件`,
+  summaryNoneOpen: "没有未完成的请求",
+  summaryNoRequests: "还没有请求",
+  summaryReading: "正在读取请求…",
+  summaryFailed: "请求读取失败",
+  summaryRetry: "重试",
+  summaryRetryLabel: (name) => `重新读取 ${name} 的请求`,
+  projectSummaryLabel: (name, said) => `打开 ${name} 的项目页。${stop(said.join("，"), "。")}`,
   foldProject: (name) => `折叠 ${name}`,
   projectOverviewLabel: (name) => `项目概览：${name}`,
   projectSettings: "项目设置",

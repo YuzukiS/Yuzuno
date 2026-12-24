@@ -183,10 +183,10 @@ class ReleaseTests(unittest.TestCase):
                              'digest': 'sha256:' + 'c' * 64, 'size_in_bytes': 9,
                              'workflow_run': {'id': 51, 'head_sha': self.sha}}
 
-    def inputs(self, platform='linux-x86_64', sdk='placeholder', run_id='51', attempt='1'):
+    def inputs(self, platform='linux-x86_64', sdk='placeholder', run_id='51', attempt='1', runner=True):
         source = self.base / f'inputs-{platform}'
         (source / 'bin').mkdir(parents=True)
-        for name in ('yuzuno-workspace', 'yuzuno-update-helper'):
+        for name in ('yuzuno-workspace', 'yuzuno-update-helper', *(['yuzuno-widget-run'] if runner else [])):
             p = source / 'bin' / name
             p.write_text('fixture executable, never started')
             p.chmod(0o755)
@@ -234,9 +234,9 @@ class ReleaseTests(unittest.TestCase):
                          'digest': 'sha256:' + digest(archive)})
         return archive, artifact
 
-    def fetch(self, sdk='placeholder', run_id='51', attempt='1'):
-        linux, linux_artifact = self.inputs('linux-x86_64', sdk=sdk, run_id=run_id, attempt=attempt)
-        mac, mac_artifact = self.inputs('macos-aarch64', sdk=sdk, run_id=run_id, attempt=attempt)
+    def fetch(self, sdk='placeholder', run_id='51', attempt='1', runner=True):
+        linux, linux_artifact = self.inputs('linux-x86_64', sdk=sdk, run_id=run_id, attempt=attempt, runner=runner)
+        mac, mac_artifact = self.inputs('macos-aarch64', sdk=sdk, run_id=run_id, attempt=attempt, runner=runner)
         archives = {'linux-x86_64': linux, 'macos-aarch64': mac}
 
         def download(endpoint, target):
@@ -471,6 +471,35 @@ class ReleaseTests(unittest.TestCase):
         # A macOS bundle does not carry it (it runs under WSL only).
         mac = json.loads((self.root / 'bundle/macos-aarch64/manifest.json').read_text())['files']
         self.assertFalse([name for name in mac if 'windows-jobs' in name])
+
+    def test_the_bundle_carries_the_widget_runner_of_the_ci_build(self):
+        self.fetch()
+        self.flow.package()
+        for platform in release.PLATFORMS:
+            with self.subTest(platform):
+                files = json.loads((self.root / 'bundle' / platform / 'manifest.json').read_text())['files']
+                built = read(self.root / 'artifact' / platform / 'build.json')['files']['bin/yuzuno-widget-run']
+                self.assertEqual(files['bin/yuzuno-widget-run'], built)
+                self.assertTrue(files['bin/yuzuno-widget-run']['executable'])
+                self.assertEqual(digest(self.root / 'bundle' / platform / 'bin/yuzuno-widget-run'), built['sha256'])
+
+    def test_inputs_without_the_widget_runner_are_not_packaged(self):
+        # Inputs built before YN-296 2-3 carry no runner: a new release is
+        # never packaged from them.
+        self.fetch(runner=False)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.flow.run('package', self.flow.package)
+        self.assertIn(b'The widget runner is missing or not a regular file', b''.join(
+            path.read_bytes() for path in self.root.rglob('*.log')))
+        self.assertFalse((self.root / 'bundle/linux-x86_64').exists())
+
+    def test_a_widget_runner_swapped_after_ci_is_not_packaged(self):
+        self.fetch()
+        runner = self.root / 'inputs/linux-x86_64/bin/yuzuno-widget-run'
+        runner.write_text('another runner')
+        with self.assertRaisesRegex(ValueError, 'contents changed'):
+            self.flow.run('package', self.flow.package)
+        self.assertFalse((self.root / 'bundle/linux-x86_64').exists())
 
     def test_a_windows_helper_swapped_after_ci_is_not_packaged(self):
         self.fetch()
@@ -1007,7 +1036,8 @@ class MacosSmokeTests(unittest.TestCase):
         self.bundle = self.flow.root / 'bundle/macos-aarch64'
         self.build = self.flow.root / 'artifact/macos-aarch64/build.json'
         (self.bundle / 'bin').mkdir(parents=True)
-        self.binaries = {'bin/yuzuno-workspace': macho(), 'bin/yuzuno-update-helper': macho()}
+        self.binaries = {'bin/yuzuno-workspace': macho(), 'bin/yuzuno-update-helper': macho(),
+                         'bin/yuzuno-widget-run': macho()}
         for name, content in self.binaries.items():
             (self.bundle / name).write_bytes(content)
             (self.bundle / name).chmod(0o755)
@@ -1030,7 +1060,8 @@ class MacosSmokeTests(unittest.TestCase):
     def test_another_architecture_or_minimum_is_refused(self):
         for name, content, message in [
                 ('bin/yuzuno-workspace', macho(cputype=0x01000007), 'not arm64'),
-                ('bin/yuzuno-update-helper', macho(minos='13.0.0'), 'not 11.0.0')]:
+                ('bin/yuzuno-update-helper', macho(minos='13.0.0'), 'not 11.0.0'),
+                ('bin/yuzuno-widget-run', macho(cputype=0x01000007), 'not arm64')]:
             with self.subTest(name=name):
                 (self.bundle / name).write_bytes(content)
                 write(self.build, {'platform': 'macos-aarch64', 'files': {

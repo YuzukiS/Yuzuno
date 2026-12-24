@@ -9,10 +9,12 @@
 //! read's answer has every key sent redacted, and a refusal names its code,
 //! a slot or a host, never a value.
 use super::{
-    authorize, limits,
+    authorize::{self, OfferChanged},
+    limits,
     limits::Limits,
     schedule,
     secrets::Keys,
+    spec,
     store::{self, Widget},
 };
 use crate::{routing_keys::Secret, workspace::Workspace};
@@ -40,6 +42,7 @@ pub(crate) fn router() -> Router<Arc<Workspace>> {
     Router::new()
         .route("/api/widgets", get(list).post(draft))
         .route("/api/widgets/limits", get(get_limits).put(put_limits))
+        .route("/api/widgets/run-limits", get(get_run_limits).put(put_run_limits))
         .route("/api/widgets/{id}", axum::routing::delete(remove))
         .route("/api/widgets/{id}/versions", post(redraft))
         .route("/api/widgets/{id}/versions/{version}", get(version))
@@ -81,10 +84,17 @@ impl IntoResponse for Refused {
             "rate_limited" | "cooldown" => StatusCode::TOO_MANY_REQUESTS,
             "hash_mismatch" | "offer_changed" | "grant_changed" | "not_enabled" | "not_active" | "limit" | "version_conflict"
             | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused"
-            | "account_changed" | "quota_unread" | "quota_accounts" => StatusCode::CONFLICT,
+            | "account_changed" | "quota_unread" | "quota_accounts" | "needs_newer_page" | "trial_running" | "trial_missing"
+            | "trial_expired" | "trial_used" | "code_not_confirmed" | "transforms_off" | "runner_missing" | "runner_untrusted"
+            | "runner_launch" => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
-        (status, Json(json!({"error": code, "message": message}))).into_response()
+        let mut answer = json!({"error": code, "message": message});
+        // An offer that changed comes with the offer now, for the page to show again.
+        if let Some(OfferChanged(offer)) = self.0.downcast_ref::<OfferChanged>() {
+            answer["offer"] = json!(offer);
+        }
+        (status, Json(answer)).into_response()
     }
 }
 
@@ -171,7 +181,14 @@ async fn list(State(ws): State<Arc<Workspace>>) -> Answer {
         store::list(&db)?.iter().map(|widget| view(&db, widget, service.going(&widget.id).is_some(), now)).collect::<anyhow::Result<Vec<_>>>()
     })
     .await?;
-    Ok(Json(json!({"widgets": widgets})))
+    Ok(Json(json!({"widgets": widgets, "capabilities": capabilities(&ws).await})))
+}
+
+/// What this Core reads of a definition and runs (design r2 §4.10, §5.5):
+/// the specs, and whether transforms may run now (`unsupported`, `off`,
+/// `missing`, `untrusted` or `ready`).
+pub(crate) async fn capabilities(ws: &Arc<Workspace>) -> Value {
+    json!({"specs": spec::SPECS, "transforms": schedule::capability(ws).await})
 }
 
 #[derive(Deserialize)]
@@ -219,22 +236,35 @@ async fn version(State(ws): State<Arc<Workspace>>, Path((id, version)): Path<(St
     Ok(Json(answer))
 }
 
-async fn trial(State(ws): State<Arc<Workspace>>, Path((id, version)): Path<(String, i64)>) -> Answer {
-    Ok(Json(json!(schedule::trial(&ws, &id, version).await?)))
+/// A trial of a version. A spec 2 version's body names the offer the page
+/// shows (authorize.rs `trial`); a spec 1 version's is not read, and an
+/// older page's `{}` tries it as it always did.
+async fn trial(State(ws): State<Arc<Workspace>>, Path((id, version)): Path<(String, i64)>, body: Bytes) -> Answer {
+    let asked = if body.iter().all(u8::is_ascii_whitespace) { None } else { Some(parsed::<Value>(&body, "JSON")?) };
+    Ok(Json(json!(schedule::trial(&ws, &id, version, asked).await?)))
 }
 
+/// The offer the user approved. A spec 2 version also needs its
+/// `flowDigest` and the ID of a trial of it (`trialId`); a spec 1 version
+/// takes the four fields it always did, and a `flowDigest` given must be its
+/// own.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Approval {
     version: i64,
     hash: String,
     targets: Vec<String>,
     account: String,
+    #[serde(default)]
+    flow_digest: Option<String>,
+    #[serde(default)]
+    trial_id: Option<String>,
 }
 
 async fn enable(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, body: Bytes) -> Answer {
-    let Approval { version, hash, targets, account } = parsed(&body, "the offer approved: {version, hash, targets, account}")?;
-    let grant = schedule::enable(&ws, &id, version, hash, targets, account).await?;
+    let Approval { version, hash, targets, account, flow_digest, trial_id } =
+        parsed(&body, "the offer approved: {version, hash, targets, account, flowDigest, trialId}")?;
+    let grant = schedule::enable(&ws, &id, version, hash, targets, account, flow_digest, trial_id).await?;
     Ok(Json(json!({"state": "active", "grant": {"version": grant.version, "hash": grant.hash, "targets": grant.targets,
         "account": grant.account, "grantedAt": grant.granted_at}})))
 }
@@ -265,6 +295,17 @@ async fn put_limits(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
     ws.widgets.wake.notify_one();
     announce(&ws);
     Ok(Json(json!(saved)))
+}
+
+async fn get_run_limits(State(ws): State<Arc<Workspace>>) -> Answer {
+    Ok(Json(json!(ws.stored(|store| limits::run_limits(&*store.db.read()?)).await?)))
+}
+
+/// The run limits a page changes: the version it read and the fields it
+/// changes; the others keep their values (limits.rs `changed_run_limits`).
+async fn put_run_limits(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
+    let changes: serde_json::Map<String, Value> = parsed(&body, "the widget run limits: the version read and the fields changed")?;
+    Ok(Json(json!(schedule::save_run_limits(&ws, changes).await?)))
 }
 
 /// A write of a key. No Debug: it holds the value.

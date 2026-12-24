@@ -55,7 +55,7 @@ Release bundles carry notices for the Core binaries, the web UI, the result vali
 - **The Claude Agent SDK** is not in public releases: Core obtains it on the user's machine, and the runtime notices name its source and integrity without reproducing its texts; see [The Claude Agent SDK](#the-claude-agent-sdk).
 - **Anything the Zig linker adds** to the Core binaries.
 - **Packages that ship no license text.**
-  - They are listed with only their declared license: `rmcp` in the Core notices, `react-remove-scroll-bar` and `victory-vendor` in the web notices.
+  - They are listed with only their declared license: `qrcodegen`, `rmcp`, `rquickjs-core` and `rquickjs-sys` in the Core notices, `react-remove-scroll-bar` and `victory-vendor` in the web notices. The code `rquickjs-sys` vendors has its texts reproduced: QuickJS-NG's license, the Unicode License V3 of its Unicode data, and the notice of its atomics header.
   - `standardwebhooks` 1.1.1 in the Claude runtime ships none either. Its notices reproduce the MIT text of its exact source and mark it as not shipped in the package; the record is in `tools/runtime-license-sources/`.
     - Its npm provenance names commit `b4d2c14` of `standard-webhooks/standard-webhooks`. There, `libraries/LICENSE` (MIT, Svix) covers the `libraries/javascript` folder the package is published from.
     - That repository's root `LICENSE` is Apache-2.0; it does not match the package's declared MIT and is not used.

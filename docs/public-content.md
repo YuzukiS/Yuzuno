@@ -31,7 +31,9 @@ PR refs, cached diffs, Actions logs/artifacts and release files can still contai
 original values and stay private. See [the public-readiness checklist](public-readiness.md).
 
 The Linux release-input builder remaps source, Cargo-cache and target paths in
-Rust binaries to generic build paths. It enables `bundled-release`, which removes
+Rust binaries to generic build paths, and in the C that build scripts compile
+(`-ffile-prefix-map`; QuickJS-NG's assertions keep `__FILE__` in the widget
+runner). It enables `bundled-release`, which removes
 compile-time checkout fallbacks for the Claude bridge and result validator.
 Installed bundles supply their verified runtime paths; development builds keep
 their source-tree fallback. The builder also checks every staged file for its

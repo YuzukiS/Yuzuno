@@ -1,4 +1,4 @@
-import { post } from "./api";
+import { HttpError, post } from "./api";
 import { DSH_NAME } from "./dsh";
 import { strings, type Language } from "./i18n";
 import type { CodexAccount } from "./codex-account";
@@ -89,8 +89,33 @@ export interface MachineCheck {
 /** Older results are labelled; age alone never means a machine is offline. */
 export const STALE_AFTER_MS = 60 * 60 * 1000;
 
+/** The user's own check: Core stores it, and it may end a stop of the
+ * machine's remote session (an SSH machine whose host changed, say). */
 export function runMachineCheck(machineId: string) {
   return post<MachineCheck>(`/machines/${encodeURIComponent(machineId)}/check`);
+}
+
+/** A check a page makes by itself (YN-293): stored as the user's own is, it
+ * joins one of the machine as stored that is already running and never ends
+ * a stop of its remote session. A Core from before it has no such route:
+ * its answer there (404, or 405 from the page fallback) is `unsupported`,
+ * and no check of the user's own is made in its place. */
+export async function runAutoCheck(machineId: string): Promise<MachineCheck | { unsupported: true }> {
+  try {
+    return await post<MachineCheck>(`/machines/${encodeURIComponent(machineId)}/auto-check`);
+  } catch (error) {
+    if (error instanceof HttpError && (error.status === 404 || error.status === 405)) return { unsupported: true };
+    throw error;
+  }
+}
+
+/** Core's answer to a check, if it is one; anything else is not taken for a result. */
+export function asMachineCheck(value: unknown): MachineCheck {
+  const v = value as Partial<MachineCheck> | null;
+  if (v && typeof v === "object" && typeof v.machineId === "string" && typeof v.startedAt === "string"
+    && typeof v.checkedAt === "string" && typeof v.reachable === "boolean" && Array.isArray(v.harnesses))
+    return v as MachineCheck;
+  throw new Error("Core’s answer was not a check");
 }
 
 // How long ago, in the interface language where a page passes it (T-189).

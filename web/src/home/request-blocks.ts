@@ -1,9 +1,13 @@
+import { designationReply, type DesignationReplyId } from "../designation.ts";
 import { changedSinceSeen } from "./brief-layout.ts";
 import { runsText, visibleRuns } from "./card-face.ts";
 import { sectionSummary } from "./card-summary.ts";
 import { summaryOf } from "./report/report-model.ts";
 import { deliveryOf, type BlockDelivery } from "./request-delivery.ts";
-import type { DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, RequestCard, RequestPull, RequestReply, RouteAgent } from "./project-talk-api";
+import type {
+  AutoClosed, DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, ReplyAskLink, ReplyDetail, ReplyPoint, RequestCard, RequestLine, RequestNote,
+  RequestPull, RequestReply, RouteAgent,
+} from "./project-talk-api";
 import type { Section } from "./types";
 
 /**
@@ -49,8 +53,8 @@ export type BlockFact =
    * block's own tasks, whose Asks the block shows; else the request whose block shows it (a joined task).
    */
   | { kind: "ask"; title: string; key: string; count: number; task: string; at: string; home: number | null }
-  /** 3. The front desk answered it itself (YN-136). */
-  | { kind: "answered"; text: string; at: string }
+  /** 3. The front desk answered it itself (YN-136): in `note`'s words, with its whole answer when it has one (R-118). */
+  | { kind: "answered"; text: string; at: string; note: FollowUpNote | null }
   /** 4. Its tasks delivered, and no task going on wrote its card since. */
   | { kind: "result"; count: number; task: string; ended: boolean; at: string; going: number }
   /** 5. Every task ended with nothing to open. */
@@ -62,6 +66,9 @@ export type BlockFact =
       kind: "replied"; title: string; reply: string; who: Who | null; task: string; at: string; taken: boolean;
       /** Whether the reply reached its Agent, as its receipt says now (R-84 ②); absent where Core does not say. */
       delivery?: import("./types").ReplyDelivery["status"];
+      /** A lead's designation Ask's reply (R-112 M9) by the id chosen and the user's words: said in Core's meaning,
+       * never by `reply`, which quotes the lead's label for it. */
+      designation?: { choice: DesignationReplyId; text: string | null };
     }
   /** …else its card's title, by who wrote it… */
   | { kind: "card"; title: string; who: Who | null; author: string; task: string; at: string; stale: boolean }
@@ -164,7 +171,7 @@ export type RequestBlock = {
    * The front desk's newest reply, shown in its first look (R-43): only with tasks and no progress (no bar, no
    * task's own progress), and newer than every card of its tasks; none otherwise. Without a task, its fact says it.
    */
-  reply: { text: string; by: RouteAgent; at: string } | null;
+  reply: { text: string; by: RouteAgent; at: string; note: FollowUpNote } | null;
   /** The user's follow-ups and what came of each (R-45 §3.1); none without one. */
   follow: BlockFollowUp | null;
   /** Its first look's lines (YN-237): what goes on now, what needs the user, its newest result. */
@@ -344,8 +351,16 @@ export type BlockStale = { at: string; facts: StaleFact[]; expired: boolean };
 /** Who a follow-up went to (R-45 §3.1): by ID, with its name as Core says it, when it does; said only in a tip (§3.2). */
 export type FollowUpTo = { agentId: string; name: string | null };
 
-/** A note of the front desk's as a follow-up reads it: its place among the request's notes (from 1), as Core lists them. */
-export type FollowUpNote = { n: number; note: string; by: RouteAgent; at: string };
+/**
+ * A note of the front desk's as a follow-up reads it: its place among the request's notes (from 1), as Core lists them;
+ * the follow-ups it names; and its whole answer (R-118), none for a note alone.
+ */
+export type FollowUpNote = { n: number; note: string; by: RouteAgent; at: string; replyTo?: number[] | null; detail?: ReplyDetail | null };
+
+/** `note` of `request` as a follow-up reads it (FollowUpNote), at its place among the request's notes. */
+export const followUpNote = (request: ProjectRequest, note: RequestNote): FollowUpNote => ({
+  n: request.notes.indexOf(note) + 1, note: note.note, by: note.by, at: note.at, replyTo: note.replyTo ?? null, detail: note.detail ?? null,
+});
 
 /**
  * What came of one of the user's follow-ups (R-45 §3.1), the first of these that holds:
@@ -416,7 +431,8 @@ export function replyOf(request: ProjectRequest, m: number): FollowUpNote | null
   let newest: FollowUpNote | null = null;
   request.notes.forEach((note, index) => {
     if (!Array.isArray(note.replyTo) || !note.replyTo.includes(m)) return;
-    if (!newest || time(note.at) >= time(newest.at)) newest = { n: index + 1, note: note.note, by: note.by, at: note.at };
+    if (!newest || time(note.at) >= time(newest.at))
+      newest = { n: index + 1, note: note.note, by: note.by, at: note.at, replyTo: note.replyTo, detail: note.detail ?? null };
   });
   return newest;
 }
@@ -599,6 +615,7 @@ function progressOf(row: TaskRow, request: ProjectRequest): { fact: BlockFact; a
         at: replied.ask.repliedAt!,
         taken: replied.ask.state === "resolved",
         ...(replied.ask.state === "replied" && replied.ask.delivery ? { delivery: replied.ask.delivery.status } : {}),
+        ...(designationReply(replied.ask) ? { designation: designationReply(replied.ask)! } : {}),
       },
       at: repliedAt,
     };
@@ -644,7 +661,10 @@ function factOf(request: ProjectRequest, rows: readonly TaskRow[], delivered: re
   }
   // What came after the user's first follow-up is said by the follow-ups (R-45 §3.3), not again here.
   const note = noteBefore(request) ?? request.notes.at(-1);
-  if (request.state === "answered") return { fact: { kind: "answered", text: note?.note ?? "", at: note?.at ?? request.createdAt }, action: "confirm" };
+  // Answered with no card, and done (R-124): its answer is still what the project said, whether the user confirmed it
+  // or Core closed it on its own; no task ended, so no line says one did.
+  if (request.state === "answered" || (request.state === "done" && !request.cards.length && note))
+    return { fact: { kind: "answered", text: note?.note ?? "", at: note?.at ?? request.createdAt, note: note ? followUpNote(request, note) : null }, action: "confirm" };
   const going = rows.filter((row) => !handedOver(row.task) && !row.task.archived);
   const finished = request.state === "ended" || request.state === "done";
   if (delivered.length) {
@@ -872,6 +892,24 @@ export function barCells(segments: readonly Segment[], most = BAR_CELLS): BarCel
   return cells;
 }
 
+/**
+ * The step a bar's line under it names (R-113 §2.1): of its author's Plan, the first step in progress in plan order,
+ * `more` the others in progress; with none in progress, the first waiting on a condition, `more` the others waiting.
+ * None for a Plan only planned or all done, and none for the bar Core draws from PRs and tasks, whose open PRs the
+ * delivery line says and whose tasks going on the work line does. Plan order, never the newest update: the line keeps
+ * its words as progress is written.
+ */
+export type BarNow = { segment: Segment; state: "doing" | "blocked"; more: number } | null;
+
+export function barNow(now: BlockNow & { kind: "bar" }): BarNow {
+  const planned = now.segments.filter((segment) => segment.plan);
+  for (const state of ["doing", "blocked"] as const) {
+    const on = planned.filter((segment) => segment.state === state);
+    if (on.length) return { segment: on[0], state, more: on.length - 1 };
+  }
+  return null;
+}
+
 /** The block's status label (R-38 §2.3), from its own tasks (`own`) and those it joined. */
 function stateOf(request: ProjectRequest, own: readonly TaskRow[], joined: readonly TaskRow[], follow: BlockFollowUp | null): BlockState {
   if (request.state === "done") return "done";
@@ -1001,7 +1039,7 @@ function requestProgress(request: ProjectRequest, own: readonly TaskRow[], joine
   const told = own.length ? own : joined;
   const reply =
     !now && told.length && note?.note.trim() && told.every((row) => !row.card || time(row.card.updatedAt) < time(note.at))
-      ? { text: note.note.trim(), by: note.by, at: note.at }
+      ? { text: note.note.trim(), by: note.by, at: note.at, note: followUpNote(request, note) }
       : null;
   return {
     by: newest ? { author: authorOf(newest), at: newest.updatedAt } : null,
@@ -1182,6 +1220,16 @@ function lookOf(request: ProjectRequest, own: readonly TaskRow[], joined: readon
     : null;
   const source = own.length ? [] : joined.map((row) => ({ task: row.task.id, title: row.title, home: row.home }));
   return { now, later, ask, delivery, reply, source };
+}
+
+/**
+ * How request R-n closed on its own (R-124), as Core says it, only while it is done that way: null for one the user
+ * confirmed, and from an older Core, which never sends it. `at` is null where Core gives no time.
+ */
+export function autoClosedOf(request: Pick<ProjectRequest, "state" | "autoClosed">): AutoClosed | null {
+  const closed = request.autoClosed;
+  if (request.state !== "done" || !closed || typeof closed !== "object") return null;
+  return { ...closed, at: typeof closed.at === "string" && closed.at ? closed.at : null };
 }
 
 /** Within Needs you: an Ask first, then words not delivered, then what waits for a confirmation. */
@@ -1369,3 +1417,92 @@ export function commonTasks(section: Section | null): string[] {
       : []);
   return [...new Set(tasks)];
 }
+
+/**
+ * A whole answer's points by what they advise (R-118, design v3 §2): do it, later, not, then those with no verdict
+ * (points alone), each group by number; a group without points is left out.
+ */
+export type DetailGroup = { verdict: ReplyPoint["verdict"] | null; points: ReplyPoint[] };
+
+const VERDICTS: readonly (ReplyPoint["verdict"] | null)[] = ["yes", "later", "no", null];
+
+export function detailIndex(points: readonly ReplyPoint[] | undefined): DetailGroup[] {
+  const valid = (points ?? []).filter((point) => Number.isInteger(point.n) && typeof point.title === "string");
+  return VERDICTS.map((verdict) => ({
+    verdict,
+    points: valid.filter((point) => (VERDICTS.includes(point.verdict ?? null) ? point.verdict ?? null : null) === verdict)
+      .sort((a, b) => a.n - b.n),
+  })).filter((group) => group.points.length > 0);
+}
+
+/**
+ * Where the Ask a whole answer links stands (R-118; comments 15936 and 16019). A link leads to an Ask, or says its
+ * reply, only in the round it was linked in, as three reads agree: the link's (`sectionId`, `since`), the request's own
+ * Ask line's (`sectionId`, `at`) and the Ask Home shows under its key (`id`, `ask.since`), each the same values from the
+ * same record, compared as they are, never by a title or a time of writing; with the same key, and the same state and
+ * title on the line and on Home. Then it is to decide (open), decided (replied, with the user's reply as Home has it)
+ * or handled (resolved, from the request's line alone). Asked again (`reasked`), or shown in another round or as
+ * another section by the request or by Home: `stale`. Anything missing (no id or round on Home's Ask, as from Cores
+ * before Home said its round; no line for it; a link that is not whole) or reads that disagree: `unsure`. Gone from
+ * Home: `gone`. None of these leads anywhere, says an answer, or says there is nothing to decide. A reply with no link
+ * is said for information (`none`) only while neither the request's lines nor the Asks Home shows under it have one
+ * open; while one is open, nothing is said of deciding (`unlinked`).
+ */
+export type DetailAsk =
+  | { kind: "none" }
+  | { kind: "unlinked" }
+  | { kind: "decide"; key: string; title: string }
+  /** `jump`: Home still has its section in the request's block to land on; one its task's end archived is said only. */
+  | { kind: "decided"; key: string; title: string; section: Section; jump: boolean }
+  | { kind: "handled"; title: string }
+  | { kind: "stale"; title: string }
+  | { kind: "unsure"; title: string }
+  | { kind: "gone"; title: string };
+
+type AskLine = Extract<RequestLine, { kind: "ask" }>;
+
+export function detailAsk(request: ProjectRequest, link: ReplyAskLink | null | undefined, sections: readonly Section[]): DetailAsk {
+  const lines = request.lines.filter((one): one is AskLine => one.kind === "ask");
+  if (link === undefined || link === null)
+    return lines.some((one) => one.state === "open") || sections.some((one) => !one.history && one.ask?.state === "open")
+      ? { kind: "unlinked" } : { kind: "none" };
+  const title = typeof link.title === "string" ? link.title : "";
+  if (typeof link.key !== "string" || typeof link.sectionId !== "number" || typeof link.since !== "string" || !link.since)
+    return { kind: "unsure", title };
+  if (link.state === "gone") return { kind: "gone", title };
+  if (link.state === "reasked") return { kind: "stale", title };
+  if (link.state !== "open" && link.state !== "replied" && link.state !== "resolved") return { kind: "unsure", title };
+  // The request's own line for it: of that section in that round. The section or its key in another round, or another
+  // section under its key, is a round the reply was not written for.
+  const line = lines.find((one) => one.sectionId === link.sectionId && one.at === link.since);
+  if (!line)
+    return lines.some((one) => one.sectionId === link.sectionId || one.key === link.key) ? { kind: "stale", title } : { kind: "unsure", title };
+  if (line.key !== link.key || line.state !== link.state) return { kind: "unsure", title: line.title };
+  if (line.state === "resolved") return { kind: "handled", title: line.title };
+  // The Ask Home shows under its key, as Home read it, maybe later than the request: the same section in the same round,
+  // by its id and its round, or it is not this reply's to lead to or to say the answer of.
+  const under = sections.filter((one) => one.key === link.key && !!one.ask);
+  const section = under.find((one) => one.id === link.sectionId) ?? under[0];
+  if (!section || section.id === undefined || typeof section.ask?.since !== "string") return { kind: "unsure", title: line.title };
+  if (section.id !== link.sectionId || section.ask.since !== link.since) return { kind: "stale", title: line.title };
+  if (section.ask.state !== line.state || section.title !== line.title) return { kind: "unsure", title: line.title };
+  // An open one is decided only live; a replied one may be one its task's end archived (R-84 ③), its reply still said.
+  if (line.state === "open") return section.history ? { kind: "unsure", title: line.title } : { kind: "decide", key: link.key, title: line.title };
+  return { kind: "decided", key: link.key, title: line.title, section, jump: !section.history };
+}
+
+/** The display kinds a whole answer's ui block holds that its tools line names (R-118): metrics, a chart, a table. */
+export type DetailKind = "Metrics" | "BarChart" | "Table";
+
+export function detailKinds(ui: unknown): DetailKind[] {
+  const elements = ui && typeof ui === "object" ? (ui as { elements?: unknown }).elements : null;
+  if (!elements || typeof elements !== "object" || Array.isArray(elements)) return [];
+  const types = new Set(Object.values(elements).map((element) => (element && typeof element === "object" ? (element as { type?: unknown }).type : null)));
+  return (["Metrics", "BarChart", "Table"] as const).filter((kind) => types.has(kind));
+}
+
+/** Whether a note has a whole answer to show (R-118): text, points or a ui block; a link alone is none. */
+export const hasDetail = (detail: ReplyDetail | null | undefined): detail is ReplyDetail =>
+  !!detail && typeof detail === "object" &&
+  ((typeof detail.text === "string" && detail.text.trim() !== "") || (Array.isArray(detail.points) && detail.points.length > 0) ||
+    (!!detail.ui && typeof detail.ui === "object"));

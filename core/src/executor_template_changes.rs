@@ -40,14 +40,25 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
         CREATE UNIQUE INDEX IF NOT EXISTS executor_template_changes_request
             ON executor_template_changes(author_id, request_id) WHERE request_id IS NOT NULL;",
     )?;
+    // turn_id (R-124): the lead's Turn the save was made in, as Core had it
+    // pinned then (results.rs `reliable_turn`), so a result can show it was
+    // made for a request (project_requests/settings.rs); NULL for the user's
+    // saves, a Turn Core could not pin, and every save kept before. Older
+    // Cores name their columns and leave it as it is.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('executor_template_changes') WHERE name='turn_id')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE executor_template_changes ADD COLUMN turn_id TEXT")?;
+    }
     Ok(())
 }
 
 /// Who saved the list.
 pub(crate) enum Author<'a> {
     User,
-    /// A lead, its Project, the request and the reason it gave.
-    Lead { id: &'a str, name: &'a str, project: &'a str, request: &'a Request },
+    /// A lead, its Project, the request and the reason it gave, and the Turn
+    /// it saved in (None when Core could not pin one).
+    Lead { id: &'a str, name: &'a str, project: &'a str, request: &'a Request, turn: Option<&'a str> },
 }
 
 /// Each template `templates` changes from `current`, as it was and as it is
@@ -71,15 +82,16 @@ fn diff(current: &Templates, templates: &[Template]) -> Result<Vec<Value>> {
 /// version `current.version + 1`, in its transaction.
 pub(crate) fn record(tx: &Connection, current: &Templates, templates: &[Template], author: Author) -> Result<Vec<Value>> {
     let changes = diff(current, templates)?;
-    let (kind, id, name, project, reason, request, requested) = match author {
-        Author::User => ("user", None, "You", None, None, None, None),
-        Author::Lead { id, name, project, request } =>
-            ("agent", Some(id), name, Some(project), Some(request.reason.as_str()), Some(request.id.as_str()), Some(request.requested())),
+    let (kind, id, name, project, reason, request, requested, turn) = match author {
+        Author::User => ("user", None, "You", None, None, None, None, None),
+        Author::Lead { id, name, project, request, turn } =>
+            ("agent", Some(id), name, Some(project), Some(request.reason.as_str()), Some(request.id.as_str()), Some(request.requested()), turn),
     };
     tx.execute(
-        "INSERT INTO executor_template_changes(version, at, author_kind, author_id, author_name, project_id, reason, request_id, requested, changes)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![current.version + 1, now(), kind, id, name, project, reason, request, requested, Value::Array(changes.clone()).to_string()],
+        "INSERT INTO executor_template_changes(version, at, author_kind, author_id, author_name, project_id, reason, request_id, requested, changes,
+           turn_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![current.version + 1, now(), kind, id, name, project, reason, request, requested, Value::Array(changes.clone()).to_string(), turn],
     )?;
     Ok(changes)
 }
@@ -334,8 +346,9 @@ fn save(store: &Store, actor: &str, request: &Request, edits: Edits) -> Result<(
     let most = MAX_TEMPLATES.max(current.templates.len());
     ensure!(templates.len() <= most, "At most {most} templates");
     let name = crate::collaboration_store::agent_actor(store, &tx, actor)?.name;
+    let turn = crate::results::reliable_turn(store, &tx, actor)?.map(|pinned| pinned.turn);
     write_list(&tx, &current, &templates)?;
-    let changes = record(&tx, &current, &templates, Author::Lead { id: actor, name: &name, project: &project, request })?;
+    let changes = record(&tx, &current, &templates, Author::Lead { id: actor, name: &name, project: &project, request, turn: turn.as_deref() })?;
     let version = current.version + 1;
     tell_leads(&tx, actor, &name, &project, version, &changes, &request.reason)?;
     tx.commit()?;

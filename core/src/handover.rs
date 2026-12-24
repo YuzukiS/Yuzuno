@@ -45,17 +45,29 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     }
     db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS project_handover_versions_request
         ON project_handover_versions(project_id, written_by, request_id) WHERE request_id IS NOT NULL")?;
+    // turn_id (R-124): the lead's Turn a write was made in, as Core had it
+    // pinned then, so a result can show it was made for a request
+    // (project_requests/settings.rs); NULL for the user's saves, a Turn Core
+    // could not pin, and every version kept before. Older Cores leave it.
+    let has: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('project_handover_versions') WHERE name='turn_id')", [], |r| r.get(0))?;
+    if !has {
+        db.execute_batch("ALTER TABLE project_handover_versions ADD COLUMN turn_id TEXT")?;
+    }
     crate::handover_tools::migrate(db)
 }
 
 /// A new revision, as the user's save or a lead's write makes it; `note`
-/// goes in the `reason` column older Cores read.
+/// goes in the `reason` column older Cores read; `turn`, the lead's Turn
+/// (None for the user, or one Core could not pin).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_version(db: &Connection, project: &str, version: i64, markdown: &str, written_by: &str, name: &str,
-    reason: Option<&str>, request: Option<&str>) -> Result<()> {
+    reason: Option<&str>, request: Option<&str>, turn: Option<&str>) -> Result<()> {
     db.execute(
-        "INSERT INTO project_handover_versions(project_id, version, markdown, written_by, written_by_name, approved_by, reason, at, request_id)
-         VALUES(?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8)",
-        params![project, version, markdown, written_by, name, reason, now(), request],
+        "INSERT INTO project_handover_versions(project_id, version, markdown, written_by, written_by_name, approved_by, reason, at, request_id,
+           turn_id)
+         VALUES(?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+        params![project, version, markdown, written_by, name, reason, now(), request, turn],
     )?;
     Ok(())
 }
@@ -162,7 +174,7 @@ impl Store {
         let current: i64 = tx.query_row(
             "SELECT COALESCE(MAX(version), 0) FROM project_handover_versions WHERE project_id=?1", [project], |r| r.get(0))?;
         ensure!(current == expected, "version_conflict: this Project's handover changed; reload before saving");
-        insert_version(&tx, project, current + 1, markdown, "user", "You", note, None)?;
+        insert_version(&tx, project, current + 1, markdown, "user", "You", note, None, None)?;
         let saved = read_in(&tx, project)?;
         tx.commit()?;
         Ok(saved)

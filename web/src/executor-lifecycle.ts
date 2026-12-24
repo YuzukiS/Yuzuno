@@ -56,15 +56,55 @@ export type TempUsage = {
 };
 
 /** What routing gave an executor, as Core says it (docs/executor-model.md): chosen, with what it runs and its account
- * or key; waiting for a candidate, from when one's reason ends; or not routed and why. Never a key's value or an email. */
+ * or key; waiting for a candidate, from when one's reason ends; or not routed and why. Never a key's value or an email.
+ * A chosen route's `harness` is null when its Agent's record is gone. A released executor's slim row (YN-221 S3,
+ * core/src/workspace_listing.rs) leaves its `credential` out, and so does the row made from that and a full row
+ * (workspace-listing.ts `withListing`): read it with `routeCredential`. */
 export type ExecutorRoute = (
-  | { kind: "chosen"; candidate: string; label?: string; harness: string; model: string; effort?: string;
-      credential: { kind: "login" } | { kind: "apiKey"; keyId: string } | { kind: "codexHome"; id: string }
-        | { kind: "pool"; account: { fingerprint: string; number: number | null } } }
+  | { kind: "chosen"; candidate: string; label?: string; harness: string | null; model: string; effort?: string;
+      credential?: ExecutorCredential | null }
   | { kind: "waiting"; earliest?: string }
   | { kind: "unrouted"; why: string }
   /** The kind of work its dispatch wanted and whose that was (YN-70): `template`, `lead` or `user`; absent without one. */
 ) & { tier?: string; tierSource?: string };
+
+/** The account or key a chosen route runs on, as Core names it: the host's login, an API key by its id, a Codex
+ * account by its id, or a claude-swap account by its fingerprint and, as its record gives it, its number. */
+export type ExecutorCredential = { kind: "login" } | { kind: "apiKey"; keyId: string } | { kind: "codexHome"; id: string }
+  | { kind: "pool"; account: { fingerprint: string; number: number | null } };
+
+const named = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+/** A claude-swap account's fingerprint as Core makes it (core/src/routing_accounts `fingerprint`): hexadecimal. */
+const FINGERPRINT = /^[0-9a-f]+$/i;
+
+/**
+ * A chosen route's credential as one of the four Core describes, or null when
+ * it is not one: left out (a slim row's), null, of a kind this page doesn't
+ * know, or without the id or fingerprint that names it (YN-300). Null says
+ * nothing of which account it ran on: never read it as the host's login. A
+ * claude-swap account's number that isn't one is left out; its fingerprint
+ * still names it.
+ */
+export function routeCredential(value: unknown): ExecutorCredential | null {
+  if (!value || typeof value !== "object") return null;
+  const c = value as Record<string, unknown>;
+  switch (c.kind) {
+    case "login":
+      return { kind: "login" };
+    case "apiKey":
+      return named(c.keyId) ? { kind: "apiKey", keyId: c.keyId } : null;
+    case "codexHome":
+      return named(c.id) ? { kind: "codexHome", id: c.id } : null;
+    case "pool": {
+      const account = c.account && typeof c.account === "object" ? (c.account as Record<string, unknown>) : null;
+      if (!account || typeof account.fingerprint !== "string" || !FINGERPRINT.test(account.fingerprint)) return null;
+      const number = typeof account.number === "number" && Number.isSafeInteger(account.number) ? account.number : null;
+      return { kind: "pool", account: { fingerprint: account.fingerprint, number } };
+    }
+    default:
+      return null;
+  }
+}
 
 export const lifecycleText = strings(
   {

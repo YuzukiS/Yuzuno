@@ -54,6 +54,26 @@ those bytes. A `bundled-release` build without the value does not compile, and
 `tools/package-release.py` refuses a bundle whose SHA-256 the Core binary does
 not carry, so no release ships an unpinned validator.
 
+**The widget transform runner ships in every new bundle.** `bin/yuzuno-widget-run`
+(YN-296) is built on each platform right after Core and its update helper, in a
+second `cargo` build of its own whose C flags alone end with `-UNDEBUG`: zig cc
+defines `NDEBUG` whenever it optimizes, and the runner keeps QuickJS-NG's
+assertions, as the builds its tests run on do. That build rebuilds the C crates
+and the library for itself; only its runner is shipped, and Core and the helper
+are copied from the first build before it starts. On Linux the build fails if
+the runner does not import `__assert_fail`. The runner is checked as Core is:
+glibc and libraries on Linux, the four Mac checks below on macOS. It must also
+stay within 3,000,000 bytes (the design's stop condition),
+answer a synthetic request of its protocol with the result expected, and
+refuse a request of another protocol version; any of these fails the build.
+`tools/package-release.py --runner` refuses a package whose runner is missing,
+a symlink or not executable, or, with `--build-json`, not the bytes the build
+recorded. The manifest lists its SHA-256, which Core checks before every run.
+Core does not require the runner to verify a release, so an older package
+without it remains a valid previous or rollback release: that Core has no
+runner to start. Transforms stay off on every platform until a PR of their own
+opens one.
+
 **Public inputs on request.** `.github/workflows/release-inputs.yml` runs only when someone starts it (`workflow_dispatch`), on GitHub-hosted runners, with a token that reads contents and actions and no secret. It has one job per platform: Linux x86_64 on ubuntu-24.04, and macOS on Apple silicon on the standard macos-26 runner (YN-108):
 - Each job builds `github.sha`, the head of `main` when it was started, and verifies the supplied CI run ID directly against GitHub before checkout. It must be a completed, successful `ci.yml` push on `main` in this repository for that exact commit. It cannot build an older commit: start it right after choosing a candidate, before anything else is merged.
 - Each runs `tools/build-release-inputs-ci.py`, then `tools/release-inputs-check.py`. The check refuses inputs for another platform, from another commit, repository, run or attempt, an archive that differs from `build.json`, and any file of the Claude Agent SDK (anything in its directory but the placeholder with exactly its bytes), before the job's artifact is uploaded for 14 days. Each artifact is named `core-inputs-<platform>-<SHA>-<run attempt>`: `core-inputs-linux-x86_64-…` and `core-inputs-macos-aarch64-…`.
@@ -131,6 +151,10 @@ build actually contains, so a dependency change updates it without a manual step
 - `licenses/THIRD_PARTY_NOTICES-core.txt` lists the crates linked into `bin/`,
   as cargo resolves the release build (`x86_64-unknown-linux-gnu`, default
   features), with each crate's declared license and the license texts it ships.
+  For code a crate vendors and compiles in, such as QuickJS-NG in
+  `rquickjs-sys`, it also reproduces that code's license texts from the files
+  `VENDORED` names for that crate version; another version fails the build
+  until it is reviewed.
   `tools/build-core-artifact.py` writes it with `tools/third_party_notices.py`,
   offline from the build's own crate sources. Crates used only while compiling
   are named but not reproduced.

@@ -62,6 +62,8 @@ fn request(db: &Connection, id: &str) -> Result<Option<(Request, String)>> {
 ///   weighed);
 /// - `acceptable`: it waits for the user's Confirm done, as Needs you
 ///   lists it; `confirmed`: the user confirmed it and nothing new came since;
+///   `closed`: it closed on its own (closing.rs), never the user's
+///   confirmation, with `autoClosed` saying how (`{at, kind, task?, setting?}`);
 /// - `deliveredAt`: its newest delivery, or null;
 /// - `waitingOn`: what it waits on when neither, each `{kind, ...}`:
 ///   `card` (a card's task not delivered: `task`, `status`, and who acts,
@@ -83,7 +85,7 @@ pub(crate) fn entry(db: &Connection, id: &str, was: Option<Option<String>>) -> R
     let desk = front["name"].as_str().filter(|name| !name.is_empty()).unwrap_or("its front desk").to_owned();
     let at = delivered_at.as_deref().unwrap_or("-");
     let newly = if delivered { "this write delivered something new; " } else { "" };
-    let mut entry = json!({"n":n,"delivered":delivered,"acceptable":false,"confirmed":false,"deliveredAt":delivered_at,
+    let mut entry = json!({"n":n,"delivered":delivered,"acceptable":false,"confirmed":false,"closed":false,"deliveredAt":delivered_at,
         "waitingOn":[],"next":null});
     if standing.state == "done" {
         entry["confirmed"] = json!(true);
@@ -94,6 +96,14 @@ pub(crate) fn entry(db: &Connection, id: &str, was: Option<Option<String>>) -> R
     if crate::projects::is_archived(db, &project)? {
         entry["waitingOn"] = json!([{"kind":"archived"}]);
         entry["text"] = json!(format!("R-{n}: its Project is archived, so nothing is asked of the user."));
+        return Ok(Some(entry));
+    }
+    // Closed on its own (R-124, closing.rs): done as its page shows it, never as the user's confirmation.
+    if let Some(closed) = super::closing::closed(db, &project, &request, &standing, &mut None)? {
+        entry["closed"] = json!(true);
+        entry["autoClosed"] = closed.json();
+        entry["text"] = json!(format!("R-{n}: {newly}it closed on its own, as {}: nothing is asked of the user, and a follow-up of \
+            theirs reopens it.", closed.said()));
         return Ok(Some(entry));
     }
     let (hold, _) = acceptance::hold(db, &project, &request, &standing, &mut None)?;

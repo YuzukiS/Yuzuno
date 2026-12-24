@@ -23,6 +23,7 @@ import { Tip, TipText } from "../Tip";
 import { ReplyAnswer } from "../home-reply/HomeReply";
 import { withoutFormIds } from "./AskReply";
 import { answerShown, optionsThen } from "./answer-card";
+import { answeredByChoice } from "./DesignationProposal";
 
 /*
  * A Project's facts, as its panel and its page on Home show them (YN-86
@@ -186,8 +187,10 @@ function HistoryReply({ section, projectId, workspaceId, agents }: { section: Se
 }
 
 /** A resolved Ask's question and the user's answer, in History (YN-223). */
-function HistoryAnswer({ ask }: { ask: NonNullable<Section["ask"]> }) {
+function HistoryAnswer({ ask: kept }: { ask: NonNullable<Section["ask"]> }) {
   const t = useStrings(homeText);
+  // A designation's reply by the id chosen, in Core's meaning, never by the lead's labels (R-112 M9).
+  const ask = answeredByChoice(kept, useLanguage());
   const text = withoutFormIds(ask.replyText ?? "").trim();
   const shown = answerShown(ask, text);
   return (

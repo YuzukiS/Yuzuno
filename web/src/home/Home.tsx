@@ -16,6 +16,7 @@ import { homeRecoveryVersion, onHomeRecovery, signalHomeRecovery, transientReadE
 import { markOpened, markSeen, readHome, saveHomeOrder, type SeenMark } from "./home-api";
 import { usePhone } from "../phone-layout";
 import { useDelayedPresence, useSurfaceIn } from "../surface";
+import { useSelectionHold } from "./selection-hold";
 import { ProjectHome } from "./ProjectHome";
 import { ProjectTalk, type TalkArrival, type TalkCommand } from "./ProjectTalk";
 import { RefreshHome } from "./home-tools";
@@ -47,6 +48,9 @@ import { linkTo, type ReportReading } from "./report/report-model";
 import { ReportOpen, type ReportOpener } from "./report/report-open";
 import { RefreshChangedContext } from "./refresh-changed";
 import { settleWhenLanded } from "../settle";
+import { BackgroundWidgetCard, backgroundWidgetId } from "./widgets/BackgroundWidget";
+import { useBackgroundWidgets, useMinute } from "./widgets/use-background-widgets";
+import { widgetText } from "./widgets/widget-text";
 
 export type { HomeTarget } from "./home-navigation";
 
@@ -110,6 +114,7 @@ const reducedMotion = () =>
 export function Home({
   revision,
   refreshRevision = 0,
+  widgetsRevision = 0,
   historyChanges = 0,
   jobsRevision,
   workspaceId,
@@ -134,6 +139,9 @@ export function Home({
   /** Bumped when Core says a Home card's scheduled refresh may have changed (YN-113 R4): a Project's page reads its
    * scheduled tasks again (YN-264). */
   refreshRevision?: number;
+  /** Bumped when Core says a background widget changed (YN-296, `workspace.changed` scope `widgets`): My widgets reads
+   * them again, and nothing else on Home does. */
+  widgetsRevision?: number;
   historyChanges?: number;
   jobsRevision: number;
   workspaceId: string;
@@ -246,6 +254,8 @@ export function Home({
   const view = useRef<HTMLDivElement>(null);
   const phone = usePhone();
   useSurfaceIn(view, "home", "medium", !phone);
+  // A selecting drag's words stay under the pointer while Home lays out again (YN-299).
+  useSelectionHold();
   const [errorState, setErrorState] = useState<(HomeError & { workspaceId: string }) | null>(null);
   const error = errorState?.workspaceId === workspaceId ? errorState : null;
   // The error floats over the top of what is below it, which stays where it was as it comes and goes; it fades in
@@ -312,8 +322,11 @@ export function Home({
   const historyEvents = useRef(historyChanges);
   historyEvents.current = historyChanges;
   const manualReads = useRef(0);
+  // The same presses, for the projects' cards: each reads every project's requests again (R-115).
+  const [refreshes, setRefreshes] = useState(0);
   const explicitRefresh = () => {
     manualReads.current++;
+    setRefreshes((n) => n + 1);
     setRefreshing(true);
     reload();
   };
@@ -898,6 +911,14 @@ export function Home({
     },
     [data, pin, workspaceId],
   );
+  // Read only where My widgets is drawn: Home itself, not a Project's page or the design preview.
+  const backgroundWidgets = useBackgroundWidgets(widgetsRevision, !readOnly && !project && !!workspaceId);
+  const minute = useMinute(backgroundWidgets.read.status === "ready" && backgroundWidgets.read.widgets.length > 0);
+  const widgetWords = widgetText(language);
+  const authorName = useCallback(
+    (author: string) => (author === "user" ? widgetWords.user : agents.find((agent) => agent.id === author)?.name ?? widgetWords.anAgent),
+    [agents, widgetWords],
+  );
   const pins = useMemo<PinControl | null>(
     () =>
       readOnly || !layout
@@ -922,6 +943,23 @@ export function Home({
       full: "builtin",
       body: <MachineWidget projectName={projectName} readOnly={readOnly} />,
     },
+    // The widgets Core reads in the background (YN-296), each at its definition's size, a draft as a small card that
+    // reads nothing. Their place is the user's, as every widget's; none on a Core without them.
+    ...(backgroundWidgets.read.status === "ready" ? backgroundWidgets.read.widgets : []).map((widget): HomeWidget => ({
+      id: backgroundWidgetId(widget.id),
+      name: widget.title || widget.id,
+      fixedSize: widget.state === "draft" ? "small" : widget.size ?? "small",
+      body: (
+        <BackgroundWidgetCard
+          widget={widget}
+          keys={backgroundWidgets.read.status === "ready" ? backgroundWidgets.read.keys : null}
+          capabilities={backgroundWidgets.read.status === "ready" ? backgroundWidgets.read.capabilities : null}
+          now={minute}
+          authorName={authorName}
+          onChanged={backgroundWidgets.reload}
+        />
+      ),
+    })),
     // The design preview has no pins: its sections are not this workspace's.
     ...(readOnly || !layout ? [] : layout.pins).map((p): HomeWidget => {
       const source = resolvePin(p, data, readFailed);
@@ -1168,6 +1206,9 @@ export function Home({
               panels={panels}
               reorder={reordering ? { busy: saving, move: (index, by) => void move(index, by) } : null}
               onOpen={(projectId) => onOpenProject?.(projectId)}
+              workspaceId={workspaceId}
+              summaries={!readOnly && !!workspaceId}
+              refreshes={refreshes}
             />
           </div>
           {/* The design preview has no workspace: its own default layout, not changed. */}

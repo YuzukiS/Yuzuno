@@ -263,7 +263,8 @@ class Flow:
             if not target.exists():
                 target.parent.mkdir(exist_ok=True)
                 self.execute([sys.executable, TOOLS / 'package-release.py', '--core', inputs / 'bin/yuzuno-workspace',
-                    '--helper', inputs / 'bin/yuzuno-update-helper', '--licenses', inputs / 'licenses',
+                    '--helper', inputs / 'bin/yuzuno-update-helper', '--runner', inputs / 'bin/yuzuno-widget-run',
+                    '--licenses', inputs / 'licenses',
                     '--web', inputs / 'web', '--claude', inputs / 'claude',
                     '--result-validator', inputs / 'result-validator', '--windows-helper', inputs / 'windows-jobs',
                     '--build-json', self.root / 'artifact' / platform / 'build.json',
@@ -361,7 +362,7 @@ class Flow:
         bundle = self.root / 'bundle' / platform
         build = read(self.root / 'artifact' / platform / 'build.json')
         binaries = {}
-        for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper'):
+        for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper', 'bin/yuzuno-widget-run'):
             path = bundle / name
             require(path.is_file(), f'The {platform} bundle is missing {name}')
             require(digest(path) == build['files'][name]['sha256'],

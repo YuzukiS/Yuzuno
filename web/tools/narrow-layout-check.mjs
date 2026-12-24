@@ -167,10 +167,35 @@ const topAt = (page, x, y) => page.evaluate(([x, y]) => {
   const el = document.elementFromPoint(x, y);
   return el?.closest(".rail") ? "rail" : el?.closest(".inspector") ? "inspector" : el?.closest(".main-panel") ? "main" : el?.tagName || null;
 }, [x, y]);
-/** The touch targets on screen that are smaller than 44 × 44 CSS px. */
+/** The touch targets on screen that are smaller than 44 × 44 CSS px. A target is what a press reaches: a button whose
+ * ::after is laid over its row (reading.css `.agent-select`: an Agent row opens its conversation anywhere on it) is as
+ * large as the part of that layer a press meets the button in, sampled at 3 × 3 points, not its words' box. A phone's
+ * Agent row is about 369 × 50 where its words are 316 × 18 (YN-304 L-02); a point on the row's own status button
+ * meets that button, not the row's. */
 const smallTouch = (page) => page.evaluate((selector) => [...document.querySelectorAll(selector)]
-  .filter((el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.closest("[inert]") && (r.width < 44 || r.height < 44); })
-  .map((el) => `${el.getAttribute("aria-label") || el.textContent.trim().slice(0, 20)} ${Math.round(el.getBoundingClientRect().width)}×${Math.round(el.getBoundingClientRect().height)}`), touchTargets);
+  .filter((el) => !el.closest("[inert]"))
+  .map((el) => {
+    const own = el.getBoundingClientRect();
+    let box = { left: own.left, top: own.top, right: own.right, bottom: own.bottom };
+    const layer = getComputedStyle(el, "::after");
+    if (layer.content !== "none" && layer.position === "absolute") {
+      let holder = el.parentElement;
+      while (holder && getComputedStyle(holder).position === "static") holder = holder.parentElement;
+      if (holder) {
+        const h = holder.getBoundingClientRect();
+        const at = (v) => (v === "auto" ? 0 : parseFloat(v) || 0);
+        const left = h.left + holder.clientLeft, top = h.top + holder.clientTop;
+        const over = { left: left + at(layer.left), top: top + at(layer.top),
+          right: left + holder.clientWidth - at(layer.right), bottom: top + holder.clientHeight - at(layer.bottom) };
+        const points = [0.15, 0.5, 0.85].flatMap((x) => [0.15, 0.5, 0.85].map((y) => [over.left + (over.right - over.left) * x, over.top + (over.bottom - over.top) * y]));
+        const reached = points.filter(([x, y]) => { const hit = document.elementFromPoint(x, y); return hit && (hit === el || el.contains(hit)); }).length;
+        if (reached >= 5) box = { left: Math.min(box.left, over.left), top: Math.min(box.top, over.top), right: Math.max(box.right, over.right), bottom: Math.max(box.bottom, over.bottom) };
+      }
+    }
+    return { el, width: box.right - box.left, height: box.bottom - box.top };
+  })
+  .filter(({ width, height }) => width > 0 && height > 0 && (width < 44 || height < 44))
+  .map(({ el, width, height }) => `${el.getAttribute("aria-label") || el.textContent.trim().slice(0, 20)} ${Math.round(width)}×${Math.round(height)}`), touchTargets);
 
 const portrait = { name: "phone-portrait", width: 390, height: 844, touch: true };
 const landscape = { name: "phone-landscape", width: 844, height: 390, touch: true };

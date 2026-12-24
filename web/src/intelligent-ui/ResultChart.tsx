@@ -9,11 +9,30 @@ import {
 } from "recharts";
 import type { ChartProps } from "./spec";
 import { chartTip } from "../Tip";
+import { strings, useStrings } from "../i18n";
 import { ResultTable } from "./ResultTable";
 import { emptyView, useResult } from "./ResultContext";
 
+// The chart's own words, in the user's language like the table's; its title, labels and unit as written. Where its
+// rows cannot be marked (a reply's whole answer, R-118), it says only that its values are below.
+const text = strings({
+  plot: (title: string, selectable: boolean) =>
+    `${title}; exact values${selectable ? " and selection controls" : ""} in the data table below`,
+  data: (selectable: boolean): string => (selectable ? "Data & selection" : "Data"),
+  dataTitle: (title: string) => `${title} data`,
+  item: "Item",
+  value: "Value",
+}, {
+  plot: (title, selectable) => `${title}；确切数值${selectable ? "和选择" : ""}在下方数据表中`,
+  data: (selectable) => (selectable ? "数据与选择" : "数据"),
+  dataTitle: (title) => `${title}数据`,
+  item: "项",
+  value: "数值",
+});
+
 export function ResultChart(props: ChartProps) {
-  const { views, update } = useResult();
+  const t = useStrings(text);
+  const { views, update, selectable } = useResult();
   const selected = (views[props.id] || emptyView).selected;
   const data = props.data.map((row) => ({
     resultRowKey: row.id,
@@ -28,7 +47,7 @@ export function ResultChart(props: ChartProps) {
       </h4>
       <div
         className="result-chart-plot"
-        aria-label={`${props.title}; exact values and selection controls in the data table below`}
+        aria-label={t.plot(props.title, selectable)}
       >
         <ResponsiveContainer
           width="100%"
@@ -58,14 +77,14 @@ export function ResultChart(props: ChartProps) {
             <Tooltip
               {...chartTip}
               cursor={{ fill: "var(--cream)" }}
-              formatter={(value) => [`${value} ${props.unit}`, "Value"]}
+              formatter={(value) => [`${value} ${props.unit}`, t.value]}
             />
             <Bar
               dataKey="value"
               radius={[0, 4, 4, 0]}
               maxBarSize={20}
               isAnimationActive={false}
-              onClick={(row) => {
+              onClick={selectable ? (row) => {
                 const key = String(row.payload?.resultRowKey || "");
                 if (props.data.some((item) => item.id === key))
                   update(props.id, {
@@ -73,26 +92,26 @@ export function ResultChart(props: ChartProps) {
                       ? selected.filter((id) => id !== key)
                       : [...selected, key],
                   });
-              }}
+              } : undefined}
             />
           </BarChart>
         </ResponsiveContainer>
       </div>
       <details className="result-chart-data" open>
-        <summary>Data & selection</summary>
+        <summary>{t.data(selectable)}</summary>
         <ResultTable
           id={props.id}
-          title={`${props.title} data`}
+          title={t.dataTitle(props.title)}
           columns={[
-            { key: "label", label: "Item" },
-            { key: "value", label: props.unit || "Value" },
+            { key: "label", label: t.item },
+            { key: "value", label: props.unit || t.value },
           ]}
           rows={props.data.map((row) => ({
             id: row.id,
             cells: { label: row.label, value: row.value },
             sourceIds: row.sourceIds,
           }))}
-          selectable
+          selectable={selectable}
         />
       </details>
     </section>

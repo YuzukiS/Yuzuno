@@ -16,7 +16,11 @@
 //!   `MAX_UNENABLED_VERSIONS`, so an Agent cannot flood Home with drafts.
 //! - `widget_get` reads the widgets' metadata: title, kind, state and its
 //!   codes, the versions with who wrote each, and what each would reach (its
-//!   hosts, key slots and reads a day). A definition and its digest are
+//!   hosts, key slots and reads a day; for spec 2, each step's host, the
+//!   query parameters it sends and its cache, design r2 §5.5; for a
+//!   transform, its code's size and the fields it takes), and which specs
+//!   this Core reads and whether it runs transforms now (`capabilities`). A
+//!   definition, its digest, a step's path and a transform's code digest are
 //!   shown only to the Agent that wrote it, since the user's URL can hold a
 //!   location or a key, and a digest would confirm a guess of it.
 //!   No answer holds a widget's data (snapshot, history or runs), its
@@ -27,7 +31,7 @@
 //! routes, which refuse any Agent credential. Trying, enabling, pausing,
 //! resuming, refreshing and deleting a widget, and its keys, have no tool.
 use super::{
-    limits, quota_source,
+    chain, limits, quota_source,
     spec::{self, Spec},
     store::{self, DraftRequest, Version, Widget},
 };
@@ -48,8 +52,9 @@ const VERSIONS_SHOWN: i64 = 20;
 const WIDGETS_SHOWN: usize = 100;
 
 const NEXT: &str = "Saved as a draft: nothing reads it. On Home the user previews it, tries it once and enables this exact \
-    version; a widget's enabled version keeps running until then. You cannot try, enable, pause, resume, refresh or delete a \
-    widget, or set its keys: ask the user. The user sets the key of each slot in needs.secretSlots on Home.";
+    version (a spec 2 version only after a trial of it that read every step); a widget's enabled version keeps running until \
+    then. You cannot try, enable, pause, resume, refresh or delete a widget, or set its keys: ask the user. The user sets the key \
+    of each slot in needs.secretSlots on Home.";
 const NOTE: &str = "Metadata only: no widget's data (snapshot, history or runs), accounts, keys or whether a key is set. A \
     definition and its digest are shown only for a version you wrote (widget_get with widgetId and version).";
 const HIDDEN: &str = "Not shown: the user or another Agent wrote this version, and its definition and digest are theirs: a \
@@ -61,8 +66,12 @@ pub(crate) fn tool_definition(name: &str) -> Value {
         DRAFT => (
             "Draft a Home widget: a value Core keeps fresh on Home on its own schedule, with no model, read by a fixed HTTPS GET of \
              a public host with a field mapping (source type http), or the subscription usage the quota reader reads already \
-             (source type quota). A draft reads nothing and sends nothing: on Home the user previews it, tries it once and enables \
-             this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
+             (source type quota). Spec 2 may read up to four steps before its source on the same host, each keeping a few typed \
+             values that a later step's query takes as a whole parameter value; a value goes back only to the host it came from \
+             (flow). Spec 2 may also carry a transform, JavaScript that turns the fields it names into the metrics and line Home \
+             shows; it is drafted and shown, and runs only where widget_get's capabilities.transforms is ready and only once the \
+             user confirms that code. A draft reads nothing, sends nothing and runs nothing: on Home the user previews it, tries it \
+             once and enables this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
              shows. With widgetId, the definition is that widget's new version, and its enabled version keeps running until the \
              user enables the new one; it is your own latest version of it when equal to that, and otherwise always a new \
              version. A key is named by its slot in secretHeaders, never written in the definition or its URL; the user sets each \
@@ -71,7 +80,7 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              requestId. yuzuno_guide topic widgets has the definition format and examples.",
             json!({"requestId":{"type":"string","maxLength":128},
                 "widgetId":{"type":"string","description":"A widget's id, from widget_get, for its new version; omit it for a new widget."},
-                "spec":{"type":"object","description":"The widget's definition, spec 1 (yuzuno_guide topic widgets)."}}),
+                "spec":{"type":"object","description":"The widget's definition, spec 1 or 2 (yuzuno_guide topic widgets)."}}),
             &["requestId", "spec"],
         ),
         GET => (
@@ -97,7 +106,8 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, operation: S
     let actor = actor.with_context(|| format!("agent_only: {operation} is an Agent's tool; the user drafts and reads widgets on Home"))?;
     ensure!(input.is_object(), "invalid_input: expected an object");
     if operation == GET {
-        return ws.stored(move |store| get(&*store.db.read()?, &actor, &input)).await;
+        let capabilities = super::routes::capabilities(&ws).await;
+        return ws.stored(move |store| get(&*store.db.read()?, &actor, &input, capabilities)).await;
     }
     let _permit = ws.admission.enter_work()?;
     let (answer, changed) = ws.stored(move |store| draft(&*store.db.write()?, &actor, &input)).await?;
@@ -184,7 +194,8 @@ fn draft(db: &Connection, actor: &str, input: &Value) -> Result<(Value, bool)> {
 /// the Agent's own (store.rs `reuses`); its digest is given only if so.
 fn answer(actor: &str, widget_id: &str, version: &Version) -> Result<Value> {
     let spec = spec::parse(&version.spec)?;
-    let mut answer = json!({"widgetId": widget_id, "version": version.version, "kind": spec.source.kind, "needs": needs(&spec)?,
+    let mut answer = json!({"widgetId": widget_id, "version": version.version, "kind": spec.source.kind,
+        "needs": needs(&spec, version.author == actor)?,
         "next": NEXT});
     if version.author == actor {
         answer["hash"] = json!(version.hash);
@@ -193,16 +204,42 @@ fn answer(actor: &str, widget_id: &str, version: &Version) -> Result<Value> {
 }
 
 /// What enabling a definition would let it reach, as Home's offer says it:
-/// a usage widget sends nothing and shows the reader's reads of each account.
-fn needs(spec: &Spec) -> Result<Value> {
+/// a usage widget sends nothing and shows the reader's reads of each
+/// account. A spec 2 definition lists each read too, in order, with the
+/// query parameters it sends by name, and its path only when `own`: the URL
+/// of another author's version is theirs.
+fn needs(spec: &Spec, own: bool) -> Result<Value> {
     if spec.is_quota() {
         return Ok(json!({"hosts": [], "secretSlots": [], "requestsPerDay": quota_source::READS_PER_DAY, "shows": spec.source.show}));
     }
     let needs = spec.needs()?;
-    Ok(json!({"hosts": [needs.host], "secretSlots": needs.slots, "requestsPerDay": needs.requests_per_day}))
+    let mut shown = json!({"hosts": needs.hosts, "secretSlots": needs.slots, "requestsPerDay": needs.requests_per_day});
+    if spec.spec >= 2 {
+        shown["steps"] = needs.steps.iter().map(|step| {
+            let mut view = json!({"id": step.id, "host": step.host, "secretSlots": step.slots,
+                "sends": step.sends.iter().map(|send| send.param.as_str()).collect::<Vec<_>>()});
+            if own {
+                view["path"] = json!(step.path);
+            }
+            if let Some(minutes) = step.cache_minutes {
+                view["cacheMinutes"] = json!(minutes);
+            }
+            view
+        }).collect();
+        shown["requests"] = json!(needs.requests);
+        // Its code's digest only to its author, as the definition's.
+        shown["transform"] = needs.transform.map_or(Value::Null, |code| {
+            let mut view = json!({"bytes": code.bytes, "fields": code.fields});
+            if own {
+                view["sha256"] = json!(code.sha256);
+            }
+            view
+        });
+    }
+    Ok(shown)
 }
 
-fn get(db: &Connection, actor: &str, input: &Value) -> Result<Value> {
+fn get(db: &Connection, actor: &str, input: &Value, capabilities: Value) -> Result<Value> {
     allowed(input, &["widgetId", "version"])?;
     refuse_read_only(db, actor, GET)?;
     let number = match input.get("version") {
@@ -213,7 +250,8 @@ fn get(db: &Connection, actor: &str, input: &Value) -> Result<Value> {
         ensure!(number.is_none(), "invalid_input: version is one of a widget's: give widgetId too");
         let widgets = store::list(db)?;
         let shown = widgets.iter().take(WIDGETS_SHOWN).map(|widget| summary(db, actor, widget)).collect::<Result<Vec<_>>>()?;
-        return Ok(json!({"widgets": shown, "more": widgets.len().saturating_sub(WIDGETS_SHOWN), "note": NOTE}));
+        return Ok(json!({"widgets": shown, "more": widgets.len().saturating_sub(WIDGETS_SHOWN), "note": NOTE,
+            "capabilities": capabilities}));
     };
     let widget = store::widget(db, id)?.with_context(|| format!("not_found: no widget {id}"))?;
     let mut answer = json!({"widget": summary(db, actor, &widget)?, "note": NOTE});
@@ -266,8 +304,12 @@ fn summary(db: &Connection, actor: &str, widget: &Widget) -> Result<Value> {
     }))
 }
 
+/// A reason code, with the step it was at for a step before the source
+/// (`http_500@geo`).
 fn code_only(text: &str) -> bool {
-    !text.is_empty() && text.len() <= 64 && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    let (code, step) = text.split_once('@').map_or((text, None), |(code, step)| (code, Some(step)));
+    !code.is_empty() && text.len() <= 64 && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && step.is_none_or(chain::step_id)
 }
 
 /// A version's metadata, without its definition, and with its digest only
@@ -282,7 +324,7 @@ fn version_view(actor: &str, widget: &Widget, version: &Version) -> Value {
         "title": version.spec["title"],
         "kind": version.spec["source"]["type"],
         "intervalMinutes": version.spec["intervalMinutes"],
-        "needs": spec::parse(&version.spec).ok().and_then(|spec| needs(&spec).ok()),
+        "needs": spec::parse(&version.spec).ok().and_then(|spec| needs(&spec, version.author == actor).ok()),
     });
     if version.author == actor {
         view["hash"] = json!(version.hash);

@@ -91,6 +91,29 @@ def check_windows_helper(folder, source=None):
     return record
 
 
+RUNNER = "bin/yuzuno-widget-run"
+
+
+def check_runner(source, build_json=None):
+    """The Home widget transform runner (YN-296, design r2 §4.4): a regular,
+    executable file and, in the release flow, the very bytes the CI build
+    made, as its build.json records them. Returns its SHA-256."""
+    if source is None:
+        raise ValueError(f"A release carries {RUNNER}; build it with tools/build-core-artifact.py")
+    source = Path(source)
+    if source.is_symlink() or not source.is_file():
+        raise ValueError(f"The widget runner is missing or not a regular file: {source}")
+    if not os.access(source, os.X_OK):
+        raise ValueError(f"The widget runner is not executable: {source}")
+    value = digest(source)
+    if build_json is not None:
+        built = json.loads(Path(build_json).read_text()).get("files", {}).get(RUNNER)
+        if not built or built.get("sha256") != value or built.get("bytes") != source.stat().st_size \
+                or built.get("executable") is not True:
+            raise ValueError(f"The widget runner is not the one {build_json} records; package the CI build's inputs")
+    return value
+
+
 def release_platform(args):
     """The platform the bundle is for: build.json's, from the CI build whose
     files these are (YN-108 M3b), or the host's for a lab bundle made without one."""
@@ -127,6 +150,17 @@ def assemble(args):
             if not source.is_file() or not os.access(source, os.X_OK):
                 raise ValueError(f"Not an executable build artifact: {source}")
             shutil.copy2(source, staging / "bin" / name)
+        # The widget transform runner (YN-296): Core starts only the one its
+        # manifest names, after checking its SHA-256 before each run. Optional
+        # to Core, so older releases without it stay valid previous/rollback
+        # targets; a new release always carries it. Only a lab bundle of a
+        # development build may leave it out (without_runner), as releases
+        # before it did; the command line has no such option.
+        if not getattr(args, "without_runner", False):
+            runner = check_runner(getattr(args, "runner", None), getattr(args, "build_json", None))
+            shutil.copy2(args.runner, staging / RUNNER)
+            if digest(staging / RUNNER) != runner or not os.access(staging / RUNNER, os.X_OK):
+                raise ValueError(f"The widget runner changed while it was packaged: {args.runner}")
         # The project license, the notices of the crates in bin/ and of the
         # Claude runtime's packages; the web UI and the result validator carry
         # their own (T-90).
@@ -203,7 +237,8 @@ def assemble(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ["core", "helper", "licenses", "web", "claude", "result-validator", "windows-helper", "out", "notes-file"]:
+    for name in ["core", "helper", "runner", "licenses", "web", "claude", "result-validator", "windows-helper", "out",
+                 "notes-file"]:
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--build-json", type=Path,
                         help="The CI build.json whose platform this bundle is for (required in the release flow)")

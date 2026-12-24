@@ -212,7 +212,8 @@ fn update(store: &Store, actor: &str, input: &Value) -> Result<(Value, String)> 
     ensure!(current == expected,
         "version_conflict: this Project's handover is at version {current}, not {expected}; read it again with handover_get and write on version {current}");
     let name = crate::collaboration_store::agent_actor(store, &tx, actor)?.name;
-    crate::handover::insert_version(&tx, &project, current + 1, markdown, actor, &name, note, Some(request))?;
+    let turn = crate::results::reliable_turn(store, &tx, actor)?.map(|pinned| pinned.turn);
+    crate::handover::insert_version(&tx, &project, current + 1, markdown, actor, &name, note, Some(request), turn.as_deref())?;
     let written = answer(&tx, current + 1)?;
     tx.commit()?;
     Ok((written, project))

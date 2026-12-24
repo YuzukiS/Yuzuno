@@ -23,6 +23,8 @@ import { DataAsOf } from "./DataAsOf";
 import { homeText } from "./home-text";
 import { SectionBody } from "./SectionBody";
 import { ReplyDeliveryLine } from "./ReplyDeliveryLine";
+import { answeredByChoice, DesignationProposal } from "./DesignationProposal";
+import { proposalOf } from "../designation";
 import type { Section } from "./types";
 import { isBriefSpec } from "./brief/brief-catalog";
 import { pinnable, PinsContext } from "./widget-layout";
@@ -485,11 +487,14 @@ export const SectionCard = memo(function SectionCard({
     const bodyId = `${domId}-body`;
     const answerId = `${domId}-answer`;
     const recordId = `${domId}-record`;
+    // A lead's designation (R-112 M9): its reply said by the id chosen, in Core's meaning, wherever it shows (the line,
+    // the record, the other option, the copied answer), never by the lead's own labels; the user's words as they are.
+    const answered = answeredByChoice(section.ask!, language);
     // A form's answers without the line of IDs Core reads them by, then the user's words (YN-213).
-    const replyText = withoutFormIds(section.ask?.replyText ?? "").trim();
+    const replyText = withoutFormIds(answered.replyText ?? "").trim();
     // R-29's answer card (YN-223, the design the user settled): the question as the user answered it, its note,
     // then their reply as they gave it, from the snapshot Core kept with it; an earlier reply as it was sent.
-    const shownAnswer = answerShown(section.ask!, replyText);
+    const shownAnswer = answerShown(answered, replyText);
     const question = questionParts(shownAnswer.question);
     const snapshot = shownAnswer.snapshot;
     const copied = snapshot ? answerText(snapshot, replyWords.notAnswered) : replyText;
@@ -501,9 +506,11 @@ export const SectionCard = memo(function SectionCard({
     const files = section.ask?.replyFiles ?? [];
     // The Ask's own explanation, in the record after the answer, so a card read only shows it too (the lead's 12496).
     const hasBody = bodyShown(section.body);
+    // A lead's designation (R-112 M9): what was approved or declined stays readable in the record.
+    const designation = !!proposalOf(section.ask);
     const hasRecord =
       !!snapshot?.form || line.notes > 0 || others.length > 0 || images.length > 0 || files.length > 0 || updatedSinceReply ||
-      hasBody || lineLong;
+      hasBody || lineLong || designation;
     const showRecord = recordOpen && hasRecord;
     const copyButton = copied ? (
       <button type="button" className={`home-reply-action home-answer-copy${answerCopy === "copied" ? " done" : ""}`} onClick={() => copyAnswer(copied)}>
@@ -645,6 +652,8 @@ export const SectionCard = memo(function SectionCard({
             </section>
           )}
           </div>
+          {/* A designation's proposal as answered: the task, model, mode, why, until when and the policy's version. */}
+          {showRecord && designation && <DesignationProposal section={section} />}
           {/* The Ask's own explanation, after the answer and apart from it: as answered, or, changed by its owner since
               the reply, said so (the lead's 12496). */}
           {showRecord && (hasBody || updatedSinceReply) && (
@@ -865,6 +874,8 @@ export const SectionCard = memo(function SectionCard({
           {check ? section.check?.question ?? t.checkAsk(section.version) : section.ask.question}
         </p>
       )}
+      {/* A lead's proposal of one dispatch's model, whole, before its answer (R-112 M9). */}
+      {!replied && section.ask?.designation && <DesignationProposal section={section} />}
       {(!replied || updatedSinceReply) && (
         <div className="home-section-body">
           <SectionBody section={section} projectId={projectId} changes={blocks} />
@@ -940,6 +951,7 @@ export const SectionCard = memo(function SectionCard({
         <details className="home-replied-details">
           <summary>{updatedSinceReply ? t.question : t.questionAndDetails}</summary>
           <p className="home-question">{check ? section.check?.question ?? t.checkAsk(section.version) : section.ask!.question}</p>
+          {section.ask?.designation && <DesignationProposal section={section} />}
           {!updatedSinceReply && (
             <div className="home-section-body">
               <SectionBody section={section} projectId={projectId} changes={blocks} />

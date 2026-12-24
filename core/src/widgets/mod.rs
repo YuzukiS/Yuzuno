@@ -17,7 +17,16 @@
 //! readings of the exact accounts the user granted, read for them on the
 //! reader's own passes. PR3 gives Agents two MCP tools (tools.rs):
 //! `widget_draft`, which keeps a definition as a draft and reads nothing, and
-//! `widget_get`, the widgets' metadata without their data.
+//! `widget_get`, the widgets' metadata without their data. Phase 2's PR 2-1
+//! (design r2) reads a chain of steps on one host (chain.rs, spec 2), checks
+//! each step again right before it is sent (guard.rs), and enables a spec 2
+//! version only with the ID of a trial of its very offer.
+//! PR 2-2 adds the transform runner, apart from every widget: the binary
+//! (src/bin/yuzuno-widget-run.rs) and how Core checks and starts it
+//! (runner.rs). PR 2-4 lets a spec 2 definition carry a transform
+//! (transform.rs): drafted and shown with its code, tried only with the
+//! user's confirmation of that very code, and run with the fields it names
+//! alone. Transforms are open on no platform, so none is tried or run.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -48,19 +57,25 @@
 //! (`pause_for_backup`): a restored Workspace never reads beside this one.
 mod address;
 mod authorize;
+mod chain;
 mod fetch;
+mod guard;
 mod limits;
 mod map;
 mod quota_source;
 pub(crate) mod routes;
+pub mod runner;
 mod schedule;
 mod secrets;
 mod spec;
 pub(crate) mod store;
 pub(crate) mod tools;
+mod transform;
 
 #[cfg(test)]
 mod authorize_tests;
+#[cfg(test)]
+mod chain_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
@@ -75,6 +90,8 @@ mod spec_tests;
 mod tests;
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod transform_tests;
 
 pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;

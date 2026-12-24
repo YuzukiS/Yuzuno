@@ -6,12 +6,10 @@ import {
   CircleAlert,
   Folder,
   History,
-  KeyRound,
   LoaderCircle,
   Monitor,
   Plus,
   Server,
-  Wifi,
 } from "lucide-react";
 import { api, errorText, post } from "./api";
 import { langTag, useLanguage } from "./i18n";
@@ -26,13 +24,13 @@ import { activeProjects } from "./projects";
 import { ImportCodexSession } from "./ImportCodexSession";
 import { ImportClaudeSession } from "./ImportClaudeSession";
 import { ImportOpenCodeSession } from "./ImportOpenCodeSession";
-import { harnessName, runMachineCheck, type MachineCheck } from "./machine-checks";
-import { claudeSignInRead, type ClaudeAuth } from "./claude-sign-in";
-import { ClaudeSignInSection } from "./ClaudeSignIn";
-import { CodexSignIn, codexSignInRead } from "./SignInLaunch";
+import { harnessName, type MachineCheck } from "./machine-checks";
+import type { ClaudeAuth } from "./claude-sign-in";
 import { DSH_LEVELS, DSH_NAME, dshAvailable, dshLevelName, type DshStatus } from "./dsh";
 import { readKeys, type RoutingKey } from "./routing-keys";
-import { LastCheck } from "./MachinesPage";
+import { machineStatus, mergeMachines } from "./machine-status";
+import { MachineStatus, useMinute } from "./MachineStatus";
+import { useMachineChecks } from "./use-machine-checks";
 import {
   CLAUDE_MODES,
   CODEX_PRESETS,
@@ -76,7 +74,8 @@ export interface WorkspaceMachine {
   platform?: string | null;
   /** Its Agents are kept contained there: no Codex Agent runs on it. */
   contained?: boolean;
-  /** The most recent manual check, shared with the Machines page. */
+  /** Its newest check, shared with the Machines page: the user's own or one
+   * a page made by itself (YN-293), whichever started last. */
   lastCheck?: MachineCheck | null;
   /** What Core holds of its Claude Code login beyond the check (YN-283). */
   claudeAuth?: ClaudeAuth | null;
@@ -160,6 +159,9 @@ export function RemoteCreateAgent({
   const remote = machine.kind === "ssh";
   const [loadingMachines, setLoadingMachines] = useState(false);
   const [machineError, setMachineError] = useState("");
+  // Whether this opening has read the machines: until then its choice is no
+  // machine as Core lists it now, and nothing is checked by itself (YN-293).
+  const [listRead, setListRead] = useState(false);
   const [reload, setReload] = useState(0);
   const [name, setName] = useState("");
   const [cwd, setCwd] = useState(defaultCwd);
@@ -298,9 +300,6 @@ export function RemoteCreateAgent({
     }
   }, [adding]);
   const [savingMachine, setSavingMachine] = useState(false);
-  const [checking, setChecking] = useState(false);
-  const [checkError, setCheckError] = useState("");
-  const checkRequest = useRef(0);
   const locked = busy || savingMachine || importBusy;
   // Model, effort and permissions, folded until asked for or needed (R-102).
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -346,10 +345,7 @@ export function RemoteCreateAgent({
         setPermission("");
       }
       if (initial.machineId) setMachineId(initial.machineId);
-      checkRequest.current += 1;
       setModel("");
-      setCheckError("");
-      setChecking(false);
       setError("");
     }
     // A project that is no longer active is not offered, as at the usual start.
@@ -373,11 +369,10 @@ export function RemoteCreateAgent({
       .then((result) => {
         if (controller.signal.aborted) return;
         const registered = result.machines || [];
-        setMachines(
-          registered.some((m) => m.id === "local")
-            ? registered
-            : [localMachine, ...registered],
-        );
+        const listed = registered.some((m) => m.id === "local") ? registered : [localMachine, ...registered];
+        // A check this page made that answered after Core read the list stays (YN-293).
+        setMachines((current) => mergeMachines(current, listed));
+        setListRead(true);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setMachineError(errorText(e));
@@ -511,8 +506,7 @@ export function RemoteCreateAgent({
 
   useEffect(() => {
     if (!open) {
-      checkRequest.current += 1;
-      setChecking(false);
+      setListRead(false);
       // A harness picked in a dialog that was cancelled is not this
       // Workspace's choice: the next opening starts on the default again.
       harnessChosen.current = false;
@@ -528,12 +522,9 @@ export function RemoteCreateAgent({
   }, [open]);
 
   function selectMachine(selected: WorkspaceMachine) {
-    checkRequest.current += 1;
     setMachineId(selected.id);
     fillCwd(folderFor(selected, projectId));
     setModel("");
-    setCheckError("");
-    setChecking(false);
     setError("");
   }
 
@@ -551,30 +542,20 @@ export function RemoteCreateAgent({
     setAdding(false);
   }
 
-  async function checkConnection() {
-    if (disabled || checking) return;
-    const request = ++checkRequest.current;
-    const checked = machine.id;
-    setChecking(true);
-    setCheckError("");
-    try {
-      // Stored by Core, so the Machines page shows this same result.
-      const result = await runMachineCheck(checked);
-      setMachines((current) =>
-        current.map((m) =>
-          m.id === checked ? { ...m, lastCheck: result } : m,
-        ),
-      );
-    } catch (e) {
-      if (request === checkRequest.current) setCheckError(errorText(e));
-    } finally {
-      if (request === checkRequest.current) setChecking(false);
-    }
-  }
+  // The chosen machine, checked by itself once each opening and machine; a
+  // check never holds up the form or Create (YN-293).
+  const checks = useMachineChecks({
+    open,
+    active: open && mode === "new" && !disabled && listRead && !adding,
+    selected: machine,
+    setMachines,
+    onRefused: () => setReload((n) => n + 1),
+  });
+  const now = useMinute(open);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
-    if (disabled || locked || adding || checking || permissionConflict || (isDsh && !dshKey) || overLimit(name, coreLimits.agentName)) return;
+    if (disabled || locked || adding || permissionConflict || (isDsh && !dshKey) || overLimit(name, coreLimits.agentName)) return;
     setBusy(true);
     setError("");
     try {
@@ -668,29 +649,20 @@ export function RemoteCreateAgent({
     return sourceText(sources[0], language);
   })();
 
-  // ---- The machine's sign-in: one row under the machine ----
-  // Codex and Claude Code: that login as the machine's check read it, with
-  // its sign-in (YN-283), once something was read; until then whose login the
-  // Agent uses there. OpenCode: where it signs in; DeepSeek Harness: the key
-  // it runs with.
-  const claudeRead = harness === "claude" && claudeSignInRead(machine);
-  const codexRead = harness === "codex" && codexSignInRead(machine);
-  const authRow = isOpenCode
-    ? { state: "quiet", icon: <Server size={13} />, text: t.openCodeLogin }
-    : isDsh
-      ? dshKey
-        ? { state: "ok", icon: <KeyRound size={13} />, text: t.dshKeyRow(dshKey.id) }
-        : null
-      : claudeRead || codexRead
-        ? null
-        : { state: "quiet", icon: <Server size={13} />, text: t.login(harnessName(harness), remote ? machine.name : null) };
-  // The connection line shows for an SSH machine; for the Core host only once
-  // a check has something to say (it is where Core itself runs).
-  const showConnection =
-    remote ||
-    checking ||
-    !!checkError ||
-    (!!machine.lastCheck && (!machine.lastCheck.reachable || machine.lastCheck.harnesses.some((h) => h.supported && !h.found)));
+  // ---- The machine's status: one area under it, the Core host's as an SSH machine's ----
+  // What its newest check found for the harness chosen there: Codex's and
+  // Claude Code's sign-in, OpenCode's way to sign in, DeepSeek Harness's key.
+  const status = machineStatus({
+    machine,
+    name: here,
+    harness,
+    running: checks.running(machine),
+    outcome: checks.outcome(machine),
+    trigger: checks.trigger(machine.lastCheck),
+    dshKey: dshKey?.id ?? null,
+    language,
+    now,
+  });
 
   const harnessChoices = [
     {
@@ -957,42 +929,14 @@ export function RemoteCreateAgent({
               />
             ) : (
               <div className="create-machine-state">
-                {showConnection && (
-                  <div className="remote-machine-status">
-                    <LastCheck check={machine.lastCheck} checking={checking} compact language={language} signInShown={claudeRead} />
-                    <button
-                      type="button"
-                      className="quiet-button"
-                      disabled={disabled || checking}
-                      onClick={() => void checkConnection()}
-                    >
-                      {checking ? (
-                        <LoaderCircle size={14} className="spin" />
-                      ) : (
-                        <Wifi size={14} />
-                      )}
-                      {checking ? t.checking : t.testConnection}
-                    </button>
-                  </div>
-                )}
-                {!checking && checkError && (
-                  <p className="remote-field-error" role="alert">
-                    {checkError}
-                  </p>
-                )}
-                {/* Claude Code's and Codex's login there, as the machine's page shows them (YN-283). */}
-                {claudeRead && (
-                  <ClaudeSignInSection machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
-                )}
-                {codexRead && (
-                  <CodexSignIn machine={machine} place="create" language={language} onChanged={() => setReload((n) => n + 1)} />
-                )}
-                {authRow && (
-                  <p className="create-auth" data-state={authRow.state}>
-                    <span className="create-auth-icon">{authRow.icon}</span>
-                    <span className="create-auth-text">{authRow.text}</span>
-                  </p>
-                )}
+                <MachineStatus
+                  view={status}
+                  machineId={machine.id}
+                  disabled={disabled}
+                  language={language}
+                  onRecheck={() => checks.recheck(machine)}
+                  onSignedIn={() => setReload((n) => n + 1)}
+                />
                 {isDsh && !dshKeys && !keysError && (
                   <p className="remote-field-note" role="status">{t.dshKeysReading}</p>
                 )}
@@ -1284,7 +1228,6 @@ export function RemoteCreateAgent({
                 disabled ||
                 locked ||
                 adding ||
-                checking ||
                 !name.trim() ||
                 overLimit(name, coreLimits.agentName) ||
                 !cwd.trim() ||

@@ -19,16 +19,17 @@ import { scrollWithinHome } from "./HomeJumps";
 import { homeFileUrl, type HomeFile } from "./home-files";
 import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
-import { readRequestUpdates, type Deliverable, type ProjectRequest, type RequestUpdates } from "./project-talk-api";
+import { readRequestUpdates, type AutoClosed, type Deliverable, type ProjectRequest, type RequestUpdates } from "./project-talk-api";
 import { threadEntries, updateEntries, type ThreadUpdate } from "./request-updates";
 import { AcceptSuggestions } from "./AcceptSuggestions";
 import { DeliverableLine, type OpenDeliveredReport } from "./DeliverableLine";
 import { deckCard, deckItems, useDeckPacking } from "./deck-packing";
 import { talkText } from "./talk-text";
 import {
-  askTitle, askUnits, authorOf, deckUnits, followMarks, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact, type BlockFollowUp, type BlockGroup,
-  type ProjectBlock, type RequestBlock, type TaskRow, type Who,
+  askTitle, askUnits, autoClosedOf, authorOf, deckUnits, followMarks, followUpNote, hasDetail, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact,
+  type BlockFollowUp, type BlockGroup, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
+import { ReplyDetail } from "./ReplyDetail";
 import { SectionCard } from "./SectionCard";
 import { withoutFormIds } from "./AskReply";
 import { HistoryBodyState } from "./HistoryBodyState";
@@ -41,6 +42,7 @@ import { DeliveryRow } from "./RequestDelivery";
 import { NoteText } from "./NoteText";
 import { ReplyAbout } from "./ReplyAbout";
 import type { Section } from "./types";
+import { answeredByChoice, designationReplyText } from "./DesignationProposal";
 import "./project-talk.css";
 import "./request-blocks.css";
 
@@ -104,7 +106,12 @@ export const blockText = strings(
       working: (who: string) => `With ${who}; no progress written yet`,
       waiting: "Delivered · the project is looking at it",
       by: (name: string) => `by ${name}`,
-      settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you" } as Record<Settle, string>,
+      settle: { waiting: "Waiting for you to confirm", confirmed: "Confirmed by you", closed: "Closed on its own" } as Record<Settle, string>,
+      /** Why Core closed it on its own (R-124), in the mark's tip: never the user's confirmation. */
+      closedWhy: (task: string | null) =>
+        task
+          ? `${task} saved the setting you asked for and read it back, so nothing was yours to confirm. A follow-up reopens it.`
+          : "Answered as a question, so nothing was yours to confirm. A follow-up reopens it.",
     },
     alsoFor: (ns: number[]) => `Also for ${ns.map((n) => `R-${n}`).join(", ")}`,
     joined: (task: string, title: string, home: number) => `Joined ${task} “${title}” · its card is under R-${home}`,
@@ -219,7 +226,8 @@ export const blockText = strings(
       working: (who) => `已交给 ${who}，还没写进展`,
       waiting: "已送达 · 项目在看",
       by: (name) => `${name} 写`,
-      settle: { waiting: "等你确认", confirmed: "你已确认" },
+      settle: { waiting: "等你确认", confirmed: "你已确认", closed: "已自动结束" },
+      closedWhy: (task) => (task ? `${task} 已保存你要的这项设置并读回核实，无需你确认；追问会重新打开。` : "这是直接答复的问题，无需你确认；追问会重新打开。"),
     },
     alsoFor: (ns) => `也服务于 ${ns.map((n) => `R-${n}`).join("、")}`,
     joined: (task, title, home) => `并入 ${task}「${title}」· 卡片在 R-${home} 下`,
@@ -286,7 +294,8 @@ export const blockText = strings(
  * Whether the user has settled a request (R-30): delivered and waiting for the user's confirmation, or confirmed by
  * them (YN-184); a task being done is neither.
  */
-type Settle = "waiting" | "confirmed";
+/** Waiting for the user's Confirm done, confirmed by them, or closed on its own by Core (R-124), never said as theirs. */
+type Settle = "waiting" | "confirmed" | "closed";
 
 /** What every block's cards need from the page. */
 export type BlockCommon = {
@@ -320,9 +329,10 @@ export type BlockView = "cards" | "thread";
 /**
  * A jump into a request's conversation (R-45 §3.4): the follow-up `reply` (null for the original message), and the other
  * lines it marks with it (`with`, by `threadItem`); `seq` is the jump, so the same one again is another. The marks
- * stay until the block folds or the next jump.
+ * stay until the block folds or the next jump. `progress` (R-113 §2.3): to its newest progress instead, the one its
+ * first look shows, else the last there, once its tasks' updates are read.
  */
-export type ThreadFocus = { reply: number | null; with?: readonly string[]; seq: number };
+export type ThreadFocus = { reply: number | null; with?: readonly string[]; progress?: true; seq: number };
 
 /** A line of a request's conversation, as a jump names it: its words, a follow-up by its number, a note by its place. */
 export const threadItem = {
@@ -376,10 +386,18 @@ export function When({ at, stale = false }: { at: string | null | undefined; sta
 
 /**
  * The fact's line and the line under it (§3.2). A settled request's line under it says so first (R-30): waiting for
- * the user's confirmation, or confirmed by them, then when they confirmed it.
+ * the user's confirmation, or confirmed by them, then when they confirmed it; or closed on its own (R-124), then when,
+ * with why in its tip. `settledAt` is that time: the user's confirmation, or Core's closing, never one for the other.
  */
-function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: number; settle: Settle | null; confirmedAt?: string | null }) {
-  const t = blockText(useLanguage());
+function FactLines({ fact, own, settle, settledAt, closed, reply }: {
+  fact: BlockFact; own: number; settle: Settle | null; settledAt?: string | null;
+  /** How Core closed it on its own, for the mark's tip. */
+  closed?: AutoClosed | null;
+  /** Where the front desk's answer's whole answer is drawn under it (R-118): its request, the Asks shown under it, and a step to one. */
+  reply?: { request: ProjectRequest; asks: readonly Section[]; onDecide: (key: string) => void };
+}) {
+  const language = useLanguage();
+  const t = blockText(language);
   const agents = useContext(CardAgents);
   const name = (who: Who | null, fallback: string) => (who ? agents.get(who.agentId)?.name || who.name : "") || fallback;
   let text: ReactNode;
@@ -410,7 +428,7 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
       meta = <When at={fact.at} />;
       break;
     case "replied":
-      text = t.fact.replied(fact.reply);
+      text = t.fact.replied(fact.designation ? designationReplyText(fact.designation, language) : fact.reply);
       {
         const who = name(fact.who, fact.task);
         // What comes next, once the reply is with its Agent; until then, where it is (R-84 ②).
@@ -443,14 +461,27 @@ function FactLines({ fact, own, settle, confirmedAt }: { fact: BlockFact; own: n
       break;
   }
   if (settle) {
-    const mark = <span className="request-block-settle" data-confirmation={settle}>{t.fact.settle[settle]}</span>;
-    meta = settle === "confirmed" && confirmedAt ? <>{mark} · <When at={confirmedAt} /></> : meta ? <>{mark} · {meta}</> : mark;
+    const said = <span className="request-block-settle" data-confirmation={settle}>{t.fact.settle[settle]}</span>;
+    const mark = settle === "closed" ? (
+      <Tip content={<TipText title={t.fact.settle.closed} body={t.fact.closedWhy(closed?.kind === "setting" ? closed.task ?? null : null)} />}>{said}</Tip>
+    ) : said;
+    // Closed on its own: when Core closed it, never a confirmation of an earlier round's (R-124).
+    meta = settle !== "waiting" && settledAt ? <>{mark} · <When at={settledAt} /></> : settle === "closed" ? mark : meta ? <>{mark} · {meta}</> : mark;
   }
-  return (
+  const line = (
     <p className="request-block-fact-text">
       <span className="request-block-fact-line">{text}</span>
       {meta && <span className="request-block-fact-meta">{meta}</span>}
     </p>
+  );
+  // The front desk's answer with its whole answer (R-118, design v3 §6.2): drawn under its words, in place.
+  const note = fact.kind === "answered" ? fact.note : null;
+  if (!reply || !note || !hasDetail(note.detail)) return line;
+  return (
+    <>
+      {line}
+      <ReplyDetail key={`${reply.request.id}:${note.n}`} request={reply.request} note={note} place="fact" asks={reply.asks} onDecide={reply.onDecide} />
+    </>
   );
 }
 
@@ -507,7 +538,7 @@ export function AnsweredAsk({ section, common }: { section: Section; common: Blo
         <span>{t.answeredAsk(
           (section.ask?.check ? section.check?.question ?? th.checkAsk(section.version) : section.ask?.question || section.title)
             + (section.ask?.about ? ` · ${th.conclusionOn(section.ask.about.version)}` : ""),
-          withoutFormIds(section.ask?.replyText ?? "").trim(),
+          withoutFormIds((section.ask ? answeredByChoice(section.ask, language) : section.ask)?.replyText ?? "").trim(),
         )}</span>
       </button>
       {open && (
@@ -690,6 +721,8 @@ export function RequestBlockView({
     const item = block.follow?.items.find((one) => one.n === m);
     onShowThread(request.n, { reply: m, with: item ? followMarks(item) : [] });
   };
+  // The bar's popup leads to its progress as the conversation keeps it, landed on the newest (R-113 §2.3).
+  const showProgress = () => (onShowThread ? onShowThread(request.n, { reply: null, progress: true }) : onView("thread"));
   const label = action === "confirm" && confirmed ? t.confirmed : action ? t.actions[action] : "";
   // Its Asks shown up front: open, or answered in this visit where they were (useAsksUpFront). The first, with a few
   // options and no form, is answered in the first look itself (R-55, design A "等待选择"), folded or not; the others
@@ -703,20 +736,27 @@ export function RequestBlockView({
   const more = asks.flatMap((unit) => (unit.decisions.length ? unit.decisions : [unit.lead])).filter(openAsk);
   const { look } = block;
   // Followed up (R-45 §3.3, R-61): not the user's to confirm now, its action Follow up, so nothing says it waits for them.
-  // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so.
-  const settle: Settle | null = action === "confirm" ? "waiting" : request.state === "done" ? "confirmed" : null;
+  // Confirmed done by the request itself: a done request in Needs you for a lead's proposal still says so. Closed on its
+  // own by Core (R-124): said so, with when, and never as the user's confirmation, whatever an earlier round's says.
+  const closed = autoClosedOf(request);
+  const settle: Settle | null = action === "confirm" ? "waiting" : request.state === "done" ? (closed ? "closed" : "confirmed") : null;
   const p = progressText(language);
   // The now line from Core's fact (no status or progress of its tasks says it), unless another line says the same: its
   // own Ask, or its result. Where Core's fact is only whom it went to or a card's title, the front desk's newest reply is
   // what the project said (R-43).
   // Waiting for the user's confirmation is said by its state and its Confirm done; with a result line the fact line
   // would only say it again (R-55, design A "R-54 今天"). Confirmed by them, when, is said.
-  const settleSaid = settle === "confirmed" || (settle === "waiting" && !look.delivery);
+  const settleSaid = settle === "confirmed" || settle === "closed" || (settle === "waiting" && !look.delivery);
   const factSaid = !(fact.kind === "ask" && fact.home === null) && !(look.delivery && (fact.kind === "result" || fact.kind === "card"));
   const replyNow = !!block.reply && (fact.kind === "card" || fact.kind === "working");
-  const factLine = factSaid || settleSaid ? <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} confirmedAt={request.confirmedAt} /> : null;
-  const follow = action === "follow" && !common.readOnly;
+  // Closed on its own (R-124): its result stays in its history, and the user follows it up whenever they like, with the
+  // foot's Follow up into the composer as a request still going; nothing to confirm, its group and reminders as they are.
+  const follow = (action === "follow" || closed !== null) && !common.readOnly;
   const decide = (key: string) => (onDecide ? onDecide(key) : open ? undefined : onView("cards"));
+  const factLine = factSaid || settleSaid ? (
+    <FactLines fact={fact} own={request.n} settle={settleSaid ? settle : null} settledAt={closed ? closed.at : request.confirmedAt} closed={closed}
+      reply={{ request, asks: block.asks, onDecide: decide }} />
+  ) : null;
   const openResult = (item: Deliverable, from: HTMLElement) => {
     if (item.kind === "report") {
       // The version the line says, as its line under Details opens it (reportOpens): one in History is that one, never
@@ -750,10 +790,11 @@ export function RequestBlockView({
   const detailsCount = tasks + prs + delivered.reduce((sum, group) => sum + group.items.length, 0) + answered.length;
   // The progress headline shows its own Plan or the bar Core draws
   // from its tasks and PRs (YN-237 ③), with its next step. A next step the first look already says has no line here:
-  // a joined task's Ask is its Needs you line, and a confirmation its state and its Confirm done.
+  // a joined task's Ask is its Needs you line, a confirmation its state and its Confirm done, and the step in progress
+  // the line under its bar (R-113 §2.4), which names that same first step in progress.
   const plan = block.now?.kind === "bar" ? block.now : null;
   const bar = plan ?? block.track;
-  const next = block.next && block.next.kind !== "elsewhere" && block.next.kind !== "accept" ? block.next : null;
+  const next = block.next && block.next.kind !== "elsewhere" && block.next.kind !== "accept" && block.next.kind !== "step" ? block.next : null;
   const actionRow = action && action !== "follow" && !common.readOnly && (
     <div className="request-block-act">
       <span className="request-block-actions">
@@ -811,11 +852,7 @@ export function RequestBlockView({
       projectId={common.projectId}
       agents={common.agents}
       fact={factLine}
-      bar={bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!block.delivery}
-        recent={(close) => <RecentProgress projectId={common.projectId} block={block} onConversation={() => {
-          close();
-          showMessage(block.follow?.latest.n ?? null);
-        }} />} />}
+      bar={bar && <ProgressBar now={bar} dim={!!plan && !!block.stale} features={!!plan && !!block.delivery} onHistory={showProgress} />}
       track={!!bar && !plan}
       deliveryState={block.delivery && <DeliveryRow delivery={block.delivery} />}
       next={!passive && next && next.kind !== "ask" && <NextLine next={next} onShowBlock={onShowBlock} />}
@@ -977,7 +1014,8 @@ export function RequestBlockView({
               </div>
             </>
           ) : (
-            <RequestThread request={request} follow={block.follow} now={look.now} stamp={block.last} focus={focus} landed={landed} common={common} />
+            <RequestThread request={request} follow={block.follow} now={look.now} stamp={block.last} focus={focus} landed={landed} common={common}
+              asks={block.asks} onDecide={decide} />
           )}
         </div>
       )}
@@ -1103,7 +1141,7 @@ function Tags({ tags }: { tags: (ReactNode | null)[] | null }) {
   return shown.length ? <span className="request-thread-tags">{shown}</span> : null;
 }
 
-/** Read only for an open thread or progress popup. An older Core may have no history endpoint. */
+/** Read only for an open thread. An older Core may have no history endpoint. */
 function useRequestHistory(projectId: string, n: number, stamp: number) {
   const [updates, setUpdates] = useState<RequestUpdates | null>(null);
   const [failed, setFailed] = useState(false);
@@ -1120,53 +1158,6 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
   return { updates, failed };
 }
 
-const recentText = strings({
-  loading: "Reading progress…", failed: "Could not read the latest progress.", empty: "No recorded progress yet.",
-  results: "Result submitted", more: "Earlier records are on the task", conversation: "Open conversation",
-}, {
-  loading: "正在读取进展…", failed: "暂时无法读取最新进展。", empty: "暂无进展记录。",
-  results: "已提交结果", more: "更早的记录见任务", conversation: "查看对话",
-});
-
-/** Use the same records and attribution as Conversation. Never substitute a project reply for progress. */
-function RecentProgress({ block, projectId, onConversation }: {
-  block: RequestBlock; projectId: string; onConversation: () => void;
-}) {
-  const language = useLanguage();
-  const t = recentText(language);
-  const words = blockText(language);
-  const { updates, failed } = useRequestHistory(projectId, block.request.n, block.last);
-  const entries = updateEntries(updates, block.request, block.look.now).reverse();
-  const describe = (entry: ThreadUpdate) => {
-    switch (entry.kind) {
-      case "progress": return entry.text;
-      case "result": return entry.answer?.text || entry.listed.map((d) => d.title).join(" · ") || entry.closing || t.results;
-      case "more": return t.more;
-      case "state":
-        return entry.to === "done" ? words.line.done(entry.task)
-          : entry.to === "cancelled" ? words.update.cancelled(entry.task) : words.update.reopened(entry.task);
-    }
-  };
-  return (
-    <>
-      {failed && <p role="status">{t.failed}</p>}
-      {!failed && !entries.length && <p role="status">{updates ? t.empty : t.loading}</p>}
-      <ol className="request-recent">
-        {entries.map((entry) => (
-          <li key={entry.id}>
-            <div>
-              <b>{entry.kind === "more" ? entry.task : entry.by?.name || entry.task}</b>
-              {entry.kind !== "more" && <When at={entry.at} />}
-              <p>{describe(entry)}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <button type="button" className="talk-link" onClick={onConversation}>{t.conversation}</button>
-    </>
-  );
-}
-
 /**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
@@ -1176,14 +1167,16 @@ function RecentProgress({ block, projectId, onConversation }: {
  * ones it names stay marked, and flash once as it lands (not under reduced motion). A follow-up it does not have lands
  * on the conversation itself.
  */
-function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
+function RequestThread({ request, follow, now, stamp, focus, landed, common, asks, onDecide }: {
   request: ProjectRequest; follow: BlockFollowUp | null; now: RequestBlock["look"]["now"]; stamp: number; focus: ThreadFocus | null;
   landed: MutableRefObject<number>; common: BlockCommon;
+  /** The Asks shown under the request, and a step to one: where a note's whole answer leads (R-118). */
+  asks: readonly Section[]; onDecide: (key: string) => void;
 }) {
   const language = useLanguage();
   const t = blockText(language);
   const u = t.update;
-  const { updates } = useRequestHistory(common.projectId, request.n, stamp);
+  const { updates, failed } = useRequestHistory(common.projectId, request.n, stamp);
   const p = progressText(language).follow;
   const nameOf = useFollowUpName();
   const tag = (text: string, kind?: "ok" | "wait" | "link" | "now") => <span key={text} className="request-thread-tag" data-tag={kind}>{text}</span>;
@@ -1230,8 +1223,12 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
   const titleOf = (task: string) => request.cards.find((card) => card.task.id === task)?.title || task;
   const who = (update: ThreadUpdate) => (update.kind === "more" ? "" : update.by?.name || u.unknown);
   const openVersion = (key: string, version: number, sectionId: number) => common.onReport({ key, version, sectionId });
+  // A jump to its progress (R-113 §2.3) lands on the entry its first look shows, else the newest shown, never a folded one.
+  const shownProgress = entries.flatMap((entry) => (entry.kind === "update" && entry.update.kind === "progress" ? [entry.update] : []));
+  const progressKey = focus?.progress ? (shownProgress.find((update) => update.now) ?? shownProgress.at(-1))?.id ?? null : null;
   const progressItem = (update: Extract<ThreadUpdate, { kind: "progress" }>) => (
-    <li key={update.id} data-who="progress" data-update={update.id} data-now={update.now ? "" : undefined}>
+    <li key={update.id} data-who="progress" data-update={update.id} data-now={update.now ? "" : undefined} tabIndex={-1}
+      data-focus={progressKey !== null && update.id === progressKey ? "" : undefined}>
       <b>{u.progress(who(update))}</b>
       <span>{update.text}</span>
       <When at={update.at} />
@@ -1310,7 +1307,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
         );
     }
   };
-  const focusKey = focus && (focus.reply === null ? threadItem.mine : threadItem.reply(focus.reply));
+  const focusKey = focus && !focus.progress ? (focus.reply === null ? threadItem.mine : threadItem.reply(focus.reply)) : null;
   const marked = new Set(focusKey ? [focusKey, ...(focus?.with ?? [])] : []);
   const historyLoaded = updates !== null;
   // Each jump lands once; its flash ends with the conversation's view.
@@ -1318,8 +1315,12 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
   useEffect(() => {
     const ol = list.current;
     if (!focus || !ol) return;
+    // Its progress is read with its tasks' updates: it lands once they are read, or could not be (an older Core).
+    if (focus.progress && !historyLoaded && !failed) return;
     const landedAlready = landed.current === focus.seq;
-    const target = ol.querySelector<HTMLElement>(`:scope > li[data-thread-item="${focusKey}"]`) ?? ol;
+    const target = (focus.progress
+      ? progressKey && ol.querySelector<HTMLElement>(`:scope > li[data-update="${progressKey}"]`)
+      : ol.querySelector<HTMLElement>(`:scope > li[data-thread-item="${focusKey}"]`)) || ol;
     // The initial history read can insert rows above the selected message. Reveal it without taking focus again.
     if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
@@ -1336,7 +1337,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
     scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
-  }, [focus, focusKey, historyLoaded, landed]);
+  }, [focus, focusKey, progressKey, historyLoaded, failed, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>
     item.kind === "reply" ? threadItem.reply(item.reply.n)
@@ -1393,6 +1394,11 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common }: {
                 <span><NoteText text={item.note.note} own={request.n} /></span>
                 <When at={at} />
                 <Tags tags={noteTags(item.note)} />
+                {/* Its whole answer, once, in place (R-118, design v3 §6.5). */}
+                {hasDetail(item.note.detail) && (
+                  <ReplyDetail key={`${request.id}:${request.notes.indexOf(item.note) + 1}`} request={request} note={followUpNote(request, item.note)}
+                    place="thread" asks={asks} onDecide={onDecide} />
+                )}
               </li>
             );
           case "line":

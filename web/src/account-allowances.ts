@@ -263,6 +263,13 @@ export function useAllowances(enabled: boolean): AllowancesState | null {
   return enabled ? current : null;
 }
 
+/** The allowances as last read, without asking for any read: for a view that
+ * only follows what the status bar reads (a usage widget waiting for the
+ * quota reader), so it adds no read of its own. */
+export function useAllowancesSeen(): AllowancesState {
+  return useSyncExternalStore(subscribe, () => state);
+}
+
 // --- What the bar says -----------------------------------------------------
 
 export const allowanceWords = strings({

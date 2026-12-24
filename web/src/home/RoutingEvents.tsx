@@ -1,9 +1,10 @@
-import { CircleCheck, CircleCheckBig, Forward, GitMerge, MessageSquare, MessageSquareReply, SquarePlus } from "lucide-react";
+import { CircleCheck, CircleCheckBig, CircleDashed, Forward, GitMerge, MessageSquare, MessageSquareReply, SquarePlus } from "lucide-react";
 import { useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
 import { useTimeDisplay } from "../time-preferences";
 import { absolute, relative } from "./format";
 import type { ProjectRequest, RouteEvent } from "./project-talk-api";
+import { autoClosedOf } from "./request-blocks";
 import { talkText } from "./talk-text";
 import "./routing-events.css";
 
@@ -14,7 +15,7 @@ import "./routing-events.css";
  */
 export type TrailEvent = {
   id: string;
-  kind: "card" | "existing" | "answer" | "reassign" | "note" | "done" | "confirmed";
+  kind: "card" | "existing" | "answer" | "reassign" | "note" | "done" | "confirmed" | "closed";
   at: string | null;
   /** The user, for a reassignment; else the project (its front desk). */
   byUser?: boolean;
@@ -70,13 +71,18 @@ export function requestTrail(request: ProjectRequest): TrailEvent[] {
     const ends = request.lines.filter((line) => line.kind === "done").map((line) => line.at ?? "");
     events.push({ id: "done", kind: "done", at: ends.sort().at(-1) || null });
   }
+  // The user's confirmation at its own time; closed on its own since (R-124), Core's closing apart at its time, so an
+  // earlier round's confirmation is never this round's.
   if (request.state === "done" && request.confirmedAt) {
     events.push({ id: "confirmed", kind: "confirmed", at: request.confirmedAt });
   }
+  const closed = autoClosedOf(request);
+  if (closed) events.push({ id: "closed", kind: "closed", at: closed.at });
   return events.sort((a, b) => (a.at ?? "").localeCompare(b.at ?? ""));
 }
 
-const ICONS = { card: SquarePlus, existing: GitMerge, answer: MessageSquareReply, reassign: Forward, note: MessageSquare, done: CircleCheck, confirmed: CircleCheckBig };
+const ICONS = { card: SquarePlus, existing: GitMerge, answer: MessageSquareReply, reassign: Forward, note: MessageSquare, done: CircleCheck, confirmed: CircleCheckBig,
+  closed: CircleDashed };
 
 export function RoutingEvents({ events, onCard }: { events: TrailEvent[]; onCard?: ShowCard }) {
   const language = useLanguage();
@@ -110,6 +116,8 @@ export function RoutingEvents({ events, onCard }: { events: TrailEvent[]; onCard
                 t.allDone
               ) : event.kind === "confirmed" ? (
                 <span className="routing-event-actor">{t.youConfirmed}</span>
+              ) : event.kind === "closed" ? (
+                t.closedOnItsOwn
               ) : (
                 <>
                   <span className="routing-event-actor">{event.byUser ? t.you : t.project}</span> {action}

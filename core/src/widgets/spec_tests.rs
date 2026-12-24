@@ -100,14 +100,14 @@ fn a_source_url_is_https_to_port_443_with_no_sign_in_or_fragment() {
 fn a_definition_is_checked_whole_and_each_refusal_has_its_code() {
     let spec = spec::parse(&weather()).unwrap();
     let needs = spec.needs().unwrap();
-    assert_eq!((needs.host.as_str(), needs.slots.len(), needs.requests_per_day), ("weather.example.test", 0, 48));
+    assert_eq!((needs.hosts.as_slice(), needs.slots.len(), needs.requests_per_day), (&["weather.example.test".to_owned()][..], 0, 48));
     let keyed = with(weather(), "/source/secretHeaders", json!({"authorization":"weather-key","x-api-key":"weather-key"}));
     assert_eq!(spec::parse(&keyed).unwrap().needs().unwrap().slots.into_iter().collect::<Vec<_>>(), ["weather-key"]);
     assert_eq!(spec::parse(&with(weather(), "/intervalMinutes", json!(7))).unwrap().needs().unwrap().requests_per_day, 206);
 
     let cases: Vec<(Value, &str)> = vec![
         (json!([1]), "spec_invalid"),
-        (with(weather(), "/spec", json!(2)), "spec_version"),
+        (with(weather(), "/spec", json!(3)), "spec_version"),
         (with(weather(), "/spec", json!("1")), "spec_version"),
         (with(weather(), "/source/type", json!("quota")), "source"),
         (with(weather(), "/source/type", json!("script")), "source"),
@@ -217,8 +217,8 @@ fn a_usage_widget_names_only_its_scopes_and_reads_no_more_often_than_the_quota_r
 #[test]
 fn only_a_whole_spec_number_above_this_cores_is_a_later_definition() {
     let later = |value: &Value| spec::parse(value).unwrap_err().is::<spec::Unsupported>();
-    for value in [with(weather(), "/spec", json!(2)), with(with(weather(), "/spec", json!(7)), "/source/type", json!("chain")),
-        json!({"spec": 2})] {
+    for value in [with(weather(), "/spec", json!(3)), with(with(weather(), "/spec", json!(7)), "/source/type", json!("chain")),
+        json!({"spec": 3})] {
         assert!(later(&value), "{value}");
         assert_eq!(code(&value), "spec_version");
     }

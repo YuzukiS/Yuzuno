@@ -973,6 +973,49 @@ test("YN-195 a report's or status's Markdown block over the advice length shows 
   assert.deepEqual(page.errors, []);
 });
 
+test("YN-299 Markdown and Math drawn again with the same words keep their text, so a selection in them holds; new words replace only their block", (t) => {
+  const page = mount();
+  t.after(page.close);
+  const { document, window } = page;
+  const steps = Array.from({ length: 24 }, (_, i) => `- Step ${i + 1}: what was done, said at the length an Agent writes it.`).join("\n");
+  const long = `The opening of a long note.\n\n${steps}\n\nThe last word.`;
+  assert.ok([...long].length > window.foldChars);
+  // Each a fresh read of the same section, as Home's every read of Core is: new objects, the same words.
+  const read = (short) => readSection(page, {
+    op: "put", key: "selection", kind: "report", title: "Selection",
+    body: { root: "body", elements: {
+      body: { type: "BriefBody", props: {}, children: ["short", "long", "math"] },
+      short: { type: "Markdown", props: { text: short } },
+      long: { type: "Markdown", props: { text: long } },
+      math: { type: "Math", props: { tex: "e^{i\\pi} + 1 = 0" } } } },
+  });
+  const words = "A short paragraph the reader selects a few words of.";
+  window.renderSection(read(words), PROJECT);
+  const first = (selector) => {
+    const walker = document.createTreeWalker(document.querySelector(selector), window.NodeFilter.SHOW_TEXT);
+    return walker.nextNode();
+  };
+  const blocks = document.querySelectorAll(".brief-markdown");
+  assert.equal(blocks.length, 3, "the short block, and the long one's opening and rest");
+  assert.ok(document.querySelector(".brief-markdown-fold"), "the long block folds");
+  const nodes = { short: first(".brief-markdown"), lead: first(".brief-markdown-fold > .brief-markdown"),
+    rest: first(".brief-markdown-more > .brief-markdown"), math: first(".brief-math") };
+  const selection = window.getSelection();
+  selection.setBaseAndExtent(nodes.short, 2, nodes.short, 20);
+  const selected = selection.toString();
+  assert.equal(selected, words.slice(2, 20));
+  window.renderSection(read(words), PROJECT);
+  for (const [name, node] of Object.entries(nodes)) assert.ok(node.isConnected, `${name}: its text stays the same node`);
+  assert.equal(selection.anchorNode, nodes.short);
+  assert.equal(selection.toString(), selected, "the selection holds");
+  // Its own words changed: that block shows them; the others keep their text.
+  window.renderSection(read("Words the Agent wrote again."), PROJECT);
+  assert.equal(nodes.short.isConnected, false);
+  assert.equal(document.querySelector(".brief-markdown").textContent.trim(), "Words the Agent wrote again.");
+  for (const name of ["lead", "rest", "math"]) assert.ok(nodes[name].isConnected, `${name}: kept`);
+  assert.deepEqual(page.errors, []);
+});
+
 test("YN-195 review 4eab0f94: only a report's or status's page folds; a card's front never does, and the control always says what the fold shows", async (t) => {
   const page = mount();
   t.after(page.close);

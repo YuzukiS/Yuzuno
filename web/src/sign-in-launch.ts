@@ -142,6 +142,9 @@ export const COMMANDS: Record<SignInHarness, string> = {
 
 export const launchWords = strings({
   open: { claude: "Sign in to Claude subscription", codex: "Sign in to Codex with ChatGPT" } as Record<SignInHarness, string>,
+  /** A machine's page (YN-293): signed in already, or not known to need it. */
+  switchAccount: "Switch account…",
+  signInAnyway: "Sign in anyway…",
   inProgress: "Sign-in in progress",
   view: "View",
   cancel: "Cancel",
@@ -249,6 +252,8 @@ export const launchWords = strings({
   codexContained: "Codex doesn't run on this contained machine, so it isn't signed in here.",
 }, {
   open: { claude: "登录 Claude 订阅", codex: "用 ChatGPT 登录 Codex" },
+  switchAccount: "切换账号…",
+  signInAnyway: "仍要登录…",
   inProgress: "登录进行中",
   view: "查看",
   cancel: "取消",

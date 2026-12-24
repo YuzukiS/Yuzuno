@@ -1,7 +1,9 @@
 //! The limits the user sets for Home widgets (design §9), kept in
 //! `workspace_meta` under `widgets.limits` beside the card refresh's own
 //! (project_brief/refresh_writes.rs `save_limits`): the defaults until the
-//! user saves some, each saved against the version the page read.
+//! user saves some, each saved against the version the page read. A chain's
+//! run limits (spec 2, design r2 §6.4) are kept apart, under
+//! `widgets.runLimits` (`RunLimits`).
 use anyhow::{bail, ensure, Result};
 use rusqlite::{params, Connection, OptionalExtension as _};
 use serde::{Deserialize, Serialize};
@@ -113,4 +115,186 @@ pub(crate) fn save(db: &Connection, input: Limits) -> Result<Limits> {
         params![KEY, serde_json::to_string(&saved)?])?;
     tx.commit()?;
     Ok(saved)
+}
+
+const RUN_KEY: &str = "widgets.runLimits";
+/// The run limits' fields, as they are stored and read.
+const RUN_FIELDS: [&str; 9] = ["version", "maxSteps", "runTimeoutSeconds", "maxRunKiB", "transforms", "transformMemoryMiB",
+    "transformDeadlineMs", "transformInputKiB", "transformOutputKiB"];
+
+/// The user's switch for transforms (design r2 §4.10): `on` lets them run
+/// where this Core's platform is open, `off` runs none.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Switch {
+    #[default]
+    On,
+    Off,
+}
+
+/// A chain's limits for each run (design r2 §3.3, §6.4), kept apart from
+/// `widgets.limits` under `widgets.runLimits` with a version of its own, so
+/// a Core or a page that knows only one of them never resets the other. A
+/// spec 1 read is one request, as it always was: these bound spec 2 runs,
+/// and the transforms' (PR 2-4): whether they run at all, and what one may
+/// use. A field an earlier Core saved none of reads as its default.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct RunLimits {
+    pub(crate) version: i64,
+    /// Reads a run makes at most, its source included, each one request.
+    pub(crate) max_steps: u32,
+    /// A whole run, every step's wait and read included.
+    pub(crate) run_timeout_seconds: u32,
+    /// Every step's answer together.
+    #[serde(rename = "maxRunKiB")]
+    pub(crate) max_run_kib: u32,
+    #[serde(default)]
+    pub(crate) transforms: Switch,
+    /// The engine's memory, a transform's deadline, its input as Core
+    /// writes it, and its output, at most.
+    #[serde(rename = "transformMemoryMiB", default = "memory_mib")]
+    pub(crate) transform_memory_mib: u32,
+    #[serde(default = "deadline_ms")]
+    pub(crate) transform_deadline_ms: u32,
+    #[serde(rename = "transformInputKiB", default = "input_kib")]
+    pub(crate) transform_input_kib: u32,
+    #[serde(rename = "transformOutputKiB", default = "output_kib")]
+    pub(crate) transform_output_kib: u32,
+}
+
+fn memory_mib() -> u32 {
+    64
+}
+
+fn deadline_ms() -> u32 {
+    500
+}
+
+fn input_kib() -> u32 {
+    1024
+}
+
+fn output_kib() -> u32 {
+    256
+}
+
+impl Default for RunLimits {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            max_steps: 3,
+            run_timeout_seconds: 45,
+            max_run_kib: 2048,
+            transforms: Switch::On,
+            transform_memory_mib: memory_mib(),
+            transform_deadline_ms: deadline_ms(),
+            transform_input_kib: input_kib(),
+            transform_output_kib: output_kib(),
+        }
+    }
+}
+
+impl RunLimits {
+    fn ranges(&self) -> [(&'static str, u32, RangeInclusive<u32>); 7] {
+        [
+            ("maxSteps", self.max_steps, 1..=super::chain::MAX_STEPS as u32),
+            ("runTimeoutSeconds", self.run_timeout_seconds, 10..=180),
+            ("maxRunKiB", self.max_run_kib, 256..=16384),
+            ("transformMemoryMiB", self.transform_memory_mib, 16..=256),
+            ("transformDeadlineMs", self.transform_deadline_ms, 50..=2000),
+            ("transformInputKiB", self.transform_input_kib, 64..=4096),
+            ("transformOutputKiB", self.transform_output_kib, 16..=1024),
+        ]
+    }
+
+    fn check(&self) -> Result<()> {
+        for (name, value, range) in self.ranges() {
+            ensure!(range.contains(&value), "invalid_input: {name} is a whole number from {} to {}", range.start(), range.end());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn timeout(&self) -> Duration {
+        Duration::from_secs(self.run_timeout_seconds.into())
+    }
+
+    pub(crate) fn max_bytes(&self) -> usize {
+        self.max_run_kib as usize * 1024
+    }
+
+    /// Whether the user lets transforms run.
+    pub(crate) fn transforms_on(&self) -> bool {
+        self.transforms == Switch::On
+    }
+
+    /// A transform's input, as Core writes it, at most.
+    pub(crate) fn max_input_bytes(&self) -> usize {
+        self.transform_input_kib as usize * 1024
+    }
+
+    /// What the runner is told a transform may use (runner.rs `Limits`), the
+    /// stack as the design fixes it.
+    pub(crate) fn transform(&self) -> super::runner::Limits {
+        super::runner::Limits {
+            deadline: Duration::from_millis(self.transform_deadline_ms.into()),
+            memory_bytes: u64::from(self.transform_memory_mib) << 20,
+            max_output_bytes: u64::from(self.transform_output_kib) << 10,
+            ..super::runner::Limits::default()
+        }
+    }
+}
+
+/// The run limits saved, or the defaults. Fields a later Core saved beside
+/// them are let be; a value out of its range gives the defaults.
+pub(crate) fn run_limits(db: &Connection) -> Result<RunLimits> {
+    let stored: Option<String> = db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [RUN_KEY], |row| row.get(0)).optional()?;
+    let known = |text: &str| -> Option<RunLimits> {
+        let mut object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).ok()?;
+        object.retain(|name, _| RUN_FIELDS.contains(&name.as_str()));
+        serde_json::from_value(serde_json::Value::Object(object)).ok()
+    };
+    Ok(stored.as_deref().and_then(known).filter(|limits| limits.check().is_ok()).unwrap_or_default())
+}
+
+/// Saves the user's run limits against the version the page read
+/// (`version_conflict` otherwise), keeping any field a later Core saved.
+pub(crate) fn save_run_limits(db: &Connection, input: RunLimits) -> Result<RunLimits> {
+    let tx = db.unchecked_transaction()?;
+    let current = run_limits(&tx)?;
+    if current.version != input.version {
+        bail!("version_conflict: the run limits changed since the page read them (version {} now, not {})", current.version,
+            input.version);
+    }
+    input.check()?;
+    let saved = RunLimits { version: current.version + 1, ..input };
+    let stored: Option<String> = tx.query_row("SELECT value FROM workspace_meta WHERE key=?1", [RUN_KEY], |row| row.get(0)).optional()?;
+    let mut object = stored.and_then(|text| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok()).unwrap_or_default();
+    if let serde_json::Value::Object(fields) = serde_json::to_value(saved)? {
+        object.extend(fields);
+    }
+    tx.execute("INSERT INTO workspace_meta(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![RUN_KEY, serde_json::to_string(&object)?])?;
+    tx.commit()?;
+    Ok(saved)
+}
+
+/// The run limits a page saves (`PUT /api/widgets/run-limits`): its
+/// `version`, the version it read, and the fields it changes, each as
+/// `RunLimits` names it; a field it leaves out keeps its value now, so a
+/// page that knows fewer fields than this Core changes none of the others
+/// (a switch turned off stays off). `invalid_input` for a field it does not
+/// know or a value out of its range.
+pub(crate) fn changed_run_limits(db: &Connection, changes: &serde_json::Map<String, serde_json::Value>) -> Result<RunLimits> {
+    ensure!(changes.get("version").is_some_and(serde_json::Value::is_i64),
+        "invalid_input: the run limits saved name the version the page read");
+    // Not named: a field's name could be a key pasted into the wrong place.
+    ensure!(changes.keys().all(|name| RUN_FIELDS.contains(&name.as_str())), "invalid_input: a field is not one of the run limits");
+    let mut merged = match serde_json::to_value(run_limits(db)?)? {
+        serde_json::Value::Object(fields) => fields,
+        _ => serde_json::Map::new(),
+    };
+    merged.extend(changes.clone());
+    serde_json::from_value(serde_json::Value::Object(merged))
+        .map_err(|_| anyhow::anyhow!("invalid_input: a run limit is not a whole number, or transforms is not \"on\" or \"off\""))
 }
