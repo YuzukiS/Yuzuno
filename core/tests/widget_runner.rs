@@ -173,10 +173,12 @@ async fn s4_an_output_flood_is_refused() {
     let result = runner.run(&request(flood)).await;
     assert!(matches!(&result, Err(Failure::Output(detail)) if detail.contains("over 262144")), "{result:?}");
     // A program that writes without end, trusted as a runner would be: Core
-    // stops reading at the cap and kills it.
+    // stops reading at the cap and kills it. A copy of yes(1) itself, not a
+    // script: dash, Ubuntu's /bin/sh, moves a script's descriptor to 10 or
+    // above, which the runner's 8 open files refuse, and so exits 2.
     let dir = tempfile::tempdir().unwrap();
     let yes = dir.path().join("flood");
-    std::fs::write(&yes, "#!/bin/sh\nexec /usr/bin/yes yuzuno-synthetic-flood\n").unwrap();
+    std::fs::copy("/usr/bin/yes", &yes).unwrap();
     executable(&yes, 0o755);
     let flooding = ProcessRunner::new(Some(Configured { path: yes.clone(), sha256: sha256_of(&yes) }));
     let started = Instant::now();
