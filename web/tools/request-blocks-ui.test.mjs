@@ -2153,7 +2153,8 @@ test("R-124 closed on its own is said so with Core's time, never as yours; one a
 test("R-124 the request's trail keeps the user's confirmation at its time and Core's closing apart", async () => {
   const page = mount();
   const data = r124();
-  const trail = (n) => page.window.requestTrail(data.requests.find((r) => r.n === n)).map((e) => [e.kind, e.at]);
+  // Read out of the page's realm, so its arrays compare as plain values.
+  const trail = (n) => JSON.parse(JSON.stringify(page.window.requestTrail(data.requests.find((r) => r.n === n)).map((e) => [e.kind, e.at])));
   const r44 = data.requests.find((r) => r.n === 44);
   assert.deepEqual(trail(44).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["confirmed", r44.confirmedAt], ["closed", r44.autoClosed.at]]);
   assert.deepEqual(trail(41).filter(([kind]) => kind === "confirmed" || kind === "closed"), [["closed", data.requests[0].autoClosed.at]]);

@@ -377,8 +377,6 @@ async function check(run) {
       assert.equal(read.sideways, false);
       for (const [n, one] of Object.entries(b)) assert.equal(one.wide, false, `R-${n}`);
     });
-    await page.evaluate(() => scrollTo(0, 0));
-    await shot("page", page.locator(`[data-project-home="${PROJECT}"]`));
     for (const n of [41, 42, 43, 44, 45]) await shot(`r${n}`, page.locator(`[data-request-block="${n}"]`));
     // Its conversation keeps the answer (the result stays in the request's history).
     const thread = page.locator('[data-request-block="41"] .request-block-more[data-view="thread"]');
@@ -399,7 +397,7 @@ async function check(run) {
         expect("the closed mark's tip says why, naming the setting's task, and that a follow-up reopens it", () => {
           assert.match(said, run.language === "en" ? /YN-12 saved the setting you asked for.*A follow-up reopens it/ : /YN-12 已保存你要的这项设置.*追问会重新打开/);
         });
-        await shot("r42-tip", page.locator('[data-request-block="42"]'));
+        await shot("r42-tip");
         await page.mouse.move(0, 0);
       } else {
         report.failures.push({ run: run.name, name: "the closed mark's tip", error: "no settle mark on R-42" });
