@@ -162,6 +162,9 @@ pub mod workspace_listing;
 pub mod workspace_backup;
 mod web_push;
 mod widgets;
+// The widget transform runner's launch, for main.rs and the tests of the
+// real binary (tests/widget_runner.rs); the rest of widgets stays private.
+pub use widgets::runner as widget_runner;
 
 pub mod delivery;
 pub mod disconnect;
