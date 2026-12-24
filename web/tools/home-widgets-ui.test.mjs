@@ -1373,7 +1373,8 @@ test("2-1w · a trial's ID enables once: used, expired or unknown to Core, the r
   await openChain(page, "city");
   const tryAgain = async () => {
     core.state.trials.clear();
-    page.button(TRY_CHAIN, page.dialog()).click();
+    // Once it is drawn enabled: a refusal reads the version again first, and a disabled Try sends nothing.
+    (await until(() => enabled(page, TRY_CHAIN), "Try once again", page)).click();
     return until(() => enabled(page, ENABLE_CHAIN), "enable after a new trial", page);
   };
   // Used once already, by another page's enable.
@@ -2422,7 +2423,7 @@ test("R-114 · W7 · in Chinese: the code, why it can't run, both buttons, a fai
   const core = openCode(codeCore());
   core.draft("code", codeSpec());
   core.state.outputs.set("code", { fail: "transform_memory" });
-  const page = await openHome(core, { language: "zh" });
+  const page = await openHome(core, { language: "zh-Hans" });
   t.after(page.close);
   page.button("审阅", await until(() => page.card("code"), "the card", page)).click();
   const dialog = await until(() => page.dialog()?.querySelector(".home-bg-code") && page.dialog(), "the review", page);

@@ -603,14 +603,15 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
           <span className="settings-row-help">{t.runLimitsHelp}</span>
         </span>
       </div>
-      {/* Why the last save didn't take, under the group's name: in view after Save, wherever it was pressed. */}
+      {/* Why the last save didn't take, under the group's name: in view after Save, wherever it was pressed. Each change
+          below is made to the draft as it is then, so two made before the page draws again both stand. */}
       {error && <p key={failures} ref={errorLine} className="inline-error widget-run-error" role="alert">{error}</p>}
       {RUN_LIMIT_NAMES.map((name) => (
         <div className="settings-row" key={name}>
           <span className="settings-row-main">
             <SettingsSlider name={`widget-run-${name}`} label={t.runLabel[name]} value={draft[name]}
               min={RUN_LIMIT_RANGES[name][0]} max={RUN_LIMIT_RANGES[name][1]} unit={t.runUnit[name]} disabled={saving}
-              onChange={(value) => { setDone(false); setDraft({ ...draft, [name]: value }); }} />
+              onChange={(value) => { setDone(false); setDraft((old) => old && { ...old, [name]: value }); }} />
             <span className="settings-row-help">{t.runHelp[name]}</span>
           </span>
         </div>
@@ -631,7 +632,7 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
               aria-checked={draft.transforms === "on"}
               aria-labelledby="widget-run-transforms-label"
               disabled={saving}
-              onClick={() => { setDone(false); setDraft({ ...draft, transforms: draft.transforms === "on" ? "off" : "on" }); }}
+              onClick={() => { setDone(false); setDraft((old) => old && { ...old, transforms: old.transforms === "on" ? "off" : "on" }); }}
             />
           </div>
           {CODE_LIMIT_NAMES.map((name) => (
@@ -639,7 +640,7 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
               <span className="settings-row-main">
                 <SettingsSlider name={`widget-run-${name}`} label={t.codeLabel[name]} value={draft[name] as number}
                   min={CODE_LIMIT_RANGES[name][0]} max={CODE_LIMIT_RANGES[name][1]} unit={t.codeUnit[name]} disabled={saving}
-                  onChange={(value) => { setDone(false); setDraft({ ...draft, [name]: value }); }} />
+                  onChange={(value) => { setDone(false); setDraft((old) => old && { ...old, [name]: value }); }} />
                 <span className="settings-row-help">{t.codeHelp[name]}</span>
               </span>
             </div>
