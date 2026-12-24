@@ -133,3 +133,42 @@ test("limited, the open count is the open requests read, the read count every on
 test("a project that never had a request reads none, and is not limited", () => {
   assert.deepEqual(projectSummary(read([]), []), { open: 0, needs: 0, doing: 0, waiting: 0, read: 0, limited: false });
 });
+
+// R-115 #16117: a request on the first page, or kept beside it, without a field the count reads (a list Core always
+// gives, empty when nothing is in it: progress.rs `show`), or with one of another type, is not counted as anything:
+// the project's read fails, as a read Core refused does, before the card draws it or keeps it as its numbers.
+test("a request on the page or kept beside it that is not whole fails the read, before anything is counted", () => {
+  const whole = () => [request(3, "doing", [card("YN-3")]), request(2, "waiting")];
+  const without = (field) => { const r = request(1, "doing", [card("YN-1")]); delete r[field]; return r; };
+  const cases = {
+    "no notes on the page": { requests: [...whole(), without("notes")] },
+    "no notes kept beside it": { requests: whole(), kept: [without("notes")] },
+    "notes null": { requests: [...whole(), request(1, "waiting", [], { notes: null })] },
+    "notes not a list": { requests: whole(), kept: [request(1, "waiting", [], { notes: "Routed." })] },
+    "a note that is not one": { requests: [...whole(), request(1, "waiting", [], { notes: [null] })] },
+    "no replies": { requests: [...whole(), without("replies")] },
+    "no lines": { requests: [...whole(), without("lines")] },
+    "no routes": { requests: [...whole(), without("routes")] },
+    "no cards": { requests: [...whole(), without("cards")] },
+    "cards not a list": { requests: [...whole(), request(1, "doing", [], { cards: { YN1: card("YN-1") } })] },
+    "a card without its task": { requests: [...whole(), request(1, "doing", [{ ...card("YN-1"), task: null }])] },
+    "a reply without whom it went to": { requests: [...whole(), request(1, "doing", [], { replies: [{ n: 1, text: "More?", at: at(2), messageId: "r1" }] })] },
+    "no number": { requests: [...whole(), without("n")] },
+    "a number as text": { requests: whole(), kept: [request("1", "doing")] },
+    "no state": { requests: [...whole(), without("state")] },
+  };
+  for (const [name, page] of Object.entries(cases)) {
+    assert.throws(() => summaryRead({ hasMore: false, kept: [], keptPresent: true, ...page }), /R-|request/, name);
+  }
+});
+
+test("what Core gives whole still counts: no notes yet, an empty kept, no kept at all, and a kept copy of a page's request", () => {
+  const first = [request(9, "doing", [card("YN-9")], { notes: [] }), request(8, "waiting", [], { notes: [] })];
+  const r = summaryRead({ requests: first, hasMore: true, kept: [], keptPresent: false });
+  assert.equal(r.limited, true, "no kept from an older Core, more pages: the least there is, as before");
+  assert.deepEqual(projectSummary(r, []), { open: 2, needs: 0, doing: 2, waiting: 0, read: 2, limited: true });
+  const s = summaryRead({ requests: first, hasMore: true, kept: [request(8, "waiting", [], { notes: [] }), request(3, "doing", [card("YN-3")])], keptPresent: true });
+  assert.deepEqual(s.requests.map((x) => x.n), [9, 8, 3]);
+  assert.equal(s.limited, false);
+  assert.deepEqual(projectSummary(read([]), []), { open: 0, needs: 0, doing: 0, waiting: 0, read: 0, limited: false });
+});

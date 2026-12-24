@@ -96,6 +96,8 @@ function start(projectId: string) {
     changed();
   }
   const ours = () => !controller.signal.aborted && store.workspaceId === workspaceId && store.flights.get(projectId) === flight;
+  // A page with a request not whole fails in summaryRead, before it is kept: this project's failed read, as one Core
+  // refused, never the whole of Home's.
   readRequests(projectId, undefined, controller.signal)
     .then(summaryRead)
     .then(

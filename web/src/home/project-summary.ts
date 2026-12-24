@@ -25,11 +25,39 @@ export type SummaryRead = {
   limited: boolean;
 };
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const records = (value: unknown): value is Record<string, unknown>[] => Array.isArray(value) && value.every(isRecord);
+
+/**
+ * Why `request` cannot be counted as Core gives it (progress.rs `show`), or null when it can: what the card's count
+ * (pageBlocks) reads of a request with no guard of its own. Its number and state; its lists, which Core always gives,
+ * empty when nothing is in them (`notes: []` before the front desk wrote one); the task each card names; whom each
+ * follow-up went to. Not a check of everything Core sends: only what the count would otherwise trip over or miscount.
+ */
+function notWhole(request: unknown): string | null {
+  if (!isRecord(request) || !Number.isInteger(request.n)) return "a request without its number";
+  const n = `R-${request.n as number}`;
+  if (typeof request.state !== "string") return `${n} without its state`;
+  for (const list of ["notes", "replies", "lines", "routes", "cards"] as const)
+    if (!records(request[list])) return `${n} without its ${list}`;
+  if (!(request.cards as Record<string, unknown>[]).every((card) => isRecord(card.task) && typeof card.task.id === "string"))
+    return `${n} with a card without its task`;
+  if (!(request.replies as Record<string, unknown>[]).every((reply) => Array.isArray(reply.deliveredTo)))
+    return `${n} with a follow-up without whom it went to`;
+  return null;
+}
+
 /** The first page `readRequests` gives, read for the card: its requests once each, and whether it may have left out
  * open ones. With no more pages every request was read, whatever `kept` says; with more, an explicit `kept: []` says
- * none of the older ones is going on. */
+ * none of the older ones is going on. A request on the page or kept beside it that is not whole (`notWhole`) fails the
+ * read, as a read Core refused does: the card says it could not read, or keeps what it read before, and counts none of
+ * it, never as none and never only the rest (R-115 #16117, design D §4). */
 export function summaryRead(page: Pick<RequestPage, "requests" | "hasMore" | "kept"> & { keptPresent: boolean }): SummaryRead {
   const kept = page.kept ?? [];
+  for (const request of [...page.requests, ...kept]) {
+    const why = notWhole(request);
+    if (why) throw new Error(`The first page of requests is not as Core gives it: ${why}`);
+  }
   const listed = new Set(page.requests.map((r) => r.n));
   const requests = [...page.requests];
   for (const request of kept) {

@@ -5,7 +5,11 @@
 //    way at once (each answer takes LATENCY_MS here);
 //  - looks: design D's cases at 1440 and 390 px, Chinese and English, light and dark: the cards' words and bar, a long
 //    name and a short one beside "61+", Reading, a failure and its Retry, the focus while reordering, no sideways
-//    scroll. Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
+//    scroll;
+//  - incomplete (R-115 #16117): a project whose first page has a request that is not whole (no notes, which Core
+//    always gives, or a list of another type) fails its own card alone, at 1440 and 390 px in Chinese and English:
+//    Home, Needs you and the other cards stay; Retry reads that project; one read before keeps its numbers.
+//  Screenshots and a JSON report go to YUZUNO_BROWSER_OUTPUT.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/project-summary-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -474,6 +478,133 @@ async function looks(run) {
   }
 }
 
+// ---- Part 3: a project's requests not whole ----
+const incompleteRuns = [1440, 390].flatMap((width) => ["zh-Hans", "en"].map((language) => ({
+  name: `incomplete-${language === "en" ? "en" : "zh"}-${width}`, language, theme: "light", phone: width < 400, viewport: { width, height: width < 400 ? 844 : 900 },
+})));
+const without = (r, field) => { const copy = { ...r }; delete copy[field]; return copy; };
+
+function incompleteData() {
+  ids = 1000;
+  const projects = [
+    { id: "s-ok", name: "yuzuno-next" },
+    { id: "s-nonotes", name: "Atlas" },
+    { id: "s-keptbad", name: "Beacon" },
+    { id: "s-later", name: "Cedar" },
+    { id: "s-legal", name: "Delta" },
+  ];
+  const pages = {
+    "s-ok": { requests: [request(5, "doing", "S-5"), request(4, "doing", "S-4"), request(3, "done", "S-3")], hasMore: false, kept: [] },
+    // A request on the first page without notes.
+    "s-nonotes": { requests: [request(3, "doing", "A-3"), without(request(2, "doing", "A-2"), "notes"), request(1, "done", "A-1")], hasMore: false, kept: [] },
+    // One kept beside the page whose notes are not a list, and one whose cards are not.
+    "s-keptbad": { requests: [request(30, "doing", "B-30")], hasMore: true,
+      kept: [{ ...request(12, "doing", "B-12"), notes: "已交给执行者。" }, { ...request(11, "doing", "B-11"), cards: {} }] },
+    "s-later": { requests: [request(3, "doing", "C-3"), request(2, "doing", "C-2"), request(1, "done", "C-1")], hasMore: false, kept: [] },
+    // Whole as an older Core gives it: no note yet on any request, no kept at all, more pages.
+    "s-legal": { requests: Array.from({ length: 20 }, (_, i) => ({ ...request(80 - i, "doing", `D-${80 - i}`), notes: [] })), hasMore: true },
+  };
+  const sections = {
+    "s-ok": [section("s-5/ask", "ask", "要发布吗？", { ask: { question: "发布 core.45？", reply: { freeText: true }, state: "open" },
+      card: { task: { id: "S-5", title: "S-5", status: "doing", archived: false }, responsible: runner("S-5") } })],
+  };
+  return { projects, pages, sections, fail: new Set(), hold: new Set() };
+}
+
+async function incomplete(run) {
+  const d = incompleteData();
+  const zh = run.language === "zh-Hans";
+  const w = (en, cn) => (zh ? cn : en);
+  const result = { run: run.name, viewport: run.viewport, facts: {}, shots: [] };
+  report.runs.push(result);
+  const errorsBefore = report.errors.length;
+  const { context, page, net } = await open({ ...run, d });
+  const shot = async (file, target) => {
+    await (target ?? page).screenshot({ path: join(output, `${run.name}-${file}.png`) });
+    result.shots.push(`${run.name}-${file}.png`);
+  };
+  const projectIds = d.projects.map((p) => p.id);
+  const settled = () => page.waitForFunction((ids) => document.querySelector("#app-recovery-title") ||
+    ids.every((id) => ["open", "empty", "failed"].includes(document.querySelector(`[data-project-row="${id}"] .project-list-card`)?.dataset.summary)),
+  projectIds, { timeout: 20_000 });
+  try {
+    await settled();
+    await quiet(net);
+    if (await page.locator("#app-recovery-title").count()) await shot("error-screen", page);
+    assert.equal(await page.locator("#app-recovery-title").count(), 0, "Home, not its error screen");
+    const expected = {
+      "s-ok": w("yuzuno-next2 open1 needs you1 in progress", "yuzuno-next2 项未完成1 等你1 进行中"),
+      "s-nonotes": w("AtlasCouldn't read requestsRetry", "Atlas请求读取失败重试"),
+      "s-keptbad": w("BeaconCouldn't read requestsRetry", "Beacon请求读取失败重试"),
+      "s-later": w("Cedar2 open2 in progress", "Cedar2 项未完成2 进行中"),
+      "s-legal": w("Delta20+ open20 in progressCounted from the 20 requests read", "Delta20+ 项未完成20 进行中只数了读到的 20 条请求"),
+    };
+    const got = {};
+    for (const id of projectIds) got[id] = await textOf(cardOf(page, id));
+    assert.deepEqual(got, expected, "each card's words");
+    assert.deepEqual(tally(net, 0).byProject, Object.fromEntries(projectIds.map((id) => [id, 1])), "each project read once");
+    pass(run.name, "a request not whole fails its own card; the others count", null);
+    // Each failed card: its words and its own Retry inside it, outside the button that opens the page; no bar.
+    for (const id of ["s-nonotes", "s-keptbad"]) {
+      const facts = await cardOf(page, id).evaluate((card) => {
+        const retry = card.querySelector(".project-list-retry");
+        const box = card.getBoundingClientRect(), r = retry?.getBoundingClientRect();
+        return { summary: card.dataset.summary, retry: !!retry, inOpen: !!retry?.closest(".project-list-open"), bar: !!card.querySelector(".project-summary-bar"),
+          inside: !!r && r.width > 0 && r.left >= box.left - 0.5 && r.right <= box.right + 0.5 && r.bottom <= box.bottom + 0.5 };
+      });
+      assert.deepEqual(facts, { summary: "failed", retry: true, inOpen: false, bar: false, inside: true }, `${id}: failed, its Retry`);
+    }
+    const needs = await page.locator(".home-needs-area [data-needs-you]").count();
+    assert.ok(needs >= 1, "Needs you lists its Ask");
+    const layout = await page.evaluate(() => {
+      const view = document.querySelector(".home-view");
+      return { sideways: view.scrollWidth > view.clientWidth + 1 || document.documentElement.scrollWidth > innerWidth + 1 };
+    });
+    assert.equal(layout.sideways, false, "no sideways scroll");
+    result.facts = { needs, layout };
+    pass(run.name, "failed cards with Retry, Needs you there, no sideways scroll", { needs });
+    await page.locator(".project-list").evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await page.waitForTimeout(150);
+    await shot("projects", page.locator(".project-list"));
+    // Retry reads Atlas alone; whole again, it counts.
+    d.pages["s-nonotes"].requests[1] = { ...request(2, "doing", "A-2"), notes: [] };
+    let from = net.reads.length;
+    await cardOf(page, "s-nonotes").locator(".project-list-retry").click();
+    await page.waitForFunction(() => document.querySelector('[data-project-row="s-nonotes"] .project-list-card')?.dataset.summary === "open", null, { timeout: 5000 });
+    await quiet(net);
+    assert.equal(await textOf(cardOf(page, "s-nonotes")), w("Atlas2 open2 in progress", "Atlas2 项未完成2 进行中"));
+    assert.deepEqual(tally(net, from).byProject, { "s-nonotes": 1 }, "Retry reads that project alone");
+    assert.equal(await textOf(cardOf(page, "s-keptbad")), expected["s-keptbad"], "the other failed card as it was");
+    pass(run.name, "Retry reads that project alone and it counts once whole", null);
+    // Cedar, read before: a later page not whole keeps the numbers read.
+    d.pages["s-later"].requests[0] = without(request(4, "doing", "C-4"), "notes");
+    from = net.reads.length;
+    await page.evaluate(() => window.__emit({ type: "workspace.changed", scope: "requests", projectId: "s-later" }));
+    await page.waitForTimeout(600);
+    await quiet(net);
+    assert.deepEqual(tally(net, from).byProject, { "s-later": 1 }, "the change reads Cedar alone");
+    const later = await cardOf(page, "s-later").evaluate((card) => ({ summary: card.dataset.summary, retry: !!card.querySelector(".project-list-retry") }));
+    assert.deepEqual(later, { summary: "open", retry: false });
+    assert.equal(await textOf(cardOf(page, "s-later")), expected["s-later"], "the numbers read before");
+    pass(run.name, "read before, a page not whole keeps its numbers", null);
+    // Another card still opens its page, and Home comes back as it was.
+    await cardOf(page, "s-ok").locator(".project-list-open").click();
+    await page.locator('[data-project-home="s-ok"]').waitFor({ timeout: 10_000 });
+    await page.locator(".catchup-nav").first().click();
+    await page.locator('[data-project-row="s-ok"]').waitFor({ timeout: 10_000 });
+    await settled();
+    assert.equal(await page.locator("#app-recovery-title").count(), 0);
+    assert.equal(await textOf(cardOf(page, "s-keptbad")), expected["s-keptbad"]);
+    assert.equal(await textOf(cardOf(page, "s-later")), expected["s-later"]);
+    pass(run.name, "a card opens its page and Home comes back", null);
+    await page.waitForTimeout(300);
+    await shot("page", page);
+    assert.equal(report.errors.length, errorsBefore, "no page error");
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   try {
     await load();
@@ -484,6 +615,14 @@ try {
   for (const run of lookRuns) {
     try {
       await looks(run);
+    } catch (error) {
+      report.errors.push(`${run.name}: ${error.stack}`);
+      console.error(run.name, error);
+    }
+  }
+  for (const run of incompleteRuns) {
+    try {
+      await incomplete(run);
     } catch (error) {
       report.errors.push(`${run.name}: ${error.stack}`);
       console.error(run.name, error);

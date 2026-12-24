@@ -82,7 +82,8 @@ const agents = [{ id: "l", name: "Dev Lead", model: "m", color: "sage", status: 
   goal: "", pendingCount: 0, unreadCount: 0, lastSeq: 1, reviewedSeq: 1, kind: "lead" }];
 const projects = ORDER.map((id) => ({ id, name: NAMES[id], defaultDirs: {}, createdAt: "", updatedAt: "" }));
 
-async function mount({ language = "en", hold = false } = {}) {
+/** `change(pages, home)`: what this test's Core answers instead, before the first read. */
+async function mount({ language = "en", hold = false, change = () => {} } = {}) {
   const errors = [];
   const vc = new VirtualConsole();
   vc.on("jsdomError", (e) => errors.push(e.message));
@@ -99,6 +100,7 @@ async function mount({ language = "en", hold = false } = {}) {
   let visibility = "visible";
   Object.defineProperty(w.document, "visibilityState", { configurable: true, get: () => visibility });
   const state = { pages: pages(), home: home(), hold, held: [], reads: [], flying: 0, most: 0, bytes: 0 };
+  change(state.pages, state.home);
   const respond = (value, status = 200) => {
     const text = JSON.stringify(value);
     return { ok: status === 200, status, json: async () => JSON.parse(text), text: async () => text, length: text.length };
@@ -147,7 +149,8 @@ async function mount({ language = "en", hold = false } = {}) {
   w.eval(bundle);
   await waitFor(() => button("Home"), "the toolbar is drawn");
   button("Home").click();
-  await waitFor(() => doc.querySelector("[data-project-row]"), "Home read its projects");
+  // Its projects, or the error screen Home falls to when it cannot draw them (each test says which it expects).
+  await waitFor(() => doc.querySelector("[data-project-row]") || doc.querySelector("#app-recovery-title"), "Home read its projects");
   const cardOf = (id) => doc.querySelector(`[data-project-row="${id}"] .project-list-card`);
   const p = {
     w, doc, state, errors, button, cardOf,
@@ -427,6 +430,69 @@ test("a card's numbers are its page's: the Requests tab and the Needs you group"
       p.button("Home").click();
       await waitFor(() => p.cardOf(id), "the whole of Home");
     }
+  } finally {
+    await p.close();
+  }
+});
+
+// R-115 #16117: one project's first page with a request that is not whole (no notes, which Core always gives; a list of
+// another type) is that project's failed read, as design D §4 says of one Core refused: never the whole of Home.
+const without = (r, field) => { const copy = { ...r }; delete copy[field]; return copy; };
+test("a project whose first page has a request not whole fails its own card alone; Retry reads it, a later one keeps the numbers", async () => {
+  const p = await mount({
+    change(pages, home) {
+      // Cedar: a request on its page without notes; Ember: one kept beside its page whose notes are not a list.
+      pages["p-emptykept"] = { requests: [going(90), without(going(89), "notes"), going(88)], hasMore: true, kept: [] };
+      pages["p-alldone"] = { requests: [going(60), done(59)], hasMore: true, kept: [{ ...going(12), notes: null }] };
+      home.needsYou = [{ kind: "ask", projectId: "p-mix", agentId: "l", agentName: "Dev Lead", sectionKey: "t-3/ask", title: "Decide t-3/ask?", since: at(20) }];
+    },
+  });
+  try {
+    await waitFor(() => p.doc.querySelector("#app-recovery-title") || (p.settled() && p.state.flying === 0), "every card read its project");
+    assert.equal(p.doc.querySelector("#app-recovery-title"), null, "Home, not its error screen");
+    assert.deepEqual([p.summary("p-emptykept"), p.summary("p-alldone"), p.summary("p-mix")], ["failed", "failed", "open"],
+      "only the two projects with a request not whole say they could not read");
+    assert.equal(p.text("p-emptykept"), "CedarCouldn't read requestsRetry");
+    assert.equal(p.text("p-alldone"), "EmberCouldn't read requestsRetry");
+    assert.equal(p.label("p-emptykept"), "Open Cedar's project page. Couldn't read requests.");
+    // Never counted as none, nor as what was read of it.
+    assert.equal(p.cardOf("p-emptykept").querySelector(".project-summary-bar"), null);
+    // Every other card as it is with nothing wrong, and Needs you above them.
+    assert.equal(p.text("p-mix"), "Atlas3 open1 needs you2 in progressof which 1 waiting");
+    assert.equal(p.text("p-full"), "Delta61+ open61 in progressCounted from the 70 requests read");
+    assert.equal(p.text("p-none"), "FjordNo requests yet");
+    assert.equal(p.text("p-fail"), "GroveCouldn't read requestsRetry");
+    assert.ok(p.doc.querySelector('.home-needs-you [data-needs-you]'), "Needs you lists its Ask");
+    assert.deepEqual(p.since(0), Object.fromEntries(ORDER.map((id) => [id, 1])), "each project read once");
+    // Another card still opens its page, and the way back is Home with each card as it was.
+    p.cardOf("p-mix").querySelector(".project-list-open").click();
+    await waitFor(() => p.doc.querySelector('[data-project-home="p-mix"]'), "Atlas's page");
+    p.button("Home").click();
+    await waitFor(() => p.cardOf("p-emptykept") && p.summary("p-emptykept") === "failed", "the whole of Home again");
+    p.openStream();
+    // Retry reads Cedar alone; whole again (no notes yet is an empty list), it counts.
+    let from = p.state.reads.length;
+    p.state.pages["p-emptykept"] = { requests: [going(90), { ...going(89), notes: [] }, going(88)], hasMore: true, kept: [] };
+    p.cardOf("p-emptykept").querySelector(".project-list-retry").click();
+    await waitFor(() => p.summary("p-emptykept") === "open", "Cedar read again");
+    assert.equal(p.text("p-emptykept"), "Cedar3 open3 in progress");
+    assert.equal(p.cardOf("p-emptykept").querySelector(".project-list-retry"), null);
+    await pause(100);
+    assert.deepEqual(p.since(from), { ...none, "p-emptykept": 1 });
+    // Read before, then a page not whole: the numbers read stay, until the next read that is.
+    from = p.state.reads.length;
+    p.state.pages["p-mix"] = { ...p.state.pages["p-mix"], kept: [without(going(40), "notes")] };
+    p.event({ type: "workspace.changed", scope: "requests", projectId: "p-mix" });
+    await waitFor(() => p.since(from)["p-mix"] === 1 && p.state.flying === 0, "Atlas read again");
+    await pause(80);
+    assert.equal(p.summary("p-mix"), "open");
+    assert.equal(p.text("p-mix"), "Atlas3 open1 needs you2 in progressof which 1 waiting");
+    assert.deepEqual(p.since(from), { ...none, "p-mix": 1 });
+    p.state.pages["p-mix"] = { ...p.state.pages["p-mix"], kept: [going(40)] };
+    p.event({ type: "workspace.changed", scope: "requests", projectId: "p-mix" });
+    await waitFor(() => p.text("p-mix") === "Atlas4 open1 needs you3 in progressof which 1 waiting", "Atlas counts R-40 once it is whole");
+    assert.equal(p.doc.querySelector("#app-recovery-title"), null);
+    assert.deepEqual(p.errors, []);
   } finally {
     await p.close();
   }
