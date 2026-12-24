@@ -208,6 +208,8 @@ def bundles():
                 licenses=inputs / "licenses", web=inputs / "web", claude=claude,
                 # A development build carries no pinned validator (YN-22).
                 result_validator=ROOT / "runtimes/result-validator", unpinned_validator=True,
+                # Nor a widget runner, as releases before it (YN-296) did.
+                without_runner=True,
                 windows_helper=ROOT / "runtimes/windows-jobs", build_json=None,
                 out=DISK / f"bundle-{letter}", notes_file=inputs / "notes.txt",
                 release_id=f"yn280{letter}-{uuid.uuid4().hex[:8]}", version=f"YN-280 lab {letter.upper()}", git_sha=sha))

@@ -201,6 +201,8 @@ def package_fixture(lab, release_id, git_sha, core, update_helper):
                                  claude=inputs / "claude", result_validator=ROOT / "runtimes/result-validator",
                                  # A development build pins no validator (YN-22).
                                  unpinned_validator=True,
+                                 # Nor a widget runner, as releases before it (YN-296) did.
+                                 without_runner=True,
                                  windows_helper=HELPER_DIR, out=lab / "bundle", notes_file=inputs / "notes.txt",
                                  release_id=release_id, version="T-108 acceptance fixture", git_sha=git_sha)
     printed = io.StringIO()

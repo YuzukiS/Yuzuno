@@ -4,6 +4,7 @@ one platform: linux-x86_64 on Linux x86_64, macos-aarch64 on an Apple silicon
 Mac (YN-108). Every check of the binaries fails the build."""
 import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 import platform
@@ -43,6 +44,30 @@ MACOS_LIBRARIES = frozenset({
 # again as the linker did, which no flag shows: that the shipped bytes are
 # cargo's own output is checked by their SHA-256 (YN-118, Job 54fcf4a8).
 MACOS_SIGNATURE = frozenset({'adhoc', 'linker-signed'})
+# The binaries of a release: Core, its update helper, and the Home widget
+# transform runner (YN-296, design r2 §4.4).
+BINARIES = ('yuzuno-workspace', 'yuzuno-update-helper', 'yuzuno-widget-run')
+RUNNER = 'yuzuno-widget-run'
+# The most the runner may add to a package: the design's stop condition
+# (r2 §4.11 #4, 3 MB; 1.84 MB measured in phase 0). A larger runner fails
+# the build; the budget changes only after review.
+RUNNER_MAX_BYTES = 3_000_000
+# What the built runner must answer on its own, one request at a time: a
+# synthetic transform, with the globals it deletes gone, and a request of
+# another protocol version refused. No limit of Core's launch is needed for
+# these, and none is checked here (widgets/runner.rs does that).
+RUNNER_SMOKE = [
+    ({'v': 1, 'code': 'function transform(input) { return {sum: input.a + input.b, removed: [typeof performance, '
+                      'typeof queueMicrotask, typeof SharedArrayBuffer, typeof Atomics, '
+                      'typeof FinalizationRegistry, typeof WeakRef]}; }',
+      'input': '{"a":2,"b":3}', 'deadlineMs': 5000, 'memoryBytes': 64 << 20, 'stackBytes': 1 << 20,
+      'maxOutputBytes': 4096},
+     {'v': 1, 'ok': True, 'output': '{"sum":5,"removed":["undefined","undefined","undefined","undefined",'
+                                    '"undefined","undefined"]}'}),
+    ({'v': 2, 'code': 'function transform(input) { return input; }', 'input': '{}', 'deadlineMs': 5000,
+      'memoryBytes': 64 << 20, 'stackBytes': 1 << 20, 'maxOutputBytes': 4096},
+     {'v': 1, 'ok': False, 'error': 'bad_request'}),
+]
 
 
 def public_build_environment(inherited, root, target):
@@ -125,6 +150,25 @@ def check_macos_binary(binary, output=tool_output):
     return {'minos': MACOS_MINIMUM, 'archs': archs, 'libraries': sorted(libraries), 'signature': sorted(MACOS_SIGNATURE)}
 
 
+def check_runner(binary, env=None):
+    """The runner as shipped: within its budget, and speaking its protocol
+    (RUNNER_SMOKE). Returns its size, its budget and the requests it passed."""
+    size = Path(binary).stat().st_size
+    if size > RUNNER_MAX_BYTES:
+        raise ValueError(f'{Path(binary).name} is {size} bytes, over its budget of {RUNNER_MAX_BYTES}')
+    for request, expected in RUNNER_SMOKE:
+        done = subprocess.run([str(binary)], input=json.dumps(request).encode(), capture_output=True, env=env,
+                              timeout=60)
+        try:
+            answer = json.loads(done.stdout)
+        except ValueError:
+            answer = None
+        if done.returncode or not isinstance(answer, dict) or {key: answer.get(key) for key in expected} != expected:
+            raise ValueError(f'{Path(binary).name} answered {done.stdout[-500:]!r} (exit {done.returncode}) '
+                             f'to a protocol {request["v"]} request, not {expected}')
+    return {'bytes': size, 'budget': RUNNER_MAX_BYTES, 'smoke': len(RUNNER_SMOKE)}
+
+
 def build(out, target_platform='linux-x86_64'):
     out = out.resolve()
     if out.exists() or not out.is_relative_to(ROOT / 'target'):
@@ -181,11 +225,11 @@ def build(out, target_platform='linux-x86_64'):
         env['YUZUNO_RESULT_VALIDATOR_SHA256'] = digest(validator / 'validator.mjs')
         build_target = target if macos else GLIBC_TARGET
         run(['cargo', 'build' if macos else 'zigbuild', '--target', build_target, '--locked', '--release', '--features', 'bundled-release', '-j', '1', '-p', 'yuzuno-workspace',
-             '--bin', 'yuzuno-workspace', '--bin', 'yuzuno-update-helper'])
+             *(arg for name in BINARIES for arg in ('--bin', name))])
         inputs = stage / 'inputs'
         (inputs / 'bin').mkdir(parents=True)
         compatibility = {}
-        for name in ('yuzuno-workspace', 'yuzuno-update-helper'):
+        for name in BINARIES:
             binary = Path(env['CARGO_TARGET_DIR']) / target / 'release' / name
             shipped = inputs / 'bin' / name
             shutil.copy2(binary, shipped)
@@ -193,7 +237,11 @@ def build(out, target_platform='linux-x86_64'):
                 raise ValueError(f'{name} changed when copied into the inputs')
             # Checked as shipped: these very bytes go into the release.
             compatibility[name] = check_macos_binary(shipped) if macos else check_linux_binary(shipped)
-            run([binary, '--help'])
+            if name == RUNNER:
+                # It reads one request on stdin; it has no --help.
+                compatibility[name]['runner'] = check_runner(shipped, env)
+            else:
+                run([binary, '--help'])
         # The binaries' notices, from the crates this build linked and the
         # toolchain that built them, and the project license (T-90).
         run([sys.executable, ROOT / 'tools/third_party_notices.py', '--target', target, '--out', inputs / 'licenses'])

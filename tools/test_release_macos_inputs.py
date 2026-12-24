@@ -294,12 +294,12 @@ class SmokePackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             inputs, bundle = Path(temp) / 'inputs', Path(temp) / 'bundle'
             sdk = 'claude/node_modules/@anthropic-ai/claude-agent-sdk/package.json'
-            for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper', 'licenses/LICENSE',
+            for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper', 'bin/yuzuno-widget-run', 'licenses/LICENSE',
                          'web/index.html', 'claude/bridge.mjs', 'claude/package.json', sdk,
                          'result-validator/validator.mjs'):
                 (inputs / name).parent.mkdir(parents=True, exist_ok=True)
                 (inputs / name).write_text('<html><head></head></html>' if name.endswith('.html') else name)
-            for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper'):
+            for name in ('bin/yuzuno-workspace', 'bin/yuzuno-update-helper', 'bin/yuzuno-widget-run'):
                 (inputs / name).chmod(0o755)
             current = {'platform': 'macos-aarch64', 'protocol': 1,
                        'schema': {'writes': 2, 'readsMin': 2, 'readsMax': 2},
@@ -316,6 +316,7 @@ class SmokePackageTests(unittest.TestCase):
                 self.assertIn(required, manifest['files'])
             self.assertFalse([name for name in manifest['files'] if 'windows-jobs' in name])
             self.assertTrue(manifest['files']['bin/yuzuno-workspace']['executable'])
+            self.assertTrue(manifest['files']['bin/yuzuno-widget-run']['executable'])
             files = inventory(bundle)
             files.pop('manifest.json')
             self.assertEqual(files, manifest['files'])

@@ -48,7 +48,8 @@ class NoticesTests(unittest.TestCase):
         linked = {('dual', '1.0.0'), ('other', '2.1.0'), ('bare', '3.5.1'), ('custom', '0.1.0'), ('yuzuno-workspace', '0.1.0')}
         compile_all = linked | {('derive', '1.0.0')}
         text, summary = notices.notices('x86_64-unknown-linux-gnu', linked, compile_all, packages, 'rustc 1.0.0 (fixture)')
-        self.assertEqual(summary, {'crates': 4, 'compileOnly': 1, 'texts': 3, 'withoutText': ['bare 3.5.1']})
+        self.assertEqual(summary, {'crates': 4, 'compileOnly': 1, 'texts': 3, 'withoutText': ['bare 3.5.1'],
+                                   'vendored': []})
         # The project itself is not third-party software.
         self.assertNotIn('yuzuno-workspace 0.1.0', text)
         # The declared expression is kept as written; nothing is chosen.
@@ -61,10 +62,75 @@ class NoticesTests(unittest.TestCase):
         self.assertIn('License texts: [1] COPYING.txt', text)
         self.assertIn('bare 3.5.1\n  License (as declared): Apache-2.0\n', text)
         self.assertIn('License texts: none shipped in the package', text)
-        self.assertIn('These crates ship no license text; only their declared license is listed above:\n  bare 3.5.1 (Apache-2.0)', text)
+        self.assertIn('These crates ship no license text of their own; only their declared license is listed above:\n'
+                      '  bare 3.5.1 (Apache-2.0)', text)
         self.assertIn('Crates used only while compiling, not part of the binaries (1)\n\nderive 1.0.0: MIT', text)
         self.assertNotIn('derive MIT text', text)
         self.assertNotIn('not a license', text)
+
+    def quickjs(self, version='0.15.0', skip=()):
+        """rquickjs-sys as its package ships: no top-level license, and the
+        vendored QuickJS-NG sources with their license texts."""
+        package = self.crate('rquickjs-sys', version, 'MIT')
+        root = Path(package['manifest_path']).parent
+        (root / 'quickjs').mkdir()
+        files = {
+            'quickjs/LICENSE': 'The MIT License (MIT)\n\nCopyright (c) fixture QuickJS authors\n',
+            'quickjs/libunicode-table.h': '/* Compressed unicode tables */\n/* Automatically generated file */\n\n'
+                                          '/*\nUNICODE LICENSE V3\n\nCopyright fixture Unicode, Inc.\n*/\n\n'
+                                          'static const int table[1] = { 0 };\n',
+            'quickjs/quickjs-c-atomics.h': '/*\n * QuickJS C atomics definitions\n *\n * Copyright (c) fixture author\n */\n'
+                                           '#define atomics 1\n',
+            'quickjs/quickjs.c': '/* Copyright (c) fixture QuickJS authors */\nint main(void) { return 0; }\n',
+        }
+        for name, text in files.items():
+            if name not in skip:
+                (root / name).write_text(text)
+        return package
+
+    def test_the_code_a_crate_vendors_has_its_license_texts_reproduced(self):
+        packages = [self.crate('rquickjs', '0.15.0', 'MIT', [('LICENSE', 'MIT text of rquickjs')]), self.quickjs()]
+        linked = {('rquickjs', '0.15.0'), ('rquickjs-sys', '0.15.0')}
+        text, summary = notices.notices('x86_64-unknown-linux-gnu', linked, linked, packages, 'rustc 1.0.0 (fixture)')
+        self.assertEqual(summary['vendored'], ['rquickjs-sys 0.15.0 quickjs/LICENSE',
+                                               'rquickjs-sys 0.15.0 quickjs/libunicode-table.h',
+                                               'rquickjs-sys 0.15.0 quickjs/quickjs-c-atomics.h'])
+        # Its own code still ships no license text, and says so.
+        self.assertEqual(summary['withoutText'], ['rquickjs-sys 0.15.0'])
+        self.assertIn('rquickjs-sys 0.15.0\n  License (as declared): MIT\n', text)
+        self.assertIn('  License texts: none shipped in the package\n  License texts of the code it vendors: '
+                      '[2] quickjs/LICENSE, [3] quickjs/libunicode-table.h, [4] quickjs/quickjs-c-atomics.h\n', text)
+        self.assertIn('[2] from:\n  rquickjs-sys 0.15.0 quickjs/LICENSE\n\nThe MIT License (MIT)\n\n'
+                      'Copyright (c) fixture QuickJS authors\n', text)
+        # Only the license comment of a header, never its code or its other comments.
+        self.assertIn('[3] from:\n  rquickjs-sys 0.15.0 quickjs/libunicode-table.h\n\nUNICODE LICENSE V3\n\n'
+                      'Copyright fixture Unicode, Inc.\n', text)
+        self.assertIn('[4] from:\n  rquickjs-sys 0.15.0 quickjs/quickjs-c-atomics.h\n\n * QuickJS C atomics definitions\n',
+                      text)
+        for code in ('static const int table', 'Compressed unicode tables', '#define atomics', 'int main'):
+            self.assertNotIn(code, text)
+
+    def test_a_vendored_license_text_that_is_gone_or_another_version_stops_the_notices(self):
+        for name in ('quickjs/LICENSE', 'quickjs/libunicode-table.h', 'quickjs/quickjs-c-atomics.h'):
+            with self.subTest(name), tempfile.TemporaryDirectory() as temp:
+                self.root = Path(temp)
+                package = self.quickjs(skip=(name,))
+                key = {('rquickjs-sys', '0.15.0')}
+                with self.assertRaisesRegex(ValueError, f'no longer ships {name}'):
+                    notices.notices('x86_64-unknown-linux-gnu', key, key, [package], 'rustc 1.0.0 (fixture)')
+        with tempfile.TemporaryDirectory() as temp:
+            self.root = Path(temp)
+            package = self.quickjs()
+            root = Path(package['manifest_path']).parent
+            (root / 'quickjs/libunicode-table.h').write_text('/* Compressed unicode tables */\nstatic int t;\n')
+            key = {('rquickjs-sys', '0.15.0')}
+            with self.assertRaisesRegex(ValueError, 'libunicode-table.h has no license text'):
+                notices.notices('x86_64-unknown-linux-gnu', key, key, [package], 'rustc 1.0.0 (fixture)')
+        with tempfile.TemporaryDirectory() as temp:
+            self.root = Path(temp)
+            key = {('rquickjs-sys', '0.16.0')}
+            with self.assertRaisesRegex(ValueError, 'reviewed for 0.15.0 only'):
+                notices.notices('x86_64-unknown-linux-gnu', key, key, [self.quickjs('0.16.0')], 'rustc 1.0.0 (fixture)')
 
     def test_the_build_graph_is_read_from_cargo_tree(self):
         out = '\n'.join(['yuzuno-workspace v0.1.0 (/work/core)', 'serde v1.0.228', 'serde v1.0.228 (*)',

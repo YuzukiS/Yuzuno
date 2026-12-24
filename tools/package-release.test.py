@@ -19,7 +19,7 @@ class PackageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(dir=os.environ["YUZUNO_TEST_TMP"])
         self.root = Path(self.tmp.name)
-        for name in ["core", "helper"]:
+        for name in ["core", "helper", "runner"]:
             (self.root / name).write_text("fixture binary")
             (self.root / name).chmod(0o700)
         (self.root / "licenses").mkdir()
@@ -52,7 +52,7 @@ class PackageTests(unittest.TestCase):
         (windows / "yuzuno-jobs-helper.exe").chmod(0o755)
         (windows / "windows-helper.json").write_text(json.dumps({"format": 1, "file": "yuzuno-jobs-helper.exe", "protocol": 1,
             "sha256": packager.digest(windows / "yuzuno-jobs-helper.exe"), "bytes": (windows / "yuzuno-jobs-helper.exe").stat().st_size}))
-        self.args = types.SimpleNamespace(core=self.root / "core", helper=self.root / "helper", licenses=self.root / "licenses", web=self.root / "web", claude=runtime, result_validator=validator, windows_helper=windows, out=self.root / "out", release_id="test-A", version="2026.10.13", git_sha="a" * 40, notes_file=self.root / "notes")
+        self.args = types.SimpleNamespace(core=self.root / "core", helper=self.root / "helper", runner=self.root / "runner", licenses=self.root / "licenses", web=self.root / "web", claude=runtime, result_validator=validator, windows_helper=windows, out=self.root / "out", release_id="test-A", version="2026.10.13", git_sha="a" * 40, notes_file=self.root / "notes")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -68,6 +68,9 @@ class PackageTests(unittest.TestCase):
         for name, asset in manifest["files"].items():
             self.assertEqual(asset["sha256"], packager.digest(self.args.out / name))
         self.assertTrue(manifest["files"]["bin/yuzuno-workspace"]["executable"])
+        # The widget runner (YN-296); tools/test_release_widget_runner.py has its cases.
+        self.assertEqual(manifest["files"]["bin/yuzuno-widget-run"]["sha256"], packager.digest(self.root / "runner"))
+        self.assertTrue(manifest["files"]["bin/yuzuno-widget-run"]["executable"])
         self.assertEqual(sorted(name for name in manifest["files"] if "result-validator" in name),
                          ["runtimes/result-validator/THIRD_PARTY_NOTICES.txt", "runtimes/result-validator/contract.json",
                           "runtimes/result-validator/validator.mjs"])
@@ -83,7 +86,9 @@ class PackageTests(unittest.TestCase):
 
     def test_a_macos_bundle_takes_its_platform_from_build_json_and_leaves_out_the_windows_helper(self):
         build = self.root / "build.json"
-        build.write_text(json.dumps({"platform": "macos-aarch64"}))
+        runner = self.root / "runner"
+        build.write_text(json.dumps({"platform": "macos-aarch64", "files": {"bin/yuzuno-widget-run": {
+            "sha256": packager.digest(runner), "bytes": runner.stat().st_size, "executable": True}}}))
         self.args.build_json = build
         with contextlib.redirect_stdout(io.StringIO()):
             packager.assemble(self.args)
