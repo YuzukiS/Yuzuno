@@ -311,6 +311,12 @@ export interface SignInView {
   needsSignIn: boolean;
   /** The check found a login after the last Turn that failed. */
   foundAfterFailure: boolean;
+  /** A Turn could not sign in after the last check: newer than what it said. */
+  failedSince: boolean;
+  /** A subscription login's plan as a session reported it, and its account
+   * week's share left while that reading is fresh (New agent's status, YN-293). */
+  plan?: string;
+  weekLeft?: string;
   facts: [string, string][];
   /** The machine's other logins Core saw an Agent use: each by name, what was seen, and whether a Turn failed. */
   others: { scope: string; name: string; line: string; failed: boolean }[];
@@ -437,6 +443,9 @@ export function signInView(
     checkedAt: check?.checkedAt,
     needsSignIn,
     foundAfterFailure: !!failure && !failedSince && signIn?.state === "signedIn",
+    failedSince,
+    plan: subscription && plan ? planName(plan.value) : undefined,
+    weekLeft: subscription && fresh && left != null && !reset ? percentText(left) : undefined,
     facts,
     others: (auth?.others ?? []).map((o) => ({ scope: o.scope, name: scopeName(o, language), line: otherLine(o, language, now), failed: !!o.failure })),
   };

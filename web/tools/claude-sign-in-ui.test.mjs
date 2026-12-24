@@ -741,10 +741,18 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
   });
   let changed = 0;
   try {
-    page.window.renderCodex({ machine: mini, language: "zh-Hans", onChanged: () => changed++ });
+    page.window.renderCodex({ machine: mini, language: "zh-Hans", now: NOW, onChanged: () => changed++ });
     const section = () => page.document.querySelector('[data-sign-in="codex"]');
-    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the Codex section");
+    await until(() => section(), "the Codex section");
+    await until(() => page.calls.some((c) => c.url === "/api/machines/mini/sign-in"), "its running sign-in read");
+    await tick(60);
     assert.match(section().textContent, /Codex 登录未读取这次检查没有读取 Lab mini 的 Codex 登录。重新检查这台机器即可读取。/, "a check from before says it didn't read it");
+    assert.equal(section().querySelector('[data-sign-in="open"]'), null, "and offers no sign-in on it (YN-293)");
+    // Signed out at a check under an hour old: the sign-in.
+    const signedOut = { ...mini, lastCheck: check([{ ...codex, account: { state: "signedOut" } }], { machineId: "mini" }) };
+    page.window.renderCodex({ machine: signedOut, language: "zh-Hans", now: NOW, onChanged: () => changed++ });
+    await until(() => section()?.querySelector('[data-sign-in="open"]'), "the sign-in");
+    assert.equal(section().querySelector('[data-sign-in="open"]').textContent, "用 ChatGPT 登录 Codex");
     section().querySelector('[data-sign-in="open"]').click();
     await until(() => dialog(page), "the dialog");
     assert.match(box(page).textContent, /在 Lab mini 用 ChatGPT 登录 Codex/);
@@ -822,8 +830,9 @@ test("a Codex device sign-in shows OpenAI's page and code to the page that start
 
 test("another machine's sign-in starts from nothing: late answers for the one before reach neither its page, code nor buttons", async () => {
   const codex = { harness: "codex", supported: true, found: true, version: "codex-cli 0.177.4" };
+  // Signed out at a check under an hour old: each offers its sign-in (YN-293).
   const lab = (id, name) => ({ id, name, kind: "ssh", target: `lab-${id}`, codex: "codex", defaultCwd: "/home/lab",
-    lastCheck: check([codex], { machineId: id }) });
+    lastCheck: check([{ ...codex, account: { state: "signedOut" } }], { machineId: id }) });
   const A = lab("ma", "Lab A");
   const B = lab("mb", "Lab B");
   const PAGE = "https://auth.openai.com/codex/device";
@@ -861,9 +870,9 @@ test("another machine's sign-in starts from nothing: late answers for the one be
   try {
     // A's first read is slow, and the page moves on to B before it comes back with A's running sign-in and code.
     holding.add("GET ma");
-    page.window.renderCodex({ machine: A, language: "en" });
+    page.window.renderCodex({ machine: A, language: "en", now: NOW });
     await until(() => held.length === 1, "A's first read asked");
-    page.window.renderCodex({ machine: B, language: "en" });
+    page.window.renderCodex({ machine: B, language: "en", now: NOW });
     await until(() => section()?.querySelector('[data-sign-in="open"]'), "B's sign-in button");
     holding.clear();
     held.shift().let({ launches: [waitingWithCode("ma")] });
@@ -887,7 +896,7 @@ test("another machine's sign-in starts from nothing: late answers for the one be
     press(box(page), "Cancel sign-in");
     await until(() => held.some((h) => h.method === "DELETE"), "B's cancel asked");
     now.ma = waitingWithCode("ma");
-    page.window.renderCodex({ machine: A, language: "en" });
+    page.window.renderCodex({ machine: A, language: "en", now: NOW });
     await until(() => !dialog(page), "B's dialog closed with B");
     await until(() => section()?.querySelector('[data-sign-in="going"]'), "A's sign-in in progress");
     holding.clear();
@@ -926,6 +935,20 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     silent: lab("silent", "Lab silent", { state: "unknown", detail: "machineUnreachable" }),
     nolimits: lab("nolimits", "Lab nolimits", { state: "signedIn", method: "chatgpt", plan: "pro", detail: "limitsUnreadable" }),
     past: lab("past", "Lab past", { state: "signedIn", method: "chatgpt", week: { leftPct: 10, resetsAt: "2026-12-15T09:00:00Z" } }),
+    old: { ...lab("old", "Lab old"), lastCheck: check([codexWith({ state: "signedOut" })], { machineId: "old", startedAt: at(2 * 3600e3), checkedAt: at(2 * 3600e3) }) },
+    unread: lab("unread", "Lab unread"),
+  };
+  // The button each state gets on the machine's page (YN-293), once its running sign-in was read.
+  const ask = async (expected, quiet) => {
+    if (expected) {
+      await until(() => section().querySelector('[data-sign-in="open"]'), `${expected}`);
+      const button = section().querySelector('[data-sign-in="open"]');
+      assert.equal(button.textContent, expected);
+      assert.equal(button.classList.contains("quiet-button"), quiet, `${expected}: ${quiet ? "quiet" : "the action"}`);
+    } else {
+      await tick(100);
+      assert.equal(section().querySelector('[data-sign-in="open"]'), null, "no button");
+    }
   };
   const page = mount(() => ({ launches: [] }));
   const section = () => page.document.querySelector('[data-sign-in="codex"]');
@@ -937,8 +960,8 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     return Object.fromEntries([...section().querySelectorAll(".claude-sign-in-facts > div")]
       .map((row) => [row.querySelector("dt").textContent, row.querySelector("dd").textContent]));
   };
-  const show = async (machine, place = "detail", language = "en") => {
-    page.window.renderCodex({ machine, place, language, now: NOW });
+  const show = async (machine, language = "en") => {
+    page.window.renderCodex({ machine, language, now: NOW });
     await tick(60);
     await until(() => section()?.dataset.codexAccount === (machine.lastCheck.harnesses[0].account?.state ?? "unread"), `${machine.name}'s section`);
   };
@@ -954,6 +977,7 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     assert.notEqual(shown["Week resets"], "Unknown");
     assert.match(shown.Read, /by the machine check$/);
     assert.equal(shown["Runs as"], "lab");
+    await ask("Switch account…", true);
 
     // Another machine, another state: an API key has no plan or week, and is never said to be a subscription.
     await show(machines.key);
@@ -963,32 +987,41 @@ test("each machine's Codex login as its check read it: ChatGPT with plan and wee
     shown = await facts();
     assert.deepEqual([shown.Plan, shown["Week left"], shown["Week resets"]], ["Not applicable", "Not applicable", "Not applicable"]);
     assert.doesNotMatch(section().textContent, /ChatGPT subscription ·|Plus/);
+    await ask("Switch account…", true);
 
     await show(machines.out);
     assert.equal(label().textContent, "Not signed in");
     assert.equal(line(), "Codex on Lab out is not signed in.");
-    assert.ok(section().querySelector('[data-sign-in="open"]'), "signing in stays the user's choice");
+    await ask("Sign in to Codex with ChatGPT", false);
+    await show(machines.old);
+    await ask("Sign in anyway…", true);
+    await show(machines.unread);
+    await ask(null);
 
     await show(machines.silent);
     assert.equal(label().textContent, "Unknown");
     assert.equal(line(), "Whether Codex on Lab silent is signed in couldn't be read: the machine didn't answer the read.");
     shown = await facts();
     assert.deepEqual([shown.Plan, shown["Week left"]], ["Unknown", "Unknown"], "unread is unknown, never signed out");
+    await ask("Sign in anyway…", true);
 
     await show(machines.nolimits);
     assert.equal(line(), "Signed in with ChatGPT · Pro · week unknown (Codex didn't give its limits)");
     await show(machines.past);
     assert.equal(line(), "Signed in with ChatGPT · plan unknown · the week has reset since this check");
 
-    // In Chinese, and in New agent: the machine named, no details.
-    await show(machines.plus, "create", "zh-Hans");
-    assert.equal(line(), "已用 ChatGPT 登录 · Plus · 本周剩余 64% · Lab plus");
+    // In Chinese (New agent says it in its status, machine-status-ui.test.mjs).
+    await show(machines.plus, "zh-Hans");
+    assert.equal(line(), "已用 ChatGPT 登录 · Plus · 本周剩余 64%");
     assert.equal(label().textContent, "ChatGPT 订阅 · Plus");
-    assert.equal([...section().querySelectorAll("button")].some((b) => /登录明细/.test(b.textContent)), false);
-    await show(machines.key, "create", "zh-Hans");
+    await ask("切换账号…", true);
+    await show(machines.key, "zh-Hans");
     assert.match(line(), /^Lab key 的 Codex 已用 API key 登录，不是 ChatGPT 订阅：.*周额度。$/, "a sentence naming the machine, not named twice");
-    await show(machines.out, "create", "zh-Hans");
+    await show(machines.out, "zh-Hans");
     assert.equal(line(), "Lab out 的 Codex 未登录。");
+    await ask("用 ChatGPT 登录 Codex", false);
+    await show(machines.silent, "zh-Hans");
+    await ask("仍要登录…", true);
 
     // Showing what a check read starts nothing: only reads of each machine's running sign-in.
     assert.ok(page.calls.length > 0);
