@@ -86,7 +86,7 @@ function seeded() {
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
 const words = {
-  en: { review: "Review", tryOnce: "Try once", enable: "Enable version 1", organize: "Organize", done: "Done", expired: "(expired)",
+  en: { review: "Review", review2: "Review version 2", keep1: "Keep version 1", tryOnce: "Try once", enable: "Enable version 1", organize: "Organize", done: "Done", expired: "(expired)",
     authPaused: "Paused: the source refused the key (HTTP 401).", setKey: "Set key", on: "“Commute weather” is on.", moveUp: "Move Pollen up",
     section: "Home widgets", replace: "Replace", saved: "Key saved in prices-demo. Nothing resumed or enabled with it.", settingsHome: "Home",
     usage: "This computer's quota reader · no network request", more: "More for Weather", pause: "Pause",
@@ -105,7 +105,7 @@ const words = {
     resume: "Resume", save: "Save", conflict: "The step limits changed meanwhile and were read again. Save again to apply yours.",
     unread: "Core can't name what this version would read yet: the quota reader hasn't read these accounts.",
     unreadReading: "The quota reader is reading them now.", checkAgain: "Check again", enableUsage2: "Enable version 1" },
-  zh: { review: "审阅", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
+  zh: { review: "审阅", review2: "审阅版本 2", keep1: "保留版本 1", tryOnce: "试读一次", enable: "启用版本 1", organize: "整理", done: "完成", expired: "（已过期）",
     authPaused: "已暂停：数据源拒绝了密钥（HTTP 401）。", setKey: "设置密钥", on: "「Commute weather」已开启。", moveUp: "上移 Pollen",
     section: "Home 组件", replace: "替换", saved: "密钥已存入 prices-demo，没有因此恢复或启用任何组件。", settingsHome: "主页",
     usage: "本机额度读取器 · 不发网络请求", more: "「Weather」的更多操作", pause: "暂停",
@@ -579,6 +579,34 @@ async function run({ width, height, theme, lang, old = false }) {
     assert.equal(enableSent.body.flowDigest, trialSent.body.flowDigest);
     check(`${tag}: a chain reviewed step by step, tried once and enabled with its trial, by ${phone ? "tap" : "keyboard"}`,
       { trial: trialSent.body, enable: { ...enableSent.body, trialId: "(Core's)" } });
+
+    // A later version beside it, with Chinese where a definition may have it (a city sent, its title): the step lines'
+    // values as code, its changes and the whole definition's lines, each in a face that has the Chinese.
+    core.draft("city", chainSpec({ title: "按城市的天气", inputs: { city: { type: "text", value: "柏林", maxLength: 64 } } }), { author: "agent-2" });
+    await page.goto(`https://${HOST}/`);
+    await page.locator(".toolbar-nav .catchup-nav").first().click();
+    const reviewLater = card("city").getByRole("button", { name: w.review2, exact: true });
+    await reviewLater.waitFor({ timeout: 20_000 });
+    await reviewLater.scrollIntoViewIfNeeded();
+    await press(reviewLater);
+    const laterDiff = dialog.locator(".home-bg-diff");
+    await laterDiff.waitFor({ timeout: 10_000 });
+    assert.ok((await dialog.locator(".home-bg-chain-diff").innerText()).includes("柏林"), `${tag}: the value sent, changed`);
+    assert.ok((await dialog.locator(".home-bg-step-sends code").allInnerTexts()).includes("柏林"), `${tag}: a Chinese value as code`);
+    assert.ok((await laterDiff.locator("pre").innerText()).includes("按城市的天气"), `${tag}: the whole definition's lines, Chinese in them`);
+    assert.deepEqual(await hanWithoutFace(".home-bg-review"), [], `${tag}: a later chain's Chinese, in code, its changes and its lines, in a face that has it`);
+    assert.deepEqual(await fits(".home-bg-review"), [], `${tag}: that review fits`);
+    await dialog.locator(".home-bg-steps").scrollIntoViewIfNeeded();
+    await shot("chain-later-steps", dialog.locator(".home-bg-steps"));
+    await laterDiff.scrollIntoViewIfNeeded();
+    // The definition's own lines scrolled to its first added one, so the Chinese in them is in the picture.
+    await laterDiff.locator("pre .is-add").first().evaluate((line) => { const pre = line.closest("pre"); pre.scrollTop = line.offsetTop - pre.offsetTop - 40; });
+    await shot("chain-later-diff", laterDiff);
+    await press(dialog.getByRole("button", { name: w.keep1, exact: true }));
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(report.writes.filter((x) => x.tag === tag && /\/api\/widgets\/city\/(versions\/2\/trial|enable)$/.test(x.path)).length, 1,
+      `${tag}: only version 1's enable: nothing tried or enabled for version 2 by itself`);
+    check(`${tag}: a later chain's Chinese values, changes and definition lines drawn in a face that has them`);
 
     // Settings: the chain's run limits, a group of their own.
     await page.locator(".workspace-settings").first().click();
