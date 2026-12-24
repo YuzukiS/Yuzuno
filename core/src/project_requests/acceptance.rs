@@ -8,6 +8,8 @@
 //! Ask stands in Needs you itself), and no follow-up of the user's after its
 //! newest delivery (R-61, progress.rs `round`): a follow-up takes back what
 //! came before it, and only a new delivery, never a reply, brings it back.
+//! One that closed on its own (R-124, closing.rs) needs nothing of the user
+//! and is left out, as its page shows it done.
 //! Read each time, never stored: a stage report, an executor's interim result
 //! or reading a report changes none of it; confirming it, or following it up,
 //! takes it out; anything delivered after a confirmation (a card's task that
@@ -116,7 +118,10 @@ fn waiting(db: &Connection, project: &str) -> Result<Vec<(Request, progress::Sta
     for request in candidates(db, project)? {
         let standing = progress::standing(db, &request.id, request.confirmed_at.as_deref())?;
         if let (None, own) = hold(db, project, &request, &standing, &mut ties)? {
-            found.push((request, standing, own));
+            // Closed on its own (R-124): done, as its page shows it.
+            if super::closing::closable(db, &request, &standing)?.is_none() {
+                found.push((request, standing, own));
+            }
         }
     }
     Ok(found)

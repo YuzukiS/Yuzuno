@@ -553,7 +553,7 @@ fn round(db: &Connection, request: &str, rows: &[RouteRow], count: usize) -> Res
 /// `answerOnly`, R-86 ③), by number: a note so declared names them in
 /// `replyTo`. Such a follow-up takes back nothing the request delivered
 /// before it; one the front desk answered otherwise, or not yet, still does.
-fn answered_only(db: &Connection, request: &str) -> Result<Vec<i64>> {
+pub(super) fn answered_only(db: &Connection, request: &str) -> Result<Vec<i64>> {
     Ok(db
         .prepare_cached(
             "SELECT DISTINCT j.value FROM project_request_notes n, json_each(n.reply_to) j
@@ -638,7 +638,7 @@ pub(super) fn task_key(db: &Connection, task: &str) -> String {
 /// confirmation, or, for one settled before this Core first asked for
 /// confirmations, that time (`CONFIRM_FROM`), whichever is later. All are
 /// model::now()'s, compared as text as `lines` are.
-fn confirmed_since(db: &Connection, confirmed: Option<&str>) -> Result<Option<String>> {
+pub(super) fn confirmed_since(db: &Connection, confirmed: Option<&str>) -> Result<Option<String>> {
     let from: Option<String> = db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [CONFIRM_FROM], |r| r.get(0)).optional()?;
     Ok(from.into_iter().chain(confirmed.map(str::to_owned)).max())
 }
@@ -765,4 +765,15 @@ pub(super) fn card_states(db: &Connection, tasks: &[String]) -> Result<Vec<CardS
         states.push(CardState { id: id.clone(), delivered: task.delivered(), key: task.key, status: task.status, reviewer });
     }
     Ok(states)
+}
+
+/// A card's task as a request's closing weighs it (R-124, closing.rs): None
+/// when Core has no such task; else when it delivered, as `standing` counts
+/// it (`delivered_at`), or None while it has not.
+pub(super) fn delivered_of(db: &Connection, id: &str) -> Result<Option<Option<String>>> {
+    let Some(task) = task(db, id)? else { return Ok(None) };
+    if !task.delivered() {
+        return Ok(Some(None));
+    }
+    Ok(Some(delivered_at(db, id, &task)?))
 }

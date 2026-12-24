@@ -195,6 +195,9 @@ async fn a_settled_request_is_one_item_in_needs_you_until_the_user_confirms_it()
 #[tokio::test]
 async fn a_follow_up_takes_back_what_was_delivered_until_something_new_is() {
     let lab = lab();
+    // As a request answered before this Core closed answers on its own (R-124; route_close_tests has the rule since).
+    lab.ws.store.db.write().unwrap().execute("UPDATE workspace_meta SET value='9999-12-31T00:00:00Z' WHERE key=?1",
+        [crate::project_requests::closing::AUTO_FROM]).unwrap();
     let n = lab.say("导出 CSV", "m1").await;
     lab.words_reached();
     let routes = vec![to_agent("导出代码", "lead", "开发")];

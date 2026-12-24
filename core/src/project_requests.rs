@@ -11,6 +11,7 @@
 //! (reassign.rs), and the user alone confirms a request done (`confirm`,
 //! YN-184).
 mod acceptance;
+mod closing;
 pub(crate) mod conversation;
 mod front_desk;
 mod owed;
@@ -19,6 +20,7 @@ mod progress;
 mod reassign;
 pub(crate) mod receipt;
 pub(crate) mod routes;
+pub(crate) mod settings;
 mod split;
 mod suggested;
 mod updates;
@@ -158,6 +160,10 @@ pub(crate) fn migrate(db: &Connection) -> Result<()> {
     // (YN-184), kept once: a request settled before it is done as the rule
     // before made it, with no confirmation written in the user's name.
     db.execute("INSERT OR IGNORE INTO workspace_meta(key,value) VALUES(?1,?2)", params![progress::CONFIRM_FROM, crate::model::now()])?;
+    // When this Workspace's Core first closed requests on its own (R-124), kept once: what was delivered before it
+    // waits for the user as it did (closing.rs).
+    db.execute("INSERT OR IGNORE INTO workspace_meta(key,value) VALUES(?1,?2)", params![closing::AUTO_FROM, crate::model::now()])?;
+    closing::migrate(db)?;
     routes::migrate(db)?;
     pending::migrate(db)
 }
@@ -1173,6 +1179,15 @@ fn view(db: &Connection, project: &str, request: Request, installed: Option<&Ins
         "delivery":delivery(db, &request.id, &request.front_agent_id, &request.message_id, None)?,"replies":replies,
     });
     progress::show(db, project, &request.id, request.n, request.confirmed_at.as_deref(), installed, &mut shown)?;
+    // R-124: done without the user's confirmation when what came needs nothing of theirs; confirmedAt stays theirs.
+    shown["autoClosed"] = Value::Null;
+    if matches!(shown["state"].as_str(), Some("ended" | "answered")) {
+        let standing = progress::standing(db, &request.id, request.confirmed_at.as_deref())?;
+        if let Some(closed) = closing::closed(db, project, &request, &standing, &mut None)? {
+            shown["state"] = json!("done");
+            shown["autoClosed"] = closed.json();
+        }
+    }
     // YN-237 ④: the proposal it was opened from, if one was, and the requests opened from proposals made under it.
     shown["from"] = from_of(db, &request.id)?.map_or(Value::Null, |from| from.json());
     shown["proposals"] = json!(opened_under(db, &request.id)?.iter().map(Opening::json).collect::<Vec<_>>());
