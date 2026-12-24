@@ -23,7 +23,10 @@
 //! version only with the ID of a trial of its very offer.
 //! PR 2-2 adds the transform runner, apart from every widget: the binary
 //! (src/bin/yuzuno-widget-run.rs) and how Core checks and starts it
-//! (runner.rs). Transforms are open on no platform, and nothing runs it.
+//! (runner.rs). PR 2-4 lets a spec 2 definition carry a transform
+//! (transform.rs): drafted and shown with its code, tried only with the
+//! user's confirmation of that very code, and run with the fields it names
+//! alone. Transforms are open on no platform, so none is tried or run.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -67,6 +70,7 @@ mod secrets;
 mod spec;
 pub(crate) mod store;
 pub(crate) mod tools;
+mod transform;
 
 #[cfg(test)]
 mod authorize_tests;
@@ -86,6 +90,8 @@ mod spec_tests;
 mod tests;
 #[cfg(test)]
 mod tools_tests;
+#[cfg(test)]
+mod transform_tests;
 
 pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;

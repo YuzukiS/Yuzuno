@@ -358,7 +358,7 @@ fn c1_a_chain_parses_and_each_refusal_has_its_code() {
     }
     let mut transform = chain();
     transform["transform"] = json!({"code": "return 1"});
-    assert_eq!(refusal(&transform), "transform", "no code runs");
+    assert_eq!(refusal(&transform), "transform", "a transform names its lang, fields and code");
     // Eight inputs of 128 bytes could be 3 kB once each byte is %XX.
     let mut long = chain();
     let mut query = Vec::new();
@@ -974,42 +974,46 @@ impl Lab {
     }
 }
 
-/// The lead's review of #1227 ②: a spec 2 definition with a transform is
-/// one a later Core reads, not a bad one. Drafting still refuses it. Enabled
-/// by a later Core before a rollback to this one, it pauses as failing at
-/// its first run (`spec_unsupported`), sending nothing and keeping its last
-/// good read; no later look starts it, and resuming or trying it is refused.
-/// A transform that no Core keeps (on spec 1, not an object, or with the
-/// rest of its definition refused) is a definition refused as it is: tried
-/// again after a minute (`core_error`), never taken for a later one.
+/// The lead's review of #1227 ②, as PR 2-4 reads it (design r2 §4.10, X9):
+/// a spec 2 definition with a transform is drafted and read, and runs only
+/// where transforms may run. Enabled where they could (here, as a later
+/// Core would have before a rollback, or before the platform was closed),
+/// it pauses as failing at its first run (`transforms_off`), sending
+/// nothing, starting nothing and keeping its last good read; no later look
+/// starts it, and resuming or trying it is refused. A transform no Core
+/// keeps (on spec 1, not an object, or with the rest of its definition
+/// refused) is a definition refused as it is: tried again after a minute
+/// (`core_error`), never taken for a later one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_transform_a_later_core_enabled_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
+async fn a_transform_enabled_where_none_may_run_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
     let lab = lab().await;
-    let transform = json!({"lang": "js", "fields": {"temp": {"path": "/current/temperature_2m"}}, "code": "return {now: fields.temp}"});
-    let later = with(chain(), "/transform", transform.clone());
+    let transform = json!({"lang": "js", "fields": {"temp": {"path": "/current/temperature_2m"}},
+        "code": "function transform({temp}) { return {metrics: [{label: 'Now', value: temp}]}; }"});
+    let coded = with(with(chain(), "/transform", transform.clone()), "/display", json!({}));
     let refused = [
         with(spec_one(), "/transform", transform.clone()),
         with(chain(), "/transform", json!("return 1")),
-        with(later.clone(), "/title", json!("")),
-        with(later.clone(), "/source/url", json!("https://geocode.example.test/v1/forecast?latitude={geo.lat}&longitude={geo.lon}")),
+        with(coded.clone(), "/title", json!("")),
+        with(coded.clone(), "/source/url", json!("https://geocode.example.test/v1/forecast?latitude={geo.lat}&longitude={geo.lon}")),
     ];
 
     let id = lab.draft(chain()).await;
-    let version = lab.kept_and_enabled(&id, later.clone()).await;
+    let version = lab.kept_and_enabled(&id, coded.clone()).await;
     let shown = lab.shown_by_a_later_core(&id).await;
     let sent = lab.server.requests().len();
     let now = Utc::now();
     assert_eq!(lab.run(now).await.len(), 1, "due at once");
     let widget = lab.widget(&id).await;
-    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Failing), Some("spec_unsupported")));
+    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Failing), Some("transforms_off")));
     assert_eq!(widget.grant.as_ref().map(|grant| grant.version), Some(version));
     assert_eq!(lab.server.requests().len(), sent, "nothing sent");
     assert_eq!(lab.snapshot(&id).await.as_ref(), Some(&shown), "its last good read stays");
     assert!(lab.tick(now + Span::days(1)).await.is_empty(), "no later look starts it");
-    assert_eq!(code(&schedule::resume(&lab.ws, &id).await.unwrap_err()), "transform");
-    assert_eq!(code(&schedule::trial(&lab.ws, &id, version, Some(json!({}))).await.unwrap_err()), "transform");
+    assert_eq!(code(&schedule::resume(&lab.ws, &id).await.unwrap_err()), "transforms_off");
+    let offer = lab.offer(&id, version).await.unwrap();
+    assert_eq!(code(&schedule::trial(&lab.ws, &id, version, Some(scope(&offer))).await.unwrap_err()), "transforms_off");
     assert_eq!(lab.server.requests().len(), sent, "nothing sent");
-    // The user's way back: enabling the version this Core reads.
+    // The user's way back: enabling a version that runs no code.
     lab.enable(&id, 1).await.unwrap();
     lab.run(Utc::now()).await;
     assert_eq!((lab.widget(&id).await.state, lab.widget(&id).await.last_error), (State::Active, None));
@@ -1025,12 +1029,10 @@ async fn a_transform_a_later_core_enabled_pauses_at_once_sends_nothing_and_keeps
         schedule::delete(&lab.ws, &id).await.unwrap();
     }
 
-    // As parsing knows them; drafting refuses each.
-    let is_later = |value: &Value| spec::parse(value).unwrap_err().is::<spec::Unsupported>();
-    assert!(is_later(&later));
-    assert_eq!(refusal(&later), "transform");
+    // Drafting keeps a transform and refuses each of the others; none is a later Core's.
+    assert!(spec::parse(&coded).is_ok());
     for value in &refused {
-        assert!(!is_later(value), "{value}");
+        assert!(!spec::parse(value).unwrap_err().is::<spec::Unsupported>(), "{value}");
     }
 }
 
@@ -1229,26 +1231,35 @@ async fn run_limits_are_kept_apart_from_the_limits_and_keep_what_a_later_core_sa
     let lab = lab().await;
     let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
     let (status, read) = call(&app, "GET", "/api/widgets/run-limits", None).await;
-    assert_eq!((status, read), (StatusCode::OK, json!({"version": 0, "maxSteps": 3, "runTimeoutSeconds": 45, "maxRunKiB": 2048})));
+    assert_eq!((status, read), (StatusCode::OK, json!({"version": 0, "maxSteps": 3, "runTimeoutSeconds": 45, "maxRunKiB": 2048,
+        "transforms": "on", "transformMemoryMiB": 64, "transformDeadlineMs": 500, "transformInputKiB": 1024, "transformOutputKiB": 256})));
+    // As 2-1 kept it, with a field of a later Core's beside it.
     lab.ws.stored(|store| Ok(store.db.write()?.execute(
         "INSERT INTO workspace_meta(key,value) VALUES('widgets.runLimits', ?1)",
-        [r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"off"}"#])?)).await.unwrap();
+        [r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"off","transformCpus":2}"#])?)).await.unwrap();
     let (status, read) = call(&app, "GET", "/api/widgets/run-limits", None).await;
-    assert_eq!((status, read["version"].clone(), read["maxSteps"].clone()), (StatusCode::OK, json!(4), json!(2)));
+    assert_eq!((status, read["version"].clone(), read["maxSteps"].clone(), read["transforms"].clone(), read["transformDeadlineMs"].clone()),
+        (StatusCode::OK, json!(4), json!(2), json!("off"), json!(500)));
     for (body, expected) in [
-        (json!({"version": 3, "maxSteps": 4, "runTimeoutSeconds": 45, "maxRunKiB": 2048}), "version_conflict"),
-        (json!({"version": 4, "maxSteps": 6, "runTimeoutSeconds": 45, "maxRunKiB": 2048}), "invalid_input"),
-        (json!({"version": 4, "maxSteps": 4, "runTimeoutSeconds": 45, "maxRunKiB": 2048, "transforms": "on"}), "invalid_input"),
+        (json!({"version": 3, "maxSteps": 4}), "version_conflict"),
+        (json!({"version": 4, "maxSteps": 6}), "invalid_input"),
+        (json!({"version": 4, "transformDeadlineMs": 49}), "invalid_input"),
+        (json!({"version": 4, "transformMemoryMiB": 257}), "invalid_input"),
+        (json!({"version": 4, "transforms": "maybe"}), "invalid_input"),
+        (json!({"version": 4, "transformCpus": 2}), "invalid_input"),
+        (json!({"maxSteps": 4}), "invalid_input"),
     ] {
-        let (_, refused) = call(&app, "PUT", "/api/widgets/run-limits", Some(body)).await;
-        assert_eq!(refused["error"], json!(expected));
+        let (_, refused) = call(&app, "PUT", "/api/widgets/run-limits", Some(body.clone())).await;
+        assert_eq!(refused["error"], json!(expected), "{body}");
     }
+    // A page that knows only 2-1's fields changes none of the others: the switch stays off.
     let (status, saved) = call(&app, "PUT", "/api/widgets/run-limits",
         Some(json!({"version": 4, "maxSteps": 4, "runTimeoutSeconds": 60, "maxRunKiB": 1024}))).await;
-    assert_eq!((status, saved["version"].clone()), (StatusCode::OK, json!(5)));
+    assert_eq!((status, saved["version"].clone(), saved["transforms"].clone()), (StatusCode::OK, json!(5), json!("off")));
     let stored: String = lab.ws.stored(|store| Ok(store.db.read()?.query_row(
         "SELECT value FROM workspace_meta WHERE key='widgets.runLimits'", [], |row| row.get(0))?)).await.unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&stored).unwrap()["transforms"], json!("off"), "a later Core's field is kept");
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!((stored["transforms"].clone(), stored["transformCpus"].clone()), (json!("off"), json!(2)), "a later Core's field is kept");
     let (_, limits) = call(&app, "GET", "/api/widgets/limits", None).await;
     assert_eq!(limits["version"], json!(1), "the limits are their own: only this lab's save");
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;

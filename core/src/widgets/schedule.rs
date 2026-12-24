@@ -23,12 +23,12 @@
 //!   `maxBackoffMinutes`, and one that would fail again pauses the widget as
 //!   failing after `pauseAfterFailures` in a row. A failure keeps the last
 //!   good snapshot. A definition a later Core reads and this one cannot (one
-//!   a newer Core enabled before a rollback: a later spec, or a spec 2 one
-//!   with a transform; spec.rs `Unsupported`) pauses its widget as failing
-//!   at its first run (`spec_unsupported`), sending nothing and running
-//!   nothing, and resuming it is refused (`spec_version`, `transform`) until
-//!   the user enables a version this Core reads. Any other failure Core has before
-//!   reading is tried again after a minute (`core_error`).
+//!   a newer Core enabled before a rollback: a later spec; spec.rs
+//!   `Unsupported`) pauses its widget as failing at its first run
+//!   (`spec_unsupported`), sending nothing and running nothing, and resuming
+//!   it is refused (`spec_version`) until the user enables a version this
+//!   Core reads. Any other failure Core has before reading is tried again
+//!   after a minute (`core_error`).
 //! - **The user's actions.** Enable (at least `minIntervalMinutes`, at most
 //!   `maxActive` active), resume, pause, delete, refresh now and trial are
 //!   the user's alone (routes.rs refuses an Agent's credential). A refresh
@@ -63,17 +63,41 @@
 //!   every step and showed what Home would, with its offer unchanged to its
 //!   end, gives the one-time ID that enables it (guard.rs `TrialBook`); one
 //!   whose offer changed meanwhile is `stale` and gives none.
+//! - **Transforms** (design r2 §4, PR 2-4, transform.rs). A version with one
+//!   runs it only where transforms may run now (transform.rs `Capability`:
+//!   the platform open, the user's switch on, the runner there and trusted),
+//!   checked before anything is read: else a run sends nothing, starts
+//!   nothing and pauses its widget as failing (`transforms_off`, or the
+//!   runner's code), keeping its last good snapshot, and a trial, an enable
+//!   and a resume are refused, while chains and fixed reads go on as ever.
+//!   Once its reads are done a run or a trial waits for one of the runner's
+//!   turns and the runner's file is read and checked; then the run or trial
+//!   guard and the user's switch are read together, in one read of the
+//!   database, and the runner starts with nothing awaited after that read
+//!   (runner.rs `Gate`): a widget paused, enabled again or deleted, a key
+//!   set again, or transforms turned off before it starts nothing. What
+//!   commits after that read is not this check's to stop: a pause or a
+//!   delete aborts the run, killing a runner it started, and a trial's
+//!   result is checked against its offer again (`trial`). A run stopped
+//!   while its transform runs kills the runner (runner.rs `Running`) and
+//!   writes nothing. A trial
+//!   runs the code once, only as its page confirmed it (authorize.rs
+//!   `Confirm`). Turning transforms off pauses every active widget whose
+//!   version runs one, stopping its run; turning them on resumes none
+//!   (`save_run_limits`).
 use super::{
     authorize::{self, Chain, Tried},
     chain::{self, Fault, Values},
     fetch::{Class, Failure, Plan, Reader, Reading},
     guard::{self, Stop, TrialBook},
     limits::{self, Limits, RunLimits},
-    map,
+    map::{self, Mapped},
     quota_source::{self, Shown},
-    secrets::Keys,
-    spec::{self, Spec},
-    store::{self, Authorization, Grant, OnFailure, Outcome, Paused, Run, State, Then, Trigger, Widget},
+    runner::{self, Gate, ProcessRunner, Runner},
+    secrets::{Keys, Redactor},
+    spec::{self, Spec, Transform},
+    store::{self, Authorization, Grant, OnFailure, Outcome, Paused, Point, Run, State, Then, Trigger, Widget},
+    transform::{self, Capability, Closed, Failed},
 };
 use crate::workspace::Workspace;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -135,6 +159,13 @@ pub(crate) struct Service {
     /// How many times a run used a step's cached values, for a test.
     #[cfg(test)]
     pub(crate) cache_hits: std::sync::atomic::AtomicUsize,
+    /// What runs transforms: the runner process this Core was given
+    /// (runner.rs `ProcessRunner::from_env`), or a test's stand-in.
+    runner: OnceLock<Arc<dyn Runner>>,
+    /// While set, a test's Core takes its platform as open for transforms;
+    /// nothing in a build that is not a test's opens one.
+    #[cfg(test)]
+    pub(crate) open: std::sync::atomic::AtomicBool,
 }
 
 /// A test's hold at one step: Core says it `reached` it, then waits for `go`.
@@ -233,6 +264,40 @@ impl Service {
         }
         #[cfg(not(test))]
         let _ = at;
+    }
+
+    /// What runs this Core's transforms.
+    fn runner(&self) -> Arc<dyn Runner> {
+        self.runner.get_or_init(|| Arc::new(ProcessRunner::from_env())).clone()
+    }
+
+    /// A test's runner, set before anything runs a transform.
+    #[cfg(test)]
+    pub(crate) fn use_runner(&self, runner: Arc<dyn Runner>) {
+        assert!(self.runner.set(runner).is_ok(), "a test sets its runner once, before anything runs a transform");
+    }
+
+    /// Whether transforms are open on this Core's platform (runner.rs
+    /// `TRANSFORM_PLATFORMS`).
+    fn platform_open(&self) -> bool {
+        #[cfg(test)]
+        if self.open.load(std::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
+        runner::platform_open()
+    }
+
+    /// Whether a transform may run now with `run_limits` (design r2 §4.10):
+    /// the first of the platform, the user's switch and the runner's check
+    /// that fails. A platform not open checks nothing more.
+    pub(crate) async fn transforms(&self, run_limits: &RunLimits) -> Result<(), Closed> {
+        if !self.platform_open() {
+            return Err(Closed::Unsupported);
+        }
+        if !run_limits.transforms_on() {
+            return Err(Closed::Off);
+        }
+        self.runner().check().await.map_err(Closed::Runner)
     }
 
     /// The run of a widget going now.
@@ -469,6 +534,37 @@ fn announce(ws: &Workspace) {
     let _ = ws.changes.send(json!({"type": "workspace.changed", "scope": "widgets"}));
 }
 
+/// Whether a transform may run now (`Service::transforms`), with the user's
+/// run limits as they are.
+async fn transforms_now(ws: &Arc<Workspace>) -> Result<(), Closed> {
+    if !ws.widgets.platform_open() {
+        return Err(Closed::Unsupported);
+    }
+    match ws.stored(|store| limits::run_limits(&*store.db.read()?)).await {
+        Ok(run_limits) => ws.widgets.transforms(&run_limits).await,
+        // Not read: as off, which runs nothing.
+        Err(_) => Err(Closed::Off),
+    }
+}
+
+/// What the list and an Agent read of transforms (design r2 §4.10, §5.5).
+pub(crate) async fn capability(ws: &Arc<Workspace>) -> Capability {
+    transforms_now(ws).await.err().map_or(Capability::Ready, |closed| closed.capability())
+}
+
+/// Refused with `closed`'s code when version `version` of `widget_id`
+/// runs a transform: drafted and shown, it is neither enabled nor resumed
+/// while none may run. A version not there or not read is left to the
+/// caller's own refusal.
+fn runs_code_only_if(db: &rusqlite::Connection, widget_id: &str, version: i64, closed: Option<&Closed>) -> Result<()> {
+    let Some(closed) = closed else { return Ok(()) };
+    let Some(stored) = store::version(db, widget_id, version)? else { return Ok(()) };
+    if spec::parse(&stored.spec).is_ok_and(|spec| spec.transform.is_some()) {
+        return Err(closed.refusal(&format!("version {version} of widget {widget_id}")));
+    }
+    Ok(())
+}
+
 /// An active widget with what its schedule needs.
 struct Due {
     widget: Widget,
@@ -578,6 +674,8 @@ struct Prepared {
     spec: Spec,
     failures: i64,
     previous: Option<Value>,
+    /// The run's grant's history, for a transform that takes it.
+    history: Vec<Point>,
     limits: Limits,
     run_limits: RunLimits,
     reads: Reads,
@@ -613,16 +711,23 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         } else {
             Reads::Request(authorize::refresh(&db, &keys, &widget).map(Box::new))
         };
+        let history = if spec.transform.is_some() { store::grant_history(&db, &run_grant)? } else { Vec::new() };
         Ok((current, Ready::Run(Box::new(Prepared {
             spec,
             failures: widget.failures,
             previous: store::snapshot(&db, &id)?.map(|snapshot| snapshot.body),
+            history,
             limits: limits::get(&db)?,
             run_limits: limits::run_limits(&db)?,
             reads,
         }))))
     })
     .await;
+    // A version with a transform reads nothing while none may run (design r2 §4.10).
+    let closed = match &prepared {
+        Ok((true, Ready::Run(prepared))) if prepared.spec.transform.is_some() => ws.widgets.transforms(&prepared.run_limits).await.err(),
+        _ => None,
+    };
     // `sent`: it read with its grant's keys (not a usage widget's readings).
     let (outcome, then, points, sent) = match prepared {
         Err(error) => {
@@ -639,6 +744,12 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
             eprintln!("Home widget {}: its definition is one a later Core reads, not this one; paused", run.widget_id);
             let then = Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) };
             (Outcome::Failed { reason: SPEC_UNSUPPORTED.into() }, then, 0, false)
+        }
+        // It sends nothing and starts nothing, and pauses as failing, keeping its last good snapshot.
+        Ok((true, Ready::Run(_))) if closed.is_some() => {
+            let reason = closed.as_ref().map_or(transform::OFF, Closed::code);
+            let then = Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) };
+            (Outcome::Failed { reason: reason.into() }, then, 0, false)
         }
         Ok((true, Ready::Run(prepared))) => {
             let points = prepared.limits.history_points as usize;
@@ -711,45 +822,51 @@ enum Ending {
     Stopped { stop: Stop, step: Option<String> },
 }
 
-/// The run guard for the step `read` of `run` (guard.rs `run`), read each
-/// time it is called.
-fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
-    let (ws, id, grant, epoch) = (ws.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
-    let (slots, host) = (read.slots(), read.host().to_owned());
+/// A run or trial guard (guard.rs) as one read of the database: what a
+/// `Check` asks each time it is called, and what a transform's gate asks
+/// with the user's switch in the same read.
+type Guard = Arc<dyn Fn(&rusqlite::Connection) -> Result<(), Stop> + Send + Sync>;
+
+/// `guard`, read each time the check is called.
+fn checked(ws: &Arc<Workspace>, guard: Guard) -> Check {
+    let ws = ws.clone();
     Arc::new(move || {
-        let (ws, id, grant, slots, host) = (ws.clone(), id.clone(), grant.clone(), slots.clone(), host.clone());
-        async move {
-            let keys = Keys::of(&ws.data_dir);
-            ws.stored(move |store| Ok(guard::run(&*store.db.read()?, &keys, &id, &grant, epoch, &slots, &host))).await
-                .unwrap_or(Err(Stop::Core))
-        }
-        .boxed()
+        let (ws, guard) = (ws.clone(), guard.clone());
+        async move { ws.stored(move |store| Ok(guard(&*store.db.read()?))).await.unwrap_or(Err(Stop::Core)) }.boxed()
     })
 }
 
-/// The trial guard for the step `read` (guard.rs `trial`), read each time it
-/// is called.
+/// The run guard for the step `read` of `run` (guard.rs `run`).
+fn run_guard(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Guard {
+    let (data_dir, id, grant, epoch) = (ws.data_dir.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+    let (slots, host) = (read.slots(), read.host().to_owned());
+    Arc::new(move |db| guard::run(db, &Keys::of(&data_dir), &id, &grant, epoch, &slots, &host))
+}
+
+/// The trial guard for the step `read` (guard.rs `trial`).
+fn trial_guard(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Guard {
+    let (data_dir, id, account, slots) = (ws.data_dir.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
+    Arc::new(move |db| guard::trial(db, &Keys::of(&data_dir), &id, version, &account, &slots))
+}
+
+/// The run guard for the step `read` of `run`, read each time it is called.
+fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
+    checked(ws, run_guard(ws, run, read))
+}
+
+/// The trial guard for the step `read`, read each time it is called.
 fn trial_check(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Check {
-    let (ws, id, account, slots) = (ws.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
-    Arc::new(move || {
-        let (ws, id, account, slots) = (ws.clone(), id.clone(), account.clone(), slots.clone());
-        async move {
-            let keys = Keys::of(&ws.data_dir);
-            ws.stored(move |store| Ok(guard::trial(&*store.db.read()?, &keys, &id, version, &account, &slots))).await
-                .unwrap_or(Err(Stop::Core))
-        }
-        .boxed()
-    })
+    checked(ws, trial_guard(ws, widget_id, version, account, read))
 }
 
 /// A run's reads, in order, under its grant (design r2 §3): each URL takes
 /// what the steps before it kept, and each request and each use of cached
 /// values is checked right before (guard.rs). A spec 2 run reads at most
 /// `maxSteps` steps and `maxRunKiB` of answers in all; its caller bounds its
-/// time. The source's answer and when it came, or how the run ended short
-/// of one.
+/// time. The source's answer, when it came and the values the steps before
+/// it kept, or how the run ended short of one.
 async fn read_chain(ws: &Arc<Workspace>, run: &Run, chain: &Chain, limits: &Limits, run_limits: &RunLimits)
-    -> Result<(Reading, DateTime<Utc>), Ending> {
+    -> Result<(Reading, DateTime<Utc>, Values), Ending> {
     if chain.chained && chain.reads.len() > run_limits.max_steps as usize {
         return Err(Ending::Failed { fault: Fault::Steps, step: None, at: Utc::now(), request: None });
     }
@@ -791,7 +908,7 @@ async fn read_chain(ws: &Arc<Workspace>, run: &Run, chain: &Chain, limits: &Limi
             return Err(failed(Fault::RunTooLarge, at));
         }
         if i == last {
-            return Ok((reading, at));
+            return Ok((reading, at, kept));
         }
         read.keep_from(&reading.body, &mut kept).map_err(|fault| failed(fault, at))?;
         if let Some((key, minutes)) = cache {
@@ -802,7 +919,7 @@ async fn read_chain(ws: &Arc<Workspace>, run: &Run, chain: &Chain, limits: &Limi
 }
 
 async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Outcome, Then) {
-    let Prepared { spec, failures, previous, limits, run_limits, reads } = prepared;
+    let Prepared { spec, failures, previous, history, limits, run_limits, reads } = prepared;
     let minutes = interval(&spec, &limits);
     // After a good read of a slot, the next slot; a refresh keeps the slot due.
     let next_due = || (run.trigger != Trigger::Manual).then(|| parse(&run.slot))
@@ -842,7 +959,7 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
     } else {
         read.await
     };
-    let (reading, at) = match ended {
+    let (reading, at, kept) = match ended {
         Ok(ended) => ended,
         // Not sent: the request waits until then, as its source asked.
         Err(Ending::Gated { until, step }) => {
@@ -864,14 +981,105 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
             return (outcome, then);
         }
     };
-    match map::map(&spec.display, &reading.body, previous.as_ref()) {
-        Err(failure) => {
-            let then = OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() };
-            (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
-        }
-        Ok(mapped) => {
+    let Some(code) = &spec.transform else {
+        return match map::map(&spec.display, &reading.body, previous.as_ref()) {
+            Err(failure) => {
+                let then = OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() };
+                (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
+            }
+            Ok(mapped) => {
+                (Outcome::Ok { observed_at: reading.observed_at, body: mapped.body, point: mapped.point }, Then { next_due: next_due(), failure: None })
+            }
+        };
+    };
+    let guard = run_guard(ws, run, &chain.reads[chain.reads.len() - 1]);
+    let taken = Taken { answer: &reading.body, kept: &kept, history: &history, points: limits.history_points as usize };
+    match transformed(ws, code, taken, previous.as_ref(), &run_limits, &chain.redactor(), guard).await {
+        Transformed::Shown(_, mapped) => {
             (Outcome::Ok { observed_at: reading.observed_at, body: mapped.body, point: mapped.point }, Then { next_due: next_due(), failure: None })
         }
+        Transformed::Stopped(Stop::Superseded) => (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default()),
+        Transformed::Stopped(Stop::Key(failure)) => failed(&Fault::Read(failure), None, Utc::now()),
+        Transformed::Stopped(Stop::Core) => core_error(),
+        // A run keeps the code alone, never the detail (design r2 §4.8).
+        Transformed::Failed(failed) => {
+            let then = match failed.class() {
+                runner::Class::Pause => OnFailure::Pause(Paused::Failing),
+                runner::Class::Temporary | runner::Class::Permanent => {
+                    OnFailure::Permanent { at: later(Utc::now()).to_rfc3339(), pause_after: limits.pause_after_failures.into() }
+                }
+            };
+            (Outcome::Failed { reason: failed.code().into() }, Then { next_due: None, failure: Some(then) })
+        }
+    }
+}
+
+/// What a transform's input is taken from (transform.rs `input`): the
+/// source's answer as read, the values the steps kept, and the grant's
+/// history, of which it takes the newest `points`.
+struct Taken<'a> {
+    answer: &'a Value,
+    kept: &'a Values,
+    history: &'a [Point],
+    points: usize,
+}
+
+/// How a transform ended.
+enum Transformed {
+    /// What it returned, redacted, and what Home shows of it.
+    Shown(Value, Mapped),
+    Failed(Failed),
+    /// The run or trial guard, checked right before it would start, stopped
+    /// it: nothing started.
+    Stopped(Stop),
+}
+
+/// Runs `transform` on what a run or a trial read (transform.rs `input`)
+/// once the runner has a turn for it and its file is checked, if `guard`,
+/// the run or trial guard, and the user's switch, read together in one read
+/// of the database, let it start then (runner.rs `Gate`); and checks what
+/// it returned (transform.rs `shown`), each metric with its value in
+/// `previous`.
+async fn transformed(ws: &Arc<Workspace>, transform: &Transform, taken: Taken<'_>, previous: Option<&Value>, run_limits: &RunLimits,
+    redactor: &Redactor, guard: Guard) -> Transformed {
+    let input = match transform::input(transform, taken.answer, taken.kept, taken.history, taken.points, run_limits.max_input_bytes()) {
+        Ok(input) => input,
+        Err(failed) => return Transformed::Failed(failed),
+    };
+    let request = runner::Request { code: transform.code.clone(), input, limits: run_limits.transform() };
+    // How the check right before the start stopped it, if it did.
+    let stopped = Arc::new(Mutex::new(None));
+    let gate: Gate<'static> = {
+        let (stopped, ws) = (stopped.clone(), ws.clone());
+        async move {
+            // The guard and the switch as they are now, in one read of the
+            // database; the runner starts with nothing awaited after it.
+            let now = ws.stored(move |store| {
+                let db = store.db.read()?;
+                Ok((guard(&db), limits::run_limits(&db).is_ok_and(|run_limits| run_limits.transforms_on())))
+            })
+            .await;
+            let shut = match now {
+                Ok((Err(stop), _)) => Transformed::Stopped(stop),
+                Ok((Ok(()), true)) => return true,
+                // Turned off since this run or trial began, or not read: it starts nothing.
+                Ok((Ok(()), false)) => Transformed::Failed(Failed::Off),
+                Err(_) => Transformed::Stopped(Stop::Core),
+            };
+            *stopped.lock().unwrap() = Some(shut);
+            false
+        }
+        .boxed()
+    };
+    ws.widgets.gap("transform").await;
+    let runner = ws.widgets.runner();
+    match runner.run(&request, gate).await {
+        Ok(Some(output)) => match transform::shown(&output, previous, redactor, request.limits.max_output_bytes as usize) {
+            Ok((output, mapped)) => Transformed::Shown(output, mapped),
+            Err(failed) => Transformed::Failed(failed),
+        },
+        Ok(None) => stopped.lock().unwrap().take().unwrap_or(Transformed::Stopped(Stop::Superseded)),
+        Err(failure) => Transformed::Failed(Failed::Runner(failure)),
     }
 }
 
@@ -942,11 +1150,19 @@ pub(crate) struct Trial {
     pub(crate) observed_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<Value>,
-    /// What Home would show, or why it could not (`mapping_*`).
+    /// What Home would show, or why it could not (`mapping_*`,
+    /// `transform_*`, `runner_*`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) snapshot: Option<Value>,
+    /// What the transform returned, redacted, when it returned an output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) error: Option<String>,
+    /// What the engine or the runner said of a transform's failure, redacted,
+    /// at most 200 characters: for the trial's page alone, never kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) detail: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) retry_at: Option<String>,
     /// A usage widget's trial woke the quota reader for what it found missing
@@ -990,7 +1206,9 @@ impl Trial {
             observed_at: None,
             answer: None,
             snapshot: None,
+            output: None,
             error: Some(error),
+            detail: None,
             retry_at,
             reading: false,
             steps,
@@ -1002,9 +1220,12 @@ impl Trial {
 
 /// The user's one read of a version, checked before anything is resolved
 /// or sent (authorize.rs `trial`, with `asked`, the trial's body, for a spec
-/// 2 version), and each step again right before it is sent. Refused while
-/// the version is being tried (`trial_running`), within the cooldown of its
-/// last trial (`cooldown`) and before a wait its source asked for
+/// 2 version), and each step again right before it is sent. A version with
+/// a transform is tried only while transforms may run (`transforms_off`,
+/// `runner_*`), and only as its page confirmed its code (authorize.rs
+/// `Confirm`), checked in that order (design r2 §5.2, steps 4–5). Refused
+/// while the version is being tried (`trial_running`), within the cooldown
+/// of its last trial (`cooldown`) and before a wait its source asked for
 /// (`rate_limited`). It never reads or keeps a cached value.
 pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, asked: Option<Value>) -> Result<Trial> {
     let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
@@ -1012,15 +1233,22 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, as
         let db = store.db.read()?;
         let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
         let tried = if spec::parse(&stored.spec)?.is_quota() {
-            let (spec, scope) = authorize::asked(&db, &keys, &id, version, asked.as_ref())?;
-            (spec, None, scope)
+            let (spec, scope, confirm) = authorize::asked(&db, &keys, &id, version, asked.as_ref())?;
+            (spec, None, scope, confirm)
         } else {
-            let Tried { spec, chain, scope } = authorize::trial(&db, &keys, &id, version, asked.as_ref())?;
-            (spec, Some(chain), scope)
+            let Tried { spec, chain, scope, confirm } = authorize::trial(&db, &keys, &id, version, asked.as_ref())?;
+            (spec, Some(chain), scope, confirm)
         };
         Ok((tried, limits::get(&db)?, limits::run_limits(&db)?))
     })
     .await?;
+    let (spec, chain, scope, confirm) = tried;
+    if spec.transform.is_some() {
+        if let Err(closed) = ws.widgets.transforms(&run_limits).await {
+            return Err(closed.refusal(&format!("version {version} of widget {widget_id}")));
+        }
+        confirm.context("code_not_confirmed: a trial of code names the offer it shows")?.check(widget_id)?;
+    }
     let _trying = {
         let mut inner = ws.widgets.inner.lock().unwrap();
         let key = (widget_id.to_owned(), version);
@@ -1035,7 +1263,6 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, as
         inner.trying.insert(key.clone());
         Trying { service: ws.widgets.clone(), key }
     };
-    let (spec, chain, scope) = tried;
     let mut tried = match chain {
         None => usage_trial(ws, spec).await?,
         Some(chain) => {
@@ -1119,12 +1346,40 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
             return Ok(ended(steps, Fault::RunTooLarge.code(), None));
         }
         if i == last {
-            let mapped = map::map(&spec.display, &reading.body, None);
+            let Some(code) = &spec.transform else {
+                let mapped = map::map(&spec.display, &reading.body, None);
+                return Ok(Trial {
+                    ok: true,
+                    observed_at: Some(reading.observed_at),
+                    snapshot: mapped.as_ref().ok().map(|mapped| mapped.body.clone()),
+                    output: None,
+                    error: mapped.err().map(|failure| failure.code().to_owned()),
+                    detail: None,
+                    answer: Some(reading.body),
+                    retry_at: None,
+                    reading: false,
+                    steps,
+                    trial_id: None,
+                    stale: false,
+                });
+            };
+            // A trial reads under no grant: its transform has no history.
+            let (guard, redactor) = (trial_guard(ws, widget_id, version, account, read), chain.redactor());
+            let taken = Taken { answer: &reading.body, kept: &kept, history: &[], points: 0 };
+            let (snapshot, output, error, detail) = match transformed(ws, code, taken, None, run_limits, &redactor, guard).await {
+                Transformed::Shown(output, mapped) => (Some(mapped.body), Some(output), None, None),
+                Transformed::Failed(failed) => (None, None, Some(failed.code().to_owned()), failed.detail(&redactor)),
+                Transformed::Stopped(Stop::Core) => return Ok(Trial::failed("core_error".into(), None, steps)),
+                // The version or a key changed since the trial began: nothing started.
+                Transformed::Stopped(_) => return Ok(Trial { stale: true, ..Trial::failed("offer_changed".into(), None, steps) }),
+            };
             return Ok(Trial {
                 ok: true,
                 observed_at: Some(reading.observed_at),
-                snapshot: mapped.as_ref().ok().map(|mapped| mapped.body.clone()),
-                error: mapped.err().map(|failure| failure.code().to_owned()),
+                snapshot,
+                output,
+                error,
+                detail,
                 answer: Some(reading.body),
                 retry_at: None,
                 reading: false,
@@ -1159,7 +1414,9 @@ async fn usage_trial(ws: &Arc<Workspace>, spec: Spec) -> Result<Trial> {
             observed_at: Some(shown.observed_at),
             answer: Some(json!({"accounts": accounts})),
             snapshot: Some(shown.body),
+            output: None,
             error: None,
+            detail: None,
             retry_at: None,
             reading,
             steps: Vec::new(),
@@ -1179,11 +1436,14 @@ async fn usage_trial(ws: &Arc<Workspace>, spec: Spec) -> Result<Trial> {
 pub(crate) async fn enable(ws: &Arc<Workspace>, widget_id: &str, version: i64, hash: String, targets: Vec<String>, account: String,
     flow_digest: Option<String>, trial_id: Option<String>) -> Result<Grant> {
     let (id, keys, service) = (widget_id.to_owned(), Keys::of(&ws.data_dir), ws.widgets.clone());
+    let closed = transforms_now(ws).await.err();
     let (grant, epoch) = ws.stored(move |store| {
         let db = store.db.write()?;
         let limits = limits::get(&db)?;
         let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
         let spec = spec::parse(&stored.spec)?;
+        // Before its trial's ID is taken: one refused here may enable it once transforms may run.
+        runs_code_only_if(&db, &id, version, closed.as_ref())?;
         ensure!(spec.interval_minutes >= limits.min_interval_minutes,
             "interval: version {version} reads every {} minutes; the shortest the limits allow is {}", spec.interval_minutes,
             limits.min_interval_minutes);
@@ -1216,8 +1476,14 @@ fn within_active(db: &rusqlite::Connection, widget_id: &str, limits: &Limits) ->
 /// with changed (authorize.rs `resume`), within `maxActive`.
 pub(crate) async fn resume(ws: &Arc<Workspace>, widget_id: &str) -> Result<bool> {
     let (id, keys) = (widget_id.to_owned(), Keys::of(&ws.data_dir));
+    let closed = transforms_now(ws).await.err();
     let (resumed, epoch) = ws.stored(move |store| {
         let db = store.db.write()?;
+        if let Some(widget) = store::widget(&db, &id)?.filter(|widget| widget.state == State::Paused) {
+            if let Some(grant) = &widget.grant {
+                runs_code_only_if(&db, &id, grant.version, closed.as_ref())?;
+            }
+        }
         within_active(&db, &id, &limits::get(&db)?)?;
         let resumed = authorize::resume(&db, &keys, &id)?;
         Ok((resumed, epoch_of(&db, &id)?))
@@ -1242,6 +1508,38 @@ pub(crate) async fn pause(ws: &Arc<Workspace>, widget_id: &str) -> Result<bool> 
     ws.widgets.cancel_before(widget_id, epoch);
     announce(ws);
     Ok(paused)
+}
+
+/// The user's run limits, saved with the fields a page changes
+/// (limits.rs `changed_run_limits`). With transforms off, every active
+/// widget whose version runs one pauses at once as failing
+/// (`transforms_off`), and the run it has going stops, killing its runner;
+/// turning them on again resumes none: the user resumes each, which checks
+/// the runner and the keys again (design r2 §4.10).
+pub(crate) async fn save_run_limits(ws: &Arc<Workspace>, changes: serde_json::Map<String, Value>) -> Result<RunLimits> {
+    let (saved, paused) = ws.stored(move |store| {
+        let db = store.db.write()?;
+        let saved = limits::save_run_limits(&db, limits::changed_run_limits(&db, &changes)?)?;
+        let mut paused = Vec::new();
+        if !saved.transforms_on() {
+            for widget in store::list(&db)?.into_iter().filter(|widget| widget.state == State::Active) {
+                let Some(grant) = &widget.grant else { continue };
+                let runs_code = store::version(&db, &widget.id, grant.version)?
+                    .is_some_and(|version| spec::parse(&version.spec).is_ok_and(|spec| spec.transform.is_some()));
+                if runs_code && store::pause_failing(&db, &widget.id, transform::OFF)? {
+                    paused.push((widget.id.clone(), epoch_of(&db, &widget.id)?));
+                }
+            }
+        }
+        Ok((saved, paused))
+    })
+    .await?;
+    for (id, epoch) in &paused {
+        ws.widgets.cancel_before(id, *epoch);
+    }
+    ws.widgets.wake.notify_one();
+    announce(ws);
+    Ok(saved)
 }
 
 /// The user deletes a widget with everything kept of it; its keys stay.

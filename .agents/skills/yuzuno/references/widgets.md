@@ -20,7 +20,7 @@ After a draft, tell the user what it is, that it waits on Home, and what enablin
 - **Source `quota`.** `show` lists `claude`, `codex` and `deepseek`, each at most once, and the display is `{"quota": "weekLeft"}`. It has no URL, headers or keys. It reads no more often than the quota reader, every 5 minutes. Enabling it grants every account Core lists in those scopes at that moment, a DeepSeek key kept in 1Password never among them. The user confirms that whole list and does not pick accounts one by one. An account added later is neither read nor shown for the widget until the user enables a version again.
 - **Display.** `metrics` are 1 to 6 values. Each has a `label` and a JSON Pointer `path` into the answer, with an optional `unit` and `decimals`. `history` keeps one value's recent points. `line` draws `x` against `y`.
 - **Personal values.** A location or an account in a URL is the user's: use what the user asked for, and nothing from elsewhere.
-- **Reading widgets.** `widget_get` shows each widget's state and codes, and each version's author and `needs`. It shows a version's definition, its digest and its steps' paths only if you wrote it. Its list says which specs this Core reads (`capabilities.specs`).
+- **Reading widgets.** `widget_get` shows each widget's state and codes, and each version's author and `needs`. It shows a version's definition, its digest and its steps' paths only if you wrote it. Its list says which specs this Core reads (`capabilities.specs`) and whether a transform can run here (`capabilities.transforms`).
 
 ## Reads chained on one host (spec 2)
 
@@ -31,7 +31,7 @@ Some values take two reads: a city's coordinates, then the weather there. Spec 2
 - **Placeholders.** A later step's URL takes an input or a kept value only as a query parameter's whole value: `name={city}`, `latitude={geo.lat}`. Never in the host, the path, a parameter's name, part of a value or a header (`url`, `header`). A value is sent percent-encoded, so it never changes the URL's shape.
 - **Same host only** (`flow`). A kept value goes only to a step on the very host it came from, through any steps between. Two hosts both granted are never a way to pass a value between them. An input may go to any step.
 - **Every value kept is sent** (`unused_step`), and the longest the URL could be once written is at most 2048 bytes (`url_too_long`).
-- **No code runs.** A `transform` is refused. What Home shows comes from the source's answer through `display`, as in spec 1.
+- **What Home shows** comes from the source's answer through `display`, as in spec 1, unless the definition has a `transform` (below).
 - **Each run is bounded** by the user's run limits: at most 3 reads unless the user allows up to 5, 45 seconds and 2 MiB in all. A step's failure is named after it, such as `http_500@geo`.
 - **The user tries every step.** Home shows each step's host, path and parameters, and the requests it makes; a trial reads each step once, and only a trial that read every step enables the version. You cannot try or enable it.
 
@@ -40,6 +40,16 @@ A definition that would send a value elsewhere is refused when you draft it, for
 ```text
 flow: geo.lat comes from geo.example.com and is never sent to api.weather.example.com: a value goes back only to the host it came from, even when both hosts are granted
 ```
+
+## Code that works out what Home shows (spec 2 `transform`)
+
+Some values take arithmetic a mapping cannot do, such as the low and high of a week of prices. A spec 2 definition may give a `transform` instead of a mapping:
+
+- **`transform`.** `lang` is `js`. `code` (1 byte to 32 KiB) defines `function transform(input)`. `fields` names the 1 to 16 values `input` holds, each by a name (`a-z`, `0-9`, `_`): `{"path": "/prices"}` from the source's answer (`null` where the answer has none), `{"keep": "coin.id"}` a value a step before kept, or `{"history": true}` the widget's recent points as `[observedAt, value]`, oldest first. The code is given these and nothing else: no URL, header, key, other answer or other widget.
+- **`display` is `{}`.** The code returns what Home shows: `metrics`, 1 to 6 of `{label, value, unit, decimals}` (a value is a number or a short text; `unit` and `decimals` are optional), an optional `line` `{label, unit, points}` of 1 to 500 `[x, y]` points, and an optional `point`, the number `history` keeps. Anything else is refused (`transform_output`), and so is an input over the user's limit (`transform_input`).
+- **It runs only where it can.** Core runs the code in a runner process of its own, within the user's run limits for memory, time, input and output. `capabilities.transforms` is `ready` where it can run, or says why not: `unsupported` (not on this platform yet), `off` (the user turned transforms off), `missing` or `untrusted` (the runner is not there, or not the bytes its release names). Until it is `ready`, a version with code is drafted and shown but never tried, enabled or resumed, and an enabled one pauses with that reason.
+- **The user confirms the code.** Home shows the whole code, its size and its digest. A trial runs it once, only after the user confirms that code, and enabling takes that trial. Any changed byte is a new version, which the user tries and enables again. `needs.transform` gives the code's size and fields, and its `sha256` for your own version. You cannot try or enable it.
+- **Failures** are named by what failed: `transform_script`, `transform_deadline`, `transform_memory`, `transform_stack`, `transform_output`, `transform_input`, and `runner_*` for the runner. A trial shows the user a short detail, with keys hidden. A run keeps only the code.
 
 ## Examples
 
@@ -111,3 +121,23 @@ Weather by city, reading the city's coordinates once a day and the weather at th
 ```
 
 Its `requests` are a day on schedule while the coordinates are cached (about), and while they are not (at most), then for each trial and each refresh the user asks for, which read every step.
+
+The low and high of a week of prices, worked out by code, every 15 minutes:
+
+```json
+{"spec": 2, "title": "Coin range", "intervalMinutes": 15, "size": "wide",
+ "source": {"type": "http", "url": "https://api.prices.example.com/v3/coins/coin/market_chart?vs=usd&days=7",
+            "headers": {"accept": "application/json"}, "secretHeaders": {"x-api-key": "prices-key"}},
+ "transform": {"lang": "js", "fields": {"prices": {"path": "/prices"}},
+               "code": "function transform({prices}) { const v = prices.map(p => p[1]); return {metrics: [{label: 'Low', value: Math.min(...v), decimals: 2}, {label: 'High', value: Math.max(...v), decimals: 2}], line: {label: 'USD', points: prices.map(p => [new Date(p[0]).toISOString().slice(5, 13), p[1]])}, point: v[v.length - 1]}; }"},
+ "display": {}}
+```
+
+```json
+{"hosts": ["api.prices.example.com"], "secretSlots": ["prices-key"], "requestsPerDay": 96,
+ "steps": [{"id": "source", "host": "api.prices.example.com", "path": "/v3/coins/coin/market_chart", "secretSlots": ["prices-key"], "sends": ["vs", "days"]}],
+ "requests": {"scheduledExpected": 96, "scheduledMax": 96, "perTrial": 1, "perRefresh": 1},
+ "transform": {"bytes": 312, "fields": ["prices"], "sha256": "250d67dac74e984b941f7beb12b1ac8e73015df2d21eddbfd9eab2718fadc6f4"}}
+```
+
+Its `transform` says what the user confirms on Home: the code's size, the fields it is given and the digest of the code it shows them whole.

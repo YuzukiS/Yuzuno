@@ -228,6 +228,11 @@ fn failure(ctx: &Ctx<'_>, error: rquickjs::Error, interrupted: &AtomicBool) -> F
         return (Kind::Deadline, "the deadline passed".into());
     }
     let (name, message) = described(&thrown);
+    // Reading the error's name or message runs a getter the code may have
+    // set on it, which the deadline can stop too (lead's review of #1228).
+    if interrupted.load(Ordering::SeqCst) {
+        return (Kind::Deadline, "the deadline passed".into());
+    }
     match (name.as_str(), message.as_str()) {
         ("InternalError", "out of memory") => (Kind::Memory, message),
         ("RangeError", "Maximum call stack size exceeded") => (Kind::Stack, message),

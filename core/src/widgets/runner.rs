@@ -36,10 +36,17 @@
 //!   widget's schedule treats it (`Class`). A detail, where there is one, is
 //!   for a trial only.
 //!
-//! Transforms are off on every platform: `TRANSFORM_PLATFORMS` is empty, and
-//! nothing in Core starts a runner. PR 2-4 brings transforms to widgets,
-//! still off; PRs 2-5 and 2-6 open Linux and macOS, each with the product
-//! acceptance of a release on that platform (§4.10).
+//! - **A widget's run** (PR 2-4, transform.rs, schedule.rs) asks for its
+//!   run through `Runner::run` with its run guard as the `Gate`: asked once
+//!   the run has its turn and the runner's file is checked, with nothing
+//!   awaited between it and the start, so a widget paused, enabled again or
+//!   deleted, a key set again or transforms turned off while its run waited
+//!   for a turn or while the file was read starts no runner.
+//!
+//! Transforms are off on every platform: `TRANSFORM_PLATFORMS` is empty, so
+//! no widget's run, trial or check reaches the runner. PRs 2-5 and 2-6 open
+//! Linux and macOS, each with the product acceptance of a release on that
+//! platform (§4.10).
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
@@ -297,12 +304,19 @@ pub fn release_runner(release: &crate::updates::package::Bundle) -> (PathBuf, St
     }
 }
 
+/// Whether a run that waited for its turn may still start, asked once it
+/// has the turn and the runner's file is checked, right before the start,
+/// with nothing awaited between (design r2 §3.5): false leaves it unstarted,
+/// whatever the check found. A widget's run asks its run guard here.
+pub type Gate<'a> = BoxFuture<'a, bool>;
+
 /// What runs a transform: the runner process, or a test's stand-in.
 pub trait Runner: Send + Sync {
     /// Whether a run could start now: the runner is there and trusted.
     fn check(&self) -> BoxFuture<'_, Result<(), Failure>>;
-    /// Runs one transform, waiting for its turn: its output, JSON text.
-    fn run<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<String, Failure>>;
+    /// Runs one transform once it has its turn and `gate` lets it: its
+    /// output, JSON text, or None when `gate` stopped it and nothing started.
+    fn run<'a>(&'a self, request: &'a Request, gate: Gate<'a>) -> BoxFuture<'a, Result<Option<String>, Failure>>;
 }
 
 /// The runner process, started by the recipe, at most `MAX_CONCURRENT` at
@@ -311,11 +325,44 @@ pub struct ProcessRunner {
     runner: Option<Configured>,
     turns: Arc<Semaphore>,
     launched: AtomicU64,
+    /// A test's hold once the file is checked, before the gate: it says it
+    /// reached it, then waits for the go.
+    #[cfg(test)]
+    checked: std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>,
+    /// Each time `spawn` was entered, whether the start then succeeded or
+    /// not: what a test of the last check counts.
+    #[cfg(test)]
+    attempts: AtomicU64,
 }
 
 impl ProcessRunner {
     pub fn new(runner: Option<Configured>) -> Self {
-        ProcessRunner { runner, turns: Arc::new(Semaphore::new(MAX_CONCURRENT)), launched: AtomicU64::new(0) }
+        ProcessRunner {
+            runner,
+            turns: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            launched: AtomicU64::new(0),
+            #[cfg(test)]
+            checked: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            attempts: AtomicU64::new(0),
+        }
+    }
+
+    /// Holds the next run of `Runner::run` once its file is checked, before
+    /// its gate: the first receiver says it got there, and it goes on once
+    /// the sender is used or dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_once_checked(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (reached, there) = tokio::sync::oneshot::channel();
+        let (go, wait) = tokio::sync::oneshot::channel();
+        *self.checked.lock().unwrap() = Some((reached, wait));
+        (there, go)
+    }
+
+    /// How many times a start was tried, failed ones too.
+    #[cfg(test)]
+    pub(crate) fn attempts(&self) -> u64 {
+        self.attempts.load(Ordering::SeqCst)
     }
 
     /// The runner this Core was given (`from_env`).
@@ -366,8 +413,22 @@ impl ProcessRunner {
     /// Waits for a turn, checks the runner and starts it by the recipe with
     /// these OS limits. Dropping what it returns kills the runner.
     pub async fn start(&self, request: &Request, os: OsLimits) -> Result<Running, Failure> {
-        let turn = self.turns.clone().acquire_owned().await.expect("the turns are never closed");
+        let turn = self.turn().await;
         let runner = self.verified().await?;
+        self.spawn(turn, runner, request, os)
+    }
+
+    /// One of the `MAX_CONCURRENT` turns, once one is free.
+    async fn turn(&self) -> OwnedSemaphorePermit {
+        self.turns.clone().acquire_owned().await.expect("the turns are never closed")
+    }
+
+    /// Starts `runner`, just checked, by the recipe, holding `turn`. Nothing
+    /// in it is awaited, so nothing comes between the last check a caller
+    /// made and the start.
+    fn spawn(&self, turn: OwnedSemaphorePermit, runner: &Configured, request: &Request, os: OsLimits) -> Result<Running, Failure> {
+        #[cfg(test)]
+        self.attempts.fetch_add(1, Ordering::SeqCst);
         let mut command = Command::new(&runner.path);
         command
             .env_clear()
@@ -403,8 +464,27 @@ impl Runner for ProcessRunner {
         Box::pin(async move { self.verified().await.map(|_| ()) })
     }
 
-    fn run<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<String, Failure>> {
-        Box::pin(ProcessRunner::run(self, request))
+    fn run<'a>(&'a self, request: &'a Request, gate: Gate<'a>) -> BoxFuture<'a, Result<Option<String>, Failure>> {
+        Box::pin(async move {
+            let turn = self.turn().await;
+            // The file read and checked first, then the gate, then the start
+            // with nothing awaited after the gate: a change the gate sees
+            // while the file was read starts nothing, and a gate that stops
+            // the run wins over what the check found.
+            let runner = self.verified().await;
+            #[cfg(test)]
+            {
+                let held = self.checked.lock().unwrap().take();
+                if let Some((reached, go)) = held {
+                    let _ = reached.send(());
+                    let _ = go.await;
+                }
+            }
+            if !gate.await {
+                return Ok(None);
+            }
+            self.spawn(turn, runner?, request, request.limits.os())?.finish().await.map(Some)
+        })
     }
 }
 
@@ -781,13 +861,20 @@ mod recipe {
     }
 }
 
-/// A test's stand-in: answers in turn, and keeps each request and how many
-/// runs it was asked for, as runner processes would be counted.
+/// A test's stand-in: answers in turn, and keeps each request it started,
+/// as runner processes would be counted. It has `MAX_CONCURRENT` turns as
+/// the runner does (`turns`, which a test may hold), and asks the gate once
+/// it has one; a test may hold a run started until it lets it answer
+/// (`hold`), and counts the runs dropped before they answered (`dropped`).
 #[cfg(test)]
 pub(crate) struct FakeRunner {
     pub(crate) ready: std::sync::Mutex<Result<(), Failure>>,
     pub(crate) answers: std::sync::Mutex<std::collections::VecDeque<Result<String, Failure>>>,
     pub(crate) requests: std::sync::Mutex<Vec<Request>>,
+    pub(crate) turns: Arc<Semaphore>,
+    pub(crate) hold: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    pub(crate) dropped: Arc<AtomicU64>,
+    pub(crate) checks: AtomicU64,
 }
 
 #[cfg(test)]
@@ -797,25 +884,65 @@ impl FakeRunner {
             ready: std::sync::Mutex::new(Ok(())),
             answers: std::sync::Mutex::new(answers.into_iter().collect()),
             requests: std::sync::Mutex::new(Vec::new()),
+            turns: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            hold: std::sync::Mutex::new(None),
+            dropped: Arc::new(AtomicU64::new(0)),
+            checks: AtomicU64::new(0),
         }
     }
 
     pub(crate) fn launched(&self) -> usize {
         self.requests.lock().unwrap().len()
     }
+
+    /// More answers, in turn.
+    pub(crate) fn answer(&self, answers: impl IntoIterator<Item = Result<String, Failure>>) {
+        self.answers.lock().unwrap().extend(answers);
+    }
+
+    /// Holds the next run started until the sender is used or dropped.
+    pub(crate) fn hold_next(&self) -> tokio::sync::oneshot::Sender<()> {
+        let (go, wait) = tokio::sync::oneshot::channel();
+        *self.hold.lock().unwrap() = Some(wait);
+        go
+    }
+}
+
+/// Counts a fake run dropped before it answered.
+#[cfg(test)]
+struct Unanswered(Option<Arc<AtomicU64>>);
+
+#[cfg(test)]
+impl Drop for Unanswered {
+    fn drop(&mut self) {
+        if let Some(dropped) = self.0.take() {
+            dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 }
 
 #[cfg(test)]
 impl Runner for FakeRunner {
     fn check(&self) -> BoxFuture<'_, Result<(), Failure>> {
+        self.checks.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move { self.ready.lock().unwrap().clone() })
     }
 
-    fn run<'a>(&'a self, request: &'a Request) -> BoxFuture<'a, Result<String, Failure>> {
+    fn run<'a>(&'a self, request: &'a Request, gate: Gate<'a>) -> BoxFuture<'a, Result<Option<String>, Failure>> {
         Box::pin(async move {
+            let _turn = self.turns.clone().acquire_owned().await.expect("the turns are never closed");
+            if !gate.await {
+                return Ok(None);
+            }
             self.ready.lock().unwrap().clone()?;
             self.requests.lock().unwrap().push(request.clone());
-            self.answers.lock().unwrap().pop_front().unwrap_or_else(|| Err(Failure::Crashed("no answer left".into())))
+            let mut unanswered = Unanswered(Some(self.dropped.clone()));
+            let hold = self.hold.lock().unwrap().take();
+            if let Some(hold) = hold {
+                let _ = hold.await;
+            }
+            unanswered.0 = None;
+            self.answers.lock().unwrap().pop_front().unwrap_or_else(|| Err(Failure::Crashed("no answer left".into()))).map(Some)
         })
     }
 }

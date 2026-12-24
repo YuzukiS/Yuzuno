@@ -11,7 +11,7 @@
 use super::{
     authorize::{self, OfferChanged},
     limits,
-    limits::{Limits, RunLimits},
+    limits::Limits,
     schedule,
     secrets::Keys,
     spec,
@@ -85,7 +85,8 @@ impl IntoResponse for Refused {
             "hash_mismatch" | "offer_changed" | "grant_changed" | "not_enabled" | "not_active" | "limit" | "version_conflict"
             | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused"
             | "account_changed" | "quota_unread" | "quota_accounts" | "needs_newer_page" | "trial_running" | "trial_missing"
-            | "trial_expired" | "trial_used" => StatusCode::CONFLICT,
+            | "trial_expired" | "trial_used" | "code_not_confirmed" | "transforms_off" | "runner_missing" | "runner_untrusted"
+            | "runner_launch" => StatusCode::CONFLICT,
             _ => StatusCode::BAD_REQUEST,
         };
         let mut answer = json!({"error": code, "message": message});
@@ -180,13 +181,14 @@ async fn list(State(ws): State<Arc<Workspace>>) -> Answer {
         store::list(&db)?.iter().map(|widget| view(&db, widget, service.going(&widget.id).is_some(), now)).collect::<anyhow::Result<Vec<_>>>()
     })
     .await?;
-    Ok(Json(json!({"widgets": widgets, "capabilities": capabilities()})))
+    Ok(Json(json!({"widgets": widgets, "capabilities": capabilities(&ws).await})))
 }
 
-/// What this Core reads of a definition (design r2 §5.5): the specs, and
-/// that it runs no code.
-pub(crate) fn capabilities() -> Value {
-    json!({"specs": spec::SPECS, "transforms": "unsupported"})
+/// What this Core reads of a definition and runs (design r2 §4.10, §5.5):
+/// the specs, and whether transforms may run now (`unsupported`, `off`,
+/// `missing`, `untrusted` or `ready`).
+pub(crate) async fn capabilities(ws: &Arc<Workspace>) -> Value {
+    json!({"specs": spec::SPECS, "transforms": schedule::capability(ws).await})
 }
 
 #[derive(Deserialize)]
@@ -299,11 +301,11 @@ async fn get_run_limits(State(ws): State<Arc<Workspace>>) -> Answer {
     Ok(Json(json!(ws.stored(|store| limits::run_limits(&*store.db.read()?)).await?)))
 }
 
+/// The run limits a page changes: the version it read and the fields it
+/// changes; the others keep their values (limits.rs `changed_run_limits`).
 async fn put_run_limits(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
-    let input: RunLimits = parsed(&body, "the widget run limits, every field with the version read")?;
-    let saved = ws.stored(move |store| limits::save_run_limits(&*store.db.write()?, input)).await?;
-    announce(&ws);
-    Ok(Json(json!(saved)))
+    let changes: serde_json::Map<String, Value> = parsed(&body, "the widget run limits: the version read and the fields changed")?;
+    Ok(Json(json!(schedule::save_run_limits(&ws, changes).await?)))
 }
 
 /// A write of a key. No Debug: it holds the value.

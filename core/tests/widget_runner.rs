@@ -148,6 +148,25 @@ async fn s1_an_endless_loop_ends_at_its_deadline() {
     assert!(after.saturating_sub(before) < 8 << 10, "Core's RSS went from {before} to {after} KiB");
 }
 
+/// S1 (lead's review of #1228): an error thrown with a getter of its own on
+/// its name or message, which never ends, stops at the deadline as well,
+/// and reads as the deadline, not as the code's error.
+#[tokio::test]
+#[cfg_attr(target_os = "macos", ignore = "macOS refuses the recipe's RLIMIT_AS, so no runner starts there; macos_refuses_the_address_space_limit_before_exec runs instead")]
+async fn s1_a_getter_of_the_error_thrown_ends_at_the_deadline_as_the_deadline() {
+    let runner = runner();
+    for field in ["name", "message"] {
+        let code = format!("function transform() {{ const e = new Error('x'); \
+            Object.defineProperty(e, '{field}', {{ get() {{ for (;;) {{}} }} }}); throw e; }}");
+        let started = Instant::now();
+        let result = runner.run(&request(&code)).await;
+        let took = started.elapsed();
+        record("s1-getter", json!({"field": field, "result": format!("{result:?}"), "tookMs": took.as_millis() as u64}));
+        assert_eq!(result, Err(Failure::Deadline(Stop::Engine)), "{field}");
+        assert!(took < Duration::from_millis(1000), "{field} took {took:?}");
+    }
+}
+
 /// S2: a memory bomb stops at the engine's limit, under 80 MiB, and the
 /// code cannot catch the engine's out of memory.
 #[tokio::test]
