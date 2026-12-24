@@ -176,7 +176,10 @@ async function run({ width, height, theme, lang }) {
   const fits = (selector) => page.evaluate((selector) => [...document.querySelectorAll(selector)].flatMap((el) => [el, ...el.querySelectorAll("*")])
     .filter((el) => el.offsetParent && getComputedStyle(el).overflowX !== "auto" && el.scrollWidth > el.clientWidth + 1 && !["CODE", "PRE", "svg"].includes(el.tagName)
       && el.clientWidth > 0 && !el.closest("pre, details:not([open]), .recharts-wrapper, .brief-chart")
-      && !el.classList.contains("modal-heading") && !el.closest(".sr-only"))
+      && !el.classList.contains("modal-heading") && !el.closest(".sr-only")
+      // The code switch's target is an invisible margin past its track (widgets.css): measured on its own, within its
+      // row (`switchDrawn`), not as words or a box too wide.
+      && !el.matches(".widget-code-switch > .settings-switch"))
     .map((el) => `${el.tagName.toLowerCase()}.${(el.getAttribute("class") ?? "").split(" ")[0]} ${el.scrollWidth}>${el.clientWidth}`), selector);
   const sideways = () => page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - innerWidth));
   const hanWithoutFace = (selector) => page.evaluate((selector) => {
@@ -197,6 +200,8 @@ async function run({ width, height, theme, lang }) {
   /** The review's actions, each button and its words, left and right, against what is visible of them: the viewport
    * cut by each box around them that clips (the dialog's scroll box). Recorded for each state. */
   const actions = async (state) => {
+    // In view, so the picture taken after it shows them in this state too.
+    await dialog.locator(".modal-actions").scrollIntoViewIfNeeded();
     const seen = await page.evaluate(() => {
       const area = document.querySelector(".home-bg-review .modal-actions");
       let left = 0, right = innerWidth;
@@ -244,9 +249,11 @@ async function run({ width, height, theme, lang }) {
       .every(([x, y]) => document.elementFromPoint(x, y) === el);
     const outline = getComputedStyle(el);
     const at = (n) => Math.round(n * 10) / 10;
+    const row = el.closest(".settings-row").getBoundingClientRect();
+    const inRow = target.left >= row.left - 0.5 && target.right <= row.right + 0.5 && target.top >= row.top - 0.5 && target.bottom <= row.bottom + 0.5;
     return { checked: el.getAttribute("aria-checked"), width: at(r.width), height: at(r.height),
       dot: { top: at(parseFloat(dot.top) + move.m42), left: at(parseFloat(dot.left) + move.m41), size: at(parseFloat(dot.height)) },
-      target: { width: at(target.right - target.left), height: at(target.bottom - target.top), hits },
+      target: { width: at(target.right - target.left), height: at(target.bottom - target.top), hits, inRow },
       focus: el === document.activeElement && el.matches(":focus-visible") ? { style: outline.outlineStyle, width: outline.outlineWidth } : null };
   });
   const switchProblems = (drawn) => {
@@ -256,6 +263,7 @@ async function run({ width, height, theme, lang }) {
     if (off > 0.5) problems.push(`the dot is ${Math.round(off * 10) / 10} px off the track's middle (top ${drawn.dot.top}, ${drawn.dot.size} px, track ${drawn.height} px)`);
     if (drawn.dot.left < 0 || drawn.dot.left + drawn.dot.size > drawn.width) problems.push(`the dot at ${drawn.dot.left} is out of the track`);
     if (!drawn.target.hits) problems.push(`a press at the edges of the ${drawn.target.width}×${drawn.target.height} target misses the switch`);
+    if (!drawn.target.inRow) problems.push(`its ${drawn.target.width}×${drawn.target.height} target reaches out of its row`);
     if (phone && (drawn.target.height < 40 || drawn.target.width < 40)) problems.push(`a finger's target is ${drawn.target.width}×${drawn.target.height}, under 40 px`);
     return problems;
   };
