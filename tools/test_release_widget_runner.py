@@ -17,6 +17,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
@@ -228,6 +229,40 @@ class BuiltRunnerTests(unittest.TestCase):
         self.assertIn('yuzuno-widget-run', builder.BINARIES)
         self.assertEqual(builder.RUNNER, Path(RUNNER).name)
         self.assertEqual(builder.RUNNER_MAX_BYTES, 3_000_000)
+
+    def test_the_runner_is_built_alone_with_its_assertions_kept(self):
+        cargo = ['cargo', 'zigbuild', '--release', '-p', 'yuzuno-workspace']
+        for inherited, runner_flags in [({'CFLAGS': ' -ffile-prefix-map=/a=/b ', 'PATH': '/usr/bin'},
+                                         '-ffile-prefix-map=/a=/b -UNDEBUG'),
+                                        ({'PATH': '/usr/bin'}, '-UNDEBUG')]:
+            with self.subTest(inherited):
+                env = dict(inherited)
+                (core, core_env, core_names), (runner, runner_env, runner_names) = builder.release_builds(cargo, env)
+                self.assertEqual(env, inherited)
+                # Core and its helper first, with the build's own flags: no -UNDEBUG, no runner.
+                self.assertEqual(core, [*cargo, '--bin', 'yuzuno-workspace', '--bin', 'yuzuno-update-helper'])
+                self.assertEqual(core_env, inherited)
+                self.assertNotIn('UNDEBUG', core_env.get('CFLAGS', ''))
+                self.assertEqual(core_names, ('yuzuno-workspace', 'yuzuno-update-helper'))
+                # Then the runner alone, its C flags the only change.
+                self.assertEqual(runner, [*cargo, '--bin', 'yuzuno-widget-run'])
+                self.assertEqual(runner_names, ('yuzuno-widget-run',))
+                self.assertEqual(runner_env['CFLAGS'], runner_flags)
+                self.assertEqual({k: v for k, v in runner_env.items() if k != 'CFLAGS'},
+                                 {k: v for k, v in inherited.items() if k != 'CFLAGS'})
+                self.assertEqual([*core_names, *runner_names], list(builder.BINARIES))
+
+    def test_a_linux_runner_without_its_assertions_fails_the_build(self):
+        kept = ('0000000000000000      DF *UND*\t0000000000000000 (GLIBC_2.2.5) __assert_fail\n'
+                '0000000000000000      DF *UND*\t0000000000000000 (GLIBC_2.35) hypot\n')
+        with patch.object(builder, 'command', return_value=kept) as command:
+            self.assertEqual(builder.check_runner_assertions(self.root / 'yuzuno-widget-run'), '__assert_fail')
+        self.assertEqual(command.call_args.args[0][:2], ['objdump', '-T'])
+        for symbols in ('0000000000000000      DF *UND*\t0000000000000000 (GLIBC_2.35) hypot\n',
+                        '0000000000001000 g    DF .text\t0000000000000010  Base        __assert_fail_wrapper\n'):
+            with self.subTest(symbols), patch.object(builder, 'command', return_value=symbols), \
+                    self.assertRaisesRegex(ValueError, 'built without its assertions'):
+                builder.check_runner_assertions(self.root / 'yuzuno-widget-run')
 
     def test_a_runner_that_speaks_its_protocol_passes(self):
         expected = builder.RUNNER_SMOKE[0][1]

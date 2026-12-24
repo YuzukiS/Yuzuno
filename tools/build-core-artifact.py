@@ -157,6 +157,29 @@ def check_macos_binary(binary, output=tool_output):
     return {'minos': MACOS_MINIMUM, 'archs': archs, 'libraries': sorted(libraries), 'signature': sorted(MACOS_SIGNATURE)}
 
 
+def release_builds(cargo, env):
+    """The cargo builds of the release binaries, in order, each with its
+    environment and the binaries taken from it:
+    1. Core and its update helper, with the build's own environment.
+    2. The widget runner alone (YN-296 2-3), with QuickJS-NG's assertions
+       kept, as in the builds its tests ran on: zig cc defines NDEBUG
+       whenever it optimizes (Apple clang does not), so this build's C flags
+       end with -UNDEBUG. Only this build has it; it rebuilds the C crates
+       and the library for itself, and only its runner is shipped."""
+    runner_env = dict(env, CFLAGS=' '.join(filter(None, [env.get('CFLAGS', '').strip(), '-UNDEBUG'])))
+    return [([*cargo, '--bin', 'yuzuno-workspace', '--bin', 'yuzuno-update-helper'], env,
+             ('yuzuno-workspace', 'yuzuno-update-helper')),
+            ([*cargo, '--bin', RUNNER], runner_env, (RUNNER,))]
+
+
+def check_runner_assertions(binary):
+    """The Linux runner keeps QuickJS-NG's assertions: it imports glibc's
+    __assert_fail, which a build with NDEBUG never calls."""
+    if not re.search(r'\*UND\*.*\s__assert_fail$', command(['objdump', '-T', binary]), re.M):
+        raise ValueError(f'{Path(binary).name} was built without its assertions (NDEBUG)')
+    return '__assert_fail'
+
+
 def check_runner(binary, env=None):
     """The runner as shipped: within its budget, and speaking its protocol
     (RUNNER_SMOKE). Returns its size, its budget and the requests it passed."""
@@ -231,24 +254,29 @@ def build(out, target_platform='linux-x86_64'):
         run(['node', '--experimental-strip-types', 'tools/result-validator.mjs'], ROOT / 'web')
         env['YUZUNO_RESULT_VALIDATOR_SHA256'] = digest(validator / 'validator.mjs')
         build_target = target if macos else GLIBC_TARGET
-        run(['cargo', 'build' if macos else 'zigbuild', '--target', build_target, '--locked', '--release', '--features', 'bundled-release', '-j', '1', '-p', 'yuzuno-workspace',
-             *(arg for name in BINARIES for arg in ('--bin', name))])
+        cargo = ['cargo', 'build' if macos else 'zigbuild', '--target', build_target, '--locked', '--release',
+                 '--features', 'bundled-release', '-j', '1', '-p', 'yuzuno-workspace']
         inputs = stage / 'inputs'
         (inputs / 'bin').mkdir(parents=True)
         compatibility = {}
-        for name in BINARIES:
-            binary = Path(env['CARGO_TARGET_DIR']) / target / 'release' / name
-            shipped = inputs / 'bin' / name
-            shutil.copy2(binary, shipped)
-            if digest(shipped) != digest(binary):
-                raise ValueError(f'{name} changed when copied into the inputs')
-            # Checked as shipped: these very bytes go into the release.
-            compatibility[name] = check_macos_binary(shipped) if macos else check_linux_binary(shipped)
-            if name == RUNNER:
-                # It reads one request on stdin; it has no --help.
-                compatibility[name]['runner'] = check_runner(shipped, env)
-            else:
-                run([binary, '--help'])
+        # Each build's binaries are copied before the next build starts.
+        for argv, build_env, names in release_builds(cargo, env):
+            subprocess.run(list(map(str, argv)), cwd=ROOT, env=build_env, check=True)
+            for name in names:
+                binary = Path(env['CARGO_TARGET_DIR']) / target / 'release' / name
+                shipped = inputs / 'bin' / name
+                shutil.copy2(binary, shipped)
+                if digest(shipped) != digest(binary):
+                    raise ValueError(f'{name} changed when copied into the inputs')
+                # Checked as shipped: these very bytes go into the release.
+                compatibility[name] = check_macos_binary(shipped) if macos else check_linux_binary(shipped)
+                if name == RUNNER:
+                    # It reads one request on stdin; it has no --help.
+                    compatibility[name]['runner'] = check_runner(shipped, env)
+                    if not macos:
+                        compatibility[name]['assertions'] = check_runner_assertions(shipped)
+                else:
+                    run([binary, '--help'])
         # The binaries' notices, from the crates this build linked and the
         # toolchain that built them, and the project license (T-90).
         run([sys.executable, ROOT / 'tools/third_party_notices.py', '--target', target, '--out', inputs / 'licenses'])

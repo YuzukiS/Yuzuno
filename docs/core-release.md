@@ -55,9 +55,15 @@ those bytes. A `bundled-release` build without the value does not compile, and
 not carry, so no release ships an unpinned validator.
 
 **The widget transform runner ships in every new bundle.** `bin/yuzuno-widget-run`
-(YN-296) is built in the same `cargo` command as Core, on each platform, and
-checked as Core is: glibc and libraries on Linux, the four Mac checks below on
-macOS. It must also stay within 3,000,000 bytes (the design's stop condition),
+(YN-296) is built on each platform right after Core and its update helper, in a
+second `cargo` build of its own whose C flags alone end with `-UNDEBUG`: zig cc
+defines `NDEBUG` whenever it optimizes, and the runner keeps QuickJS-NG's
+assertions, as the builds its tests run on do. That build rebuilds the C crates
+and the library for itself; only its runner is shipped, and Core and the helper
+are copied from the first build before it starts. On Linux the build fails if
+the runner does not import `__assert_fail`. The runner is checked as Core is:
+glibc and libraries on Linux, the four Mac checks below on macOS. It must also
+stay within 3,000,000 bytes (the design's stop condition),
 answer a synthetic request of its protocol with the result expected, and
 refuse a request of another protocol version; any of these fails the build.
 `tools/package-release.py --runner` refuses a package whose runner is missing,
