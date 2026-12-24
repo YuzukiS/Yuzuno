@@ -379,6 +379,15 @@
 .rail[data-rail-width] .project-group-cards .project-group-sub {
   align-self: center;
 }
+/* The name button's gap (6 px, shared with headings and bands) is a row gap
+   in the card's subgrid too: it would put 3 px above the count that the arrow
+   and + do not have. Centred in its line, the count needs no gap from the
+   name. An older WebView's fallback below keeps its own grid and gap. */
+@supports (grid-template-columns: subgrid) {
+  .rail[data-rail-width] .project-group-cards .project-group-toggle {
+    row-gap: 0;
+  }
+}
 .rail[data-rail-width] .project-group-cards :is(.project-group-fold, .project-group-add) {
   grid-row: 2;
   margin-bottom: calc(var(--project-card-pad) + 1px);
