@@ -41,6 +41,22 @@ export const unknownSpec = (extra = {}) => ({
   transform: { lang: "js", code: "function transform(input) { return { metrics: [] }; }" },
   ...extra,
 });
+/** A spec 2 definition that runs code on what it reads (PR 2-4, spec.rs `Transform`, synthetic hosts): its source's
+ * answer at a path and a value its first step kept, its `display` `{}`. Nothing here runs the code. */
+export const CODE_TEXT = [
+  "// Synthetic: the temperature now, and in Fahrenheit.",
+  "function transform(input) {",
+  "  const c = input.now;",
+  "  return { metrics: [{ label: \"Now\", value: c, unit: \"°C\", decimals: 1 }, { label: \"Now (°F)\", value: c * 9 / 5 + 32, unit: \"°F\", decimals: 0 }], point: c };",
+  "}",
+].join("\n");
+export const codeSpec = (extra = {}) => ({
+  ...chainSpec(),
+  title: "Weather with code",
+  display: {},
+  transform: { lang: "js", fields: { now: { path: "/current/temp" }, lat: { keep: "geo.lat" }, past: { history: true } }, code: CODE_TEXT },
+  ...extra,
+});
 export const usageSpec = (extra = {}) => ({
   spec: 1, title: "Usage left", intervalMinutes: 5, size: "wide",
   source: { type: "quota", show: ["claude", "codex"] }, display: { quota: "weekLeft" },
@@ -48,6 +64,9 @@ export const usageSpec = (extra = {}) => ({
 });
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** The SHA-256 of a code's UTF-8 bytes, and how many: what Core offers of it (authorize.rs `offered_code`). */
+export const codeDigest = (code) => createHash("sha256").update(code, "utf8").digest("hex");
+export const codeBytes = (code) => Buffer.byteLength(code, "utf8");
 const at = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const pointer = (value, path) => path.split("/").slice(1).reduce((node, part) => (node == null ? undefined : node[part]), value);
 const refused = (status, code, rest) => ({ status, body: { error: code, message: `${code}: ${rest}` } });
@@ -151,6 +170,34 @@ function keptValue(keep, answer) {
 export const TRIAL_FOR = 30 * 60_000;
 const RUN_LIMIT_FIELDS = ["version", "maxSteps", "runTimeoutSeconds", "maxRunKiB"];
 const RUN_LIMIT_RANGES = { maxSteps: [1, 5], runTimeoutSeconds: [10, 180], maxRunKiB: [256, 16384] };
+/** PR 2-4's (limits.rs `RunLimits`): whether code runs, and what a transform may use. */
+const CODE_LIMIT_RANGES = { transformMemoryMiB: [16, 256], transformDeadlineMs: [50, 2000], transformInputKiB: [64, 4096], transformOutputKiB: [16, 1024] };
+const CODE_LIMIT_DEFAULTS = { transforms: "on", transformMemoryMiB: 64, transformDeadlineMs: 500, transformInputKiB: 1024, transformOutputKiB: 256 };
+/** What a transform's failure does to a run (runner.rs `Class`, transform.rs `Failed::class`): pause at once, pause
+ * after the limits' failures in a row, or try again later. */
+const CLOSED = new Set(["transforms_off", "runner_missing", "runner_untrusted", "runner_launch"]);
+const PERMANENT = new Set(["transform_script", "transform_deadline", "transform_memory", "transform_stack", "transform_output", "transform_input", "runner_crashed"]);
+
+/** A snapshot of a transform's output, as transform.rs `shown` builds it (map.rs `body`): its metrics, each rounded
+ * to its decimals and with the snapshot before's value as `previous`, its line as a LineChart, and its point apart. */
+function fromOutput(output, previous = null) {
+  const before = previous?.elements?.m?.props?.items ?? [];
+  const items = (output.metrics ?? []).map((metric, i) => {
+    const scale = 10 ** (metric.decimals ?? 0);
+    const value = metric.decimals == null ? metric.value : Math.round(metric.value * scale) / scale;
+    const item = { label: metric.label, value, ...(metric.unit ? { unit: metric.unit } : {}) };
+    if (before[i]?.label === metric.label && typeof before[i]?.value === "number") item.previous = before[i].value;
+    return item;
+  });
+  const elements = { r: { type: "Group", props: {}, children: ["m"] }, m: { type: "Metrics", props: { items } } };
+  if (output.line) {
+    elements.r.children.push("c");
+    elements.c = { type: "LineChart", props: { id: "c", title: output.line.label, x: { label: "x" },
+      y: { label: output.line.label, ...(output.line.unit ? { unit: output.line.unit } : {}) },
+      series: [{ name: output.line.label, points: output.line.points }] } };
+  }
+  return { body: { root: "r", elements }, point: output.point };
+}
 
 /**
  * The Core's state: `widgets` (each with its versions), `keys`, `limits`,
@@ -168,8 +215,19 @@ const RUN_LIMIT_RANGES = { maxSteps: [1, 5], runTimeoutSeconds: [10, 180], maxRu
  * is trying (`trial_running`); `duringTrial(step, index)` runs after each step a trial reads (a test changes what
  * the offer is there); `runLimitsStored` is what is saved, a later Core's fields included, and `laterRunLimits`
  * names the fields a later Core reads and writes beside this one's.
+ *
+ * `code: true` is the Core of PR 2-4 (a61309c5 ≡ 54d02d95: transform.rs, runner.rs, authorize.rs, schedule.rs,
+ * limits.rs): a spec 2 version may run code, offered whole (`transform: {sha256, bytes, fields, code}`) and digested
+ * with its reads; the list names whether code runs here (`capabilities.transforms`: the platform first, which is
+ * `unsupported` unless a test opens this stand-in's own (`platform: "open"`), then the user's switch, then the runner,
+ * `runner`: ok | missing | untrusted | launch); a trial checks its body, then the capability, then the code confirmed
+ * (`runCode.sha256`), in Core's order; enable and resume refuse a version that runs code while none can run, before a
+ * trial's ID is taken; a run of one pauses as failing, sending nothing and keeping its snapshot; and the run limits
+ * take a partial update, the switch and code's limits included, turning it off pausing every widget that runs code.
+ * Nothing here runs the code: `outputs` (widget id → output | {fail, detail?} | (answer) => either) is what its
+ * runner would have returned.
  */
-export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
+export function widgetCore({ clock = () => Date.now(), specs = [1], code = false } = {}) {
   const state = {
     specs,
     refuse: new Map(),
@@ -192,9 +250,37 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     runLimitsStored: null,
     laterRunLimits: [],
     kept: new Map(),
+    // PR 2-4's.
+    code,
+    platform: "unsupported",
+    runner: "ok",
+    outputs: new Map(),
   };
   const now = () => clock();
-  const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec);
+  const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec && !state.code);
+  const runsCode = (spec) => !!spec && typeof spec === "object" && "transform" in spec;
+  /** transform.rs `Capability`: the platform, then the switch, then the runner, the first that fails. */
+  function capability() {
+    if (state.platform !== "open") return "unsupported";
+    if (runLimits().transforms === "off") return "off";
+    if (state.runner === "untrusted") return "untrusted";
+    if (state.runner !== "ok") return "missing";
+    return "ready";
+  }
+  /** transform.rs `Closed::code`: why no code runs now, as a refusal or a run names it; null while it may. */
+  function closedCode() {
+    const now_ = capability();
+    if (now_ === "ready") return null;
+    if (now_ === "unsupported" || now_ === "off") return "transforms_off";
+    return state.runner === "untrusted" ? "runner_untrusted" : state.runner === "launch" ? "runner_launch" : "runner_missing";
+  }
+  const closedRefusal = (code, what) => refused(409, code, `${code === "transforms_off" ? "no transform runs on this Core now" : "the runner cannot be used"}; ${what} runs a transform, so it is drafted and shown but not tried, enabled or resumed`);
+  /** What the runner would have returned for this widget's code, given the source's answer. */
+  function transformed(widgetId, answer) {
+    const configured = state.outputs.get(widgetId);
+    const out = typeof configured === "function" ? configured(answer) : configured;
+    return out ?? { fail: "transform_script", detail: "ReferenceError: no output was set for this stand-in" };
+  }
   // Whether this is the Core that reads chains (5a189c17), with all it added for them.
   const chains = () => state.specs.includes(2);
   const later = (spec) => Number.isSafeInteger(spec?.spec) && spec.spec > 1;
@@ -254,7 +340,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
   /** authorize.rs `offered`, as 5a189c17 has it. */
   function chainOffer(stored) {
     const spec = stored.spec;
-    const flowDigest = (targets, account, steps) => digest({ targets, account, steps, transform: null });
+    // PR 2-4: the code's language, digest, bytes and fields, digested with the reads, so a byte of code is another offer.
+    const code = state.code && runsCode(spec) ? spec.transform : null;
+    const transform = code ? { sha256: codeDigest(code.code), bytes: codeBytes(code.code), fields: Object.keys(code.fields).sort(), code: code.code } : null;
+    const flowDigest = (targets, account, steps) => digest({ targets, account, steps,
+      transform: code ? { lang: code.lang, sha256: transform.sha256, bytes: transform.bytes, fields: code.fields } : null });
     if (spec.source.type === "quota") {
       if (!state.usage.read) return { error: "quota_unread", message: "quota_unread: claude-swap's accounts have not been read yet; try the widget first" };
       const accounts = state.usage.accounts.filter((a) => spec.source.show.includes(a.scope));
@@ -282,7 +372,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     const steps = planned.map((read) => stepView(read, spec.inputs));
     const requests = requestsOf(spec.intervalMinutes, planned);
     return { version: stored.version, hash: stored.hash, targets, account, slots: views, requestsPerDay: requests.scheduledMax, steps, requests,
-      transform: null, flowDigest: flowDigest(targets, account, steps) };
+      transform, flowDigest: flowDigest(targets, account, steps) };
   }
   const scopeOf = (made) => JSON.stringify([made.hash, made.targets, made.account, made.flowDigest]);
   const offerChanged = (made, id, v, what) => ({ status: 409, body: { error: "offer_changed",
@@ -347,6 +437,15 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
         }
         return out;
       }
+      if (read === last && state.code && runsCode(spec)) {
+        // schedule.rs `read_trial`: its code, once, with no history; the switch turned off meanwhile starts nothing.
+        const base = { ok: true, observedAt: at(now()), answer: answer.json, ...(steps.length ? { steps } : {}), stale: false };
+        const closed = closedCode();
+        if (closed) return { ...base, error: closed };
+        const out = transformed(widget.id, answer.json);
+        if (out.fail) return { ...base, error: out.fail, ...(out.detail && !["transform_input", "transform_deadline"].includes(out.fail) ? { detail: out.detail.slice(0, 200) } : {}) };
+        return { ...base, snapshot: fromOutput(out.output ?? out).body, output: out.output ?? out };
+      }
       if (read === last) {
         const out = mapped(spec, answer.json);
         return { ok: true, observedAt: at(now()), answer: answer.json, ...(out.body ? { snapshot: out.body } : { error: out.error }),
@@ -386,6 +485,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
 
   /** limits.rs `run_limits`: the fields this Core knows of what is saved, or the defaults. */
   function runLimits() {
+    if (state.code) {
+      // limits.rs `run_limits` of PR 2-4: every field, each saved one over its default.
+      return { version: 0, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048, ...CODE_LIMIT_DEFAULTS, ...(state.runLimitsStored ?? {}) };
+    }
     const stored = state.runLimitsStored ?? {};
     const known = Object.fromEntries(Object.entries(stored).filter(([name]) => RUN_LIMIT_FIELDS.includes(name) || state.laterRunLimits.includes(name)));
     const fine = RUN_LIMIT_FIELDS.every((name) => Number.isSafeInteger(known[name]))
@@ -442,11 +545,38 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       state.announced++;
       return runId;
     }
+    if (state.code && runsCode(spec) && closedCode()) {
+      // schedule.rs `execute`: no code can run, so it sends nothing, starts nothing, and pauses as failing, keeping its
+      // last good snapshot.
+      const observedAt = at(now());
+      const reason = closedCode();
+      Object.assign(widget, { state: "paused", pausedReason: "failing", pausedBy: null, nextDue: null, retryAt: null,
+        failures: widget.failures + 1, lastError: reason, lastErrorAt: observedAt });
+      widget.runs = [{ id: runId, slot: runId, trigger, missed: 0, status: "failed", reason, startedAt: observedAt, finishedAt: observedAt },
+        ...widget.runs].slice(0, 5);
+      state.announced++;
+      return runId;
+    }
     const answer = chains() && spec.spec === 2 && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
     const observedAt = at(now());
     let body = answer.usage;
     let error = answer.fail ?? null;
-    if (answer.json) {
+    if (answer.json && state.code && runsCode(spec)) {
+      const out = transformed(widget.id, answer.json);
+      if (out.fail) {
+        error = out.fail;
+        // runner.rs `Class`: a closed runner pauses at once, a permanent failure after the limits' failures, a busy
+        // runner is tried again later; the snapshot stays.
+        if (CLOSED.has(error)) Object.assign(widget, { state: "paused", pausedReason: "failing", pausedBy: null, nextDue: null });
+        else if (!PERMANENT.has(error)) widget.retryAt = at(now() + 60_000);
+      } else {
+        const shown = fromOutput(out.output ?? out, widget.snapshot?.body);
+        body = shown.body;
+        if (typeof shown.point === "number") {
+          widget.history = [...widget.history, { slot: runId, observedAt, value: shown.point }].slice(-state.limits.historyPoints);
+        }
+      }
+    } else if (answer.json) {
       const out = mapped(spec, answer.json, widget.snapshot?.body);
       body = out.body;
       error = out.error ?? null;
@@ -486,10 +616,43 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
 
   const routes = [
     ["GET", /^\/routing\/allowances$/, () => ({ body: allowances() })],
-    ["GET", /^\/widgets$/, () => ({ body: { widgets: list(), ...(chains() ? { capabilities: { specs: state.specs, transforms: "unsupported" } } : {}) } })],
+    ["GET", /^\/widgets$/, () => ({ body: { widgets: list(), ...(chains() ? { capabilities: { specs: state.specs, transforms: state.code ? capability() : "unsupported" } } : {}) } })],
     ["GET", /^\/widgets\/run-limits$/, () => (chains() ? { body: runLimits() } : { status: 404, body: { error: "", message: "no route" }, missing: true })],
     ["PUT", /^\/widgets\/run-limits$/, (_m, body) => {
       if (!chains()) return { status: 404, body: { error: "", message: "no route" }, missing: true };
+      if (state.code) {
+        // PR 2-4's `put_run_limits`: the version read, and only the fields given change; none unknown.
+        const known = ["version", ...Object.keys(RUN_LIMIT_RANGES), "transforms", ...Object.keys(CODE_LIMIT_RANGES)];
+        const names = Object.keys(body ?? {});
+        if (!names.includes("version") || !names.every((name) => known.includes(name))) {
+          return refused(400, "invalid_input", "the body is the version read and the run limits to change (a field is missing, unknown or of the wrong kind at line 1, column 1)");
+        }
+        const current = runLimits();
+        if (body.version !== current.version) {
+          return refused(409, "version_conflict", `the run limits changed since the page read them (version ${current.version} now, not ${body.version})`);
+        }
+        for (const [name, [low, high]] of Object.entries({ ...RUN_LIMIT_RANGES, ...CODE_LIMIT_RANGES })) {
+          if (name in body && (!Number.isSafeInteger(body[name]) || body[name] < low || body[name] > high)) {
+            return refused(400, "invalid_input", `${name} is a whole number from ${low} to ${high}`);
+          }
+        }
+        if ("transforms" in body && body.transforms !== "on" && body.transforms !== "off") return refused(400, "invalid_input", "transforms is on or off");
+        const wasOn = current.transforms === "on";
+        state.runLimitsStored = { ...(state.runLimitsStored ?? {}), ...body, version: current.version + 1 };
+        state.runLimitsPuts = [...(state.runLimitsPuts ?? []), body];
+        if (wasOn && runLimits().transforms === "off") {
+          // Turned off: every enabled widget that runs code pauses at once as failing, keeping its snapshot; chains go on.
+          for (const widget of state.widgets.values()) {
+            const running = widget.enabled && widget.versions.find((v) => v.version === widget.enabled.version);
+            if (widget.state === "active" && running && runsCode(running.spec)) {
+              Object.assign(widget, { state: "paused", pausedReason: "failing", pausedBy: null, nextDue: null, retryAt: null,
+                lastError: "transforms_off", lastErrorAt: at(now()) });
+            }
+          }
+        }
+        state.announced++;
+        return { body: runLimits() };
+      }
       // routes.rs `put_run_limits`: every field, none unknown (deny_unknown_fields).
       const fields = [...RUN_LIMIT_FIELDS, ...state.laterRunLimits];
       const names = Object.keys(body ?? {});
@@ -549,7 +712,9 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       if (chains() && stored.spec.spec === 2) {
         // authorize.rs `asked`: the offer the page shows, every field but `runCode`, none unknown; the offer now.
         const fields = ["hash", "targets", "account", "flowDigest", "runCode"];
-        if (body && typeof body === "object" && !Object.keys(body).every((name) => fields.includes(name))) {
+        const badCode = state.code && body?.runCode != null
+          && (typeof body.runCode !== "object" || Object.keys(body.runCode).join(",") !== "sha256" || typeof body.runCode.sha256 !== "string");
+        if (body && typeof body === "object" && (!Object.keys(body).every((name) => fields.includes(name)) || badCode)) {
           return refused(400, "invalid_input", "a trial names the offer it shows: {hash, targets, account, flowDigest, runCode}");
         }
         if (!body?.hash || !Array.isArray(body?.targets) || typeof body?.account !== "string" || !body?.flowDigest) {
@@ -557,7 +722,17 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
         }
         made = offer(widget, stored.version);
         if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
-        if (scopeOf(made) !== scopeOf(body) || body.runCode !== undefined) return offerChanged(made, id, v, "the page showed");
+        if (!state.code && (scopeOf(made) !== scopeOf(body) || body.runCode !== undefined)) return offerChanged(made, id, v, "the page showed");
+        if (state.code) {
+          // authorize.rs `asked`, then schedule.rs `trial` steps 4–5: the offer, the capability, the code confirmed.
+          if (scopeOf(made) !== scopeOf(body) || (!runsCode(stored.spec) && body.runCode != null)) return offerChanged(made, id, v, "the page showed");
+          if (runsCode(stored.spec)) {
+            const closed = closedCode();
+            if (closed) return closedRefusal(closed, `version ${v} of widget ${id}`);
+            if (body.runCode == null) return refused(409, "code_not_confirmed", `version ${v} of widget ${id} runs code; its trial runs it once only when the user confirms that very code (runCode.sha256)`);
+            if (body.runCode.sha256 !== made.transform.sha256) return offerChanged(made, id, v, "the code the page confirmed");
+          }
+        }
       } else if (later(stored.spec) && !body?.hash) return refused(409, "needs_newer_page", `version ${v} of widget ${id} is tried with the scope a newer page shows`);
       const forced = refusal("trial");
       if (forced) return forced;
@@ -658,6 +833,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
           return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot enable it. Reload Home`);
         }
         if (body.flowDigest !== made.flowDigest) return offerChanged(made, id, body.version, "the page showed");
+        // PR 2-4: a version that runs code is enabled only while code can run, checked before its trial's ID is taken.
+        if (state.code && runsCode(stored.spec) && closedCode()) return closedRefusal(closedCode(), `version ${body.version} of widget ${id}`);
         const tried = state.trialIds.get(body.trialId);
         const once = (code) => refused(409, code, `version ${body.version} of widget ${id} is enabled with the ID of a trial of it that read every step, within 30 minutes, once; try it again`);
         if (!tried) return once("trial_missing");
@@ -691,6 +868,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
       // authorize.rs `resume`: the version it runs is read first.
       const running = widget.versions.find((v) => v.version === widget.enabled.version);
       if (!reads(running.spec)) return specRefused(running.spec);
+      if (state.code && runsCode(running.spec) && closedCode()) return closedRefusal(closedCode(), `widget ${id}`);
       const made = offer(widget, widget.enabled.version);
       if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
       if (made.account !== widget.enabled.account) {
@@ -748,5 +926,5 @@ export function widgetCore({ clock = () => Date.now(), specs = [1] } = {}) {
     return widget;
   }
 
-  return { state, draft, run, handle, list, digest, enabledByNewer };
+  return { state, draft, run, handle, list, digest, enabledByNewer, capability };
 }

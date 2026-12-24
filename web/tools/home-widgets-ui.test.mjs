@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { JSDOM, VirtualConsole } from "jsdom";
-import { PRICES, WEATHER, chainSpec, priceSpec, unknownSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
+import { CODE_TEXT, PRICES, WEATHER, chainSpec, codeBytes, codeDigest, codeSpec, priceSpec, unknownSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
 
 // Home's background widgets (YN-296, design §9, 10, 12–15): the real Home and
 // Settings → Home widgets, with a stand-in Core answering the widget routes as
@@ -718,7 +718,8 @@ test("Refresh now asks Core: a read just made is shown, a new one starts, and a 
   widget.snapshot.observedAt = new Date(Date.now() - 120_000).toISOString();
   const reads = core.state.reads.length;
   page.card("weather").querySelector(".home-bg-refresh").click();
-  await until(() => /Reading now…/.test(words(page.card("weather"))), "started", page);
+  // Started; the stand-in's run ends at once, and the card then says how it ended (R-114).
+  await until(() => /Reading now…|Updated\./.test(words(page.card("weather"))), "started", page);
   assert.equal(core.state.reads.length, reads + 1, "Core read it, once");
   widget.retryAt = new Date(Date.now() + 15 * 60_000).toISOString();
   widget.lastError = "rate_limited_429";
@@ -937,7 +938,7 @@ test("W0 · a later format a newer Core reads: the review asks to refresh the pa
   // Normal actions are Core's to do: a refresh asks it, and it reads.
   page.button("Refresh Weather by city now", card).click();
   await until(() => page.sent("POST", "/api/widgets/city/refresh").length === 1, "the refresh asked", page);
-  await until(() => /Read a few seconds ago: that read is shown\.|Reading now…/.test(words(page.card("city"))), "the refresh said", page);
+  await until(() => /Read a few seconds ago: that read is shown\.|Reading now…|Updated\./.test(words(page.card("city"))), "the refresh said", page);
 
   await menu(page, page.card("city"), "View definition");
   const dialog = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), "the review", page);
@@ -1532,7 +1533,7 @@ test("2-1w · nothing is tried or enabled without capabilities, of an offer this
     await until(() => !page.dialog(), "closed", page);
   };
   await check("odd", "page", /Core names more of what this version reads than this page can show\. Refresh the page\./);
-  await check("code", "code", /It runs code on what it reads\. This Core runs none, and this page doesn't review code: ask the Agent for a version without code\./);
+  await check("code", "code", /It runs code on what it reads, and this Core runs none\. Update Core, or ask the Agent for a version without code\. Its code is shown below as text\./);
   // A Core that names no capabilities reads spec 1 only, as far as this page goes.
   named = false;
   page.window.renderHome({ widgetsRevision: 1 });
@@ -1980,5 +1981,470 @@ test("2-1w · Settings on a Core before run limits shows the widget limits only"
   assert.equal(page.document.querySelector(".widget-run-limits"), null);
   assert.ok(page.document.querySelector(".widget-limits"));
   assert.equal(page.document.querySelector(".inline-error"), null, "an older Core is no error");
+  assert.deepEqual(page.errors, []);
+});
+
+// R-114 (design r2 §5.4 3, §6.4, W0–W8; PR 2-4 a61309c5 ≡ 54d02d95): a version that runs code on what it reads. Its code
+// is shown whole, as text; it is tried and enabled only while Core says code runs here, which no platform does yet:
+// `ready` is this stand-in's alone (`platform: "open"`), never the page's to open.
+const codeCore = (options = {}) => chainCore({ code: true, ...options });
+const openCode = (core) => { core.state.platform = "open"; return core; };
+const TRY_CODE = "Try and run this code once (sends 2 requests, starts 1 process)";
+const OUT = { output: { metrics: [{ label: "Now", value: 6.5, unit: "°C", decimals: 1 }, { label: "Now (°F)", value: 43.7, unit: "°F", decimals: 0 }], point: 6.5 } };
+const sha8 = (code = CODE_TEXT) => codeDigest(code).slice(0, 8);
+/** The trial's body for a version that runs code: the offer shown, and the digest of the code shown. */
+const codeScope = (offer) => ({ ...scopeOf(offer), runCode: { sha256: offer.transform.sha256 } });
+function enableCodeNow(core, id, version = 1) {
+  const offer = offerOf(core, id, version);
+  const trial = core.handle("POST", `/widgets/${id}/versions/${version}/trial`, codeScope(offer));
+  assert.ok(trial.body.trialId, JSON.stringify(trial.body));
+  const answer = core.handle("POST", `/widgets/${id}/enable`, { version, ...scopeOf(offer), trialId: trial.body.trialId });
+  assert.equal(answer.status, 200, JSON.stringify(answer.body));
+  core.state.trials.clear();
+  core.state.reads.length = 0;
+  return core.state.widgets.get(id);
+}
+const codeOf = (dialog) => dialog.querySelector(".home-bg-code");
+const gateOf = (dialog) => dialog.querySelector(".home-bg-gate")?.dataset.gate ?? null;
+
+test("R-114 · W1/W2 · code is shown all of it, as text: its bytes, digest, what it takes and returns, and why it can't run here", async (t) => {
+  const core = codeCore();
+  core.draft("code", codeSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "code");
+  assert.equal(dialog.querySelector(".home-bg-format"), null, "this page reviews it");
+  assert.match(described(page, dialog), /^This version runs code on what it reads\. Read all of it here: while this Core can't run code, it can't be tried, enabled or resumed\.$/);
+  const section = codeOf(dialog);
+  assert.ok(section, "its code");
+  // After the steps and the requests, before the changes (§5.4: steps, requests, code, diff).
+  assert.ok(dialog.querySelector(".home-bg-facts").compareDocumentPosition(section) & page.window.Node.DOCUMENT_POSITION_FOLLOWING);
+  assert.equal(words(section.querySelector(".home-bg-code-facts")), `JavaScript · ${codeBytes(CODE_TEXT)} bytes · sha256 ${sha8()}`);
+  assert.equal(section.dataset.sha256, sha8());
+  assert.deepEqual([...section.querySelectorAll("[data-field]")].map(words).sort(), [
+    "lat ← lat kept by geo", "now ← the source's answer at /current/temp", "past ← this widget's own history, oldest first (empty in a trial)"]);
+  assert.match(words(section), /Nothing else: no address, header, key, account, other widget or Brief, and no network or files\./);
+  assert.match(words(section), /It returns\s*Up to 6 numbers \(label, value, unit\), at most one line of up to 500 points, and one number for its history; nothing else, at most 256 KiB\./);
+  assert.match(words(section), /Each run\s*One process, started and stopped by Core: up to 500 ms and 64 MiB, its input at most 1,024 KiB\./);
+  // All of it, unfolded, as the text it is.
+  const pre = section.querySelector("pre.home-bg-code-text");
+  assert.equal(pre.textContent, `${CODE_TEXT}\n`);
+  assert.equal(pre.closest("details"), null, "not folded");
+  assert.equal(pre.tabIndex, 0, "scrolled by keyboard too");
+  assert.match(words(section), /Shown as text only: this page never runs it\./);
+  // Why it can't run here, and both buttons say what they would do but stay off.
+  assert.equal(gateOf(dialog), "unsupported");
+  assert.match(words(dialog.querySelector(".home-bg-gate")), /^Code doesn't run on this platform yet\. Read it here; it can't be tried, enabled or resumed until a Core release opens it\.$/);
+  const tryCode = page.button(TRY_CODE, dialog);
+  const enable = page.button(ENABLE_CHAIN, dialog);
+  assert.ok(tryCode?.disabled && enable?.disabled);
+  assert.equal(tryCode.getAttribute("aria-describedby"), dialog.querySelector(".home-bg-gate").id);
+  // Scrolling, selecting or copying the code confirms nothing; pressing the buttons every way sends nothing.
+  pre.scrollTop = 40;
+  pre.dispatchEvent(new page.window.Event("copy", { bubbles: true }));
+  await pressEveryWay(page, tryCode);
+  await pressEveryWay(page, enable);
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.equal(core.state.reads.length, 0);
+  assert.match(words(dialog), /Try it once first: that runs this code once, on what it reads now\./);
+  assert.doesNotMatch(words(dialog), /NaN|undefined|\[object/);
+  onlyCore(page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · code that looks like markup stays text: nothing in it is drawn or run", async (t) => {
+  const core = codeCore();
+  const hostile = 'function transform(input) { return { metrics: [] }; }\n// </pre><img src="x" onerror="window.__ran=1"><script>window.__ran=2</script>\n';
+  core.draft("odd", codeSpec({ transform: { lang: "js", fields: { now: { path: "/current/temp" } }, code: hostile } }));
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "odd");
+  const pre = codeOf(dialog).querySelector("pre");
+  assert.equal(pre.textContent, `${hostile}\n`, "every character, the empty last line included");
+  assert.equal(dialog.querySelector("img, script, iframe, object"), null);
+  await tick(60);
+  assert.equal(page.window.__ran, undefined);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W4/W5 · each reason no code runs is said apart, and none of them tries, enables or reads anything", async (t) => {
+  const core = codeCore();
+  core.draft("code", codeSpec());
+  const handle = core.handle;
+  let named = true;
+  let word = null;
+  core.handle = (method, where, body) => {
+    const answer = handle(method, where, body);
+    if (where === "/widgets" && answer) {
+      if (!named) delete answer.body.capabilities;
+      else if (word) answer.body.capabilities.transforms = word;
+    }
+    return answer;
+  };
+  const page = await openHome(core);
+  t.after(page.close);
+  let revision = 0;
+  const look = async (gate, text) => {
+    page.window.renderHome({ widgetsRevision: ++revision });
+    await tick(60);
+    const dialog = await openChain(page, "code");
+    assert.equal(gateOf(dialog), gate, gate);
+    assert.match(words(dialog.querySelector(".home-bg-gate")), text);
+    assert.ok(codeOf(dialog), "its code is still shown");
+    for (const button of [...dialog.querySelectorAll(".modal-actions button")].slice(1)) {
+      assert.ok(button.disabled, `${gate}: ${words(button)}`);
+      await pressEveryWay(page, button);
+    }
+    page.button("Close", page.dialog().querySelector(".modal-actions")).click();
+    await until(() => !page.dialog(), "closed", page);
+  };
+  await look("unsupported", /Code doesn't run on this platform yet/);
+  openCode(core);
+  core.state.runLimitsStored = { transforms: "off" };
+  await look("off", /^Code is turned off in Settings → Home widgets\. Turn it on there to try this version; a widget it paused stays paused until you resume it\.$/);
+  core.state.runLimitsStored = null;
+  core.state.runner = "missing";
+  await look("missing", /^This Core's code runner isn't there or can't be read, so no code runs\. Reinstall or update Core\.$/);
+  core.state.runner = "untrusted";
+  await look("untrusted", /^This Core's code runner isn't the one its release trusts, so no code runs\. Reinstall Core\.$/);
+  core.state.runner = "ok";
+  word = "paused-for-maintenance";
+  await look("unknown", /^This Core says code can't run now \(paused-for-maintenance\)\.$/);
+  // A Core that names no capabilities reads spec 1 only: Core's side is behind, and the code is still shown as text.
+  word = null;
+  named = false;
+  page.window.renderHome({ widgetsRevision: ++revision });
+  await tick(60);
+  page.button("Review", await until(() => page.card("code"), "the card", page)).click();
+  const old = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), "the old Core's review", page);
+  assert.equal(old.querySelector(".home-bg-format").dataset.side, "core");
+  assert.equal(codeOf(old).querySelector("pre").textContent, `${CODE_TEXT}\n`);
+  assert.equal(gateOf(old), null, "the side behind says it once");
+  for (const button of [...old.querySelectorAll(".modal-actions button")].slice(1)) await pressEveryWay(page, button);
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.equal(core.state.reads.length, 0);
+  onlyCore(page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W4 · on the Core before code (2-1) a version with code is read only, its code shown as text", async (t) => {
+  const core = chainCore();
+  core.draft("code", codeSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("code"), "the card", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-format") && page.dialog(), "the review", page);
+  assert.equal(dialog.querySelector(".home-bg-format").dataset.side, "code");
+  assert.match(described(page, dialog), /its code is shown below as text\.$/);
+  assert.equal(codeOf(dialog).querySelector("pre").textContent, `${CODE_TEXT}\n`);
+  assert.equal(words(codeOf(dialog).querySelector(".home-bg-code-facts")), `JavaScript · ${codeBytes(CODE_TEXT)} bytes · sha256 ${sha8()}`, "counted and digested here");
+  for (const button of [...dialog.querySelectorAll(".modal-actions button")].slice(1)) await pressEveryWay(page, button);
+  assert.deepEqual(triesAndEnables(page), []);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W3 · ready (stand-in only): one trial sends the offer shown and the code's digest; Enable sends once with its trialId", async (t) => {
+  const core = openCode(codeCore());
+  core.draft("code", codeSpec());
+  core.state.outputs.set("code", OUT);
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "code");
+  assert.equal(gateOf(dialog), null);
+  assert.match(described(page, dialog), /^Check what it reads and the code it runs on that\. Trying runs the code once; enabling runs it on every update\.$/);
+  const offer = offerOf(core, "code");
+  // While the trial is out, no press sends another.
+  const held = page.hold("POST", "/api/widgets/code/versions/1/trial");
+  const tryCode = page.button(TRY_CODE, dialog);
+  tryCode.click();
+  await until(() => held.taken, "the trial asked", page);
+  await pressEveryWay(page, page.button(TRY_CODE, page.dialog()));
+  await pressEveryWay(page, page.button(ENABLE_CHAIN, page.dialog()));
+  assert.equal(page.sent("POST", "/trial").length, 1, "one trial");
+  assert.ok(page.button(TRY_CODE, page.dialog()).disabled);
+  held.release();
+  await until(() => page.dialog().querySelector(".home-bg-trial-view"), "the trial", page);
+  assert.deepEqual(page.sent("POST", "/api/widgets/code/versions/1/trial")[0].body, codeScope(offer), "the scope shown and the code's digest");
+  assert.equal(offer.transform.sha256, codeDigest(CODE_TEXT));
+  assert.match(words(page.dialog().querySelector(".home-bg-trial-view")), /Now\s*6\.5\s*°C/);
+  assert.match(words(page.dialog().querySelector(".home-bg-output pre")), /"label": "Now \(°F\)"/);
+  const ready = await until(() => enabled(page, ENABLE_CHAIN), "Enable after the trial", page);
+  ready.click();
+  ready.click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.equal(page.sent("POST", "/api/widgets/code/enable").length, 1);
+  assert.deepEqual(page.sent("POST", "/api/widgets/code/enable")[0].body, { version: 1, ...scopeOf(offer), trialId: [...core.state.trialIds.keys()][0] });
+  await until(() => page.card("code")?.getAttribute("data-state") === "active", "on", page);
+  await tick(120);
+  assert.equal(page.sent("POST", "/trial").length, 1, "nothing sent again by itself");
+  onlyCore(page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W3 · a trial whose code failed says why and what the runner said, as text, and enables nothing", async (t) => {
+  const core = openCode(codeCore());
+  core.draft("code", codeSpec());
+  core.state.outputs.set("code", { fail: "transform_script", detail: "TypeError: c is <b>undefined</b> at transform (line 3)" });
+  const page = await openHome(core);
+  t.after(page.close);
+  const dialog = await openChain(page, "code");
+  page.button(TRY_CODE, dialog).click();
+  const failed = await until(() => page.dialog().querySelector("[data-code-failed]"), "the failure", page);
+  assert.equal(failed.dataset.codeFailed, "transform_script");
+  assert.equal(words(failed), "It read, but its code failed: its code threw an error. Home would keep showing the last data.");
+  const detail = page.dialog().querySelector(".home-bg-code-detail");
+  assert.match(words(detail), /^What the runner said \(keys redacted\)/);
+  assert.equal(detail.querySelector("pre").textContent, "TypeError: c is <b>undefined</b> at transform (line 3)");
+  assert.equal(detail.querySelector("b"), null, "text, never markup");
+  assert.deepEqual([...page.dialog().querySelectorAll(".home-bg-trial-steps li")].map(words), ["geo on weather.example.test kept lat = 52.52, lon = 13.41"]);
+  assert.equal(page.dialog().querySelector(".home-bg-trial-view"), null, "nothing to show");
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  await pressEveryWay(page, page.button(ENABLE_CHAIN, page.dialog()));
+  assert.equal(page.sent("POST", "/enable").length, 0);
+  // Past its time limit: no detail, as Core gives none.
+  core.state.outputs.set("code", { fail: "transform_deadline" });
+  core.state.trials.clear();
+  (await until(() => enabled(page, TRY_CODE), "Try again", page)).click();
+  await until(() => page.dialog().querySelector('[data-code-failed="transform_deadline"]'), "the deadline", page);
+  assert.match(words(page.dialog()), /It read, but its code failed: its code ran past its time limit\./);
+  assert.equal(page.dialog().querySelector(".home-bg-code-detail"), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W6 · refusals: code can't run as tried or enabled (the trial kept), its code changed as it read, its trial used", async (t) => {
+  const core = openCode(codeCore());
+  core.draft("code", codeSpec());
+  core.state.outputs.set("code", OUT);
+  const page = await openHome(core);
+  t.after(page.close);
+  await openChain(page, "code");
+  // The runner went missing after the list was read: Core refuses before reading; the list is read again.
+  core.state.runner = "missing";
+  const lists = page.sent("GET", "/api/widgets").length;
+  page.button(TRY_CODE, page.dialog()).click();
+  await until(() => /The trial didn't read: this Core's code runner isn't there or can't be read\./.test(words(page.dialog())), "runner_missing said", page);
+  await until(() => page.sent("GET", "/api/widgets").length > lists, "the list read again", page);
+  await until(() => gateOf(page.dialog()) === "missing", "the gate", page);
+  assert.ok(page.button(TRY_CODE, page.dialog()).disabled);
+  assert.equal(core.state.reads.length, 0, "nothing read");
+  // Back: tried; then untrusted as it is enabled. Core says so before it takes the trial's ID, which still enables it.
+  core.state.runner = "ok";
+  page.window.renderHome({ widgetsRevision: 1 });
+  core.state.trials.clear();
+  (await until(() => enabled(page, TRY_CODE), "Try again", page)).click();
+  const enable = await until(() => enabled(page, ENABLE_CHAIN), "Enable", page);
+  core.state.runner = "untrusted";
+  enable.click();
+  await until(() => /Not done: this Core's code runner isn't the one its release trusts/.test(words(page.dialog())), "runner_untrusted said", page);
+  await until(() => gateOf(page.dialog()) === "untrusted", "the gate", page);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled, "not while it can't run");
+  assert.ok(page.dialog().querySelector(".home-bg-trial-view"), "the trial stands");
+  core.state.runner = "ok";
+  page.window.renderHome({ widgetsRevision: 2 });
+  (await until(() => enabled(page, ENABLE_CHAIN), "Enable with the same trial", page)).click();
+  await until(() => !page.dialog(), "enabled", page);
+  const sent = page.sent("POST", "/api/widgets/code/enable");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].body.trialId, sent[1].body.trialId, "the same trial, taken once");
+  assert.equal(page.sent("POST", "/trial").length, 2);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W6 · code changed as it was tried: the trial enables nothing, and the review shows the code now and asks again", async (t) => {
+  const core = openCode(codeCore());
+  core.draft("code", codeSpec());
+  core.state.outputs.set("code", OUT);
+  const page = await openHome(core);
+  t.after(page.close);
+  await openChain(page, "code");
+  const changed = `${CODE_TEXT}\n// changed`;
+  // As the last step reads, Core's offer names other code (a stand-in for any change of what the trial confirmed).
+  core.state.duringTrial = (read, index) => {
+    if (index === 1) core.state.widgets.get("code").versions[0].spec.transform.code = changed;
+  };
+  page.button(TRY_CODE, page.dialog()).click();
+  await until(() => /Its code changed since you saw it \(sha256 [0-9a-f]{8} → [0-9a-f]{8}\)\. Read it again: a trial confirms the code shown now\./.test(words(page.dialog())), "changed said", page);
+  assert.match(words(page.dialog()), new RegExp(`sha256 ${sha8()} → ${sha8(changed)}`));
+  assert.equal(codeOf(page.dialog()).querySelector("pre").textContent, `${changed}\n`, "the code now");
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  core.state.duringTrial = null;
+  core.state.trials.clear();
+  (await until(() => enabled(page, TRY_CODE), "Try again", page)).click();
+  await until(() => enabled(page, ENABLE_CHAIN), "Enable after the new trial", page);
+  assert.deepEqual(page.sent("POST", "/trial").map((r) => r.body.runCode.sha256), [codeDigest(CODE_TEXT), codeDigest(changed)]);
+  // Used already, by another page: tried again.
+  core.state.trialIds.forEach((tried) => (tried.used = true));
+  page.button(ENABLE_CHAIN, page.dialog()).click();
+  await until(() => /Not enabled: this trial has enabled it once already: try it once more\. It was read again\./.test(words(page.dialog())), "trial_used", page);
+  assert.ok(page.button(ENABLE_CHAIN, page.dialog()).disabled);
+  // A late answer for a review closed meanwhile enables nothing.
+  core.state.trials.clear();
+  const held = page.hold("POST", "/api/widgets/code/versions/1/trial");
+  (await until(() => enabled(page, TRY_CODE), "Try again", page)).click();
+  await until(() => held.taken, "asked", page);
+  page.button("Close", page.dialog().querySelector(".modal-actions")).click();
+  await until(() => !page.dialog(), "closed", page);
+  held.release();
+  await tick(120);
+  assert.equal(page.sent("POST", "/enable").length, 1);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · W2 · beside the version running: + and − for its code and fields, and its lines against the running code", async (t) => {
+  const core = openCode(codeCore());
+  core.state.outputs.set("code", OUT);
+  core.state.outputs.set("plain", OUT);
+  core.draft("code", codeSpec());
+  enableCodeNow(core, "code");
+  const next = CODE_TEXT.replace("  const c = input.now;", "  const c = input.now ?? input.lat;");
+  core.draft("code", codeSpec({ transform: { lang: "js", fields: { now: { path: "/current/temp" }, lat: { keep: "geo.lat" }, when: { path: "/current/time" } }, code: next } }));
+  // A chain running no code, and a version of it that runs some.
+  core.draft("plain", chainSpec({ title: "Plain" }));
+  enableChainNow(core, "plain");
+  core.draft("plain", codeSpec({ title: "Plain" }));
+  const page = await openHome(core);
+  t.after(page.close);
+  await openChain(page, "code", "Review version 2");
+  const marks = () => [...page.dialog().querySelectorAll(".home-bg-chain-diff li")].map(words);
+  assert.deepEqual(marks().filter((line) => /code/i.test(line)), [
+    `± Its code: sha256 ${sha8()} → ${sha8(next)}`, "+ Its code takes when", "− Its code no longer takes past"]);
+  const section = codeOf(page.dialog());
+  assert.equal(words(section.querySelector("h5")), "Its code, all of it, against version 1's");
+  const diff = section.querySelector("pre.is-diff");
+  assert.deepEqual([...diff.querySelectorAll(".is-add")].map((line) => line.textContent.trim()), ["+  const c = input.now ?? input.lat;"]);
+  assert.deepEqual([...diff.querySelectorAll(".is-del")].map((line) => line.textContent.trim()), ["−  const c = input.now;"]);
+  assert.equal(diff.querySelectorAll(":scope > span").length, CODE_TEXT.split("\n").length + 1, "every line of it, and the one it replaces");
+  page.button("Keep version 1", page.dialog()).click();
+  await until(() => !page.dialog(), "closed", page);
+  await openChain(page, "plain", "Review version 2");
+  assert.ok(marks().includes(`+ Runs code (sha256 ${sha8()}, ${codeBytes(CODE_TEXT)} bytes)`), marks().join(" | "));
+  assert.equal(words(codeOf(page.dialog()).querySelector("h5")), "Its code, all of it: version 1 runs none");
+  assert.equal(codeOf(page.dialog()).querySelector("pre").textContent, `${CODE_TEXT}\n`);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · the card: paused because code couldn't run, its data kept and no Resume until it can; a started refresh says how it ended", async (t) => {
+  const core = openCode(codeCore());
+  core.state.outputs.set("code", OUT);
+  core.draft("code", codeSpec());
+  core.run(enableCodeNow(core, "code"));
+  core.draft("city", chainSpec());
+  core.run(enableChainNow(core, "city"));
+  // Turned off in the run limits (partial: the switch alone): code widgets pause, chains go on.
+  assert.equal(core.handle("PUT", "/widgets/run-limits", { version: 0, transforms: "off" }).status, 200);
+  const page = await openHome(core);
+  t.after(page.close);
+  const card = await until(() => page.card("code")?.querySelector(".home-bg-state") && page.card("code"), "the paused card", page);
+  assert.equal(card.getAttribute("data-state"), "paused");
+  assert.equal(page.card("city").getAttribute("data-state"), "active", "a chain goes on");
+  assert.match(words(card.querySelector(".home-bg-state")), /^Paused: code can't run on this Core now; its last data stays below\.$/);
+  assert.equal(card.querySelector(".home-bg-state").dataset.code, "off");
+  assert.match(words(card.querySelector(".home-bg-data")), /Now\s*6\.5\s*°C/);
+  assert.equal(page.button("Resume", card), undefined, "no Resume on the card");
+  card.querySelector(".home-summary-more button[aria-expanded]").click();
+  assert.deepEqual([...card.querySelectorAll(".home-summary-more-list button")].map(words), ["View definition", "Delete"], "nor in More");
+  card.querySelector(".home-summary-more button[aria-expanded]").click();
+  // On again: nothing resumes by itself; the user resumes it.
+  assert.equal(core.handle("PUT", "/widgets/run-limits", { version: 1, transforms: "on" }).status, 200);
+  page.window.renderHome({ widgetsRevision: 1 });
+  const resume = await until(() => page.button("Resume", page.card("code")), "Resume offered", page);
+  assert.match(words(page.card("code").querySelector(".home-bg-state")), /^Paused when its code couldn't run\. Code runs here now: Resume reads it again\.\s*Resume$/);
+  await tick(150);
+  assert.equal(page.sent("POST", "/api/widgets/code/resume").length, 0, "not resumed by itself");
+  resume.click();
+  await until(() => page.card("code")?.getAttribute("data-state") === "active", "resumed", page);
+  // A refresh Core started whose code failed: said, the last data kept, never as updated.
+  core.state.outputs.set("code", { fail: "transform_script", detail: "boom" });
+  core.state.widgets.get("code").snapshot.observedAt = new Date(Date.now() - 120_000).toISOString();
+  page.window.renderHome({ widgetsRevision: 2 });
+  await tick(60);
+  page.card("code").querySelector(".home-bg-refresh").click();
+  await until(() => /This refresh didn't update it: its code threw an error\. Showing the last data\./.test(words(page.card("code"))), "the failure", page);
+  assert.doesNotMatch(words(page.card("code")), /Updated\./);
+  assert.match(words(page.card("code").querySelector(".home-bg-data")), /Now\s*6\.5\s*°C/);
+  // And one that worked.
+  core.state.outputs.set("code", { output: { metrics: [{ label: "Now", value: 7.25, unit: "°C", decimals: 1 }], point: 7.25 } });
+  core.state.widgets.get("code").retryAt = null;
+  page.card("code").querySelector(".home-bg-refresh").click();
+  await until(() => /Updated\./.test(words(page.card("code"))), "updated", page);
+  // The runner gone while it runs: no refresh, no Resume, and the card says why.
+  core.state.runner = "missing";
+  page.window.renderHome({ widgetsRevision: 3 });
+  await until(() => /It runs code, which this Core can't run now\./.test(words(page.card("code"))), "can't run", page);
+  assert.ok(page.card("code").querySelector(".home-bg-refresh").disabled);
+  assert.ok(!page.card("city").querySelector(".home-bg-refresh").disabled, "a chain's refresh as before");
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-114 · Settings: the code switch and limits where Core names them; saved as read with yours, a conflict wipes nothing", async (t) => {
+  const core = codeCore();
+  const page = await openSettings(core);
+  t.after(page.close);
+  const group = await until(() => page.document.querySelector(".widget-code-switch") && page.document.querySelector(".widget-run-limits"), "the code switch", page);
+  const toggle = group.querySelector('button[role="switch"]');
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  assert.equal(words(page.document.getElementById(toggle.getAttribute("aria-labelledby"))), "Run widgets' code");
+  assert.match(words(group), /Turning it off pauses each widget that runs code at once, keeping its last data; widgets that only read go on\. Turning it on resumes none: resume each on Home\./);
+  assert.match(words(group), /Code doesn't run on this platform yet: this switch changes nothing until a Core release opens it\./);
+  for (const name of ["transformMemoryMiB", "transformDeadlineMs", "transformInputKiB", "transformOutputKiB"]) {
+    assert.ok(page.document.querySelector(`input[name="widget-run-${name}"]`), name);
+  }
+  assert.match(words(group), /Code memory/);
+  assert.match(words(group), /Code time limit/);
+  toggle.click();
+  setRange(page, "widget-run-transformDeadlineMs", 800);
+  // Saved elsewhere meanwhile, one field alone: a conflict, read again, yours kept; the other change stays.
+  core.handle("PUT", "/widgets/run-limits", { version: 0, maxSteps: 4 });
+  page.button("Save step limits").click();
+  await until(() => /The step limits changed meanwhile and were read again\. Save again to apply yours\./.test(words(page.document.body)), "the conflict", page);
+  assert.equal(page.document.querySelector('.widget-code-switch button[role="switch"]').getAttribute("aria-checked"), "false", "yours kept");
+  page.button("Save step limits").click();
+  await until(() => core.state.runLimitsStored?.version === 2, "saved", page);
+  const puts = page.sent("PUT", "/api/widgets/run-limits");
+  assert.deepEqual(puts[puts.length - 1].body, { version: 1, maxSteps: 4, runTimeoutSeconds: 45, maxRunKiB: 2048, transforms: "off",
+    transformMemoryMiB: 64, transformDeadlineMs: 800, transformInputKiB: 1024, transformOutputKiB: 256 });
+  const now = core.handle("GET", "/widgets/run-limits").body;
+  assert.equal(now.maxSteps, 4, "the change made elsewhere stays");
+  assert.equal(now.transforms, "off");
+  page.close();
+  // The Core before code: no switch, nothing of code sent.
+  const before = widgetCore({ specs: [1, 2] });
+  const older = await openSettings(before);
+  t.after(older.close);
+  await until(() => older.document.querySelector(".widget-run-limits"), "the run limits", older);
+  assert.equal(older.document.querySelector(".widget-code-switch"), null);
+  assert.equal(older.document.querySelector('input[name="widget-run-transformMemoryMiB"]'), null);
+  assert.deepEqual(page.errors, []);
+  assert.deepEqual(older.errors, []);
+});
+
+test("R-114 · W7 · in Chinese: the code, why it can't run, both buttons, a failure and the card", async (t) => {
+  const core = openCode(codeCore());
+  core.draft("code", codeSpec());
+  core.state.outputs.set("code", { fail: "transform_memory" });
+  const page = await openHome(core, { language: "zh" });
+  t.after(page.close);
+  page.button("审阅", await until(() => page.card("code"), "the card", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-code") && page.dialog(), "the review", page);
+  const section = codeOf(dialog);
+  assert.equal(words(section.querySelector("h4")), "对读到的数据运行的代码");
+  assert.equal(words(section.querySelector(".home-bg-code-facts")), `JavaScript · ${codeBytes(CODE_TEXT)} 字节 · sha256 ${sha8()}`);
+  assert.match(words(section), /除此之外什么也读不到：没有地址、请求头、密钥、账号、其他组件或 Brief，也不能访问网络或文件。/);
+  assert.match(words(section), /仅以文本显示：页面从不运行它。/);
+  const tryCode = page.button("试读并运行这段代码一次（发出 2 个请求，启动 1 个进程）", dialog);
+  assert.ok(tryCode && !tryCode.disabled);
+  assert.ok(page.button("启用定时更新（每 30 分钟，约 49 次/天）", dialog)?.disabled);
+  tryCode.click();
+  await until(() => /读到了，但代码运行失败：代码用的内存超过了上限。Home 会继续显示上次的数据。/.test(words(page.dialog())), "the failure", page);
+  page.button("关闭", page.dialog().querySelector(".modal-actions")).click();
+  await until(() => !page.dialog(), "closed", page);
+  // Unsupported, as every platform is today.
+  core.state.platform = "unsupported";
+  page.window.renderHome({ widgetsRevision: 1 });
+  await tick(60);
+  page.button("审阅", page.card("code")).click();
+  const shut = await until(() => page.dialog()?.querySelector(".home-bg-gate") && page.dialog(), "the gate", page);
+  assert.match(words(shut.querySelector(".home-bg-gate")), /^这个平台还不能运行代码。可以在这里查看；在 Core 版本开放之前，不能试读、启用或恢复。$/);
+  assert.match(described(page, shut), /^这个版本要对读到的数据运行代码。/);
   assert.deepEqual(page.errors, []);
 });
