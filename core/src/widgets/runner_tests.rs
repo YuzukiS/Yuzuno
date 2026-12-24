@@ -199,14 +199,49 @@ fn a_failed_step_of_the_recipe_names_itself() {
     assert_eq!(recipe::untag(Errno::PERM.raw_os_error()), None);
 }
 
+fn open<'a>() -> Gate<'a> {
+    Box::pin(async { true })
+}
+
 #[tokio::test]
 async fn the_stand_in_counts_what_it_is_asked_to_run() {
     let fake = FakeRunner::answering([Ok("1".into()), Err(Failure::Memory)]);
     let request = Request { code: String::new(), input: "{}".into(), limits: Limits::default() };
-    assert_eq!(Runner::run(&fake, &request).await, Ok("1".into()));
-    assert_eq!(Runner::run(&fake, &request).await, Err(Failure::Memory));
+    assert_eq!(Runner::run(&fake, &request, open()).await, Ok(Some("1".into())));
+    assert_eq!(Runner::run(&fake, &request, open()).await, Err(Failure::Memory));
     *fake.ready.lock().unwrap() = Err(Failure::Untrusted("changed".into()));
-    assert_eq!(Runner::run(&fake, &request).await, Err(Failure::Untrusted("changed".into())));
+    assert_eq!(Runner::run(&fake, &request, open()).await, Err(Failure::Untrusted("changed".into())));
     assert_eq!(fake.launched(), 2);
     assert_eq!(fake.requests.lock().unwrap()[0], request);
+    *fake.ready.lock().unwrap() = Ok(());
+    assert_eq!(Runner::run(&fake, &request, Box::pin(async { false })).await, Ok(None));
+    assert_eq!(fake.launched(), 2, "a gate that stops it starts nothing");
+}
+
+/// The gate is asked once the run has its turn, and a run it stops starts
+/// no runner and checks none (design r2 §3.5, PR 2-4): a widget paused while
+/// its run waited for a turn starts nothing.
+#[tokio::test]
+async fn a_run_asks_its_gate_once_it_has_its_turn() {
+    let runner = Arc::new(ProcessRunner::new(Some(Configured { path: "/nonexistent/yuzuno-widget-run".into(), sha256: "0".repeat(64) })));
+    let request = Request { code: "function transform(i) { return i }".into(), input: "{}".into(), limits: Limits::default() };
+    let held = runner.turns.clone().acquire_many_owned(MAX_CONCURRENT as u32).await.unwrap();
+    let asked = Arc::new(AtomicU64::new(0));
+    let (runs, counted) = (runner.clone(), asked.clone());
+    let waiting = tokio::spawn(async move {
+        let gate: Gate<'_> = Box::pin(async move {
+            counted.fetch_add(1, Ordering::SeqCst);
+            false
+        });
+        Runner::run(&*runs, &request, gate).await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(asked.load(Ordering::SeqCst), 0, "not asked while it waits for a turn");
+    drop(held);
+    assert_eq!(waiting.await.unwrap(), Ok(None));
+    assert_eq!((asked.load(Ordering::SeqCst), runner.launched(), runner.running()), (1, 0, 0));
+    // A gate that lets it go on checks the runner, which is not there.
+    let request = Request { code: "function transform(i) { return i }".into(), input: "{}".into(), limits: Limits::default() };
+    assert!(matches!(Runner::run(&*runner, &request, open()).await, Err(Failure::Missing(_))));
+    assert_eq!(runner.launched(), 0);
 }

@@ -473,6 +473,25 @@ pub(crate) fn pause(db: &Connection, widget_id: &str, why: Paused, by: Option<&s
     Ok(true)
 }
 
+/// Pauses an active widget as failing, saying why (`reason`, a fixed code,
+/// as its last error), and ends the run it has going as cancelled for that
+/// reason: what turning transforms off does to a widget whose version runs
+/// one (design r2 §4.10). False when it is not active, which keeps it as it is.
+pub(crate) fn pause_failing(db: &Connection, widget_id: &str, reason: &str) -> Result<bool> {
+    let tx = db.unchecked_transaction()?;
+    if state(&tx, widget_id)? != State::Active {
+        return Ok(false);
+    }
+    let at = now();
+    end_running(&tx, widget_id, RunStatus::Cancelled, reason, &at)?;
+    tx.execute(
+        "UPDATE widgets SET state='paused',paused_reason=?2,paused_by=NULL,epoch=epoch+1,next_due=NULL,retry_at=NULL,last_error=?3,
+         last_error_at=?4,updated_at=?4 WHERE id=?1",
+        params![widget_id, Paused::Failing, reason, at])?;
+    tx.commit()?;
+    Ok(true)
+}
+
 /// Resumes a paused widget under the grant it has: never a newer draft, and
 /// never a widget that was not enabled. `now` is what that version would be
 /// authorized for today (authorize.rs, from the keys as they are): unless it
@@ -813,6 +832,14 @@ pub(crate) fn history(db: &Connection, widget_id: &str) -> Result<Vec<Point>> {
         "SELECT h.slot,h.observed_at,h.value FROM widgets w JOIN widget_history h ON h.grant_id=w.grant_id WHERE w.id=?1
          ORDER BY h.observed_at, h.slot")?;
     let rows = query.query_map([widget_id], |row| Ok(Point { slot: row.get(0)?, observed_at: row.get(1)?, value: row.get(2)? }))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The history of grant `grant_id`, oldest first: a run's own, whatever
+/// grant its widget has since.
+pub(crate) fn grant_history(db: &Connection, grant_id: &str) -> Result<Vec<Point>> {
+    let mut query = db.prepare("SELECT slot,observed_at,value FROM widget_history WHERE grant_id=?1 ORDER BY observed_at, slot")?;
+    let rows = query.query_map([grant_id], |row| Ok(Point { slot: row.get(0)?, observed_at: row.get(1)?, value: row.get(2)? }))?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 

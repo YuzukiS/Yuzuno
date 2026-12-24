@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 /// The Brief's limit on a chart's points (`chartPoints`).
 pub(crate) const MAX_POINTS: usize = 500;
 /// The Brief's limit on a chart's text x value.
-const MAX_X_TEXT: usize = 64;
+pub(crate) const MAX_X_TEXT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MapFailure {
@@ -47,35 +47,60 @@ pub(crate) struct Mapped {
 /// `answer` as `display` shows it. Each metric's `previous` is its value in
 /// `previous`, the snapshot shown before, when that has the same metric.
 pub(crate) fn map(display: &Display, answer: &Value, previous: Option<&Value>) -> Result<Mapped, MapFailure> {
-    let before = previous.and_then(|body| body.pointer("/elements/m/props/items")).and_then(Value::as_array);
     let mut items = Vec::new();
     for (i, metric) in display.metrics.iter().enumerate() {
         let value = rounded(number(answer, &metric.path)?, metric.decimals);
-        let mut item = json!({"label": metric.label, "value": value});
-        if let Some(unit) = &metric.unit {
-            item["unit"] = json!(unit);
-        }
-        let earlier = before.and_then(|items| items.get(i)).filter(|earlier| earlier["label"] == item["label"]);
-        if let Some(earlier) = earlier.and_then(|earlier| earlier.get("value")).filter(|value| value.is_number()) {
-            item["previous"] = earlier.clone();
-        }
-        items.push(item);
+        items.push(item(previous, i, &metric.label, json!(value), metric.unit.as_deref()));
     }
+    let chart = display.line.as_ref().map(|line| chart(line, answer)).transpose()?;
+    let point = display.history.as_ref().map(|history| number(answer, &history.path)).transpose()?;
+    Ok(Mapped { body: body(items, chart), point })
+}
+
+/// Metric `i` of a snapshot: its label, value and unit, with its value in
+/// `previous`, the snapshot shown before, when that has a number for the
+/// same metric there.
+pub(crate) fn item(previous: Option<&Value>, i: usize, label: &str, value: Value, unit: Option<&str>) -> Value {
+    let mut item = json!({"label": label, "value": value});
+    if let Some(unit) = unit {
+        item["unit"] = json!(unit);
+    }
+    let before = previous.and_then(|body| body.pointer("/elements/m/props/items")).and_then(Value::as_array);
+    let earlier = before.and_then(|items| items.get(i)).filter(|earlier| earlier["label"] == item["label"]);
+    if let Some(earlier) = earlier.and_then(|earlier| earlier.get("value")).filter(|value| value.is_number()) {
+        item["previous"] = earlier.clone();
+    }
+    item
+}
+
+/// A snapshot's body: a Group of its Metrics `items` (`m`), then its line
+/// chart (`c`) if it has one; whether a mapping or a transform made it
+/// (transform.rs), it is the same few Brief components.
+pub(crate) fn body(items: Vec<Value>, chart: Option<Value>) -> Value {
     let mut elements = Map::new();
     let mut children = vec![json!("m")];
     elements.insert("m".into(), json!({"type": "Metrics", "props": {"items": items}}));
-    if let Some(line) = &display.line {
-        elements.insert("c".into(), chart(line, answer)?);
+    if let Some(chart) = chart {
+        elements.insert("c".into(), chart);
         children.push(json!("c"));
     }
-    let point = display.history.as_ref().map(|history| number(answer, &history.path)).transpose()?;
     let mut body = Map::new();
     body.insert("root".into(), json!("r"));
     let mut all = Map::new();
     all.insert("r".into(), json!({"type": "Group", "props": {}, "children": children}));
     all.extend(elements);
     body.insert("elements".into(), Value::Object(all));
-    Ok(Mapped { body: Value::Object(body), point })
+    Value::Object(body)
+}
+
+/// A line chart of one series, `points` each `[x, y]`, named `title`.
+pub(crate) fn line_chart(title: &str, x: &str, y: &str, unit: Option<&str>, points: Vec<Value>) -> Value {
+    let mut y_axis = json!({"label": y});
+    if let Some(unit) = unit {
+        y_axis["unit"] = json!(unit);
+    }
+    json!({"type": "LineChart", "props": {"id": "c", "title": title, "x": {"label": x}, "y": y_axis,
+        "series": [{"name": title, "points": points}]}})
 }
 
 fn at<'a>(answer: &'a Value, path: &str) -> Result<&'a Value, MapFailure> {
@@ -90,7 +115,7 @@ fn number(answer: &Value, path: &str) -> Result<f64, MapFailure> {
     }
 }
 
-fn rounded(value: f64, decimals: Option<u8>) -> f64 {
+pub(crate) fn rounded(value: f64, decimals: Option<u8>) -> f64 {
     match decimals {
         None => value,
         Some(decimals) => {
@@ -121,12 +146,7 @@ fn chart(line: &Line, answer: &Value) -> Result<Value, MapFailure> {
         };
         points.push(json!([x, y]));
     }
-    let mut y_axis = json!({"label": axis_label(&line.y, &line.label)});
-    if let Some(unit) = &line.unit {
-        y_axis["unit"] = json!(unit);
-    }
-    Ok(json!({"type": "LineChart", "props": {"id": "c", "title": line.label, "x": {"label": axis_label(&line.x, &line.label)},
-        "y": y_axis, "series": [{"name": line.label, "points": points}]}}))
+    Ok(line_chart(&line.label, &axis_label(&line.x, &line.label), &axis_label(&line.y, &line.label), line.unit.as_deref(), points))
 }
 
 /// An axis is named by the last part of its path (`/hourly/time` is "time").

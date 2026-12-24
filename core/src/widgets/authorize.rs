@@ -21,6 +21,15 @@
 //!   of this very offer that read every step (guard.rs `TrialBook`), once. A
 //!   spec 1 version is tried and enabled as it always was; a `flowDigest`
 //!   given with it must be its own.
+//! - **Code runs only as the user confirmed it** (design r2 §5.1–5.2, PR
+//!   2-4). A version with a transform is offered with its whole code, its
+//!   SHA-256 and the fields it takes, and its `flowDigest` digests them with
+//!   the reads, so a byte of code changed is another offer. Its trial runs
+//!   the code once only when the page confirms that very code
+//!   (`runCode.sha256`; none is `code_not_confirmed`, another
+//!   `offer_changed`), once Core found transforms may run here
+//!   (schedule.rs, `transforms_off` or the runner's code otherwise): each
+//!   trial is confirmed on its own, and confirming one confirms no other.
 //! - **Resuming never widens a grant.** `resume` checks the version's reads
 //!   again with the keys as they are now, and resumes only when that is the
 //!   grant exactly; a key missing, bound elsewhere or set again since leaves
@@ -46,8 +55,8 @@ use super::{
     fetch::{self, Failure, Plan},
     guard::{Refusal, Scope, TrialBook},
     quota_source::{self, AccountView},
-    secrets::{Key, Keys, SlotView},
-    spec::{self, Spec},
+    secrets::{Key, Keys, Redactor, SlotView},
+    spec::{self, Spec, Transform},
     store::{self, Authorization, Grant, State, Version, Widget},
 };
 use anyhow::{bail, ensure, Context as _, Result};
@@ -80,10 +89,12 @@ pub(crate) struct Offer {
     pub(crate) steps: Vec<chain::StepView>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) requests: Option<chain::Requests>,
-    /// The code a version runs on what it read: never any in this Core.
+    /// The code a version runs on what it read, shown whole:
+    /// `{sha256, bytes, fields, code}`, or null.
     pub(crate) transform: Option<Value>,
-    /// The digest of `{targets, account, steps, transform}`: what a trial
-    /// and an enable of a spec 2 version name.
+    /// The digest of `{targets, account, steps, transform}`, the transform as
+    /// its language, code digest, size and fields: what a trial and an
+    /// enable of a spec 2 version name.
     pub(crate) flow_digest: String,
 }
 
@@ -105,8 +116,19 @@ impl Offer {
     }
 }
 
-fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView]) -> String {
-    store::digest(&json!({"targets": targets, "account": account, "steps": steps, "transform": null}))
+/// A version with no transform digests `"transform": null`, as every spec 2
+/// version did before PR 2-4, so their digests stay as they were.
+fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], transform: Option<&Transform>) -> String {
+    let transform = transform.map(|transform| {
+        json!({"lang": transform.lang, "sha256": transform.sha256(), "bytes": transform.code.len(), "fields": transform.fields})
+    });
+    store::digest(&json!({"targets": targets, "account": account, "steps": steps, "transform": transform}))
+}
+
+/// A transform as it is offered: all of its code, to be read in full.
+fn offered_code(transform: &Transform) -> Value {
+    let code = transform.view();
+    json!({"sha256": code.sha256, "bytes": code.bytes, "fields": code.fields, "code": transform.code})
 }
 
 /// A refusal of a trial or an enable whose offer is no longer so, with the
@@ -131,8 +153,9 @@ fn offer_changed(offer: Offer, widget_id: &str, what: &str) -> anyhow::Error {
 }
 
 /// The offer a newer page's trial of a spec 2 version names (design r2
-/// §5.2). Every field but `runCode` is needed; `runCode` confirms the code a
-/// version runs, and a version this Core reads runs none.
+/// §5.2). Every field but `runCode` is needed; `runCode` confirms running
+/// the code of a version with a transform, this one trial, and is null for
+/// a version with none.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Asked {
@@ -141,7 +164,36 @@ struct Asked {
     account: Option<String>,
     flow_digest: Option<String>,
     #[serde(default)]
-    run_code: Option<Value>,
+    run_code: Option<RunCode>,
+}
+
+/// The code a trial confirms running, by its SHA-256.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RunCode {
+    sha256: String,
+}
+
+/// What a trial of a version with a transform checks once Core found that
+/// transforms may run (design r2 §5.2, step 5, after step 4's): that its
+/// page confirmed running this very code.
+pub(crate) struct Confirm {
+    offer: Box<Offer>,
+    sha256: Option<String>,
+}
+
+impl Confirm {
+    /// `code_not_confirmed` with no `runCode`, `offer_changed` (with the
+    /// offer now) for another code's.
+    pub(crate) fn check(self, widget_id: &str) -> Result<()> {
+        let code = self.offer.transform.as_ref().and_then(|code| code["sha256"].as_str()).unwrap_or_default().to_owned();
+        match self.sha256 {
+            None => bail!("code_not_confirmed: version {} of widget {widget_id} runs code; its trial runs it once only when the \
+                user confirms that very code (runCode.sha256)", self.offer.version),
+            Some(sha256) if sha256 == code => Ok(()),
+            Some(_) => Err(offer_changed(*self.offer, widget_id, "the code the page confirmed")),
+        }
+    }
 }
 
 /// A new widget from a checked definition: a draft, which reads nothing.
@@ -167,7 +219,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let (version, spec) = checked(db, widget_id, version)?;
     if spec.is_quota() {
         let offered = quota_source::offer(db, &keys.routing(), &spec)?;
-        let flow_digest = flow_digest(&offered.targets, &offered.account, &[]);
+        let flow_digest = flow_digest(&offered.targets, &offered.account, &[], None);
         let offer = Offer {
             version: version.version,
             hash: version.hash,
@@ -189,7 +241,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let offer = Offer {
         version: version.version,
         hash: version.hash,
-        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps),
+        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps, spec.transform.as_ref()),
         targets: chain.targets,
         account: chain.account,
         slots,
@@ -197,7 +249,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
         requests_per_day: needs.requests_per_day,
         steps: needs.steps,
         requests: Some(needs.requests),
-        transform: None,
+        transform: spec.transform.as_ref().map(offered_code),
     };
     Ok((offer, spec))
 }
@@ -275,6 +327,9 @@ pub(crate) struct Tried {
     /// For a spec 2 version, the offer the page named, as it stands now: a
     /// trial of it that reads every step gives an ID that enables it.
     pub(crate) scope: Option<Scope>,
+    /// For a version with a transform, what is checked of its code once
+    /// transforms may run.
+    pub(crate) confirm: Option<Confirm>,
 }
 
 /// The user's trial of a version, checked before anything is resolved or
@@ -283,18 +338,21 @@ pub(crate) struct Tried {
 /// reads the quota reader once `asked` has checked it. Its answers go back
 /// to the user alone and are kept nowhere.
 pub(crate) fn trial(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64, asked: Option<&Value>) -> Result<Tried> {
-    let (spec, scope) = self::asked(db, keys, widget_id, version, asked)?;
-    Ok(Tried { chain: planned(keys, &spec)?, spec, scope })
+    let (spec, scope, confirm) = self::asked(db, keys, widget_id, version, asked)?;
+    Ok(Tried { chain: planned(keys, &spec)?, spec, scope, confirm })
 }
 
 /// The version a trial reads and, for spec 2, the offer it may read under:
 /// `asked`, the trial's body, names the offer the page shows, which must be
-/// the offer now (design r2 §5.2).
+/// the offer now (design r2 §5.2, steps 1–3). For a version with a
+/// transform, what is checked of its code once transforms may run (steps
+/// 4–5, schedule.rs); a page confirming code for a version with none names
+/// another offer.
 pub(crate) fn asked(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64, asked: Option<&Value>)
-    -> Result<(Spec, Option<Scope>)> {
+    -> Result<(Spec, Option<Scope>, Option<Confirm>)> {
     let (_, spec) = checked(db, widget_id, version)?;
     if spec.spec < 2 {
-        return Ok((spec, None));
+        return Ok((spec, None, None));
     }
     let asked = match asked {
         None | Some(Value::Null) => Asked::default(),
@@ -308,11 +366,13 @@ pub(crate) fn asked(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, ver
     };
     let (offer, _) = offered(db, keys, widget_id, version)?;
     let named = *hash == offer.hash && *targets == offer.targets && *account == offer.account && *flow == offer.flow_digest;
-    if !named || asked.run_code.is_some() {
+    if !named || (spec.transform.is_none() && asked.run_code.is_some()) {
         return Err(offer_changed(offer, widget_id, "the page showed"));
     }
     let scope = offer.scope(widget_id);
-    Ok((spec, Some(scope)))
+    let confirm = spec.transform.is_some()
+        .then(|| Confirm { offer: Box::new(offer), sha256: asked.run_code.map(|code| code.sha256) });
+    Ok((spec, Some(scope), confirm))
 }
 
 /// A run's reads of an active widget, under its grant: refused when a key is
@@ -350,6 +410,12 @@ impl Chain {
     #[cfg(test)]
     pub(crate) fn targets(&self) -> Vec<String> {
         self.targets.clone()
+    }
+
+    /// What redacts every key of the chain: what a transform returns, and a
+    /// trial's detail of it, are redacted with each, whatever step sent it.
+    pub(crate) fn redactor(&self) -> Redactor {
+        Redactor::of(self.keys.values().map(|key| &key.value))
     }
 
     /// Read `step`'s request, with the values `kept` before it and the keys

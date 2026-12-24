@@ -17,11 +17,12 @@
 //! - `widget_get` reads the widgets' metadata: title, kind, state and its
 //!   codes, the versions with who wrote each, and what each would reach (its
 //!   hosts, key slots and reads a day; for spec 2, each step's host, the
-//!   query parameters it sends and its cache, design r2 §5.5), and which
-//!   specs this Core reads (`capabilities`). A definition, its digest and a
-//!   step's path are shown only to the Agent that wrote it, since the user's
-//!   URL can hold a location or a key, and a digest would confirm a guess of
-//!   it.
+//!   query parameters it sends and its cache, design r2 §5.5; for a
+//!   transform, its code's size and the fields it takes), and which specs
+//!   this Core reads and whether it runs transforms now (`capabilities`). A
+//!   definition, its digest, a step's path and a transform's code digest are
+//!   shown only to the Agent that wrote it, since the user's URL can hold a
+//!   location or a key, and a digest would confirm a guess of it.
 //!   No answer holds a widget's data (snapshot, history or runs), its
 //!   grant's accounts, a key, or whether a key is set.
 //!
@@ -67,8 +68,10 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              a public host with a field mapping (source type http), or the subscription usage the quota reader reads already \
              (source type quota). Spec 2 may read up to four steps before its source on the same host, each keeping a few typed \
              values that a later step's query takes as a whole parameter value; a value goes back only to the host it came from \
-             (flow), and no code runs (transform). A draft reads nothing and sends nothing: on Home the user previews it, tries it once and enables \
-             this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
+             (flow). Spec 2 may also carry a transform, JavaScript that turns the fields it names into the metrics and line Home \
+             shows; it is drafted and shown, and runs only where widget_get's capabilities.transforms is ready and only once the \
+             user confirms that code. A draft reads nothing, sends nothing and runs nothing: on Home the user previews it, tries it \
+             once and enables this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
              shows. With widgetId, the definition is that widget's new version, and its enabled version keeps running until the \
              user enables the new one; it is your own latest version of it when equal to that, and otherwise always a new \
              version. A key is named by its slot in secretHeaders, never written in the definition or its URL; the user sets each \
@@ -103,7 +106,8 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, operation: S
     let actor = actor.with_context(|| format!("agent_only: {operation} is an Agent's tool; the user drafts and reads widgets on Home"))?;
     ensure!(input.is_object(), "invalid_input: expected an object");
     if operation == GET {
-        return ws.stored(move |store| get(&*store.db.read()?, &actor, &input)).await;
+        let capabilities = super::routes::capabilities(&ws).await;
+        return ws.stored(move |store| get(&*store.db.read()?, &actor, &input, capabilities)).await;
     }
     let _permit = ws.admission.enter_work()?;
     let (answer, changed) = ws.stored(move |store| draft(&*store.db.write()?, &actor, &input)).await?;
@@ -223,12 +227,19 @@ fn needs(spec: &Spec, own: bool) -> Result<Value> {
             view
         }).collect();
         shown["requests"] = json!(needs.requests);
-        shown["transform"] = Value::Null;
+        // Its code's digest only to its author, as the definition's.
+        shown["transform"] = needs.transform.map_or(Value::Null, |code| {
+            let mut view = json!({"bytes": code.bytes, "fields": code.fields});
+            if own {
+                view["sha256"] = json!(code.sha256);
+            }
+            view
+        });
     }
     Ok(shown)
 }
 
-fn get(db: &Connection, actor: &str, input: &Value) -> Result<Value> {
+fn get(db: &Connection, actor: &str, input: &Value, capabilities: Value) -> Result<Value> {
     allowed(input, &["widgetId", "version"])?;
     refuse_read_only(db, actor, GET)?;
     let number = match input.get("version") {
@@ -240,7 +251,7 @@ fn get(db: &Connection, actor: &str, input: &Value) -> Result<Value> {
         let widgets = store::list(db)?;
         let shown = widgets.iter().take(WIDGETS_SHOWN).map(|widget| summary(db, actor, widget)).collect::<Result<Vec<_>>>()?;
         return Ok(json!({"widgets": shown, "more": widgets.len().saturating_sub(WIDGETS_SHOWN), "note": NOTE,
-            "capabilities": super::routes::capabilities()}));
+            "capabilities": capabilities}));
     };
     let widget = store::widget(db, id)?.with_context(|| format!("not_found: no widget {id}"))?;
     let mut answer = json!({"widget": summary(db, actor, &widget)?, "note": NOTE});

@@ -4,11 +4,15 @@
 //!
 //! Spec 2 is spec 1 with `inputs` (values the definition holds) and steps
 //! read `before` the source, whose kept values a later step's query takes on
-//! the same host (chain.rs). It runs no code: a `transform` is refused. A
-//! spec 2 definition with one that is right otherwise is a later Core's
-//! (design r2 §4), which this Core cannot read, as a later spec
-//! (`Unsupported`). A spec 1 definition names none of these, and its text
-//! and digest are as they always were.
+//! the same host (chain.rs), and, since PR 2-4, a `transform` (design r2
+//! §2.2, §4): JavaScript code the runner runs on the fields it names, a
+//! subtree of the source's answer, a value a step kept or the grant's
+//! history, whose output Home shows instead of a `display` (transform.rs).
+//! A definition with one is drafted and shown as any is; whether it may be
+//! tried or run is the Core's (transform.rs `Capability`), never the
+//! definition's. A spec 1 definition names none of these, and its text and
+//! digest are as they always were. A spec this Core does not read is a later
+//! Core's (`Unsupported`).
 //!
 //! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
 //! reader (`quota`): a usage widget names the scopes it shows (`claude`,
@@ -26,6 +30,7 @@
 //! spec 2 (design r2 §2.2) `inputs`, `steps`, `keep`, `cache`, `reference`,
 //! `flow`, `url_too_long`, `unused_step`, `transform`.
 use super::{address, chain};
+use sha2::{Digest as _, Sha256};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
 use axum::http::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -59,6 +64,11 @@ const DEFAULT_TEXT: u32 = 64;
 const CACHE_MINUTES: std::ops::RangeInclusive<u32> = 5..=10080;
 /// Names a step takes none of: the source's, and the history's.
 const RESERVED_STEPS: [&str; 2] = [chain::SOURCE, "history"];
+/// The one language a transform is written in, its code's most bytes, and
+/// its input's most fields (design r2 §2.2).
+const LANG: &str = "js";
+const MAX_CODE: usize = 32 << 10;
+const MAX_FIELDS: usize = 16;
 /// What a usage widget may show, in the order it shows them.
 pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
 /// The shortest interval of a usage widget: the quota reader's own (quota.rs `EVERY`).
@@ -87,6 +97,74 @@ pub(crate) struct Spec {
     /// Spec 2: the steps read before the source, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) before: Vec<Step>,
+    /// Spec 2: the code that makes what Home shows of the reads, in place of
+    /// a `display`, which is then `{}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) transform: Option<Transform>,
+}
+
+/// A transform (design r2 §2.2, §4): `code` defines `transform(input)`,
+/// called with an object of the `fields` named and nothing else.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Transform {
+    pub(crate) lang: String,
+    pub(crate) fields: BTreeMap<String, Field>,
+    pub(crate) code: String,
+}
+
+/// A field of a transform's input: the subtree of the source's answer at
+/// `path`, the value a step kept (`keep`, as `step.field`), or the grant's
+/// own history (`history: true`). Exactly one of them.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Field {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) keep: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) history: Option<bool>,
+}
+
+/// What a field takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Takes<'a> {
+    Answer(&'a str),
+    Kept(&'a str),
+    History,
+}
+
+impl Field {
+    pub(crate) fn takes(&self) -> Option<Takes<'_>> {
+        match (&self.path, &self.keep, self.history) {
+            (Some(path), None, None) => Some(Takes::Answer(path)),
+            (None, Some(kept), None) => Some(Takes::Kept(kept)),
+            (None, None, Some(true)) => Some(Takes::History),
+            _ => None,
+        }
+    }
+}
+
+impl Transform {
+    /// The SHA-256 of its code's bytes, which the user confirms running.
+    pub(crate) fn sha256(&self) -> String {
+        format!("{:x}", Sha256::digest(self.code.as_bytes()))
+    }
+
+    /// What the user is shown of it before trying or enabling it.
+    pub(crate) fn view(&self) -> Code {
+        Code { sha256: self.sha256(), bytes: self.code.len(), fields: self.fields.keys().cloned().collect() }
+    }
+}
+
+/// A transform as it is offered: its code's digest and size, and the
+/// fields its input takes, by name.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Code {
+    pub(crate) sha256: String,
+    pub(crate) bytes: usize,
+    pub(crate) fields: Vec<String>,
 }
 
 /// A value the definition holds: a text, a number or an integer.
@@ -206,6 +284,8 @@ pub(crate) struct Needs {
     pub(crate) requests: chain::Requests,
     /// Its scheduled requests a day at most (`requests.scheduledMax`).
     pub(crate) requests_per_day: u32,
+    /// The code it runs on its reads, if any.
+    pub(crate) transform: Option<Code>,
 }
 
 /// A definition a later Core reads and this one cannot, as a later Core may
@@ -217,24 +297,17 @@ pub(crate) struct Needs {
 pub(crate) enum Unsupported {
     /// A later spec: a whole number above `LATEST` (`spec_version`).
     Spec(u64),
-    /// A spec 2 definition, right otherwise, with a `transform`, the code a
-    /// later Core may run on what its source answers (design r2 §4;
-    /// `transform`). This Core runs none.
-    Transform,
 }
 
 impl std::fmt::Display for Unsupported {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Spec(version) => write!(f, "spec_version: this Core reads widget definitions of spec {}, not spec {version}", specs()),
-            Self::Transform => f.write_str(TRANSFORM),
         }
     }
 }
 
 impl std::error::Error for Unsupported {}
-
-const TRANSFORM: &str = "transform: this Core runs no code for a widget; a definition shows what its source answers through display";
 
 /// A definition, checked whole. The first refusal found is answered.
 pub(crate) fn parse(value: &Value) -> Result<Spec> {
@@ -244,22 +317,10 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
         Some(version) if version > u64::from(LATEST) => return Err(Unsupported::Spec(version).into()),
         _ => bail!("spec_version: this Core reads widget definitions of spec {}", specs()),
     };
-    match value.get("transform") {
-        None => {}
-        // Refused as this Core refuses the rest; right otherwise, it is a later Core's.
-        Some(Value::Object(_)) if version == 2 => {
-            let mut rest = value.clone();
-            if let Some(rest) = rest.as_object_mut() {
-                rest.remove("transform");
-            }
-            parse(&rest)?;
-            return Err(Unsupported::Transform.into());
-        }
-        Some(_) => bail!(TRANSFORM),
-    }
     if version == 1 {
-        for field in ["inputs", "before"] {
-            ensure!(value.get(field).is_none(), "spec_invalid: a spec 1 definition has no {field}; reads chained on one host are spec 2");
+        for field in ["inputs", "before", "transform"] {
+            ensure!(value.get(field).is_none(),
+                "spec_invalid: a spec 1 definition has no {field}; reads chained on one host and transforms are spec 2");
         }
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
@@ -269,6 +330,11 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
     }
     // serde names the field it stopped at; a definition holds no key, so its
     // message quotes nothing secret.
+    if let Some(transform) = value.get("transform") {
+        Transform::deserialize(transform).map_err(|error| anyhow!(
+            "transform: a transform is {{\"lang\": \"js\", \"fields\": {{name: {{\"path\"|\"keep\"|\"history\": …}}}}, \"code\": \
+             \"…\"}} ({error})"))?;
+    }
     let spec = Spec::deserialize(value).map_err(|error| anyhow!("spec_invalid: {error}"))?;
     spec.check()?;
     Ok(spec)
@@ -288,7 +354,7 @@ impl Spec {
             self.source.check()?;
         }
         self.check_chain()?;
-        self.display.check(self.is_quota())?;
+        self.display.check(self.is_quota(), self.transform.is_some())?;
         if let Some(attribution) = &self.attribution {
             let length = attribution.text.chars().count();
             ensure!((1..=MAX_ATTRIBUTION).contains(&length) && !attribution.text.chars().any(char::is_control),
@@ -317,6 +383,7 @@ impl Spec {
             steps: reads.iter().map(|read| chain::view(read, &self.inputs)).collect(),
             requests,
             requests_per_day: requests.scheduled_max,
+            transform: self.transform.as_ref().map(Transform::view),
         })
     }
 
@@ -329,8 +396,9 @@ impl Spec {
             return Ok(());
         }
         if self.is_quota() {
-            ensure!(self.inputs.is_empty() && self.before.is_empty(),
-                "source: a usage widget shows the quota reader's readings: it has no inputs and no steps before its source");
+            ensure!(self.inputs.is_empty() && self.before.is_empty() && self.transform.is_none(),
+                "source: a usage widget shows the quota reader's readings: it has no inputs, no steps before its source and no \
+                 transform");
             return Ok(());
         }
         ensure!(self.inputs.len() <= MAX_INPUTS, "inputs: at most {MAX_INPUTS} inputs");
@@ -383,10 +451,42 @@ impl Spec {
                 "url_too_long: step {}'s URL could be {most} bytes once its values are written; a URL is at most {} bytes", read.id,
                 address::MAX_URL);
         }
+        if let Some(transform) = &self.transform {
+            transform.check(&self.before, &mut taken)?;
+        }
         for step in &self.before {
             for field in step.keep.keys() {
                 ensure!(taken.contains(&format!("{}.{field}", step.id)),
-                    "unused_step: {}.{field} is kept but no later step takes it; keep only what a later step sends", step.id);
+                    "unused_step: {}.{field} is kept but no later step or transform takes it; keep only what a later step sends \
+                     or the transform takes", step.id);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Transform {
+    /// Its own rules (design r2 §2.2): `js`, 1 to 32 KiB of code, 1 to 16
+    /// fields, each naming one thing it takes; a kept value it takes is one
+    /// a step keeps, and counts as taken.
+    fn check(&self, before: &[Step], taken: &mut BTreeSet<String>) -> Result<()> {
+        ensure!(self.lang == LANG, "transform: a transform is written in js (lang \"js\")");
+        ensure!((1..=MAX_CODE).contains(&self.code.len()), "transform: its code is 1 to {MAX_CODE} bytes");
+        ensure!((1..=MAX_FIELDS).contains(&self.fields.len()), "transform: its input takes 1 to {MAX_FIELDS} fields");
+        for (name, field) in &self.fields {
+            ensure!(chain::value_name(name), "transform: a field is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+            match field.takes() {
+                Some(Takes::Answer(path)) => pointer(path, "transform")?,
+                Some(Takes::Kept(kept)) => {
+                    let known = kept.split_once('.').is_some_and(|(step, field)| {
+                        before.iter().any(|earlier| earlier.id == step && earlier.keep.contains_key(field))
+                    });
+                    ensure!(known, "transform: field {name} takes {kept}, which no step before the source keeps");
+                    taken.insert(kept.to_owned());
+                }
+                Some(Takes::History) => {}
+                None => bail!("transform: field {name} is {{\"path\": a JSON Pointer into the source's answer}}, {{\"keep\": \
+                    \"step.field\"}} or {{\"history\": true}}"),
             }
         }
         Ok(())
@@ -522,7 +622,12 @@ pub(crate) fn slot_name(slot: &str) -> Result<()> {
 }
 
 impl Display {
-    fn check(&self, quota: bool) -> Result<()> {
+    fn check(&self, quota: bool, transform: bool) -> Result<()> {
+        if transform {
+            ensure!(self.metrics.is_empty() && self.line.is_none() && self.history.is_none() && self.quota.is_none(),
+                "transform: a definition with a transform shows what it returns, so its display is {{}}");
+            return Ok(());
+        }
         if quota {
             ensure!(self.metrics.is_empty() && self.line.is_none() && self.history.is_none()
                 && self.quota.as_deref() == Some(QUOTA_DISPLAY),
