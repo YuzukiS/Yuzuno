@@ -156,6 +156,8 @@ const measureCard = (page, key) =>
       tile: box(q(".project-group-tile")),
       name: box(name), nameInk: ink(name), nameCut: name.scrollWidth > name.clientWidth + 1,
       sub: box(sub), subInk: ink(sub), subText: sub.innerText.replace(/\s+/g, " ").trim(),
+      // Recorded, not judged here: the narrowest rail's 40 px touch targets leave the count no room.
+      subClipped: sub.scrollWidth > sub.clientWidth + 1,
       fold: box(fold), foldIcon: box(fold.querySelector(".project-group-chevron")),
       add: box(add), addIcon: box(add.querySelector("svg")),
       taps: { name: takesTap(name, toggle), fold: takesTap(fold), add: takesTap(add) },
@@ -163,7 +165,8 @@ const measureCard = (page, key) =>
     };
   }, key);
 
-const TOLERANCE = 1;
+// Chromium places these boxes on half pixels at this scale; more is a visible step.
+const TOLERANCE = 0.5;
 const off = (a, b) => Math.round(Math.abs(a - b) * 100) / 100;
 /** What is wrong with one card's top, as sentences; empty when nothing is. */
 function problems(m, pointer) {
@@ -197,7 +200,7 @@ function problems(m, pointer) {
     if (m.name.right > m.fold.left + 0.5) out.push("the name runs into the arrow");
   }
   for (const [part, icon] of [["fold", "foldIcon"], ["add", "addIcon"]])
-    if (off(m[part].mid, m[icon].mid) > TOLERANCE) out.push(`${part}'s icon is off its button's centre`);
+    if (off(m[part].mid, m[icon].mid) > 1) out.push(`${part}'s icon is off its button's centre`);
   const least = pointer === "phone" ? 44 : pointer === "touch" ? 40 : null;
   if (least && (m.fold.width < least || m.fold.height < least || m.add.width < least || m.add.height < least))
     out.push(`touch targets under ${least} px: arrow ${m.fold.width}×${m.fold.height}, + ${m.add.width}×${m.add.height}`);
@@ -210,6 +213,9 @@ function problems(m, pointer) {
 const round = (n) => Math.round(n * 100) / 100;
 
 async function shot(page, name) {
+  // Nothing hovered or focused: a screen shows the card at rest.
+  await page.evaluate(() => document.activeElement?.blur?.());
+  await page.mouse.move(0, 0).catch(() => {});
   const rail = await page.locator(".rail").boundingBox();
   // One size for every run: the rail's top 240 px at its width.
   await page.screenshot({ path: resolve(output, "shots", name), clip: { x: rail.x, y: rail.y, width: rail.width, height: 240 }, animations: "disabled" });
@@ -224,7 +230,7 @@ const isFolded = (page, key, folded) =>
 
 function record(scenario, key, m, pointer) {
   const found = problems(m, pointer);
-  report.measures.push({ ...scenario, card: key, ...m, problems: found });
+  report.measures.push({ ...scenario, group: key, ...m, problems: found });
   if (found.length) report.failures.push(`${Object.values(scenario).join(" ")} ${key}: ${found.join("; ")}`);
   return found;
 }
