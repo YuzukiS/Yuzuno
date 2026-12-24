@@ -8,10 +8,14 @@
 // on a wide window and a phone: the bar stays at the top of Home's own
 // scroller wherever it is scrolled, each jump lands its target clear of the
 // bar (the report under Other, folded by hand, opened at once), nothing
-// scrolls sideways, and a report over the page hides it. With nothing to go
-// to, the whole of Home has no bar, and a project's page's jumps say why and
-// do nothing. A report opened, closed and read again, by this client and a
-// second one, is no longer New and stays on its page. Screenshots for review.
+// scrolls sideways, and a report over the page hides it. On a new device's
+// default layout, which shows no widget (R-70), an Ask waiting gives the
+// whole of Home a bar of Asks alone, no My widgets jump and no widget, and
+// Asks still lands on the Ask. With no Ask waiting, the whole of Home has no
+// bar though Machines is on show, and a project's page's jumps, with no Ask
+// and no report, say why and do nothing. A report opened, closed and read
+// again, by this client and a second one, is no longer New and stays on its
+// page. Screenshots for review.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-jumps-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -74,7 +78,7 @@ function longHome() {
     sectionKey: s.key, title: s.title, since: ago(30) }));
   return { sections, needsYou, opened: {}, requests: { p1: Array.from({ length: 8 }, (_, i) => request(8 - i)) } };
 }
-/** Nothing to jump to: one status, no Ask, no report, no widget on show. */
+/** Nothing to jump to on a project's page: one status, no Ask, no report. (My widgets as `open` arranges it.) */
 function emptyHome() {
   nextId = 1;
   return { sections: { p1: [{ ...reportSection("load", "Load", 5), kind: "status", status: { asOf: ago(5), validFor: 86400, stale: false } }] },
@@ -97,18 +101,19 @@ const machineLoad = { at: ago(0), cpu: { cores: 8, totalPct: 20, jobsPct: 5, age
   memory: { totalMiB: 32768, usedMiB: 9000, availableMiB: 23768, jobsMiB: 0, agentsMiB: null }, gpus: null, jobs: [] };
 
 const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-async function open(state, viewport, { label } = {}) {
+/** `layout`: "machines", the user put Machines on show in My widgets earlier on this device; "default", a new device's
+ * layout, none saved, which shows no widget (R-70). */
+async function open(state, viewport, { label, layout = "machines" } = {}) {
   const context = await browser.newContext({ viewport: { width: viewport.width, height: viewport.height }, hasTouch: viewport.touch,
     isMobile: viewport.touch, reducedMotion: "reduce" });
   const page = await context.newPage();
-  await page.addInitScript(() => {
+  await page.addInitScript((machines) => {
     window.EventSource = class { close() {} };
     localStorage.setItem("yuzuno.appearance", JSON.stringify({ theme: "light", fontSize: 16, palette: "garden" }));
-    // The user put Machines on show in My widgets earlier on this device (a new layout shows no widget, R-70); kept
-    // as it is, so that a reload reads the same layout.
-    if (!localStorage.getItem("yuzuno.homeWidgets.ws-jumps"))
+    // Machines put on show earlier: kept as it is, so that a reload reads the same layout.
+    if (machines && !localStorage.getItem("yuzuno.homeWidgets.ws-jumps"))
       localStorage.setItem("yuzuno.homeWidgets.ws-jumps", JSON.stringify({ order: ["machines"], hidden: [], pins: [] }));
-  });
+  }, layout === "machines");
   page.on("pageerror", (error) => report.errors.push(`${label}: ${error.message}`));
   await page.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), method = request.method(), path = url.pathname;
@@ -292,11 +297,41 @@ try {
     await context.close();
   }
 
-  // Nothing to go to: the whole of Home has no bar (R-70); on the project's page each jump says why and goes nowhere.
+  // An Ask waiting and no widget on show, on a new device's default layout (R-70): the whole of Home's bar has Asks
+  // alone, no My widgets jump and no widget; Asks still lands on the Ask, clear of the bar, focused.
+  for (const viewport of [{ name: "wide", width: 1440, height: 900, touch: false }, { name: "phone", width: 390, height: 844, touch: true }]) {
+    const v = viewport.name;
+    const { context, page } = await open(longHome(), viewport, { label: `${v}-no-widgets`, layout: "default" });
+    // Read through: the Asks in Needs you, the bar, and the layout (the header's My widgets, to organize them, is drawn
+    // once the layout is read and shows none).
+    await page.locator('.home-needs-you [data-section-key="decide-layout"]').waitFor();
+    await jump(page, "asks").waitFor();
+    await page.locator(".home-view .home-header .home-widgets-open").waitFor();
+    const shape = await page.evaluate(() => ({
+      jumps: [...document.querySelectorAll(".home-view .home-jumps [data-jump]")].map((el) => el.dataset.jump),
+      widgets: document.querySelectorAll(".home-widget-column, #home-widgets, .home-widget-slot, .home-machines").length,
+      saved: localStorage.getItem("yuzuno.homeWidgets.ws-jumps"),
+    }));
+    assert.deepEqual(shape, { jumps: ["asks"], widgets: 0, saved: null }, `${v}: Asks alone, no widget, no layout saved`);
+    assert.deepEqual(await page.locator(".home-view .home-jumps button").allTextContents(), ["Asks2"]);
+    await toBottom(page);
+    await jump(page, "asks").click();
+    await page.waitForFunction(() => document.activeElement?.closest('.home-needs-you [data-section-key="decide-layout"]'));
+    const place = await clearOfBar(page, '.home-needs-you [data-section-key="decide-layout"]');
+    assert.ok(place.below && place.inView, `${v}: decide-layout clear of the bar ${JSON.stringify(place)}`);
+    assert.ok(await sideways(page) <= 0, `${v}: no sideways scroll`);
+    await shot(page, `${v}-no-widgets-asks.png`);
+    check(`${v}: an Ask waiting and no widget on show (a new device's layout): Asks alone in the bar, no My widgets jump or widget; Asks lands on the Ask, focused`, shape);
+    await context.close();
+  }
+
+  // Nothing to go to: with no Ask waiting the whole of Home has no bar, Machines on show or not (R-70); on the
+  // project's page, with no Ask and no report, each jump says why and goes nowhere.
   {
     const state = emptyHome();
     const { context, page } = await open(state, { width: 390, height: 844, touch: true }, { label: "empty" });
-    assert.equal(await page.locator(".home-view .home-jumps").count(), 0, "no Ask waiting: no bar on the whole of Home");
+    await page.locator(".home-view .home-widget-column .home-machines").waitFor();
+    assert.equal(await page.locator(".home-view .home-jumps").count(), 0, "no Ask waiting: no bar on the whole of Home, though Machines is on show");
     await shot(page, "phone-empty-home.png");
     await toProject(page);
     for (const [kind, why] of [["asks", "No Ask is waiting for you"], ["report", "No report on Home yet."]]) {
@@ -312,7 +347,7 @@ try {
     }
     await shot(page, "phone-empty-bar.png");
     assert.ok(await sideways(page) <= 0);
-    check("phone: with no open Ask the whole of Home has no bar; on the project's page, with no Ask and no report, each jump says why and does nothing");
+    check("phone: with no open Ask the whole of Home has no bar, Machines on show; on the project's page, with no Ask and no report, each jump says why and does nothing");
     await context.close();
   }
 
