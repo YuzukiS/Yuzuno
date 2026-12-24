@@ -158,12 +158,15 @@ async fn requests_joined_to_one_card_are_each_confirmed() {
     assert_eq!(lab.request(second)["state"], "done");
 }
 
-// An answer waits for the user too (answered). Confirmed, it is done; a
+// An answer from before R-124 waits for the user too (answered). Confirmed, it is done; a
 // follow-up reopens it for the front desk, and the front desk's new answer
 // to it (a reply naming it, R-61) waits for the user again.
 #[tokio::test]
 async fn an_answered_request_waits_for_the_users_confirmation_too() {
     let lab = lab();
+    // As a request answered before this Core closed answers on its own (R-124; route_close_tests has the rule since).
+    lab.ws.store.db.write().unwrap().execute("UPDATE workspace_meta SET value='9999-12-31T00:00:00Z' WHERE key=?1",
+        [crate::project_requests::closing::AUTO_FROM]).unwrap();
     let n = lab.say("README 做完了吗", "m1").await;
     lab.words_reached();
     lab.route("desk", n, "README 进度", "做完了。", vec![answer("只问进度")]).await.unwrap();
