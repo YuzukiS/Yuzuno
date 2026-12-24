@@ -93,6 +93,11 @@ fn main() -> anyhow::Result<()> {
         let (helper, sha256) = yuzuno_workspace::jobs::release_windows_helper(&bundle);
         std::env::set_var("YUZUNO_WINDOWS_JOBS_HELPER", helper);
         std::env::set_var("YUZUNO_WINDOWS_JOBS_HELPER_SHA256", sha256);
+        // Likewise its own widget transform runner and its signed digest;
+        // none in a release that ships none (design r2 §4.4).
+        let (runner, sha256) = yuzuno_workspace::widget_runner::release_runner(&bundle);
+        std::env::set_var(yuzuno_workspace::widget_runner::RUNNER_ENV, runner);
+        std::env::set_var(yuzuno_workspace::widget_runner::RUNNER_SHA256_ENV, sha256);
         // yuzuno_guide names the release whose guide it serves.
         let manifest = &bundle.manifest;
         yuzuno_workspace::guide::set_release(&manifest.release_id, &manifest.version, &manifest.git_sha);

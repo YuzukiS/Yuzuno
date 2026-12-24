@@ -21,6 +21,9 @@
 //! (design r2) reads a chain of steps on one host (chain.rs, spec 2), checks
 //! each step again right before it is sent (guard.rs), and enables a spec 2
 //! version only with the ID of a trial of its very offer.
+//! PR 2-2 adds the transform runner, apart from every widget: the binary
+//! (src/bin/yuzuno-widget-run.rs) and how Core checks and starts it
+//! (runner.rs). Transforms are open on no platform, and nothing runs it.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -58,6 +61,7 @@ mod limits;
 mod map;
 mod quota_source;
 pub(crate) mod routes;
+pub mod runner;
 mod schedule;
 mod secrets;
 mod spec;

@@ -54,6 +54,10 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "limit", "set-header"] }
+# The Home widget transform runner's engine (bin/yuzuno-widget-run, YN-296
+# design r2 §4.4): QuickJS with its own allocator, pinned. Not rust-alloc or
+# allocator, under which the engine's memory limit does nothing.
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
 unicode-segmentation = "=1.13.3"
 uuid = { version = "1", features = ["v4"] }
 
