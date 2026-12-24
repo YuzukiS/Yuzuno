@@ -623,3 +623,6 @@ async fn a_settings_request_followed_up_with_a_question_alone_closes_again() {
     assert_eq!(lab.requests_in_needs().await, Vec::<i64>::new(), "its card's to deliver again, not the user's yet");
     assert_eq!(lab.count("SELECT COUNT(*) FROM project_requests WHERE confirmed_at IS NOT NULL"), 0);
 }
+
+#[path = "route_detail_close_tests.rs"]
+mod route_detail_close_tests;
