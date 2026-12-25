@@ -299,7 +299,7 @@ impl<'a> Waiting<'a> {
                 if row.deferred_until.as_deref().and_then(time).is_some_and(|until| until > at) {
                     continue;
                 }
-                let since = row.ask_since.clone().unwrap_or_else(|| row.updated_at.clone());
+                let since = row.asked_since();
                 let mut item = json!({"kind":"ask","projectId":id,"agentId":row.owner_id,
                     "agentName":self.owner(&row).name,"sectionKey":row.key,"title":row.data["title"],"since":since,
                     "version":row.version});
@@ -408,6 +408,12 @@ impl<'a> Shown<'a> {
         // owner then writes again; a section removed and written again has
         // a new one, so a widget pinned to the old one never shows it.
         section["id"] = json!(row.identity);
+        // When the round its ask is in began (R-118): the value the request's Ask line has as `at` for that round,
+        // read from the same row, so a whole answer's link (`sectionId`, `since`) leads to this Ask, or says its reply,
+        // only while Home and the request show the same round. Read only: `ask.round` and every reply stay as they are.
+        if row.carries_ask() {
+            section["ask"]["since"] = json!(row.asked_since());
+        }
         // The task it is the card of and who answers for it (YN-86 S2a).
         cards::show(&mut section, cards.of(row)?);
         cards::mark_placeholder(self.db, row, &mut section)?;

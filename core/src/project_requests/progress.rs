@@ -283,7 +283,7 @@ pub(super) const CONFIRM_FROM: &str = "requests.confirmFrom";
 ///   first of them only.
 pub(super) fn show(db: &Connection, project: &str, request: &str, n: i64, confirmed: Option<&str>, installed: Option<&Installed>,
     shown: &mut Value) -> Result<()> {
-    let notes = notes(db, request)?;
+    let notes = notes(db, project, request)?;
     // The request's newest change: a note, a follow-up, a route, a card's task that ended.
     let mut changed: Option<String> = None;
     let mut change = |at: Option<String>| {
@@ -664,22 +664,36 @@ fn answered(db: &Connection, request: &str, rows: &[RouteRow]) -> Result<bool> {
 
 /// The front desk's notes, oldest first: each by its number, with the
 /// follow-ups it answers (`replyTo`, R-45) by theirs, or null for a note
-/// that named none (every note from before replyTo), and `answerOnly: true`
-/// for one that answered them as questions alone (R-86 ③).
-fn notes(db: &Connection, request: &str) -> Result<Vec<Value>> {
-    type Row = (i64, String, String, String, Option<String>, bool);
+/// that named none (every note from before replyTo), `answerOnly: true`
+/// for one that answered them as questions alone (R-86 ③), and `detail`
+/// for one with the whole answer under it (R-118, detail.rs `shown`), its
+/// Ask's link read as that Ask stands now. Only the request's page (Home)
+/// reads these.
+fn notes(db: &Connection, project: &str, request: &str) -> Result<Vec<Value>> {
+    type Row = (i64, String, String, String, Option<String>, bool, Option<String>);
     let rows = db
         .prepare_cached(
-            "SELECT n,note,by_agent_id,at,reply_to,COALESCE(answer_only,0)=1 FROM project_request_notes WHERE request_id=?1 ORDER BY n",
+            "SELECT n,note,by_agent_id,at,reply_to,COALESCE(answer_only,0)=1,detail FROM project_request_notes WHERE request_id=?1 ORDER BY n",
         )?
-        .query_map([request], |r| Ok::<Row, _>((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .query_map([request], |r| Ok::<Row, _>((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // The request's Asks, read once, and only for a note that links one.
+    let mut asks: Option<Vec<Value>> = None;
+    let mut read_asks = || -> Result<Vec<Value>> {
+        if asks.is_none() {
+            asks = Some(super::detail::asks(db, project, request)?);
+        }
+        Ok(asks.clone().unwrap_or_default())
+    };
     rows.into_iter()
-        .map(|(n, note, by, at, reply_to, answer_only)| {
+        .map(|(n, note, by, at, reply_to, answer_only, detail)| {
             let reply_to: Value = reply_to.map(|raw| serde_json::from_str(&raw)).transpose()?.unwrap_or(Value::Null);
             let mut shown = json!({"n":n,"note":note,"by":routes::agent(db, &by)?,"at":at,"replyTo":reply_to});
             if answer_only {
                 shown["answerOnly"] = json!(true);
+            }
+            if let Some(detail) = detail.map(|raw| super::detail::shown(&raw, &mut read_asks)).transpose()?.flatten() {
+                shown["detail"] = detail;
             }
             Ok(shown)
         })

@@ -407,3 +407,6 @@ fn an_executor_result_accepted_on_a_request_is_not_listed_again() {
     assert!(!crate::project_brief::accepted_there(&item("delivering", "YN-4"), &accepted), "a task no waiting request has");
     assert!(!crate::project_brief::accepted_there(&item("failed", "YN-3"), &accepted), "a failed start is still the user's to see");
 }
+
+#[path = "route_detail_tests.rs"]
+mod route_detail_tests;
