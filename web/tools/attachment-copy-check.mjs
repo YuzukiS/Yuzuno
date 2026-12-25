@@ -2,9 +2,9 @@
 // out, in Chromium on a production build with every API answered here (no
 // Core, no GitHub, no model). At 1440 and 390 wide, on an Ask's card on its
 // project's page (YN-86: a narrow card) and on a report's page (wide), both
-// opened from Home's project glance: Copy all sits in the text
-// frame's top corner, inside the frame and clear of its scroll bar, nothing
-// runs sideways; clicking it puts the whole file on the clipboard, not the
+// opened from Home's project glance: Copy all heads the text frame at its
+// right (R-126 P-04), above its lines and over none of them, nothing runs
+// sideways; clicking it puts the whole file on the clipboard, not the
 // last 200 lines shown, over https and over plain http (the copy command).
 // At 1440 as Edge on Windows a kept file's icon and name drag out as a
 // DownloadURL of that snapshot, and say so on hover; as Chrome on Android
@@ -73,16 +73,15 @@ const home = {
 const machineLoad = { at: ago(0), cpu: { cores: 8, totalPct: 20, jobsPct: 5, agentsPct: null, otherPct: null },
   memory: { totalMiB: 32768, usedMiB: 9000, availableMiB: 23768, jobsMiB: 0, agentsMiB: null }, gpus: null, jobs: [] };
 
-/** Where Copy all stands in its frame and card, in CSS pixels. */
+/** Where Copy all stands over its frame and in its card, in CSS pixels. */
 const placeOf = (button) => button.evaluate((el) => {
   const frame = el.parentElement.querySelector(".brief-preview-frame");
   const card = el.closest(".home-section, .home-report") || document.body;
   const b = el.getBoundingClientRect(), f = frame.getBoundingClientRect(), c = card.getBoundingClientRect();
-  // The frame's content box: inside its border, left of its vertical scroll bar.
-  const contentRight = f.left + frame.clientLeft + frame.clientWidth;
   const style = getComputedStyle(el);
-  return { inFrame: b.top >= f.top && b.left >= f.left && b.bottom <= f.bottom && b.right <= contentRight + 0.5,
-    clearOfBar: b.right <= contentRight + 0.5, bar: frame.offsetWidth - frame.clientWidth - 2 * frame.clientLeft,
+  // R-126 P-04: above the frame at its right, so no line of it is ever under the button.
+  return { inFrame: b.bottom <= f.top + 0.5 && b.right <= f.right + 0.5 && b.right >= f.right - 2,
+    clearOfBar: b.bottom <= f.top + 0.5, bar: frame.offsetWidth - frame.clientWidth - 2 * frame.clientLeft,
     inCard: b.right <= c.right + 0.5 && f.right <= c.right + 0.5, visible: b.width > 0 && b.height > 0 && style.visibility === "visible",
     covered: document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)?.closest("button") !== el };
 });
@@ -153,7 +152,7 @@ try {
       // Opening a page may tell Core it was seen or opened; copying and dragging tell it nothing.
       const writesNow = () => report.writes.filter((w) => w.viewport === viewport.name).length;
 
-      // 1. A narrow card on Home: the Ask's text attachment, Copy all in its frame's corner.
+      // 1. A narrow card on Home: the Ask's text attachment, Copy all heading its frame.
       const ask = card("handoff");
       await ask.waitFor();
       const short = attachment(ask, "handoff_notes_v3.md");
@@ -174,7 +173,7 @@ try {
       const pdf = attachment(ask, "paper_draft_v2.pdf");
       await pdf.waitFor();
       assert.equal(await pdf.locator(".copy-button").count(), 0, "a PDF has no Copy all");
-      check(`${viewport.name}: an Ask's card on its project page: Copy all inside its text frame's corner and the card; copies the whole file; the PDF has none`, shortPlace);
+      check(`${viewport.name}: an Ask's card on its project page: Copy all heading its text frame, inside the card; copies the whole file; the PDF has none`, shortPlace);
 
       // 2. A wide report page: the package's last 200 lines shown, all 260 copied.
       await card("round12").locator(".home-report-open").scrollIntoViewIfNeeded();
@@ -190,11 +189,11 @@ try {
       assert.ok(longPlace.visible && longPlace.inFrame && longPlace.clearOfBar && longPlace.inCard && !longPlace.covered, JSON.stringify(longPlace));
       assert.ok(longPlace.bar > 0, `this frame has a scroll bar taking room (${longPlace.bar})`);
       await page.screenshot({ path: resolve(output, `${viewport.name}-report.png`), fullPage: true });
-      // By keyboard: from the frame, Tab reaches Copy all; Enter copies.
+      // By keyboard: Copy all comes just before the frame it heads; Enter copies.
       await page.evaluate(() => navigator.clipboard.writeText(""));
       await long.locator(".brief-tail").focus();
-      await page.keyboard.press("Tab");
-      assert.ok(await longCopy.evaluate((el) => el === document.activeElement), "Tab from the frame reaches Copy all");
+      await page.keyboard.press("Shift+Tab");
+      assert.ok(await longCopy.evaluate((el) => el === document.activeElement), "Shift+Tab from the frame reaches Copy all");
       const beforeKeyboard = writesNow();
       await page.keyboard.press("Enter");
       await page.waitForFunction((el) => el.textContent === "Copied", await longCopy.elementHandle());
@@ -204,7 +203,7 @@ try {
       assert.equal(copied.trimEnd().split("\n").length, 260, "all 260 lines, not the 200 shown");
       const whole = reads.filter((r) => r.name === "ROUND12_FOR_REVIEW_FULL_PACKAGE.md");
       assert.ok(whole.some((r) => r.range) && whole.some((r) => !r.range), "the tail with a Range, the copy without");
-      check(`${viewport.name}: a report page: Copy all clear of the frame's ${longPlace.bar}px scroll bar; reached by Tab; copies all 260 lines, not the 200 shown`, longPlace);
+      check(`${viewport.name}: a report page: Copy all above the frame and its ${longPlace.bar}px scroll bar; reached by keyboard; copies all 260 lines, not the 200 shown`, longPlace);
 
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(overflow <= 0, `${viewport.name}: no sideways scroll (${overflow})`);

@@ -95,8 +95,11 @@
   flex: none;
   color: var(--home-ink-2);
 }
-.project-list-row > .home-reorder {
+/* While reordering (R-126 H-01): the arrows at the card's inner end, one card's and no other's. */
+.project-list-card > .home-reorder {
   flex: none;
+  align-self: center;
+  padding: 4px 6px 4px 0;
 }
 
 /* The bar (design D §2): in proportion within the project, each part at least 6 px. */
@@ -194,6 +197,10 @@
   background: var(--home-surface);
   color: var(--ink);
   font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+/* Reordering, Retry keeps clear of the arrows at the card's end (R-126 H-01). */
+.project-list-card:has(> .home-reorder) > .project-list-retry {
+  right: calc(2 * (24px + var(--font-adjust, 3px)) + 14px);
 }
 .project-list-retry:hover {
   border-color: var(--home-ink-2);

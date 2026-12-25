@@ -301,15 +301,13 @@ function TextTail({ url, attachment }: { url: string; attachment: SectionAttachm
     if (preview.state !== "ready" || !frame) return;
     // The end of a log is what matters; start there.
     frame.scrollTop = frame.scrollHeight;
-    // Copy all stands clear of the frame's scroll bar, where it takes room.
-    const bar = frame.offsetWidth - frame.clientWidth - 2 * frame.clientLeft;
-    frame.parentElement?.style.setProperty("--frame-scroll-bar", `${Math.max(0, bar)}px`);
   }, [preview]);
-  // The frame's own place as a preview's (Placeholder), with Copy all in its
-  // corner (YN-102, the user's choice) whatever the preview's state: it reads
-  // the file itself, so one kept across states keeps its feedback.
+  // The frame's own place as a preview's (Placeholder), with Copy all (YN-102) whatever the preview's state: it reads
+  // the file itself, so one kept across states keeps its feedback. It heads the frame at its right (R-126 P-04), above
+  // the lines rather than over them, and comes first to the keyboard as it does to the eye.
   return (
     <div className="brief-preview">
+      <CopyButton text={() => readWhole(url)} label={t.copyAll} unavailable={t.copyAllUnavailable} />
       {preview.state === "ready" ? (
         <pre ref={box} className="brief-preview-frame brief-tail" tabIndex={0} aria-label={t.lastLinesOf(name)}>
           {preview.lines.join("\n")}
@@ -319,7 +317,6 @@ function TextTail({ url, attachment }: { url: string; attachment: SectionAttachm
           {preview.state === "loading" ? t.loadingPreview : t.previewUnavailable(preview.error)}
         </p>
       )}
-      <CopyButton text={() => readWhole(url)} label={t.copyAll} unavailable={t.copyAllUnavailable} />
       {preview.state === "ready" ? (
         <small>{preview.more ? t.lastLines(preview.lines.length) : t.lines(preview.lines.length)}</small>
       ) : (

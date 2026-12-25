@@ -291,6 +291,15 @@ p.request-deliverable:hover {
   background: var(--input, var(--paper));
   color: var(--ink);
 }
+/* The project's name in the empty field's words, one line whatever its length (R-126 P-05): cut at the end, so the
+   field stays one line until the user writes. Its label still names the project whole. */
+.project-talk-field .pasted-text-composer .cm-placeholder {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
 .project-talk-field .home-composer:focus-within {
   border-color: #9aac87;
   box-shadow: 0 0 0 3px #82986310;

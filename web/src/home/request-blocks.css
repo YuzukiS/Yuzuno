@@ -1184,6 +1184,12 @@
   grid-column: 1 / -1;
   padding: 2px 0;
 }
+/* Confirm done under a first look with no exchange (R-126 P-01): its own row under the progress. Its block's "act"
+   area is not this grid's, which would add a column for it and leave the progress a narrow one beside. */
+.request-look > .request-block-act {
+  grid-area: auto;
+  grid-column: 1 / -1;
+}
 .request-look-line {
   display: grid;
   grid-template-columns: minmax(4.6em, max-content) minmax(0, 1fr) auto;
@@ -1333,6 +1339,12 @@
 .request-look-version {
   color: var(--home-ink-2);
   font-variant-numeric: tabular-nums;
+}
+.request-look-number {
+  flex: none;
+  color: var(--home-ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .request-look-lead {
   grid-column: 2 / -1;
@@ -1770,6 +1782,28 @@ button.request-thread-about:hover {
     width: 1px;
     height: 1px;
     clip-path: inset(50%);
+  }
+}
+/* A phone's narrowest card (R-126 P-06): the delivery panel loses its frame for a rule above it, and what it delivered
+   is told apart by rules, not by boxes in a box in the card. */
+@container request (max-width: 340px) {
+  .request-exchange > .request-output,
+  .request-exchange > .request-output:not([data-expanded]) {
+    justify-self: stretch;
+    width: 100%;
+    max-width: none;
+    padding: 8px 0 0;
+    border: 0;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+    background: none;
+  }
+  .request-exchange .request-output .request-look-item {
+    padding: 6px 0;
+    border: 0;
+    border-top: 1px dashed var(--line);
+    border-radius: 0;
+    background: none;
   }
 }
 @container request (max-width: 380px) {

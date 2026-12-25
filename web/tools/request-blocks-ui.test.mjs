@@ -214,8 +214,9 @@ test("each request's first look: what goes on now, what needs you, its result an
   const delivered8 = lineOf(page, 8, "delivery");
   assert.deepEqual([...delivered8.querySelectorAll(".request-look-item")].map((row) =>
     [row.dataset.item, page.text(row.querySelector(".request-look-kind")), page.text(row.querySelector(".request-look-said")), page.text(row.querySelector(".request-look-step"))]),
-  [["report", "Report", "Export formats compared · version 3", "Full text"], ["pr", "PR", "Export as CSV · #7", "Full text"]],
+  [["report", "Report", "Export formats compared · version 3", "Full text"], ["pr", "PR", "Export as CSV", "Full text"]],
   "R-87: each thing it delivered, one row each");
+  assert.equal(page.text(delivered8.querySelector('[data-item="pr"] .request-look-number')), "#7", "R-126 P-03: a PR's number before its title, apart from it");
   assert.equal(page.text(delivered8.querySelector(".request-look-label")), "Delivered");
   assert.equal(page.text(delivered8.querySelector(".request-look-by")), "YN-92 · 10 min ago", "an older Core names no one: its task, and when");
   assert.equal(delivered8.querySelector(".request-look-tag"), null, "no follow-up: nothing said before or new");

@@ -397,7 +397,7 @@ const attachmentNamed = (document, name) =>
   [...document.querySelectorAll(".brief-attachment")].find((row) => row.querySelector("header strong")?.textContent === name);
 const logReads = (page) => page.requests.filter((r) => r.url === `${base}/attachments/${encodedKey}/test.log?version=3`);
 
-test("YN-102 Copy all in a text frame's corner copies the whole kept file, read again without a Range; data, PDF, link and reference rows have none", async (t) => {
+test("YN-102 Copy all heading a text frame copies the whole kept file, read again without a Range; data, PDF, link and reference rows have none", async (t) => {
   const page = mount(respond);
   t.after(page.close);
   const { document, window } = page;
@@ -412,7 +412,7 @@ test("YN-102 Copy all in a text frame's corner copies the whole kept file, read 
   const button = row.querySelector(".brief-preview > .copy-button");
   assert.equal(button, early, "the same button once the preview is shown");
   assert.equal(button.textContent, "Copy all");
-  assert.equal(button.previousElementSibling, row.querySelector(".brief-tail"), "after the frame, as the keyboard reaches it");
+  assert.equal(button.nextElementSibling, row.querySelector(".brief-tail"), "R-126 P-04: heading the frame, above its lines, first to the keyboard");
   assert.equal(document.querySelectorAll(".brief-attachment .copy-button").length, 1, "only the text frame has Copy all");
   for (const name of ["loss.csv", "paper.pdf", "docs", "huge.jsonl"])
     assert.equal(attachmentNamed(document, name).querySelector(".copy-button"), null, `${name} has no Copy all`);

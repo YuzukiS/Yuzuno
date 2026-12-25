@@ -158,8 +158,9 @@ function ProjectRow({ panel, entry, onOpen, onRetry, t, arrows }: {
             {t.summaryRetry}
           </button>
         )}
+        {/* Its arrows inside its own card (R-126 H-01), never between it and the next. */}
+        {arrows}
       </span>
-      {arrows}
     </li>
   );
 }

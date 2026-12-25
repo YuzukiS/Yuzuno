@@ -193,6 +193,36 @@ p {
 .rail-hidden .rail {
   display: none;
 }
+/* A short window with a mouse (R-126 D-01, phone-layout.ts SHORT): no 500 px floor that pushed the field and the
+   rail's foot off the bottom, and the rail a drawer over what is open rather than a column beside it. */
+@media (max-height: 500px) {
+  .app:not(.phone) {
+    min-height: 0;
+  }
+}
+.app.short-window:not(.phone),
+.app.short-window:not(.phone).rail-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app.short-window:not(.phone).with-inspector {
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width, 272px);
+}
+.app.short-window:not(.phone) > .rail,
+.app.short-window:not(.phone) > .main-panel {
+  grid-column: 1;
+  grid-row: -3 / -2;
+}
+.app.short-window:not(.phone) > .rail {
+  z-index: 3;
+  justify-self: start;
+  width: min(var(--rail-width, 244px), 85vw);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 8px 0 24px rgb(0 0 0 / 14%);
+}
+.app.short-window:not(.phone) > .rail > .panel-resize-handle {
+  display: none;
+}
 .toolbar {
   grid-column: 1/-1;
   display: flex;
@@ -3123,7 +3153,14 @@ p {
   .toolbar-context {
     display: none;
   }
-  /* Icon and count only; the label stays for assistive tech. */
+}
+/* Icon and count only where the toolbar's middle has no room for the words (R-126 N-02): by the room it has, not by
+   the window's width, so at 1024 px with the rail the words stay; on a phone always. The label stays for assistive
+   tech. */
+.app:not(.phone) .toolbar-middle {
+  container: toolbar-middle / inline-size;
+}
+@container toolbar-middle (max-width: 459px) {
   .catchup-nav {
     padding: 0 7px;
     gap: 4px;
@@ -3136,6 +3173,17 @@ p {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
+.app.phone .catchup-nav {
+  gap: 4px;
+}
+.app.phone .toolbar-nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 @media (max-width: 720px) {
   .app,

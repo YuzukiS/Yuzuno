@@ -497,6 +497,22 @@ export function Home({
       ?.querySelector<HTMLElement>(`.home-reorder [data-move="${moved.by < 0 ? "up" : "down"}"]`);
     if (arrow && document.activeElement !== arrow) arrow.focus();
   }, [panels]);
+  // Reorder pressed (R-126 H-01): the projects it reorders come into view at once, under their note, with the focus
+  // on the first card's arrow, rather than a button that only changed its words above a list far below. Done leaves
+  // the page where it is.
+  const projectsBox = useRef<HTMLDivElement>(null);
+  const reorderAsked = useRef(false);
+  useLayoutEffect(() => {
+    if (!reordering || !reorderAsked.current) return;
+    reorderAsked.current = false;
+    const box = projectsBox.current;
+    if (!box) return;
+    scrollWithinHome(box, "start", false);
+    const first = box.querySelector<HTMLElement>(`.home-reorder [data-move="${panels.length > 1 ? "down" : "up"}"]`);
+    first?.focus({ preventScroll: true });
+    // Only as reordering begins.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reordering]);
   async function move(index: number, by: -1 | 1) {
     const ids = panels.map((p) => p.project.id);
     const target = index + by;
@@ -1093,7 +1109,10 @@ export function Home({
                 type="button"
                 className={`quiet-button${reordering ? " is-active" : ""}`}
                 aria-pressed={reordering}
-                onClick={() => setReordering((v) => !v)}
+                onClick={() => {
+                  if (!reordering) reorderAsked.current = true;
+                  setReordering(!reordering);
+                }}
               >
                 <ListOrdered size={13} />
                 {reordering ? t.reorderDone : t.reorder}
@@ -1207,7 +1226,7 @@ export function Home({
               openReport({ workspaceId, projectId: notice.projectId, key: notice.key, version, sectionId: notice.identity }, null, from)
             }
           />
-          <div className="home-projects">
+          <div className="home-projects" ref={projectsBox}>
             {landed?.kind === "gone" && landedNote(false)}
             {reordering && <p className="home-note home-reorder-note">{t.reorderNote}</p>}
             <ProjectList

@@ -422,6 +422,16 @@
   background: var(--paper);
   border-bottom: 1px solid var(--line);
 }
+/* A short window (R-126 D-01): the jumps scroll away with the page, which needs every line of its height. */
+@media (max-height: 500px) {
+  .home-jumps {
+    position: relative;
+    top: auto;
+  }
+  .home-view {
+    scroll-padding-top: 8px;
+  }
+}
 .home-jump {
   display: inline-flex;
   align-items: center;
@@ -1581,6 +1591,20 @@ ul.home-widget {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+/* A card's title with its badges and pin (R-126 P-07): one run that keeps the pin on the title's line. */
+.home-section-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.home-section-title > h3 {
+  min-width: 0;
+}
+.home-section-title > :not(h3) {
+  flex: none;
+}
 .home-kind {
   padding: 0 6px;
   border-radius: 4px;
@@ -1856,6 +1880,23 @@ fieldset.home-ask-options {
 .home-choice input {
   flex: none;
   margin: 0;
+}
+/* With the text (R-126 A-04): an option's dot, the order's arrows and Refresh grow with the font size setting by the
+   same pixels as the text beside them (--font-adjust), so at 22 px a dot is 20 px, not the browser's 13. */
+.home-ask-pick input:is([type="radio"], [type="checkbox"]),
+.home-choice input:is([type="radio"], [type="checkbox"]) {
+  width: calc(11px + var(--font-adjust, 3px));
+  height: calc(11px + var(--font-adjust, 3px));
+}
+.home-reorder .icon-button svg,
+.home-refresh svg {
+  width: calc(11px + var(--font-adjust, 3px));
+  height: calc(11px + var(--font-adjust, 3px));
+}
+.home-reorder .icon-button,
+.icon-button.home-refresh {
+  width: calc(24px + var(--font-adjust, 3px));
+  height: calc(24px + var(--font-adjust, 3px));
 }
 .home-choice {
   display: flex;

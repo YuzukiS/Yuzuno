@@ -789,7 +789,11 @@ export const SectionCard = memo(function SectionCard({
         <span className={`home-kind kind-${section.kind}${replied ? " is-replied" : ""}`}>
           {replied ? t.replied : t.kind[section.kind]}
         </span>
-        {heading}
+        {/* The pin beside the title it pins (R-126 P-07): the title wraps before the pin leaves its line. */}
+        <span className="home-section-title">
+          {heading}
+          {!readOnly && <PinButton section={section} projectId={projectId} />}
+        </span>
         <span className="home-section-meta">
           {!bound && (
             <span className="home-owner">
@@ -844,7 +848,6 @@ export const SectionCard = memo(function SectionCard({
         {(section.kind === "report" || !!(section.kind === "ask" && summary)) && (
           <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={t.copyReport} />
         )}
-        {!readOnly && <PinButton section={section} projectId={projectId} />}
         {seenButton}
       </header>
       {collapsed && (summary || section.status) && (

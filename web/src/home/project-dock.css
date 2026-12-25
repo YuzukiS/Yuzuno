@@ -93,3 +93,20 @@
 :root[data-keyboard] .home-dock .pasted-text-composer .cm-scroller {
   max-height: max(64px, calc(var(--visual-height, 100dvh) * 0.3));
 }
+/* A short window (R-126 D-01): the field keeps to under a third of the height as the draft grows, scrolling inside,
+   and the hint under it goes, as on a phone; a front desk missing or in error is still said. */
+@media (max-height: 500px) {
+  .home-dock {
+    padding-top: 6px;
+    padding-bottom: max(6px, calc(8px - var(--shell-bottom, 0px)));
+  }
+  .home-dock .pasted-text-composer .cm-scroller {
+    max-height: max(56px, 17dvh);
+  }
+  .home-dock .pasted-text-composer .cm-content {
+    padding-top: 8px;
+  }
+  .home-dock .project-talk-hint:not([data-missing], [data-desk-error]) {
+    display: none;
+  }
+}
