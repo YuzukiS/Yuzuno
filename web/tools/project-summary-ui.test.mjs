@@ -197,8 +197,8 @@ test("each card counts its requests from Core's raw answer: every case of design
   const p = await mount();
   try {
     await settle(p);
-    assert.equal(p.text("p-mix"), "Atlas3 open1 needs you2 in progressof which 1 waiting");
-    assert.equal(p.label("p-mix"), "Open Atlas's project page. 3 open, 1 needs you, 2 in progress, of which 1 waiting.");
+    assert.equal(p.text("p-mix"), "Atlas3 open1 request needs you2 in progressof which 1 waiting");
+    assert.equal(p.label("p-mix"), "Open Atlas's project page. 3 open, 1 request needs you, 2 in progress, of which 1 waiting.");
     // The bar's parts in proportion: need you, waiting on a condition, the rest in progress.
     const parts = [...p.cardOf("p-mix").querySelectorAll(".project-summary-part")].map((el) => [el.className.replace("project-summary-part is-", ""), el.style.flexGrow]);
     assert.deepEqual(parts, [["needs", "1"], ["waiting", "1"], ["doing", "1"]]);
@@ -234,8 +234,8 @@ test("in Chinese: the same cases in design D §6's words", async () => {
   const p = await mount({ language: "zh-Hans" });
   try {
     await settle(p);
-    assert.equal(p.text("p-mix"), "Atlas3 项未完成1 等你2 进行中其中 1 等条件");
-    assert.equal(p.label("p-mix"), "打开 Atlas 的项目页。3 项未完成，1 等你，2 进行中，其中 1 等条件。");
+    assert.equal(p.text("p-mix"), "Atlas3 项未完成1 个请求等你2 进行中其中 1 等条件");
+    assert.equal(p.label("p-mix"), "打开 Atlas 的项目页。3 项未完成，1 个请求等你，2 进行中，其中 1 等条件。");
     assert.equal(p.text("p-full"), "Delta61+ 项未完成61 进行中只数了读到的 70 条请求");
     assert.equal(p.text("p-alldone"), "Ember读到的 20 条请求里没有未完成的");
     assert.equal(p.text("p-none"), "Fjord还没有请求");
@@ -278,7 +278,7 @@ test("Core's change of one project reads only that one; Agent, Job, task and exe
     p.event({ type: "workspace.changed", scope: "requests", projectId: "p-mix" });
     await waitFor(() => p.readsOf("p-mix") === 2 && p.state.flying === 0, "p-mix read again");
     assert.deepEqual(p.since(from), { ...none, "p-mix": 1 });
-    await waitFor(() => p.text("p-mix") === "Atlas2 open1 needs you1 in progressof which 1 waiting", "R-1 done, no longer counted");
+    await waitFor(() => p.text("p-mix") === "Atlas2 open1 request needs you1 in progressof which 1 waiting", "R-1 done, no longer counted");
     from = p.state.reads.length;
     p.event({ type: "workspace.changed", scope: "brief", projectId: "p-full" });
     await waitFor(() => p.readsOf("p-full") === 2, "p-full read again for its Brief");
@@ -461,7 +461,7 @@ test("a project whose first page has a request not whole fails its own card alon
     // Never counted as none, nor as what was read of it.
     assert.equal(p.cardOf("p-emptykept").querySelector(".project-summary-bar"), null);
     // Every other card as it is with nothing wrong, and Needs you above them.
-    assert.equal(p.text("p-mix"), "Atlas3 open1 needs you2 in progressof which 1 waiting");
+    assert.equal(p.text("p-mix"), "Atlas3 open1 request needs you2 in progressof which 1 waiting");
     assert.equal(p.text("p-full"), "Delta61+ open61 in progressCounted from the 70 requests read");
     assert.equal(p.text("p-none"), "FjordNo requests yet");
     assert.equal(p.text("p-fail"), "GroveCouldn't read requestsRetry");
@@ -489,11 +489,11 @@ test("a project whose first page has a request not whole fails its own card alon
     await waitFor(() => p.since(from)["p-mix"] === 1 && p.state.flying === 0, "Atlas read again");
     await pause(80);
     assert.equal(p.summary("p-mix"), "open");
-    assert.equal(p.text("p-mix"), "Atlas3 open1 needs you2 in progressof which 1 waiting");
+    assert.equal(p.text("p-mix"), "Atlas3 open1 request needs you2 in progressof which 1 waiting");
     assert.deepEqual(p.since(from), { ...none, "p-mix": 1 });
     p.state.pages["p-mix"] = { ...p.state.pages["p-mix"], kept: [going(40)] };
     p.event({ type: "workspace.changed", scope: "requests", projectId: "p-mix" });
-    await waitFor(() => p.text("p-mix") === "Atlas4 open1 needs you3 in progressof which 1 waiting", "Atlas counts R-40 once it is whole");
+    await waitFor(() => p.text("p-mix") === "Atlas4 open1 request needs you3 in progressof which 1 waiting", "Atlas counts R-40 once it is whole");
     assert.equal(p.doc.querySelector("#app-recovery-title"), null);
     assert.deepEqual(p.errors, []);
   } finally {

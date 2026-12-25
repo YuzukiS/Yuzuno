@@ -535,7 +535,7 @@ test("a request waiting only for acceptance, taken on again in the same visit, g
   const chip = () => p.document.querySelector(".project-home-head .home-chip.is-attention")?.textContent ?? null;
   const tab = () => p.document.querySelector('.project-view-tabs [data-tab="requests"]').textContent;
   assert.equal(where(), "needs", "it waits for the user to accept it");
-  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 needs you", "Requests 1"]);
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 item needs you", "Requests 1"]);
   assert.match(p.words(group("needs")), /Confirm done/);
 
   // The same visit: its task goes on again, no Ask open. In progress at once, counted there.
@@ -548,7 +548,7 @@ test("a request waiting only for acceptance, taken on again in the same visit, g
   // Delivered again: it waits for the user once more, back in Needs you.
   await read(true);
   assert.equal(where(), "needs");
-  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 needs you", "Requests 1"]);
+  assert.deepEqual([count("needs"), count("doing"), chip(), tab()], ["1", null, "1 item needs you", "Requests 1"]);
   assert.deepEqual(p.errors, []);
 });
 
@@ -563,7 +563,7 @@ test("the Project's own Ask stands in Needs you on its own and, answered, leaves
   assert.ok(shown(), "its Ask open, in Needs you");
   assert.equal(needs().querySelector(".project-ask .home-from").textContent, "Project · From Mori");
   assert.equal(needs().querySelector(".request-group-title span").textContent, "2", "R-1's block and the Project's Ask");
-  assert.equal(chip().textContent, "2 need you");
+  assert.equal(chip().textContent, "2 items need you");
   assert.equal(needs().querySelector("[data-project-block]"), null, "its cards are not in Needs you");
   assert.equal(p.document.querySelector('.project-view-tabs [data-tab="requests"]').textContent, "Requests 1", "requests only");
   p.state.answered = true;

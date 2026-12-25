@@ -70,6 +70,7 @@ export function ReportPage({
   onShowRequest,
   onReading,
   onAnswer,
+  leaving = false,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -103,6 +104,8 @@ export function ReportPage({
   onReading?: (reading: ReportReading | null) => void;
   /** Closes the page and shows the Ask, check or decision `key` where it is answered (R-107 "Go answer"). */
   onAnswer?: (key: string) => void;
+  /** Closed, and fading out over Home before it goes (R-126 M-04): it takes no input. */
+  leaving?: boolean;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -265,6 +268,22 @@ export function ReportPage({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
+  // The page's frame draws first and its body a frame later (R-126 M-04): the
+  // body's figures lay themselves out as they mount, which held the page's
+  // first frame near 100 ms after the click. Only where a browser paints
+  // (not jsdom, which has no Web Animations): there it all draws at once.
+  const [bodyDue, setBodyDue] = useState(() => typeof Element.prototype.animate !== "function");
+  useEffect(() => {
+    if (bodyDue) return;
+    let timer = 0;
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => setBodyDue(true));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [bodyDue]);
   const titled = !!page;
   useEffect(() => {
     if (titled && document.activeElement === root.current) heading.current?.focus({ preventScroll: true });
@@ -351,6 +370,8 @@ export function ReportPage({
     <section
       ref={root}
       className="home-report"
+      data-leaving={leaving ? "" : undefined}
+      inert={leaving || undefined}
       tabIndex={-1}
       lang={langTag(language)}
       aria-label={t.page(title ?? t.report)}
@@ -577,13 +598,13 @@ export function ReportPage({
                       <Outline entries={[...outline, ...(railed ? [{ id: RAIL_ID, title: t.sourcesAndAttachments }] : [])]} />
                     </details>
                   )}
-                  {summary?.visual && (
+                  {bodyDue && summary?.visual && (
                     // The figure says its own source (a chart its data file, an image its caption).
                     <figure className="report-hero" id={reportBlockDomId(summary.visual)} tabIndex={-1}>
                       {block(summary.visual)}
                     </figure>
                   )}
-                  {parts.flow.map((id) =>
+                  {bodyDue && parts.flow.map((id) =>
                     parts.details.has(id) ? (
                       <Detail key={id} id={id} title={groupTitle(page, id)}>
                         {block(id)}
@@ -611,7 +632,7 @@ export function ReportPage({
                     </section>
                   )}
                   {railed && <h2 className="report-rail-heading">{t.sourcesAndAttachments}</h2>}
-                  {(parts.sources.length > 0 || dataFiles.length > 0) && (
+                  {bodyDue && (parts.sources.length > 0 || dataFiles.length > 0) && (
                     <section className="report-rail-part">
                       <h2>{t.sources}</h2>
                       {dataFiles.length > 0 && <DataFiles files={dataFiles} />}
@@ -622,7 +643,7 @@ export function ReportPage({
                       ))}
                     </section>
                   )}
-                  {parts.attachments.length > 0 && (
+                  {bodyDue && parts.attachments.length > 0 && (
                     <section className="report-rail-part">
                       <h2>{t.attachments}</h2>
                       {parts.attachments.map((id) => (

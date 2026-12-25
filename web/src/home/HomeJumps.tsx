@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { FileText, LayoutGrid, MessageCircleQuestion } from "lucide-react";
 import { useStrings } from "../i18n";
 import { homeText } from "./home-text";
+import { foldProgress } from "./disclosure";
+import { glideTo } from "../surface";
 import type { NeedsYouItem } from "./types";
 import { Tip, TipText } from "../Tip";
 
@@ -36,9 +38,70 @@ export function scrollWithinHome(target: HTMLElement, block: ScrollLogicalPositi
   if (block === "start" || box.height + margin > room) to = top - padding - margin;
   else if (block === "end") to = top + box.height - view.clientHeight;
   else to = top - padding - (room - box.height) / 2;
-  to = Math.max(0, Math.min(to, view.scrollHeight - view.clientHeight));
-  if (typeof view.scrollTo === "function") view.scrollTo({ top: to, behavior });
-  else view.scrollTop = to;
+  // Once, quickly, never a long slide (R-126 M-06).
+  glideTo(view, to, smooth);
+}
+
+/** Home's scroller of `element`, with how far under its top a target is kept (the jump bar's height, and a little). */
+function homeView(element: HTMLElement): { view: HTMLElement; padding: number } | null {
+  const view = element.closest<HTMLElement>(".home-view");
+  return view ? { view, padding: Number.parseFloat(getComputedStyle(view).scrollPaddingTop) || 0 } : null;
+}
+
+/** A little room under the line a view lands on, so it does not end at the view's very edge. */
+const LANDING_ROOM = 8;
+
+/**
+ * The height Home's view has for `below` when `head`, above it, is just under the jump bar (R-126 P-02); null outside
+ * Home's scroller.
+ */
+export function roomUnder(head: HTMLElement, below: HTMLElement): number | null {
+  const home = homeView(head);
+  if (!home) return null;
+  return home.view.clientHeight - home.padding - (below.getBoundingClientRect().top - head.getBoundingClientRect().top) - LANDING_ROOM;
+}
+
+/**
+ * Shows a block's `head` and `last`, a line under it, together in Home's view (R-126 P-02, M-01): the least scroll that
+ * shows both, the head never under the jump bar; where both do not fit, the head just under the bar. While the block
+ * opens (`opening`, its fold), the page moves with it, at its pace, so it moves once and only as far as the open block
+ * lets it; else smoothly, or at once under reduced motion (`smooth` false). Outside Home's scroller the head comes to
+ * the top.
+ */
+export function revealWithHead(head: HTMLElement, last: HTMLElement, smooth: boolean, opening: Animation | null) {
+  const home = homeView(head);
+  if (!home) {
+    head.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
+    return;
+  }
+  const { view, padding } = home;
+  const frame = view.getBoundingClientRect().top + view.clientTop;
+  const from = view.scrollTop;
+  const headAt = head.getBoundingClientRect().top - frame + from;
+  const lastEnd = last.getBoundingClientRect().bottom - frame + from;
+  const most = headAt - padding;
+  const least = lastEnd + LANDING_ROOM - view.clientHeight;
+  const to = Math.max(0, least > most ? most : Math.min(Math.max(from, least), most));
+  if (Math.abs(to - from) < 1) return;
+  if (!opening || !smooth) {
+    glideTo(view, to, smooth);
+    return;
+  }
+  // Each frame where the fold has come to, until it ends; the user's own scroll meanwhile ends it.
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+  };
+  const ways = ["wheel", "touchstart", "keydown"] as const;
+  for (const way of ways) view.addEventListener(way, stop, { passive: true, once: true });
+  const step = () => {
+    if (stopped) return;
+    const progress = foldProgress(opening);
+    view.scrollTop = from + (to - from) * progress;
+    if (progress < 1) requestAnimationFrame(step);
+    else for (const way of ways) view.removeEventListener(way, stop);
+  };
+  step();
 }
 
 /** The Ask after the one last gone to, from the first again; the first when that one is no longer waiting. */

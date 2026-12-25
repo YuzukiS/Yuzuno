@@ -45,15 +45,26 @@
 .home-report:focus {
   outline: none;
 }
+/* In over medium, out over exit-medium before it goes (R-126 M-04: it was 220 ms in and gone at once), as a dialog
+   comes and goes; Home is itself again under it as it goes (Home.tsx leavingReport). */
 @media (prefers-reduced-motion: no-preference) {
   .home-report {
-    animation: report-open 220ms ease-out;
+    animation: report-open var(--motion-medium) var(--ease-standard);
+  }
+  .home-report[data-leaving] {
+    animation: report-close var(--motion-exit-medium) var(--ease-exit) forwards;
   }
 }
 @keyframes report-open {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+@keyframes report-close {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 

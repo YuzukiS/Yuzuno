@@ -647,13 +647,17 @@ test("an explicit way to Home while the report's own Back is under way keeps Hom
   page.report().querySelector(".report-back").click();
   await tick();
   assert.equal(backs, 1, "the report's Back asked the browser to go back");
+  // The page goes at the press, not at its entry's Back (R-126 M-04); without motion, at once.
+  assert.equal(page.report(), null, "closed as Back is pressed");
   // Before its popstate, an explicit way to Home (the toolbar, a push).
   page.window.renderHome(incoming, 0, "ws-1", 1);
   await tick(40);
   assert.equal(backs, 1, "not a second Back");
   history.back = goBack;
   goBack();
-  await until(() => !page.report(), "the report closed");
+  await until(() => page.window.location.hash === "", "the report's entry left");
+  await tick(40);
+  assert.equal(page.report(), null, "and it does not come back");
   assert.deepEqual(page.window.actions.filter(([kind]) => kind === "back"), [], "the latest way out, Home, holds: not on to the message");
   assert.equal(page.window.location.hash, "");
   assert.deepEqual(page.errors, []);

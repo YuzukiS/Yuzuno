@@ -10,6 +10,7 @@ import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import type { HomeTarget } from "./home-navigation";
 import { useLeaveOut, writingIn } from "./confirm-leave";
+import { useDetailsFolds } from "./disclosure";
 import { RequestAccept } from "./RequestAccept";
 import { SectionCard } from "./SectionCard";
 import type { HomeData, NeedsYouItem, Section } from "./types";
@@ -212,6 +213,8 @@ export function NeedsYou({
   const rule = t.needsRule(counted, items.length, unmarked);
   const leaving = order.filter((key) => !byKey.has(key) && (confirmedFor(key, before.items.get(key)) || answeredHere(key)));
   const section = useRef<HTMLElement>(null);
+  // A request's other lines open and close as a fold (R-126 M-03).
+  useDetailsFolds(section, "details.home-needs-more");
   useLeaveOut(leaving, {
     find: (key) => [...(section.current?.querySelectorAll<HTMLElement>(".home-needs-card, .home-needs-unit") ?? [])].find((card) => holdsNeed(card, key)) ?? null,
     // The last card goes with the section, which Home draws no more once nothing waits for the user (R-70).

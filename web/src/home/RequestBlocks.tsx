@@ -15,7 +15,8 @@ import { DeckSizes } from "./card-sizes";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
-import { scrollWithinHome } from "./HomeJumps";
+import { revealWithHead, roomUnder, scrollWithinHome } from "./HomeJumps";
+import { foldOf, useBodyFold } from "./disclosure";
 import { homeFileUrl, type HomeFile } from "./home-files";
 import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
@@ -715,6 +716,9 @@ export function RequestBlockView({
   const cards = tasks > 0 || block.asks.length > 0;
   const shown: BlockView = cards ? view : "thread";
   const bodyId = useId();
+  // Opened and closed as a fold (R-126 M-01, M-02): drawn while it closes, what is above it staying where it was.
+  const body = useRef<HTMLDivElement>(null);
+  const fold = useBodyFold(open, body);
   // The jump its conversation landed last: once each, however often the view is shown again.
   const landed = useRef(0);
   // Its foot's ways in: each unfolds the block at its view; the one shown folds it again.
@@ -962,8 +966,8 @@ export function RequestBlockView({
           </button>
         )}
       </div>
-      {open && (
-        <div className="request-block-body" id={bodyId} data-view={shown}>
+      {fold.drawn && (
+        <div ref={body} className="request-block-body" id={bodyId} data-view={shown} inert={fold.closing || undefined}>
           {shown === "cards" ? (
             <>
               {passive && firstLook}
@@ -1169,14 +1173,17 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
   return { updates, failed };
 }
 
+/** The least the conversation's box is made for a landing to show it with the block's head: a few lines (R-126 P-02). */
+const THREAD_ROOM = 120;
+
 /**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
  * again as the request changes, `stamp`), what its tasks said and delivered on the way, each by who the record names,
  * the one its first look's Now shows (`now`) marked. A Core without them shows the rest as before. A jump (`focus`)
- * lands once on its follow-up, in the middle of Home's scroller clear of the dock, with the focus; that line and the
- * ones it names stay marked, and flash once as it lands (not under reduced motion). A follow-up it does not have lands
- * on the conversation itself.
+ * lands once on its follow-up, whole in the conversation's box, shown with the block's head (R-126 P-02), with the
+ * focus; that line and the ones it names stay marked, and flash once as it lands (not under reduced motion). A
+ * follow-up it does not have lands on the conversation itself.
  */
 function RequestThread({ request, follow, now, stamp, focus, landed, common, asks, onDecide }: {
   request: ProjectRequest; follow: BlockFollowUp | null; now: RequestBlock["look"]["now"]; stamp: number; focus: ThreadFocus | null;
@@ -1335,17 +1342,27 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
     // The initial history read can insert rows above the selected message. Reveal it without taking focus again.
     if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
+    // The block's head and the line it lands on are shown together (R-126 P-02): where the view under the head is
+    // shorter than the conversation's box, the box is that much shorter for this view, as long as a few lines fit.
+    const head = ol.closest(".home-view") ? ol.closest(".request-block")?.querySelector<HTMLElement>(".request-block-head") ?? null : null;
+    if (head && !landedAlready) ol.style.removeProperty("max-block-size");
+    const room = head && !landedAlready ? roomUnder(head, ol) : null;
+    if (room !== null && room >= THREAD_ROOM && room < ol.getBoundingClientRect().height) ol.style.maxBlockSize = `${Math.floor(room)}px`;
     const scrolls = ol.scrollHeight > ol.clientHeight;
     if (scrolls && target !== ol) {
       const row = target.getBoundingClientRect();
       const bounds = ol.getBoundingClientRect();
-      if (landedAlready && row.bottom > bounds.top && row.top < bounds.bottom) return;
-      const offset = row.top - bounds.top - ol.clientTop;
+      const inside = bounds.top + ol.clientTop;
+      // Shown whole, not only in part: a line the history read pushed down lands again (R-126 P-02).
+      if (landedAlready && row.top >= inside - 1 && row.bottom <= inside + ol.clientHeight + 1) return;
+      const offset = row.top - inside;
       ol.scrollTop += offset - Math.max(0, (ol.clientHeight - row.height) / 2);
     }
     if (landedAlready) return;
     landed.current = focus.seq;
-    scrollWithinHome(scrolls ? ol : target, "center", smooth);
+    // As the block opens, the page moves with it, once (R-126 M-01).
+    if (head) revealWithHead(head, target, smooth, foldOf(ol.closest<HTMLElement>(".request-block-body")));
+    else scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
   }, [focus, focusKey, progressKey, historyLoaded, failed, landed]);

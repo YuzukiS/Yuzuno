@@ -1,5 +1,7 @@
+import { useRef } from "react";
 import { strings, useLanguage } from "../i18n";
 import { changedSinceSeen } from "./brief-layout";
+import { useDetailsFolds } from "./disclosure";
 import { ProjectDeck, type BlockCommon } from "./RequestBlocks";
 import type { Section } from "./types";
 
@@ -32,10 +34,13 @@ export function ProjectOthers({ others, open, onOpen, common }: {
   common: BlockCommon;
 }) {
   const t = othersText(useLanguage());
+  // Opened and closed as a fold (R-126 M-03): its deck drawn before it opens, and no more once it has closed.
+  const box = useRef<HTMLDetailsElement>(null);
+  useDetailsFolds(box, "details.project-cards", (_, open) => onOpen(open));
   if (!others.length) return null;
   const unread = others.some(changedSinceSeen);
   return (
-    <details className="project-others request-group project-cards" data-group="project" data-project-block="" data-block-key="project"
+    <details ref={box} className="project-others request-group project-cards" data-group="project" data-project-block="" data-block-key="project"
       data-open={open ? "" : undefined}
       open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
       <summary className="request-group-title">

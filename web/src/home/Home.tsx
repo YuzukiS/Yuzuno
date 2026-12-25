@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { House, LayoutGrid, ListOrdered, LoaderCircle } from "lucide-react";
+import { animates, motionMs } from "../motion";
 import { errorText } from "../api";
 import { langTag, useLanguage } from "../i18n";
 import { shellText } from "../shell-text";
@@ -590,11 +591,29 @@ export function Home({
   // it is neither drawn nor acted on, and nothing of it reaches the other
   // Workspace's Home (T-18 R2).
   const report = openedReport && openedReport.link.workspaceId === workspaceId ? openedReport : null;
+  // A report the user closes goes from the press itself (R-126 M-04), not from its entry's Back, which comes later: Home
+  // is itself again under it at once, and it fades out over exit-medium, drawn as it was and taking no input, then is
+  // gone; under reduced motion it is gone at once. Once closed, its entry is never drawn again, however late that Back.
+  const [closedEntry, setClosedEntry] = useState(0);
+  const [fading, setFading] = useState<OpenReport | null>(null);
+  useEffect(() => {
+    if (!fading) return;
+    const timer = setTimeout(() => setFading(null), motionMs("--motion-exit-medium"));
+    return () => clearTimeout(timer);
+  }, [fading]);
+  const closedNow = (open: OpenReport | null) => {
+    if (!open) return;
+    setClosedEntry(open.entry);
+    setFading((was) => (was?.entry === open.entry ? was : animates() ? open : null));
+  };
+  const shownLive = report && report.entry !== closedEntry ? report : null;
+  const drawnReport = shownLive ?? (fading?.link.workspaceId === workspaceId ? fading : null);
   // The page's own dock stays usable under a report of its project (R-82 S1): the report takes the first row only.
-  const ownDock = !!project && !!report && report.link.projectId === project;
+  // As drawn, so a report on its way out keeps its place over Home and its dock until it is gone (R-126 M-04).
+  const ownDock = !!project && !!drawnReport && drawnReport.link.projectId === project;
   // A report opened where its project's page is not (the whole of Home, another project's page) has its project's
   // composer in the dock instead (R-82 S3): the same draft as that page's, never the page's own. Not in the preview.
-  const reportTalk = !!report && !readOnly && !ownDock;
+  const reportTalk = !!drawnReport && !readOnly && !ownDock;
   const dockLive = ownDock || reportTalk;
   // What the report shows and what the composer below follows up (R-82 S2): the report's Follow up is the block's,
   // run in the composer; its version and requests are what the composer offers.
@@ -718,6 +737,7 @@ export function Home({
     const over = reportEntryOnTop(open) ? open : null;
     if (over || mode === "replace") history.replaceState(state, "", address);
     else history.pushState(state, "", address);
+    setFading(null);
     setReport({ link, back: over ? over.back : back, from: over ? over.from : from, entry, mode: over ? over.mode : mode });
   }
   const openReportNow = useRef(openReport);
@@ -726,6 +746,7 @@ export function Home({
     const open = shownReport.current;
     if (!open) return;
     closing.current = false;
+    closedNow(open);
     setReport(null);
     const then = afterReport.current;
     afterReport.current = null;
@@ -744,6 +765,7 @@ export function Home({
     }
     const open = shownReport.current;
     afterReport.current = then ?? null;
+    closedNow(open);
     if (open?.mode === "push" && reportEntryOnTop(open)) {
       closing.current = true;
       history.back();
@@ -1059,7 +1081,7 @@ export function Home({
   const toWidgets = () => jumpToEl(() => document.getElementById(widgetsDomId), "start", true);
   const projectAgents = (id: string) => byProject.get(id) || noAgents;
   // The report's project, for its composer when its page is not the one shown (R-82 S3).
-  const reportPanel = report ? data?.projects.find((panel) => panel.project.id === report.link.projectId) : undefined;
+  const reportPanel = drawnReport ? data?.projects.find((panel) => panel.project.id === drawnReport.link.projectId) : undefined;
   const reportCommand = useMemo<TalkCommand | null>(
     () => (reportFollow && report && reportFollow.entry === report.entry ? { kind: "follow", n: reportFollow.n, seq: reportFollow.seq } : null),
     [reportFollow, report],
@@ -1090,10 +1112,10 @@ export function Home({
     <HomeReadContext.Provider value={readOnly ? null : homeRead}>
     <RefreshChangedContext.Provider value={readOnly ? null : changed}>
     <ReportOpen.Provider value={cardReport}>
-    <div className="home-stage" data-report={report ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
+    <div className="home-stage" data-report={shownLive ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
     <div
       ref={view}
-      className={`home-view${report ? " is-under-report" : ""}`}
+      className={`home-view${shownLive ? " is-under-report" : ""}`}
       lang={langTag(language)}
       inert={report ? true : undefined}
     >
@@ -1250,16 +1272,17 @@ export function Home({
         </div>
       )}
     </div>
-    {report && (
+    {drawnReport && (
       <ReportPage
-        key={report.entry}
-        link={report.link}
+        key={drawnReport.entry}
+        leaving={!shownLive}
+        link={drawnReport.link}
         historyEpoch={visibleHistoryEpoch}
-        back={!!report.back}
+        back={!!drawnReport.back}
         data={data}
         readFailed={readFailed}
         workspaceId={workspaceId}
-        agents={projectAgents(report.link.projectId)}
+        agents={projectAgents(drawnReport.link.projectId)}
         readOnly={readOnly}
         onBack={() => closeReport()}
         onOpenVersion={(link) => openReport(link, null, null)}
@@ -1267,10 +1290,10 @@ export function Home({
           // On Home, its page; on the project's own page, that card (YN-86 §2.4).
           closeReport(() => {
             if (projectId === project) {
-              jumpToEl(() => document.getElementById(sectionDomId(projectId, report.link.key)), "center", true);
+              jumpToEl(() => document.getElementById(sectionDomId(projectId, drawnReport.link.key)), "center", true);
               return;
             }
-            onOpenProject?.(projectId, report.link.key);
+            onOpenProject?.(projectId, drawnReport.link.key);
           })
         }
         onSeen={seen}
@@ -1278,23 +1301,23 @@ export function Home({
         onRefreshChanged={changed}
         readError={error?.kind === "read" || error?.kind === "unavailable" ? error : null}
         onRetry={explicitRefresh}
-        draftTarget={dockLive ? draftTargets.get(report.link.projectId) ?? null : null}
+        draftTarget={dockLive ? draftTargets.get(drawnReport.link.projectId) ?? null : null}
         onReading={setReportReading}
         onFollowUp={(n) => {
           // The composer below takes it; with none for this project (yet), its page, following it up (YN-241).
-          if (dockLive) setReportFollow((was) => ({ n, seq: (was?.seq ?? 0) + 1, entry: report.entry }));
+          if (dockLive) setReportFollow((was) => ({ n, seq: (was?.seq ?? 0) + 1, entry: drawnReport.entry }));
           else {
-            const projectId = report.link.projectId;
+            const projectId = drawnReport.link.projectId;
             closeReport(() => onOpenRequest?.(projectId, n, true));
           }
         }}
         onShowRequest={(n) => {
-          const projectId = report.link.projectId;
+          const projectId = drawnReport.link.projectId;
           closeReport(() => onOpenRequest?.(projectId, n));
         }}
         onAnswer={(key) => {
           // Back where it is answered (R-107): its card on the project's page, its entry in Needs you, else that page.
-          const projectId = report.link.projectId;
+          const projectId = drawnReport.link.projectId;
           closeReport(() => {
             if (projectId === project) {
               jumpToEl(() => document.getElementById(sectionDomId(projectId, key)), "center", true);
@@ -1312,11 +1335,12 @@ export function Home({
         layer above everything of Home's. Another project's report covers both rows and the dock, out of reach and
         not drawn. After the report in the DOM, as on screen, so Tab goes from the report to the field; each slot
         keeps its place, so the dock is never mounted again. */}
-    {(project || reportTalk) && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={report && !dockLive ? true : undefined} />}
-    {report && reportTalk && dock && (
+    {/* A report's own composer goes with it: out of reach as soon as the report closes, gone once it has. */}
+    {(project || reportTalk) && <div className="home-dock" ref={setDock} lang={langTag(language)} inert={(drawnReport && !dockLive) || (reportTalk && !shownLive) ? true : undefined} />}
+    {drawnReport && reportTalk && dock && (
       <ProjectTalk
-        key={report.link.projectId}
-        projectId={report.link.projectId}
+        key={drawnReport.link.projectId}
+        projectId={drawnReport.link.projectId}
         projectName={reportPanel?.project.name ?? ""}
         workspaceId={workspaceId}
         readOnly={false}
@@ -1327,16 +1351,16 @@ export function Home({
         mode="none"
         command={reportCommand}
         reading={shownReading}
-        onDraftTarget={draftTargetOf(report.link.projectId)}
+        onDraftTarget={draftTargetOf(drawnReport.link.projectId)}
         onArrival={setTalkNotice}
         notice={talkNotice}
         onDismissNotice={dismissTalkNotice}
         onShowRequest={(n) => {
-          const projectId = report.link.projectId;
+          const projectId = drawnReport.link.projectId;
           closeReport(() => onOpenRequest?.(projectId, n));
         }}
         onShowFollowUp={(n, reply) => {
-          const projectId = report.link.projectId;
+          const projectId = drawnReport.link.projectId;
           closeReport(() => onOpenRequest?.(projectId, n, false, undefined, reply));
         }}
       />

@@ -603,9 +603,13 @@
   min-width: 0;
 }
 /* Each card at the deck's width rules (T-18): an Ask takes its row, as on its project's page. */
+/* A column, not a grid: a card that leaves takes its gap back with a negative
+   margin as it closes (surface.ts leaveOut), which a grid track never goes
+   below nothing for, so the 12 px gap stayed till the card was gone and what
+   followed jumped up then (M-05, R-126). */
 .home-needs-cards {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   min-width: 0;
   container: deck / inline-size;
@@ -2894,7 +2898,10 @@ fieldset.home-ask-options {
   gap: 4px;
   font-weight: 400;
 }
+/* A column too, for the line that leaves it (M-05, R-126). */
 .home-needs-group {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 .home-needs-group-head {

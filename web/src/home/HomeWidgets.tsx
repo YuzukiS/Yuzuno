@@ -6,7 +6,8 @@
 // on show once the user puts it there (R-70); Brief sections the user pins
 // join it. Nothing is pinned for the user. With no widget on show the column
 // is not drawn: Home's header opens Organize instead.
-import { useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, Eye, EyeOff, LayoutGrid, PinOff, SlidersHorizontal } from "lucide-react";
 import { Modal } from "../components";
 import { useStrings } from "../i18n";
@@ -17,6 +18,7 @@ import { cardText } from "./card-text";
 import type { WidgetLayout } from "./widget-layout";
 import type { DeckItem } from "./deck-pack.ts";
 import { useDeckPacking } from "./deck-packing";
+import { leaveRow } from "./disclosure";
 import { Tip, TipText } from "../Tip";
 import { widgetsDomId } from "./brief-layout";
 
@@ -90,6 +92,50 @@ export function HomeWidgets({
     [order[index], order[index + by]] = [order[index + by], order[index]];
     change([...order, ...hidden], layout.hidden);
   }
+  // A row taken out of its list leaves it first (R-126 M-09): it fades, then closes, the focus on the button in the same
+  // place on the row after it (else before it); then the change is made. The last row of its list keeps the focus
+  // until the list is gone, and the words that say it is empty take it then.
+  const leavingRows = useRef(new Set<string>());
+  const noteNext = useRef<"shown" | "hidden" | null>(null);
+  useLayoutEffect(() => {
+    const which = noteNext.current;
+    if (!which) return;
+    noteNext.current = null;
+    document.querySelector<HTMLElement>(`.home-organize [data-none="${which}"]`)?.focus({ preventScroll: true });
+  });
+  function leaveThen(button: HTMLElement, widget: HomeWidget, run: () => void) {
+    const row = button.closest<HTMLElement>(".home-organize-list > li");
+    if (!row) return run();
+    if (leavingRows.current.has(widget.id)) return;
+    leavingRows.current.add(widget.id);
+    const tools = (el: Element | null) => (el ? [...el.querySelectorAll<HTMLButtonElement>(".home-organize-tools button")] : []);
+    const at = tools(row).indexOf(button as HTMLButtonElement);
+    const same = (el: Element | null) => {
+      const buttons = tools(el);
+      const nearest = buttons.map((_, i) => i).sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b);
+      return nearest.map((i) => buttons[i]).find((one) => !one.disabled) ?? null;
+    };
+    const to = same(row.nextElementSibling) ?? same(row.previousElementSibling);
+    const list = row.parentElement?.tagName === "OL" ? "shown" : "hidden";
+    if (to) {
+      to.focus({ preventScroll: true });
+      row.inert = true;
+    }
+    row.style.pointerEvents = "none";
+    const { played, closed } = leaveRow(row);
+    const done = (now: () => void) => {
+      leavingRows.current.delete(widget.id);
+      if (!to) noteNext.current = list;
+      now();
+      if (!row.isConnected) return;
+      for (const one of played) one.cancel();
+      row.inert = false;
+      row.style.pointerEvents = "";
+    };
+    // Under reduced motion it goes at once, in the press itself.
+    if (!played.length) done(run);
+    else void closed.then(() => done(() => flushSync(run)));
+  }
   const hide = (widget: HomeWidget) => {
     if (!layout) return;
     change([...shown, ...hidden], [...layout.hidden.filter((id) => id !== widget.id), widget.id]);
@@ -109,7 +155,7 @@ export function HomeWidgets({
           type="button"
           className="icon-button"
           aria-label={t.unpinWidget(widget.name)}
-          onClick={widget.onUnpin}
+          onClick={(event) => leaveThen(event.currentTarget, widget, widget.onUnpin!)}
         >
           <PinOff size={13} />
         </button>
@@ -231,7 +277,7 @@ export function HomeWidgets({
                         type="button"
                         className="icon-button"
                         aria-label={t.hideWidget(widget.name)}
-                        onClick={() => hide(widget)}
+                        onClick={(event) => leaveThen(event.currentTarget, widget, () => hide(widget))}
                       >
                         <EyeOff size={13} />
                       </button>
@@ -242,7 +288,7 @@ export function HomeWidgets({
               ))}
             </ol>
           ) : (
-            <p className="home-note">{t.noneOnShow}</p>
+            <p className="home-note" data-none="shown" tabIndex={-1}>{t.noneOnShow}</p>
           )}
           <p className="home-note">{t.organizeNote}</p>
           <h3>{t.hiddenWidgets}</h3>
@@ -252,7 +298,8 @@ export function HomeWidgets({
                 <li key={widget.id} data-widget={widget.id}>
                   <span>{widget.name}</span>
                   <span className="home-organize-tools" role="group" aria-label={t.arrangeWidget(widget.name)}>
-                    <button type="button" className="quiet-button" aria-label={t.showWidget(widget.name)} onClick={() => show(widget)}>
+                    <button type="button" className="quiet-button" aria-label={t.showWidget(widget.name)}
+                      onClick={(event) => leaveThen(event.currentTarget, widget, () => show(widget))}>
                       <Eye size={13} />
                       {t.show}
                     </button>
@@ -262,7 +309,7 @@ export function HomeWidgets({
               ))}
             </ul>
           ) : (
-            <p className="home-note">{t.noneHidden}</p>
+            <p className="home-note" data-none="hidden" tabIndex={-1}>{t.noneHidden}</p>
           )}
           <p className="home-note">{t.addFromProject}</p>
           {onResetSizes && (

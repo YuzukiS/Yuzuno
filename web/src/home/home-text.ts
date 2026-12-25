@@ -399,7 +399,7 @@ export const homeText = strings({
   needsMarks: { decide: "Decide", check: "Check", accept: "To accept" } as Record<"decide" | "check" | "accept", string>,
   needsAll: (n: number) => `All ${n}`,
   /** Each number on Needs you with its unit (R-126 H-02): entries in the title, items in the marks. */
-  needsUnit: (n: number) => (n === 1 ? "entry" : "entries"),
+  needsUnit: (n: number): string => (n === 1 ? "entry" : "entries"),
   needsMarkCount: (n: number) => (n === 1 ? "1 item" : `${n} items`),
   needsCountName: (entries: number, items: number, other: number) =>
     `${entries} ${entries === 1 ? "entry" : "entries"}`

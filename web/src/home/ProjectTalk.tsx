@@ -19,6 +19,7 @@ import { homeImageUrl, takesImages, validHomeImages, type HomeImage } from "./ho
 import { agentTakesFiles, homeFileUrl, validHomeFiles, type HomeFile } from "./home-files";
 import type { HomeTarget } from "./home-navigation";
 import { scrollWithinHome } from "./HomeJumps";
+import { resizeEdge } from "./disclosure";
 import { draftStore } from "./reply-drafts";
 import { ReplyLength, replyTooLong } from "./reply-limit";
 import { markArrived } from "./request-arrival";
@@ -443,6 +444,19 @@ export function ProjectTalk({
   draftNow.current = draft;
   // The request quoted, by its number: one not among those read (an older one, kept with the draft) is still that request.
   const quote = draft.quote !== undefined ? { n: draft.quote, title: titleOrNumber(draft.quote) } : null;
+  // The dock follows a follow-up's strip as it comes and goes (R-126 M-07): its edge moves, the field staying where it
+  // is, from the height it was drawn at last.
+  const quoting = !!quote;
+  const wasQuoting = useRef(quoting);
+  const formHeight = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const form = formRef.current;
+    if (form && wasQuoting.current !== quoting && formHeight.current !== null) resizeEdge(form, formHeight.current, quoting);
+    wasQuoting.current = quoting;
+  });
+  useLayoutEffect(() => {
+    formHeight.current = formRef.current?.getBoundingClientRect().height ?? null;
+  });
   const words: ReplyWords = { text: draft.text, ...(draft.blocks ? { blocks: draft.blocks } : {}), ...(draft.images?.length ? { images: draft.images } : {}), ...(draft.files?.length ? { files: draft.files } : {}) };
   const write = (next: Partial<Draft>) =>
     setDraft((was) => {

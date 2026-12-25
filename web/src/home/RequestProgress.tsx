@@ -1,5 +1,6 @@
 import { useCallback, useContext, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import { usePresence } from "./disclosure";
 import { RequestProgressMenu } from "./RequestProgressMenu";
 import { strings, useLanguage } from "../i18n";
 import { Tip, TipText } from "../Tip";
@@ -208,6 +209,8 @@ export function ProgressBar({ now, dim, features = false, onHistory }: {
   const t = progressText(useLanguage());
   const [open, setOpen] = useState(false);
   const close = useCallback(() => setOpen(false), []);
+  // In over small, out over exit-small before it goes (R-126 M-08).
+  const popup = usePresence(open);
   const anchor = useRef<HTMLButtonElement>(null);
   const id = useId();
   const cells = barCells(now.segments);
@@ -249,8 +252,8 @@ export function ProgressBar({ now, dim, features = false, onHistory }: {
           </span>
         )}
       </button>
-      {open && (
-        <RequestProgressMenu anchor={anchor} id={id} label={label} onClose={close} onHistory={() => {
+      {popup.drawn && (
+        <RequestProgressMenu anchor={anchor} id={id} label={label} leaving={popup.leaving} onClose={close} onHistory={() => {
           close();
           onHistory();
         }}>

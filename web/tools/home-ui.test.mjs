@@ -342,9 +342,11 @@ async function openReport(p, projectId, key) {
   await waitFor(() => p.doc.querySelector(".home-report .report-head h1"), `the report ${key}`);
   return p.doc.querySelector(".home-report");
 }
+// The page goes at the press (R-126 M-04); Home is in reach again once the report's entry has left, as a pointer or
+// the keyboard would find it (jsdom's click() does not keep to inert).
 async function closeReport(p) {
   p.doc.querySelector(".home-report .report-back").click();
-  await waitFor(() => !p.doc.querySelector(".home-report"), "the report closed");
+  await waitFor(() => !p.doc.querySelector(".home-report") && !p.doc.querySelector(".home-view[inert]"), "the report closed, Home in reach");
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -4782,9 +4784,9 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
     assert.equal(name.getAttribute("aria-current"), "page", "the rail says which Project's page is open");
     assert.equal(p.doc.querySelector(".project-home-head h1").textContent.startsWith("App"), true);
     await pageOpened(p, "p-app");
-    // YN-212 §3.4, R-27 §3.7: "n need you" counts the blocks in Needs you, the approvals, the executors' matters and
+    // YN-212 §3.4, R-27 §3.7, R-126 B-01: "n items need you" counts the blocks in Needs you, the approvals, the executors' matters and
     // the Project's own open Asks: here its two, each on its own in Needs you.
-    assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-attention").textContent, "2 need you");
+    assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-attention").textContent, "2 items need you");
     assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-new").textContent, "2 new");
     const needs = p.doc.querySelector('[data-project-home="p-app"] .request-group[data-group="needs"]');
     assert.deepEqual([...needs.querySelectorAll(".project-ask")].map((el) => el.dataset.projectAsk).sort(), ["budget", "release"], "both open Asks, each on its own");

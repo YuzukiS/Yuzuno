@@ -9,8 +9,11 @@
   gap: 18px;
   max-width: 920px;
 }
+/* A column, not a grid, for what leaves or arrives in it (surface.ts leaveOut, arriveIn): its gap is taken back or
+   given with a negative margin, which a grid track never goes below nothing for (M-05, R-126). */
 .request-group {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 /* Its note goes under it when the row is short, never the name: on a 320 px
@@ -773,6 +776,27 @@
   border-radius: 12px;
   border: 1px solid color-mix(in srgb, var(--home-new) 48%, var(--line));
   box-shadow: 0 12px 32px #0002, 0 2px 5px #0001;
+}
+/* In over small, out over exit-small before it goes, as a menu does (R-126 M-08: it came and went at once). */
+@media (prefers-reduced-motion: no-preference) {
+  .request-progress-menu {
+    animation: progress-menu-in var(--motion-small) var(--ease-standard);
+  }
+  .request-progress-menu[data-leaving] {
+    animation: progress-menu-out var(--motion-exit-small) var(--ease-exit) forwards;
+  }
+}
+@keyframes progress-menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@keyframes progress-menu-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
+  }
 }
 /* R-113 §2.3 (A): the outcomes only, the bar's count as the popup's title beside its close button; history at its foot. */
 .request-progress-head {

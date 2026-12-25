@@ -34,6 +34,7 @@ import {
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
 import type { ReportReading } from "./report/report-model";
 import { useLeaveOut, writingIn } from "./confirm-leave";
+import { useDetailsFolds } from "./disclosure";
 import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
@@ -199,6 +200,8 @@ export function ProjectHome({
   const tb = blockText(language);
   const tt = talkText(language);
   const root = useRef<HTMLDivElement>(null);
+  // Done opens and closes as a fold (R-126 M-03).
+  useDetailsFolds(root, "details.request-done");
   const [wide, setWide] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [seeingAll, setSeeingAll] = useState(false);

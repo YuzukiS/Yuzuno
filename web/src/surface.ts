@@ -222,8 +222,9 @@ export function arriveIn(element: HTMLElement, room: boolean): Animation[] {
 /**
  * What the user confirmed done leaves its list (R-81), the way `arriveIn` with `room` comes in, backwards: `element`
  * fades out over --motion-exit-medium on the exit curve while its box closes from its height to nothing over
- * --motion-medium on the standard curve, its gap above taken back with it (the gap of the grid it is in), so what is
- * below moves up into its place as it goes. Both hold their end until its list stops drawing it, so it never shows
+ * --motion-medium on the standard curve, its gap above taken back with it (the row gap of the column it is in), so what
+ * is below moves up into its place as it goes. That column is a flex one: a grid track never goes below nothing, so in a
+ * grid the gap would stay until the element is gone, and what follows would jump up then (M-05, R-126). Both hold their end until its list stops drawing it, so it never shows
  * again in between; what it holds is clipped meanwhile. Call it with the box drawn. Under reduced motion, or without
  * the Web Animations API, nothing plays: it goes at once.
  */
@@ -790,3 +791,82 @@ export function useDelayedPresence(want: boolean, delay: number): { shown: boole
   }, [want, shown, delay]);
   return { shown, leaving };
 }
+
+/** A cubic Bézier timing function, as CSS draws it: the y for an x from 0 to 1. */
+function bezier(x1: number, y1: number, x2: number, y2: number): (x: number) => number {
+  const at = (a: number, b: number, t: number) => 3 * a * (1 - t) * (1 - t) * t + 3 * b * (1 - t) * t * t + t * t * t;
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    // x(t) only grows on [0, 1]: halved down to well under a pixel of any scroll.
+    let low = 0;
+    let high = 1;
+    for (let i = 0; i < 24; i++) {
+      const mid = (low + high) / 2;
+      if (at(x1, x2, mid) < x) low = mid;
+      else high = mid;
+    }
+    return at(y1, y2, (low + high) / 2);
+  };
+}
+
+/** A curve token such as `--ease-standard` as a function, the way CSS eases by it; linear where it is not a Bézier. */
+function easingOf(name: string): (x: number) => number {
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const named: Record<string, [number, number, number, number]> = {
+    ease: [0.25, 0.1, 0.25, 1],
+    "ease-in": [0.42, 0, 1, 1],
+    "ease-out": [0, 0, 0.58, 1],
+    "ease-in-out": [0.42, 0, 0.58, 1],
+  };
+  const numbers = /^cubic-bezier\(([^)]*)\)$/.exec(value)?.[1].split(",").map(Number) ?? named[value];
+  return numbers?.length === 4 && numbers.every(Number.isFinite) ? bezier(numbers[0], numbers[1], numbers[2], numbers[3]) : (x) => x;
+}
+
+const glides = new WeakMap<HTMLElement, () => void>();
+
+/**
+ * Scrolls `view` to `to` (R-126 M-06): once, in one direction, over --motion-medium on the standard curve; a way of more
+ * than a screen goes at once to a screen from `to` first, so a jump is never a long slide. Nothing in it anchors the
+ * scroll meanwhile (what opens above as it lands moves nothing). The user's own wheel, touch or key ends it where it is;
+ * a newer glide takes over. Under reduced motion, or with no time, it is there at once.
+ */
+export function glideTo(view: HTMLElement, to: number, smooth = true) {
+  glides.get(view)?.();
+  const top = Math.max(0, Math.min(to, view.scrollHeight - view.clientHeight));
+  const ms = smooth && typeof view.animate === "function" && !window.matchMedia?.(REDUCED).matches ? tokenMs("--motion-medium") : 0;
+  if (!ms || Math.abs(top - view.scrollTop) < 1) {
+    if (typeof view.scrollTo === "function") view.scrollTo({ top, behavior: "auto" });
+    else view.scrollTop = top;
+    return;
+  }
+  const screen = view.clientHeight;
+  if (Math.abs(top - view.scrollTop) > screen) view.scrollTop = top + (view.scrollTop > top ? screen : -screen);
+  const from = view.scrollTop;
+  const curve = easingOf("--ease-standard");
+  hold(view);
+  let frame = 0;
+  let ended = false;
+  const ways = ["wheel", "touchstart", "keydown"] as const;
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    cancelAnimationFrame(frame);
+    letGo(view);
+    for (const way of ways) view.removeEventListener(way, end);
+    if (glides.get(view) === end) glides.delete(view);
+  };
+  for (const way of ways) view.addEventListener(way, end, { passive: true });
+  glides.set(view, end);
+  const start = performance.now();
+  const step = (now: number) => {
+    const progress = Math.min(1, (now - start) / ms);
+    view.scrollTop = from + (top - from) * curve(progress);
+    if (progress < 1) frame = requestAnimationFrame(step);
+    else end();
+  };
+  frame = requestAnimationFrame(step);
+}
+
+/** A scroller that does not anchor its scroll until each hold of it is let go (a fold, a glide, a resize). */
+export { hold as holdAnchor, letGo as letGoAnchor };
