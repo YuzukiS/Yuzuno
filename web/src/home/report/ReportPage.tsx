@@ -389,11 +389,19 @@ export function ReportPage({
         </button>
         <p className="report-crumb">
           {/* Both names give way on a narrow bar, the project's first and
-              never below a few characters; each is whole in its title and
-              in the text read aloud (P-08, R-126). */}
-          {panel && <span className="report-crumb-project" title={panel.project.name}>{panel.project.name}</span>}
+              never below a few characters; each is whole in its tip while it
+              is cut, and in the text read aloud (P-08, R-126). */}
+          {panel && (
+            <Tip content={<TipText title={panel.project.name} />} cut describe={false}>
+              <span className="report-crumb-project">{panel.project.name}</span>
+            </Tip>
+          )}
           <span>{t.report}</span>
-          {title && <span className="report-crumb-title" title={title}>{title}</span>}
+          {title && (
+            <Tip content={<TipText title={title} />} cut describe={false}>
+              <span className="report-crumb-title">{title}</span>
+            </Tip>
+          )}
         </p>
         <span className="report-actions" role="group" aria-label={t.actions}>
           {href && <CopyButton text={href} label={t.copyLink} />}
