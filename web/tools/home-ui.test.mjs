@@ -4785,7 +4785,8 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
     assert.equal(p.doc.querySelector(".project-home-head h1").textContent.startsWith("App"), true);
     await pageOpened(p, "p-app");
     // YN-212 §3.4, R-27 §3.7, R-126 B-01: "n items need you" counts the blocks in Needs you, the approvals, the executors' matters and
-    // the Project's own open Asks: here its two, each on its own in Needs you.
+    // the Project's own open Asks: here its two, each on its own in Needs you. Said once the requests are read (S-04).
+    await waitFor(() => p.doc.querySelector(".project-home-head .home-chip.is-attention"), "the requests read: what needs you counted");
     assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-attention").textContent, "2 items need you");
     assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-new").textContent, "2 new");
     const needs = p.doc.querySelector('[data-project-home="p-app"] .request-group[data-group="needs"]');
