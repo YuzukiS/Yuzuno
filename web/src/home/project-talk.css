@@ -300,6 +300,11 @@ p.request-deliverable:hover {
   white-space: nowrap;
   vertical-align: top;
 }
+/* The lines' box narrows to the field however long those words are: as a flex item it would otherwise be at least as
+   wide as their one line, so they ran past the field uncut and its scroller grew a bar under them. */
+.project-talk-field .pasted-text-composer .cm-content {
+  min-width: 0;
+}
 .project-talk-field .home-composer:focus-within {
   border-color: #9aac87;
   box-shadow: 0 0 0 3px #82986310;

@@ -8,7 +8,7 @@ import { projectColour } from "../project-groups";
 import type { Agent, PendingRequest } from "../types";
 import { changedSinceSeen, requestDomId, sectionDomId } from "./brief-layout";
 import { settleWhenLanded } from "../settle";
-import { arriveIn } from "../surface";
+import { arriveIn, glideTo } from "../surface";
 import { inSight, markArrived, whenInSight } from "./request-arrival";
 import { unfoldAround } from "./card-fold";
 import { DeckSizes } from "./card-sizes";
@@ -625,7 +625,11 @@ export function ProjectHome({
   function toTop() {
     const page = root.current;
     if (!page) return;
-    scrollWithinHome(page, "start", !reducedMotion());
+    // Home's own top, not just the page's: what Home shows above the page there is about it too, a failed read's
+    // banner and its Retry (R-126 S-01), which the page's top alone scrolled out of sight under the toolbar.
+    const view = page.closest<HTMLElement>(".home-view");
+    if (view) glideTo(view, 0, !reducedMotion());
+    else scrollWithinHome(page, "start", !reducedMotion());
     page.querySelector<HTMLElement>(".project-home-head h1")?.focus({ preventScroll: true });
   }
   const jumped = useRef(0);

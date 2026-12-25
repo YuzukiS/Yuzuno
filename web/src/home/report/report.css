@@ -46,7 +46,8 @@
   outline: none;
 }
 /* In over medium, out over exit-medium before it goes (R-126 M-04: it was 220 ms in and gone at once), as a dialog
-   comes and goes; Home is itself again under it as it goes (Home.tsx leavingReport). */
+   comes and goes; Home is itself again under it as it goes. Home.tsx leaveReport plays the way out from the press
+   itself, over this one; this one stays for a report it found nothing to play on. */
 @media (prefers-reduced-motion: no-preference) {
   .home-report {
     animation: report-open var(--motion-medium) var(--ease-standard);

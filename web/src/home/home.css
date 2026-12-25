@@ -42,6 +42,13 @@
   /* The whole pane; the layout below follows its width, not the window's. */
   container: home / inline-size;
 }
+/* The room kept below Home's end as something near it closes (disclosure.ts keepPlace, R-126 M-02): what is above
+   stays where it was rather than the view scrolling back; the room goes as the view scrolls up through it. */
+.home-view::after {
+  content: "";
+  display: block;
+  height: var(--home-room, 0px);
+}
 /* While a selecting drag holds its words (selection-hold.ts, YN-299), that
    hold keeps them in place; the browser's anchoring waits, so one change is
    never corrected twice. */

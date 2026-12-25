@@ -2711,7 +2711,9 @@ p {
   border: 1px solid #e7d9b7;
   background: #fcf7e9;
   border-radius: 8px;
-  color: #9b8761;
+  /* Its heading, words and command at 5.2:1 or more on the card and its command's tint; the old tan read at 3.25:1
+     (A-02, R-126). Dark and other palettes set their accent ink (appearance.css). */
+  color: #73603f;
 }
 .pending-heading {
   display: flex;

@@ -1177,6 +1177,32 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
 const THREAD_ROOM = 120;
 
 /**
+ * The line a conversation landed on stays whole in its box as its images come in (R-126 P-02): an image's height is
+ * not known until it has loaded, after the landing, and the newest line ran past the box's end by it. For a few
+ * seconds, and until the user scrolls the box: never later, so a late image never moves what the user went on to read.
+ */
+function keepWholeAsImagesLoad(ol: HTMLElement, target: HTMLElement) {
+  const loading = [...target.querySelectorAll("img")].filter((img) => !img.complete);
+  if (!loading.length) return;
+  const until = performance.now() + 4000;
+  let left = false;
+  const leave = () => {
+    left = true;
+  };
+  const ways = ["wheel", "touchstart", "keydown"] as const;
+  for (const way of ways) ol.addEventListener(way, leave, { passive: true, once: true });
+  const keep = () => {
+    if (left || performance.now() > until || !target.isConnected) return;
+    const row = target.getBoundingClientRect();
+    const inside = ol.getBoundingClientRect().top + ol.clientTop;
+    const past = row.bottom - (inside + ol.clientHeight);
+    // Its end into view, never its start out of it.
+    if (past > 1) ol.scrollTop += Math.min(past, Math.max(0, row.top - inside));
+  };
+  for (const img of loading) img.addEventListener("load", keep, { once: true });
+}
+
+/**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
  * again as the request changes, `stamp`), what its tasks said and delivered on the way, each by who the record names,
@@ -1365,6 +1391,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
     else scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
+    if (target !== ol) keepWholeAsImagesLoad(ol, target);
   }, [focus, focusKey, progressKey, historyLoaded, failed, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>

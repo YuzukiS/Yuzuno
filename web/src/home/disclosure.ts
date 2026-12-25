@@ -81,6 +81,46 @@ export function foldProgress(played: Animation): number {
   return Math.max(0, Math.min(1, (px(getComputedStyle(fold.element).marginBottom) - fold.first) / (fold.last - fold.first)));
 }
 
+/** The room each Home view keeps below its end, and what lets it go. */
+const rooms = new WeakMap<HTMLElement, { px: number; top: number; scrolled: () => void }>();
+
+/**
+ * Something in Home's scroll is about to lose `lost` px of its height (R-126 M-02: a conversation closing near the end
+ * of the page). Where the view could then no longer scroll as far as it is, it would scroll back by the difference and
+ * move everything on screen; the room that takes is kept below the end instead (--home-room, home.css), so what is
+ * above the change stays where it is. It goes as the view scrolls back up through it, never all at once.
+ */
+export function keepPlace(element: HTMLElement, lost: number) {
+  const view = element.closest<HTMLElement>(".home-view");
+  if (!view || lost < 1) return;
+  const need = view.scrollTop - (view.scrollHeight - view.clientHeight - lost);
+  if (need < 1) return;
+  const room = rooms.get(view);
+  if (room) {
+    room.px += need;
+    room.top = view.scrollTop;
+  } else {
+    const scrolled = () => {
+      const held = rooms.get(view);
+      if (!held) return;
+      const up = held.top - view.scrollTop;
+      held.top = view.scrollTop;
+      if (up <= 0) return;
+      held.px = Math.max(0, held.px - up);
+      if (held.px >= 1) {
+        view.style.setProperty("--home-room", `${held.px}px`);
+        return;
+      }
+      rooms.delete(view);
+      view.style.removeProperty("--home-room");
+      view.removeEventListener("scroll", held.scrolled);
+    };
+    rooms.set(view, { px: need, top: view.scrollTop, scrolled });
+    view.addEventListener("scroll", scrolled, { passive: true });
+  }
+  view.style.setProperty("--home-room", `${rooms.get(view)!.px}px`);
+}
+
 /**
  * A disclosure's body that is drawn only while it is open (R-126 M-01, M-02), the last thing in a box that clips it:
  * drawn at once as `open` turns on and opening then (fold); as it turns off, still drawn, `closing`, while it closes,
@@ -93,7 +133,8 @@ export function useBodyFold(open: boolean, body: RefObject<HTMLElement | null>):
   const [was, setWas] = useState(open);
   if (was !== open) {
     setWas(open);
-    setClosing(!open && animates());
+    // Drawn for one more commit even without motion, never painted: what it took is measured before it goes.
+    setClosing(!open);
   }
   const played = useRef<Animation | null>(null);
   const drawnOpen = useRef(open);
@@ -106,8 +147,13 @@ export function useBodyFold(open: boolean, body: RefObject<HTMLElement | null>):
     // Only a fold still under way hands on where it is; one that ended (a close, its body gone since) does not.
     const from = before?.playState === "running" ? hiddenBy(before) : undefined;
     before?.cancel();
-    if (!element) return;
-    const now = fold(element, element.getBoundingClientRect().height, open, from);
+    if (!element) {
+      if (!open) setClosing(false);
+      return;
+    }
+    const height = element.getBoundingClientRect().height;
+    if (!open) keepPlace(element, height - (from ?? 0));
+    const now = fold(element, height, open, from);
     played.current = now;
     if (open) return;
     if (!now) {
@@ -156,18 +202,23 @@ export function useDetailsFolds(root: RefObject<HTMLElement | null>, selector: s
       // A control of its own in the summary keeps its press.
       const control = at?.closest("a[href], button, input, select, textarea, label");
       if (control && summary.contains(control)) return;
-      if (!animates()) return;
+      // The summary and what is above it stay; the rest is the part that folds.
+      const style = getComputedStyle(details);
+      const kept = () => summary.getBoundingClientRect().bottom - details.getBoundingClientRect().top + px(style.paddingBottom) + px(style.borderBottomWidth);
+      if (!animates()) {
+        // It toggles as it always did; one closing near the end of the page still leaves what is above it in place.
+        if (details.open) keepPlace(details, details.getBoundingClientRect().height - kept());
+        return;
+      }
       event.preventDefault();
       const before = playing.get(details);
       playing.delete(details);
       const opening = before ? !before.opening : !details.open;
       const from = before?.played.playState === "running" ? hiddenBy(before.played) : undefined;
       before?.played.cancel();
-      // The summary and what is above it stay; the rest is the part that folds.
-      const style = getComputedStyle(details);
-      const kept = () => summary.getBoundingClientRect().bottom - details.getBoundingClientRect().top + px(style.paddingBottom) + px(style.borderBottomWidth);
       if (opening && !details.open) set(details, true);
       const hidden = details.getBoundingClientRect().height - kept();
+      if (!opening) keepPlace(details, hidden - (from ?? 0));
       const played = fold(details, hidden, opening, from);
       if (!played) {
         if (!opening) set(details, false);
@@ -251,11 +302,14 @@ export function usePresence(open: boolean, exit = "--motion-exit-small"): { draw
 
 /**
  * A row the user took out of its list goes (R-126 M-09): it fades out over --motion-exit-small on the exit curve, then
- * its box closes over --motion-small on the standard curve, so what is below moves up into its place after it has gone
- * from sight, the list's box with it. Both hold their end till the list draws it no more; it is clipped meanwhile. The
- * promise settles once it has closed: at once under reduced motion, or without the Web Animations API.
+ * its box closes over --motion-small, so what is below moves up into its place after it has gone from sight, the
+ * list's box with it. It closes on the exit curve too, which never moves faster than 1.7 times its even pace: the
+ * standard curve's start (4 times) moved what is below a row 40 px in a frame. To `keep` px, where what takes its place
+ * needs that much (the words that say its list is empty). Both hold their end till the list draws it no more; it is
+ * clipped meanwhile. The promise settles once it has closed: at once under reduced motion, or without the Web
+ * Animations API.
  */
-export function leaveRow(row: HTMLElement): { played: Animation[]; closed: Promise<void> } {
+export function leaveRow(row: HTMLElement, keep = 0): { played: Animation[]; closed: Promise<void> } {
   const fade = token("--motion-exit-small");
   const close = token("--motion-small");
   if (!animates() || !fade || !close) return { played: [], closed: Promise.resolve() };
@@ -265,13 +319,13 @@ export function leaveRow(row: HTMLElement): { played: Animation[]; closed: Promi
     borderTopWidth: style.borderTopWidth, borderBottomWidth: style.borderBottomWidth, marginTop: style.marginTop, marginBottom: style.marginBottom,
   };
   const shut: Keyframe = {
-    height: "0px", minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", borderTopWidth: "0px", borderBottomWidth: "0px", marginTop: "0px", marginBottom: "0px",
+    height: `${Math.max(0, keep)}px`, minHeight: "0px", paddingTop: "0px", paddingBottom: "0px", borderTopWidth: "0px", borderBottomWidth: "0px", marginTop: "0px", marginBottom: "0px",
   };
   const overflow = row.style.overflow;
   row.style.overflow = "hidden";
   const played = [
     row.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fade, easing: curve("--ease-exit", "ease-in"), fill: "forwards" }),
-    row.animate([open, shut], { duration: close, delay: fade, easing: curve("--ease-standard", "ease"), fill: "forwards" }),
+    row.animate([open, shut], { duration: close, delay: fade, easing: curve("--ease-exit", "ease-in"), fill: "forwards" }),
   ];
   for (const one of played) one.addEventListener("cancel", () => {
     row.style.overflow = overflow;

@@ -234,7 +234,12 @@ export const HomeComposer = forwardRef<
   const [box, setBox] = useState<HTMLDivElement | null>(null);
   const { shape } = useComposerShape(
     oneLine ? box : null,
-    () => editor.current?.lineExtent() ?? null,
+    () => {
+      const line = editor.current?.lineExtent() ?? null;
+      // Empty, its line is only its placeholder, cut to one line however long the project's name in it
+      // (project-talk.css, R-126 P-05): that never makes it a block, its "+" on a row of its own.
+      return line && editor.current?.rows() === 0 ? { ...line, width: 0, height: line.lineHeight } : line;
+    },
     images.length > 0 || keptFiles.length > 0 || !!error || !!fileError,
     [words, readOnly, busy],
     placeholder,

@@ -106,6 +106,21 @@ const reducedMotion = () =>
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
+ * A report's way out (R-126 M-04): from what it shows now to nothing over --motion-exit-medium on the exit curve,
+ * counted from the press, not from the frame after Home has drawn itself again; it holds its end until it is gone.
+ * Taken over from its way in, it goes the rest of the way at the same pace.
+ */
+function leaveReport(box: HTMLElement): Animation | null {
+  const ms = motionMs("--motion-exit-medium");
+  const from = Number(getComputedStyle(box).opacity);
+  if (!ms || !(from > 0.02)) return null;
+  const easing = getComputedStyle(document.documentElement).getPropertyValue("--ease-exit").trim() || "ease-in";
+  const played = box.animate([{ opacity: from }, { opacity: 0, transform: "translateY(4px)" }], { duration: ms * from, easing, fill: "forwards" });
+  played.startTime = performance.now();
+  return played;
+}
+
+/**
  * Home: what needs you across projects, answered in place and only while
  * something does, then the projects in Project Priority, each the way to its
  * page (R-70), then My widgets (this machine's load and the sections the user
@@ -596,15 +611,37 @@ export function Home({
   // gone; under reduced motion it is gone at once. Once closed, its entry is never drawn again, however late that Back.
   const [closedEntry, setClosedEntry] = useState(0);
   const [fading, setFading] = useState<OpenReport | null>(null);
+  // Its way out, played from the press itself: the frames Home takes to draw itself again already show it going.
+  const fadeOut = useRef<{ entry: number; played: Animation | null } | null>(null);
   useEffect(() => {
     if (!fading) return;
-    const timer = setTimeout(() => setFading(null), motionMs("--motion-exit-medium"));
-    return () => clearTimeout(timer);
+    let live = true;
+    const gone = () => {
+      if (!live) return;
+      fadeOut.current = null;
+      setFading((was) => (was === fading ? null : was));
+    };
+    const played = fadeOut.current?.entry === fading.entry ? fadeOut.current.played : null;
+    if (played) {
+      void played.finished.then(gone, gone);
+      return () => {
+        live = false;
+      };
+    }
+    const timer = setTimeout(gone, motionMs("--motion-exit-medium"));
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
   }, [fading]);
   const closedNow = (open: OpenReport | null) => {
     if (!open) return;
     setClosedEntry(open.entry);
-    setFading((was) => (was?.entry === open.entry ? was : animates() ? open : null));
+    // Already on its way out (its entry's Back after the press): it goes on as it was.
+    if (fadeOut.current?.entry === open.entry) return;
+    const box = animates() ? document.querySelector<HTMLElement>("section.home-report:not([data-leaving])") : null;
+    fadeOut.current = box ? { entry: open.entry, played: leaveReport(box) } : null;
+    setFading(box ? open : null);
   };
   const shownLive = report && report.entry !== closedEntry ? report : null;
   const drawnReport = shownLive ?? (fading?.link.workspaceId === workspaceId ? fading : null);

@@ -19,6 +19,7 @@ import type { WidgetLayout } from "./widget-layout";
 import type { DeckItem } from "./deck-pack.ts";
 import { useDeckPacking } from "./deck-packing";
 import { leaveRow } from "./disclosure";
+import { animates } from "../motion";
 import { Tip, TipText } from "../Tip";
 import { widgetsDomId } from "./brief-layout";
 
@@ -52,6 +53,27 @@ export function arrangeWidgets(widgets: HomeWidget[], layout: WidgetLayout) {
   const pick = (hidden: boolean) =>
     order.filter((id) => layout.hidden.includes(id) === hidden).map((id) => byId.get(id)!);
   return { shown: pick(false), hidden: pick(true) };
+}
+
+/**
+ * How tall the last row of its list closes to (R-126 M-09): the room the words that then say the list is empty take,
+ * measured where they will be, so nothing below moves again as they come. 0 for a row with others in its list.
+ */
+function emptyListRoom(row: HTMLElement, words: string): number {
+  const list = row.parentElement;
+  const next = list?.nextElementSibling;
+  if (!list || !next || list.children.length !== 1) return 0;
+  const now = next.getBoundingClientRect().top;
+  const note = document.createElement("p");
+  note.className = "home-note";
+  note.textContent = words;
+  const display = list.style.display;
+  list.style.display = "none";
+  list.after(note);
+  const then = next.getBoundingClientRect().top;
+  note.remove();
+  list.style.display = display;
+  return Math.max(0, row.getBoundingClientRect().height - (now - then));
 }
 
 export function HomeWidgets({
@@ -122,7 +144,7 @@ export function HomeWidgets({
       row.inert = true;
     }
     row.style.pointerEvents = "none";
-    const { played, closed } = leaveRow(row);
+    const { played, closed } = leaveRow(row, animates() ? emptyListRoom(row, list === "shown" ? t.noneOnShow : t.noneHidden) : 0);
     const done = (now: () => void) => {
       leavingRows.current.delete(widget.id);
       if (!to) noteNext.current = list;
