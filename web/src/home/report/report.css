@@ -96,9 +96,22 @@
   color: var(--home-ink-2);
   font-size: calc(9.5px + var(--font-adjust, 3px));
   white-space: nowrap;
+  /* Nothing in it ever widens the page: a 40-character project name once
+     made a 390 px report page scroll sideways by 240 px and squeezed the
+     report's own title to nothing (P-08, R-126). */
+  overflow: hidden;
 }
 .report-crumb > span {
   flex: none;
+}
+/* The project's name takes at most two fifths of the crumb and keeps its
+   first characters; the report's title has the rest. */
+.report-crumb > .report-crumb-project {
+  flex: 0 1 auto;
+  min-width: 3em;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .report-crumb > span + span::before {
   content: "/";
@@ -107,7 +120,7 @@
 }
 .report-crumb-title {
   flex: 0 1 auto !important;
-  min-width: 0;
+  min-width: 3em;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ink);

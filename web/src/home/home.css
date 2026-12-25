@@ -16,7 +16,10 @@
   --home-surface: var(--surface-raised, var(--paper));
   --home-soft: var(--surface-soft, var(--cream));
   --home-ink-2: var(--text-secondary, #5d6858);
-  --home-focus: var(--focus, var(--green));
+  /* A little towards the ink, so the ring is 3:1 or more on Home's paper in
+     every palette: the light garden focus colour alone is 2.98:1 on the
+     raised surface (A-05, R-126). */
+  --home-focus: color-mix(in srgb, var(--focus, var(--green)) 85%, var(--ink));
   --home-attention: var(--state-waiting, #b08a2e);
   --home-attention-ink: color-mix(in srgb, var(--home-attention) 45%, var(--ink));
   --home-error: var(--error-ink, var(--coral));
@@ -266,6 +269,27 @@
 }
 .home-organize .home-note {
   margin-top: 8px;
+}
+/* Done stays at the dialog's bottom edge while the lists above it scroll: on
+   a 320 px phone and in a 720 × 450 window it was below the first screen,
+   to be found by scrolling the dialog first (D-02, R-126). Out to the
+   dialog's own edges (its padding, 25 px and 21 px on a phone, styles.css),
+   on the dialog's own colour, so what scrolls under it is not read through. */
+.home-organize {
+  --organize-pad: 25px;
+}
+@media (max-width: 520px) {
+  .home-organize {
+    --organize-pad: 21px;
+  }
+}
+.home-organize > .modal-actions {
+  position: sticky;
+  bottom: calc(-1 * var(--organize-pad));
+  z-index: 1;
+  margin: 18px calc(-1 * var(--organize-pad)) calc(-1 * var(--organize-pad));
+  padding: 12px var(--organize-pad) var(--organize-pad);
+  background: inherit;
 }
 .home-size-foot {
   display: flex;
@@ -1763,6 +1787,9 @@ fieldset.home-ask-options {
   background: var(--paper);
   cursor: pointer;
   overflow-wrap: anywhere;
+  transition:
+    border-color var(--motion-micro) var(--ease-standard),
+    box-shadow var(--motion-micro) var(--ease-standard);
 }
 .home-ask-pick[data-selected],
 .home-choice[data-selected] {
@@ -2440,6 +2467,18 @@ fieldset.home-ask-options {
   outline: 2px solid var(--home-focus);
   outline-offset: 2px;
 }
+/* An Ask's option, a radio or a checkbox inside its label, shows where the
+   keyboard is with the same ring as a button, on the option's box: the
+   input's own 3px wash at 6% was all there was, and the box did not change
+   (A-05, R-126). A pointer or a tap chooses without it, as :focus-visible is
+   false then; the selected border stays the mark of what is chosen. */
+:is(.home-ask-pick, .home-choice):has(input:focus-visible) {
+  outline: 2px solid var(--home-focus, var(--focus));
+  outline-offset: 2px;
+}
+:is(.home-ask-pick, .home-choice) input:focus-visible {
+  outline: none;
+}
 .home-section:focus-visible,
 .home-approval:focus-visible {
   outline: 2px solid var(--home-focus);
@@ -2491,10 +2530,15 @@ fieldset.home-ask-options {
     --home-pad-top: 14px;
     padding: var(--home-pad-top) 10px 28px;
   }
-  /* Three jumps across a phone, each shortened before any runs past the edge. */
+  /* As many columns as there are jumps, each as wide as its words: the
+     longest is shortened first, and only when they no longer fit, so none
+     runs past the edge. Three fixed columns once left a lone "Asks" a third
+     of a 320 px row and cut it to "待…" (N-03, R-126). */
   .home-jumps {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, max-content);
+    justify-content: start;
   }
   .home-jump {
     justify-content: center;

@@ -3825,7 +3825,7 @@ export function App() {
             <Tip side="bottom" content={<TipText title={shell.backTitle} />}>
               <button ref={phoneBack} className="phone-back" onClick={showAgentList}>
                 <ChevronLeft size={18} />
-                {shell.back}
+                <span className="phone-back-label">{shell.back}</span>
               </button>
             </Tip>
           ) : (

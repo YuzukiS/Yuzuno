@@ -3657,6 +3657,71 @@ p {
 .app.phone .toolbar-brand {
   min-width: 0;
 }
+/* A phone's bar holds six ways in, each 44 × 44: back (or the brand), Home,
+   Tasks, Jobs, Settings and the context panel. At 320 px the nav once shrank
+   below its buttons and drew Jobs under Settings, so a tap on Jobs opened
+   Settings (N-01, R-126). The nav and the actions keep their width and never
+   share a pixel; the brand gives way instead, its words first, and Home's
+   count sits on its icon rather than beside it, so "12" costs no more room
+   than "6". 6 × 44 + 12 of padding is 276 of a 320 px bar. */
+.app.phone .toolbar {
+  padding: 0 6px;
+}
+.app.phone .toolbar-brand {
+  flex: 0 1 auto;
+  min-width: 44px;
+  margin-right: 4px;
+  overflow: hidden;
+}
+.app.phone .phone-back {
+  margin-left: 0;
+  min-width: 44px;
+}
+.app.phone .toolbar-middle,
+.app.phone .toolbar-nav,
+.app.phone .toolbar-actions {
+  flex: none;
+  gap: 0;
+}
+.app.phone .toolbar-middle {
+  flex: 1 0 auto;
+}
+.app.phone .toolbar-nav {
+  margin-left: 0;
+}
+.app.phone .toolbar-nav .catchup-nav {
+  position: relative;
+  justify-content: center;
+  padding: 0;
+}
+.app.phone .toolbar-nav .catchup-nav > .nav-count {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 3px);
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 4px;
+  font-size: calc(9px + min(var(--font-adjust, 3px), 4px));
+}
+/* Under 360 px the back button keeps its chevron and its name, which is
+   read; the word is not drawn. The list's brand keeps its mark. */
+@media (max-width: 359px) {
+  .app.phone .phone-back-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .app.phone .phone-back {
+    justify-content: center;
+    padding: 0;
+  }
+  .app.phone .toolbar-brand > span:first-of-type {
+    display: none;
+  }
+}
 .phone-back {
   display: inline-flex;
   align-items: center;
