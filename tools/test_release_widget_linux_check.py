@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -259,28 +260,139 @@ class Watchdog(unittest.TestCase):
             self.assertIn('runs something other than the runner', self.check.tripped[0]['reason'])
 
 
+class Checkouts(unittest.TestCase):
+    """The reviewed checkout stays closed; the isolated copy's commit differs from it by the one line only."""
+
+    def setUp(self):
+        self.closed = (ROOT / check.RUNNER_RS).read_text()
+        self.opened = check.open_in_this_run(self.closed)
+
+    def test_the_reviewed_checkout(self):
+        self.assertEqual(check.closed_problems('a' * 40, 'a' * 40, False, self.closed), [])
+        self.assertEqual(len(check.closed_problems('b' * 40, 'a' * 40, False, self.closed)), 1)
+        self.assertEqual(len(check.closed_problems('a' * 40, 'a' * 40, True, self.closed)), 1)
+        self.assertEqual(len(check.closed_problems('a' * 40, 'a' * 40, False, self.opened)), 1)
+
+    def test_the_copy_s_one_difference(self):
+        good = ('a' * 40, 'a' * 40, [check.RUNNER_RS], False, self.closed, self.opened)
+        self.assertEqual(check.difference_problems(*good), [])
+        for label, at, value in [('on another commit', 1, 'b' * 40), ('another file too', 2, [check.RUNNER_RS, 'Cargo.toml']),
+                                 ('no change', 2, []), ('a dirty copy', 3, True), ('another line too', 5, self.opened + '// x\n'),
+                                 ('not opened', 5, self.closed), ('from an open one', 4, self.opened)]:
+            with self.subTest(label):
+                case = list(good)
+                case[at] = value
+                self.assertEqual(len(check.difference_problems(*case)), 1, check.difference_problems(*case))
+
+
+class CheckoutCommands(unittest.TestCase):
+    """`closed` and `only-difference` as the workflow runs them: in a reviewed checkout and its Git worktree copy."""
+
+    def git(self, cwd, *args):
+        return subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@invalid', '-c', 'commit.gpgsign=false', *args],
+                              cwd=cwd, env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+
+    def tool(self, cwd, *args):
+        return subprocess.run([sys.executable, '-I', 'tools/widget-linux-check.py', *args], cwd=cwd, env=self.env,
+                              capture_output=True, text=True)
+
+    def test_the_reviewed_checkout_stays_closed_and_the_copy_differs_by_the_one_line(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.env = {'PATH': os.environ['PATH'], 'HOME': tmp, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull}
+            reviewed_dir, copy = Path(tmp) / 'checkout', Path(tmp) / 'bprime'
+            for name in ('tools/widget-linux-check.py', 'tools/release_common.py', check.RUNNER_RS):
+                (reviewed_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (reviewed_dir / name).write_bytes((ROOT / name).read_bytes())
+            self.git(reviewed_dir, 'init', '-q')
+            self.git(reviewed_dir, 'add', '.')
+            self.git(reviewed_dir, 'commit', '-qm', 'reviewed')
+            reviewed = self.git(reviewed_dir, 'rev-parse', 'HEAD')
+            self.assertEqual(self.tool(reviewed_dir, 'closed', '--reviewed', reviewed).returncode, 0)
+            self.git(reviewed_dir, 'worktree', 'add', '--quiet', '--detach', str(copy), reviewed)
+            self.assertEqual(self.tool(copy, 'open-in-this-run').returncode, 0)
+            self.git(copy, 'commit', '-qm', 'open', '--', check.RUNNER_RS)
+            done = self.tool(copy, 'only-difference', '--reviewed', reviewed)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(self.tool(reviewed_dir, 'closed', '--reviewed', reviewed).returncode, 0)
+            # Refused: the copy's own commit is not closed, and a second change is not the one line.
+            self.assertEqual(self.tool(copy, 'closed', '--reviewed', reviewed).returncode, 1)
+            (copy / 'tools/release_common.py').write_text((copy / 'tools/release_common.py').read_text() + '# more\n')
+            self.git(copy, 'commit', '-qam', 'more')
+            done = self.tool(copy, 'only-difference', '--reviewed', reviewed)
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('not on the reviewed', done.stdout)
+            self.assertIn('not core/src/widgets/runner.rs only', done.stdout)
+
+
+class Host(unittest.TestCase):
+    def test_what_the_report_names_of_the_runner(self):
+        self.assertEqual(check.os_release_of('NAME="Ubuntu"\nID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="x"\n'),
+                         {'ID': 'ubuntu', 'VERSION_ID': '24.04'})
+        self.assertEqual(check.mem_total_kib('MemTotal:       16365432 kB\nMemFree: 1 kB\n'), 16365432)
+        self.assertIsNone(check.mem_total_kib(''))
+        self.assertEqual(sorted(check.host_facts()), ['cgroup2', 'cpus', 'image', 'kernel', 'machine', 'memTotalKiB', 'os'])
+
+
 class Outputs(unittest.TestCase):
+    def setUp(self):
+        quiet = patch.object(check, 'print', create=True)
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        with patch.dict(os.environ, {'RUNNER_TEMP': self.tmp.name}):
+            self.check = check.Check(Path(self.tmp.name), 'a' * 40, 'b' * 40, '1', Path(self.tmp.name) / 'out')
+
     def test_the_scrubber_names_no_folder_host_or_domain(self):
         scrubber = check.Scrubber(Path('/runner/_temp/wc-abc'), 'runnervm-x1y2.example.test', ['abc.internal.example.test'])
         value = {'/runner/_temp/wc-abc/m': ['on runnervm-x1y2', 'runnervm-x1y2.example.test', 'q.abc.internal.example.test', 3]}
         self.assertEqual(scrubber.value(value), {'$T/m': ['on <host>', '<host>', 'q.<domain>', 3]})
 
-    def test_only_the_report_the_logs_and_their_digests(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / 'out'
-            out.mkdir()
-            for name in check.OUTPUTS[1:]:
-                (out / name).write_text(json.dumps({'name': name}))
-            (out / 'SHA256SUMS').write_text(''.join(f'{check.digest(out / n)}  {n}\n' for n in check.OUTPUTS[1:]))
-            self.assertEqual(check.outputs_problems(out), [])
-            (out / 'core.log').write_text('changed')
-            self.assertEqual(check.outputs_problems(out), ['core.log differs from SHA256SUMS'])
-            (out / 'extra.txt').write_text('x')
-            self.assertIn('the outputs are', check.outputs_problems(out)[0])
-            (out / 'extra.txt').unlink()
-            (out / 'core.log').unlink()
-            (out / 'core.log').symlink_to(out / 'report.json')
-            self.assertIn('core.log is not a regular file', check.outputs_problems(out))
+    def test_a_check_stopped_before_its_steps_still_reports_only_the_allowlist(self):
+        (self.check.root / 'core-1.log').write_text('a log is never an output')
+        self.assertFalse(self.check.report('Stopped: refused before any step'))
+        out = self.check.out
+        self.assertEqual(check.outputs_problems(out), [])
+        report = json.loads((out / 'report.json').read_text())
+        self.assertEqual((list(report), report['stopped'], report['passed']), (check.REPORT_KEYS, 'Stopped: refused before any step', 0))
+        self.assertNotIn(str(self.check.root), (out / 'report.json').read_text())
+
+    def test_only_allowlisted_fields_of_what_the_check_read(self):
+        root = str(self.check.root)
+        self.check.notes['read 1'] = {
+            'widget': 'W1', 'seconds': 1.6, 'coreRssKiB': [1, 2],
+            'answer': {'ok': True, 'output': {'metrics': []}, 'trialId': 't-1', 'more': 'not allowlisted'},
+            'runners': [{'step': 'read 1', 'ppid': 4100, 'hwmKiB': 9, 'samples': 3, 'exe': root + '/m/r', 'recipe': {'cwd': '/'}}]}
+        self.check.sockets[11] = {'step': 'read 1', 'first': 1.0, 'kind': 'fetch', 'states': ['ESTABLISHED'],
+                                  'remote': '185.199.110.133:443', 'up': 1.1, 'upStep': 'read 1', 'unlistedSince': 3.0}
+        self.check.processes[4100] = {'exes': [root + '/m/releases/x/bin/yuzuno-workspace'], 'ppid': 1}
+        self.check.report('Stopped: after read 1')
+        text = (self.check.out / 'report.json').read_text()
+        report = json.loads(text)
+        self.assertEqual(report['reads']['each']['1']['answer'], {'ok': True, 'error': None, 'output': {'metrics': []}, 'trialId': True})
+        self.assertNotIn('recipe', report['reads']['each']['1']['runners'][0])
+        self.assertEqual(list(report['connections'][0]), ['step', 'first', 'states', 'remote', 'up', 'upStep', 'beyondAllowed'])
+        self.assertEqual(report['processes'], {'seen': 1, 'executables': ['$T/m/releases/x/bin/yuzuno-workspace']})
+        for absent in ('not allowlisted', 't-1', 'unlistedSince', root):
+            self.assertNotIn(absent, text)
+
+    def test_the_outputs_are_the_report_and_its_digest_only(self):
+        self.check.report('Stopped: x')
+        out = self.check.out
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['SHA256SUMS', 'report.json'])
+        (out / 'report.json').write_text(json.dumps(dict.fromkeys(check.REPORT_KEYS)) + ' ')
+        self.assertEqual(check.outputs_problems(out), ['report.json differs from SHA256SUMS'])
+        (out / 'SHA256SUMS').write_text(f'{check.digest(out / "report.json")}  report.json\n')
+        self.assertEqual(check.outputs_problems(out), [])
+        (out / 'core.log').write_text('x')
+        self.assertIn('the outputs are', check.outputs_problems(out)[0])
+        (out / 'core.log').unlink()
+        (out / 'report.json').write_text(json.dumps({'check': 1, 'environment': {}}))
+        (out / 'SHA256SUMS').write_text(f'{check.digest(out / "report.json")}  report.json\n')
+        self.assertIn('not the allowlist', check.outputs_problems(out)[0])
+        (out / 'report.json').unlink()
+        (out / 'report.json').symlink_to(out / 'SHA256SUMS')
+        self.assertIn('report.json is not a regular file', check.outputs_problems(out))
         self.assertIn('the outputs are', check.outputs_problems(Path('/nonexistent-folder-of-this-test'))[0])
 
 

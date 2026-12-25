@@ -50,14 +50,17 @@ ignored.
 
 .github/workflows/widget-linux-check.yml (YN-296) checks widget transforms on
 Linux x86_64 once, in an ordinary launch of a test package. Only
-workflow_dispatch triggers it; its token reads contents and actions only; no
-secret, cache, failure ignored, push or other runner, and its one job has 90
-minutes at most. Before checkout it requires main whose push CI passed, a
-first attempt, and no earlier run that started its Check step. It opens
-transforms in its own checkout only, by tools/widget-linux-check.py, and
-builds that commit with the release build, checked as release inputs are,
-before its Check. Its one upload, kept 7 days at most, follows the step that
-checks the outputs are only the report, the logs and their digests.
+workflow_dispatch triggers it, with no input; its token reads contents and
+actions only; no secret, cache, failure ignored, push or other runner, and
+its one job has 90 minutes at most. Before checkout it requires main, a
+first attempt, a passed push CI run it looks up for github.sha, and no
+earlier run that started its Check step. It checks out github.sha, checks
+that checkout is closed, opens transforms in an isolated copy only (by
+tools/widget-linux-check.py, which checks the one line is the copy's only
+difference), builds the copy with the release build, checked as release
+inputs are, then runs its Check and checks the reviewed checkout is still
+closed. Its one upload, kept 7 days at most, follows the step that checks
+the outputs are only the allowlisted report and its digest.
 """
 from pathlib import Path
 import json
@@ -474,9 +477,11 @@ def dsh_contract_problems(text):
 
 WIDGET_CHECK_UPLOAD = 'name: widget-linux-check-${{ github.sha }}'
 WIDGET_CHECK_GATE = ['[ "$GITHUB_REF" = refs/heads/main ]', '[ "$GITHUB_RUN_ATTEMPT" = 1 ]',
-                     'CI_RUN_ID: ${{ inputs.ci_run_id }}', 'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID"',
-                     '.conclusion == "success"', 'actions/workflows/widget-linux-check.yml/runs',
-                     'select(.name == "Check")']
+                     'actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main',
+                     '.head_sha == $sha', '.conclusion == "success"', 'echo "ci_run=$ci_run" >> "$GITHUB_OUTPUT"',
+                     'actions/workflows/widget-linux-check.yml/runs', 'select(.name == "Check")']
+WIDGET_CHECK_COPY = '"$RUNNER_TEMP/bprime"'
+WIDGET_CHECK_CLOSED = 'tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"'
 
 
 def widget_check_problems(text):
@@ -495,7 +500,8 @@ def widget_check_problems(text):
                           (r'self-hosted', 'a self-hosted label'),
                           (r'upload-pages-artifact|actions/cache|rust-cache@', 'a cache or pages upload'),
                           (r'continue-on-error', 'a step whose failure is ignored'),
-                          (r'\bgit\b[^\n]*\bpush\b', 'a push')]:
+                          (r'\bgit\b[^\n]*\bpush\b', 'a push'),
+                          (r'(?m)^\s*inputs:|\$\{\{[^}]*\binputs\b', 'an input')]:
         if re.search(pattern, body):
             found.append(f'it uses {what}')
     found += unpinned(lines)
@@ -512,17 +518,29 @@ def widget_check_problems(text):
             return next((i for i, step in enumerate(steps) if predicate(step)), None)
         gate = first(lambda step: all(part in step for part in WIDGET_CHECK_GATE))
         checkout = first(lambda step: 'actions/checkout@' in step)
-        opened = first(lambda step: 'tools/widget-linux-check.py open-in-this-run' in step and 'git diff --numstat' in step)
-        build = first(lambda step: 'tools/build-release-inputs-ci.py' in step and 'tools/release-inputs-check.py' in step)
-        check = first(lambda step: re.search(r'^      - name: Check$', step, re.M) and 'tools/widget-linux-check.py check' in step)
+        opened = first(lambda step: all(part in step for part in (
+            WIDGET_CHECK_CLOSED, f'git worktree add --quiet --detach {WIDGET_CHECK_COPY} "$GITHUB_SHA"', f'cd {WIDGET_CHECK_COPY}',
+            'tools/widget-linux-check.py open-in-this-run', 'git diff --numstat',
+            'tools/widget-linux-check.py only-difference --reviewed "$GITHUB_SHA"'))
+            and step.index(WIDGET_CHECK_CLOSED) < step.index('git worktree add') < step.index('open-in-this-run') < step.index('only-difference'))
+        build = first(lambda step: f'cd {WIDGET_CHECK_COPY}' in step and 'tools/build-release-inputs-ci.py' in step
+                      and 'tools/release-inputs-check.py' in step)
+        check = first(lambda step: re.search(r'^      - name: Check$', step, re.M) and 'tools/widget-linux-check.py check' in step
+                      and 'CI_RUN: ${{ steps.gate.outputs.ci_run }}' in step)
+        still = first(lambda step: WIDGET_CHECK_CLOSED in step and "if: always() && steps.lab.outcome != 'skipped'" in step
+                      and 'open-in-this-run' not in step)
         outputs = first(lambda step: 'tools/widget-linux-check.py outputs' in step)
         uploads = [i for i, step in enumerate(steps) if 'actions/upload-artifact@' in step]
         if gate is None or checkout is None or gate > checkout:
             found.append(f'job {name} does not require main with passed CI, a first attempt and no earlier check before checkout')
         if checkout is not None and 'persist-credentials: false' not in steps[checkout]:
             found.append(f'job {name} keeps the checkout credentials')
-        if None in (opened, build, check) or not checkout < opened < build < check:
-            found.append(f'job {name} does not open transforms in its checkout, build it as a release and check it, in that order')
+        if checkout is not None and 'ref: ${{ github.sha }}' not in steps[checkout]:
+            found.append(f'job {name} does not check out github.sha')
+        if None in (checkout, opened, build, check) or not checkout < opened < build < check:
+            found.append(f'job {name} does not open transforms in an isolated copy, build it as a release and check it, in that order')
+        if None in (check, still) or still < check:
+            found.append(f'job {name} does not check the reviewed checkout is still closed after its check')
         if len(uploads) != 1 or WIDGET_CHECK_UPLOAD not in steps[uploads[0]]:
             found.append(f'job {name} does not upload exactly its one report artifact')
         else:
@@ -865,12 +883,22 @@ class PublicCi(unittest.TestCase):
             'any branch': (good.replace('[ "$GITHUB_REF" = refs/heads/main ] ||', 'true ||', 1), 'before checkout'),
             'a re-run': (good.replace('[ "$GITHUB_RUN_ATTEMPT" = 1 ] ||', 'true ||', 1), 'before checkout'),
             'earlier checks not looked at': (good.replace('select(.name == "Check")', 'select(.name == "Build")', 1), 'before checkout'),
-            'wrong run lookup': (good.replace('actions/runs/$CI_RUN_ID', 'actions/runs/100', 1), 'before checkout'),
+            'another commit\'s CI': (good.replace('head_sha=$GITHUB_SHA&', 'head_sha=$OTHER&', 1), 'before checkout'),
+            'an input': (good.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n', 1), 'an input'),
+            'an input used': (good.replace('CI_RUN: ${{ steps.gate.outputs.ci_run }}', 'CI_RUN: ${{ github.event.inputs.run }}', 1), 'an input'),
             'checkout credentials kept': (good.replace('          persist-credentials: false\n', '', 1), 'credentials'),
+            'another ref': (good.replace('          ref: ${{ github.sha }}\n', '', 1), 'github.sha'),
             'not opened by the tool': (good.replace('tools/widget-linux-check.py open-in-this-run', 'sed -i s/x/y/ core/src/widgets/runner.rs', 1), 'in that order'),
+            'opened in the reviewed checkout': (good.replace('          cd "$RUNNER_TEMP/bprime"\n          /usr/bin/python3 -I tools/widget-linux-check.py open-in-this-run',
+                                                             '          /usr/bin/python3 -I tools/widget-linux-check.py open-in-this-run', 1), 'in that order'),
+            'closed not checked first': (good.replace('          /usr/bin/python3 -I tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"\n          git worktree', '          git worktree', 1), 'in that order'),
+            'only difference not checked': (good.replace('only-difference --reviewed', 'open-in-this-run --reviewed', 1), 'in that order'),
+            'built in the reviewed checkout': (good.replace('          cd "$RUNNER_TEMP/bprime"\n          GITHUB_SHA=', '          GITHUB_SHA=', 1), 'in that order'),
             'not built as a release': (good.replace('-I tools/build-release-inputs-ci.py', '-I tools/other.py', 1), 'in that order'),
             'inputs not checked': (good.replace('-I tools/release-inputs-check.py', '-I tools/other.py', 1), 'in that order'),
             'another check': (good.replace('tools/widget-linux-check.py check', 'tools/other.py check', 1), 'in that order'),
+            'a CI run not looked up': (good.replace('CI_RUN: ${{ steps.gate.outputs.ci_run }}', 'CI_RUN: 1', 1), 'in that order'),
+            'not closed after': (good.replace("        if: always() && steps.lab.outcome != 'skipped'\n", '', 1), 'still closed'),
             'another artifact name': (good.replace(WIDGET_CHECK_UPLOAD, 'name: report', 1), 'one report artifact'),
             'a second upload': (good.replace(upload, upload + 'ea165f8d65b6e75b540449e92b4886f43607fa02\n        with:\n          path: target\n' + upload, 1), 'one report artifact'),
             'kept longer': (good.replace('retention-days: 7', 'retention-days: 30', 1), 'over 7 days'),

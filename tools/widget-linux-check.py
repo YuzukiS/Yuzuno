@@ -3,10 +3,13 @@
 launch, on a GitHub-hosted runner (design r2 §4.5, §4.10 and §8).
 
 Only .github/workflows/widget-linux-check.yml runs it. Transforms stay closed
-in the repository: `open-in-this-run` changes the one line of
-TRANSFORM_PLATFORMS in that run's checkout, which the workflow commits there
-(never pushed) and builds with the release build
-(tools/build-release-inputs-ci.py). `check` then packages those inputs with
+in the repository and in the run's own checkout of the reviewed commit
+(`closed`, before and after). In an isolated copy of that commit (a Git
+worktree of the run), `open-in-this-run` changes the one line of
+TRANSFORM_PLATFORMS; the workflow commits it there (never pushed),
+`only-difference` checks that the one line is the only difference, and the
+release build (tools/build-release-inputs-ci.py) builds that commit, B'.
+`check`, from the reviewed checkout, then packages those inputs with
 tools/package-release.py, installs the package with its own update helper
 into a new folder, starts its Core with `updates/start start` as a user
 would (no managed Job unit, no namespace), and checks:
@@ -27,14 +30,16 @@ would (no managed Job unit, no namespace), and checks:
    exact peak is the same commit's CI (widget_runner s2, ru_maxrss);
 4. `updates/start stop` stops Core, and none of its processes is left.
 
-Reads: the one fixed public file below, at most two, each only once its step
-allows it. A watchdog samples Core's processes and sockets every 2 ms and
+Reads: two trials with a connection out, of the one fixed public file below,
+each only once its step allows it. A watchdog samples Core's processes and sockets every 2 ms and
 kills Core and its runners at once (each by PID, start time and executable)
 on a connection out no step allows, a third read, an endpoint outside the
 allowed set, a child of Core that runs anything but the runner, or more
 runners than reads. Nothing is retried: the first failed check stops the
-check before its next read. The report names no host, user or local
-address: only the remote addresses of Core's own reads.
+check before its next read. The one output is an allowlisted report and its
+digest: no log, environment, binary or package. It names no host, user or
+local address (only the remote addresses of Core's own reads), records the
+runner's own kernel, image and limits, and covers that runner only.
 """
 import argparse
 import hashlib
@@ -80,14 +85,14 @@ SAMPLE_SECONDS = 0.002
 CHECK_SECONDS = 1200
 UNLISTED_SECONDS = 1.0
 CALL_SECONDS = 60
-# Recorded beside this run's files, never checked: the local B' build of
-# YN-296 (cd75a612 with the same line), for the release's later comparison.
-LOCAL_BPRIME = {
-    'bin/yuzuno-workspace': '8da73769ef217fbbb163ce6593736c43437f45d19230647db1909e754867d332',
-    'bin/yuzuno-update-helper': 'f28a361e35b0263125bc035e4154b1da6479690fa1f2344ff74c5d9c1cec8da1',
-    'bin/yuzuno-widget-run': '664034159ce05ae2a0c209c77f586c9288d86fd95a3e54d22aa86be3597739b4',
-}
-OUTPUTS = ['SHA256SUMS', 'core-1.log', 'core.log', 'report.json']
+BINARIES = ['bin/yuzuno-workspace', 'bin/yuzuno-update-helper', 'bin/yuzuno-widget-run']
+OUTPUTS = ['SHA256SUMS', 'report.json']
+# The report's fields, and nothing else (outputs_problems checks).
+REPORT_KEYS = ['check', 'scope', 'reviewed', 'lab', 'ciRun', 'sample', 'host', 'passed', 'failed', 'stopped', 'tripped',
+               'checks', 'package', 'core', 'reads', 'recipe', 'connections', 'socketKinds', 'runners', 'processes',
+               'sampler', 'leftAfterStop']
+SCOPE = ('one GitHub-hosted runner (see host), an ordinary launch by updates/start, two trials; '
+         'not any other Linux, launch or platform, and no scheduled refresh')
 
 W1_CODE = ("// YN-296 live check W1: busy for 1.5 s, then the file's name and version.\n"
            "function transform({name, version}) {\n"
@@ -127,6 +132,65 @@ def open_in_this_run(text):
     if text.count(CLOSED) != 1 or OPEN in text:
         raise ValueError(f'{RUNNER_RS} does not have the closed TRANSFORM_PLATFORMS line exactly once')
     return text.replace(CLOSED, OPEN, 1)
+
+
+def closed_problems(head, reviewed, dirty, text):
+    """The run's checkout of the reviewed commit: that commit, unchanged, closed."""
+    found = []
+    if head != reviewed:
+        found.append(f'the checkout is at {head}, not the reviewed {reviewed}')
+    if dirty:
+        found.append('tracked files of the checkout differ from the reviewed commit')
+    if text.count(CLOSED) != 1 or OPEN in text:
+        found.append(f'transforms are not closed in the checkout\'s {RUNNER_RS}')
+    return found
+
+
+def difference_problems(reviewed, parent, changed, dirty, reviewed_text, lab_text):
+    """The isolated copy's commit, B': on the reviewed one, and the one line its only difference."""
+    found = []
+    if parent != reviewed:
+        found.append(f'the copy\'s commit is on {parent}, not on the reviewed {reviewed}')
+    if changed != [RUNNER_RS]:
+        found.append(f'the copy\'s commit changes {changed}, not {RUNNER_RS} only')
+    if dirty:
+        found.append('tracked files of the copy differ from its commit')
+    try:
+        if lab_text != open_in_this_run(reviewed_text):
+            found.append(f'{RUNNER_RS} in the copy\'s commit is not the reviewed one with the one line opened')
+    except ValueError as error:
+        found.append(str(error))
+    return found
+
+
+def os_release_of(text):
+    found = {}
+    for line in text.splitlines():
+        key, _, value = line.partition('=')
+        if key in ('ID', 'VERSION_ID'):
+            found[key] = value.strip().strip('"')
+    return found
+
+
+def mem_total_kib(text):
+    for line in text.splitlines():
+        if line.startswith('MemTotal:'):
+            return int(line.split()[1])
+    return None
+
+
+def host_facts():
+    """The runner as the report names it: its kernel, image and size; no hostname, user or address."""
+    def text(path):
+        try:
+            return Path(path).read_text()
+        except OSError:
+            return ''
+    release = os_release_of(text('/etc/os-release'))
+    return {'kernel': os.uname().release, 'machine': os.uname().machine, 'os': [release.get('ID'), release.get('VERSION_ID')],
+            'image': [os.environ.get('ImageOS'), os.environ.get('ImageVersion')], 'cpus': os.cpu_count(),
+            'memTotalKiB': mem_total_kib(text('/proc/meminfo')),
+            'cgroup2': Path('/sys/fs/cgroup/cgroup.controllers').is_file()}
 
 
 def address(word, v6):
@@ -365,6 +429,7 @@ class Check:
         self.passes, self.longest_gap, self.last_pass = 0, 0.0, None
         self.child_lists = None
         self.started = time.monotonic()
+        self.host = host_facts()
         self.env = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'LANG': 'C.UTF-8', 'HOME': str(self.root / 'home'),
                     'TMPDIR': str(self.root / 't')}
 
@@ -373,7 +438,7 @@ class Check:
     def check(self, what, expected, actual):
         ok = expected == actual
         self.checks.append({'step': self.step, 'what': what, 'ok': ok, 'expected': expected, 'actual': actual})
-        print(json.dumps(self.scrubber.value(self.checks[-1])), flush=True)
+        print(f'{"ok" if ok else "FAILED"} ({self.step}): {what}', flush=True)
         return ok
 
     def gate(self):
@@ -704,10 +769,9 @@ class Check:
         self.check('the package: its manifest names this commit and Linux x86_64, and every file on disk',
                    [self.lab, 'linux-x86_64', self.release, True],
                    [manifest.get('gitSha'), manifest.get('platform'), manifest.get('releaseId'), files == manifest.get('files')])
-        built = {name: manifest['files'][name]['sha256'] for name in LOCAL_BPRIME}
         self.notes['package'] = {'releaseId': self.release, 'manifestSha256': digest(bundle / 'manifest.json'),
-                                 'files': len(manifest['files']), 'binaries': built,
-                                 'localBPrime': {name: {'sha256': sha, 'same': built[name] == sha} for name, sha in LOCAL_BPRIME.items()},
+                                 'files': len(manifest['files']),
+                                 'binaries': {name: manifest['files'][name]['sha256'] for name in BINARIES},
                                  'inputs': {'buildJson': digest(self.product / 'build.json'),
                                             'archive': digest(self.product / 'inputs.tar.gz')}}
         self.bundle, self.manifest_sha = bundle, digest(bundle / 'manifest.json')
@@ -764,7 +828,7 @@ class Check:
     def start(self):
         self.step = 'core 2'
         started, code = self.entry('start', self.workspace)
-        self.notes['start'] = started
+        self.notes['start'] = {'state': started.get('state'), 'releaseId': started.get('releaseId'), 'exit': code}
         self.check('updates/start start: started this release and Workspace, with its PID, exit 0',
                    ['started', self.release, self.workspace, True, 0],
                    [started.get('state'), started.get('releaseId'), started.get('workspaceId'), isinstance(started.get('pid'), int), code])
@@ -774,13 +838,12 @@ class Check:
         self.until(lambda: self.healthy(self.release), 90, 'Core 2 did not answer')
         reading = self.notes['core'] = self.core_reading(self.core['pid'])
         names = sorted({v.split(b'=', 1)[0].decode() for v in Path(f'/proc/{self.core["pid"]}/environ').read_bytes().split(b'\0') if b'=' in v})
-        reading['environ'] = names
-        reading['cmdline'] = Path(f'/proc/{self.core["pid"]}/cmdline').read_bytes().decode().split('\0')[:-1]
+        forbidden = [n for n in names if n.startswith(('YUZUNO_WIDGET_RUNNER', 'GITHUB_', 'ACTIONS_', 'RUNNER_'))
+                     or 'proxy' in n.lower() or 'token' in n.lower()]
+        reading['environment'] = {'names': len(names), 'forbidden': forbidden}
         self.check('Core 2: the package\'s Core in a session of its own; no runner, proxy, GitHub or Actions setting or token in '
                    'its environment (names only)', [str(self.core_exe), self.core['pid'], []],
-                   [self.core['exe'], reading['stat']['session'],
-                    [n for n in names if n.startswith(('YUZUNO_WIDGET_RUNNER', 'GITHUB_', 'ACTIONS_', 'RUNNER_'))
-                     or 'proxy' in n.lower() or 'token' in n.lower()]])
+                   [self.core['exe'], reading['stat']['session'], forbidden])
         self.gate()
 
     def before_reads(self):
@@ -889,7 +952,7 @@ class Check:
     def stop(self):
         self.step = 'stop'
         stopped, code = self.entry('stop', self.workspace)
-        self.notes['stop'] = stopped
+        self.notes['stop'] = {'state': stopped.get('state'), 'exit': code}
         self.check('updates/start stop: stopped, exit 0', ['stopped', 0], [stopped.get('state'), code])
         self.until(lambda: not Path(f'/proc/{self.core["pid"]}').exists(), 30, 'Core 2 did not exit')
         with self.lock:
@@ -911,7 +974,7 @@ class Check:
             self.reads()
             self.stop()
         except Exception as error:  # any error stops the check; it is reported, never retried
-            stopped = f'{type(error).__name__}: {error}'
+            stopped = f'{type(error).__name__}: {error}'[:1000]
             print(f'stopped: {self.scrubber.text(stopped)}', flush=True)
         finally:
             self.done.set()
@@ -926,7 +989,8 @@ class Check:
         core = self.core
         if core and Path(f'/proc/{core["pid"]}').exists() and not self.tripped and getattr(self, 'workspace', None):
             try:
-                left['stop'] = self.entry('stop', self.workspace)
+                answer, code = self.entry('stop', self.workspace)
+                left['stop'] = {'state': answer.get('state'), 'exit': code}
             except (OSError, subprocess.SubprocessError) as error:
                 left['stop'] = f'{type(error).__name__}: {error}'
             deadline = time.monotonic() + 30
@@ -946,23 +1010,39 @@ class Check:
             return self.write_report(stopped)
 
     def write_report(self, stopped):
-        for name, source in (('core-1.log', self.root / 'core-1.log'), ('core.log', self.root / 'm/core.log')):
-            text = source.read_text(errors='replace') if source.is_file() else ''
-            (self.out / name).write_text(self.scrubber.text(text))
-        sockets = {kind: sum(1 for r in self.sockets.values() if r.get('kind') == kind)
-                   for kind in sorted({r.get('kind') or 'unknown' for r in self.sockets.values()})}
+        """report.json from an allowlist of what the check read, and its digest; nothing else is written."""
+        def runner_row(info):
+            return {key: info.get(key) for key in ('step', 'ppid', 'firstAt', 'lastAt', 'goneAt', 'hwmKiB', 'samples')}
+        each = {}
+        for number in (1, 2):
+            note = self.notes.get(f'read {number}')
+            if note:
+                answer = note['answer']
+                each[str(number)] = {'widget': note['widget'], 'seconds': note['seconds'], 'coreRssKiB': note['coreRssKiB'],
+                                     'answer': {key: answer.get(key) for key in ('ok', 'error', 'output')}
+                                     | {'trialId': isinstance(answer.get('trialId'), str)},
+                                     'runners': [runner_row(r) for r in note['runners']]}
+        fetches = [r for r in self.sockets.values() if r.get('kind') == 'fetch']
         report = {'check': 'YN-296 widget transforms on Linux x86_64, ordinary launch on a GitHub-hosted runner',
-                  'reviewed': self.reviewed, 'lab': self.lab, 'ciRun': self.ci_run, 'sample': SAMPLE,
-                  'passed': sum(c['ok'] for c in self.checks), 'failed': sum(not c['ok'] for c in self.checks),
-                  'stopped': stopped, 'tripped': self.tripped, 'checks': self.checks, 'notes': self.notes,
+                  'scope': SCOPE, 'reviewed': self.reviewed, 'lab': self.lab, 'ciRun': self.ci_run, 'sample': SAMPLE,
+                  'host': self.host, 'passed': sum(c['ok'] for c in self.checks), 'failed': sum(not c['ok'] for c in self.checks),
+                  'stopped': stopped, 'tripped': self.tripped, 'checks': self.checks,
+                  'package': self.notes.get('package'),
+                  'core': {'start': self.notes.get('start'), 'reading': self.notes.get('core'), 'stop': self.notes.get('stop')},
                   'reads': {'established': self.established(), 'tried': self.fetches(),
-                            'remotes': sorted({r['remote'] for r in self.sockets.values() if r.get('kind') == 'fetch'}),
-                            'socketKinds': sockets},
-                  'connections': [dict(r) for r in self.sockets.values() if r.get('kind') == 'fetch'],
-                  'runners': {str(pid): info for pid, info in self.runners.items()},
-                  'processes': {str(pid): info for pid, info in self.processes.items()},
+                            'remotes': sorted({r['remote'] for r in fetches}), 'each': each},
+                  'recipe': self.notes.get('recipe'),
+                  'connections': [{key: r.get(key) for key in ('step', 'first', 'states', 'remote', 'up', 'upStep', 'beyondAllowed')}
+                                  for r in fetches],
+                  'socketKinds': {kind: sum(1 for r in self.sockets.values() if (r.get('kind') or 'unknown') == kind)
+                                  for kind in sorted({r.get('kind') or 'unknown' for r in self.sockets.values()})},
+                  'runners': {str(pid): runner_row(info) for pid, info in self.runners.items()},
+                  'processes': {'seen': len(self.processes),
+                                'executables': sorted({exe for info in self.processes.values() for exe in info['exes']})},
                   'sampler': {'passes': self.passes, 'longestGapSeconds': round(self.longest_gap, 4),
-                              'children': 'task children lists' if self.child_lists else 'every process\'s parent'}}
+                              'children': 'task children lists' if self.child_lists else 'every process\'s parent'},
+                  'leftAfterStop': self.notes.get('leftAfterStop')}
+        assert list(report) == REPORT_KEYS
         write(self.out / 'report.json', self.scrubber.value(report))
         (self.out / 'SHA256SUMS').write_text(''.join(f'{digest(self.out / name)}  {name}\n' for name in OUTPUTS if name != 'SHA256SUMS'))
         ok = not stopped and not self.tripped and report['failed'] == 0 and report['passed'] > 0
@@ -975,7 +1055,7 @@ def digest_text(text):
 
 
 def outputs_problems(out):
-    """The upload carries only the report, the two logs and their digests."""
+    """The upload carries only the allowlisted report and its digest."""
     found = []
     names = sorted(path.name for path in out.iterdir()) if out.is_dir() else []
     if names != sorted(OUTPUTS):
@@ -988,13 +1068,27 @@ def outputs_problems(out):
         for name in OUTPUTS:
             if name != 'SHA256SUMS' and sums.get(name) != digest(out / name):
                 found.append(f'{name} differs from SHA256SUMS')
+        try:
+            keys = list(json.loads((out / 'report.json').read_text()))
+        except ValueError:
+            keys = None
+        if keys != REPORT_KEYS:
+            found.append(f'report.json has the fields {keys}, not the allowlist')
     return found
+
+
+def git(*args, cwd=ROOT):
+    return subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('open-in-this-run', help=f'Open transforms on Linux x86_64 in {RUNNER_RS} of this checkout')
+    closed = commands.add_parser('closed', help='Check this checkout is the reviewed commit, unchanged, transforms closed')
+    closed.add_argument('--reviewed', required=True)
+    only = commands.add_parser('only-difference', help='Check this checkout\'s commit is the reviewed one with the one line opened')
+    only.add_argument('--reviewed', required=True)
     run = commands.add_parser('check', help='Package, install, start and check; write the outputs')
     run.add_argument('product', type=Path, help='The directory with build.json and inputs.tar.gz')
     run.add_argument('--reviewed', required=True, help='The reviewed commit of main this run checks')
@@ -1008,6 +1102,19 @@ if __name__ == '__main__':
         path = ROOT / RUNNER_RS
         path.write_text(open_in_this_run(path.read_text()))
         sys.exit(0)
+    if args.command in ('closed', 'only-difference'):
+        dirty = bool(git('status', '--porcelain', '--untracked-files=no'))
+        if args.command == 'closed':
+            found = closed_problems(git('rev-parse', 'HEAD'), args.reviewed, dirty, (ROOT / RUNNER_RS).read_text())
+        else:
+            found = difference_problems(args.reviewed, git('rev-parse', 'HEAD^'),
+                                        git('diff', '--name-only', args.reviewed, 'HEAD').splitlines(), dirty,
+                                        git('show', f'{args.reviewed}:{RUNNER_RS}'), git('show', f'HEAD:{RUNNER_RS}'))
+        for problem in found:
+            print(f'::error::{problem}')
+        if not found:
+            print(f'{args.command}: ok, {git("rev-parse", "HEAD")}')
+        sys.exit(1 if found else 0)
     if args.command == 'outputs':
         found = outputs_problems(args.out)
         for problem in found:

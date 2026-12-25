@@ -1,29 +1,28 @@
 # YN-296: one check of widget transforms on Linux x86_64 in an ordinary
-# launch (design r2 §4.5, §4.10 and §8), on request only, for the reviewed
-# head of main whose push CI passed. Transforms stay closed in the
-# repository: this run opens them in its own checkout only (one line of
-# TRANSFORM_PLATFORMS, committed here and never pushed), builds that commit
-# with the release build, packages it with tools/package-release.py, installs
-# it with its update helper into a new folder and starts it with
-# `updates/start start`. tools/widget-linux-check.py then checks, in that
-# Core: the runner's launch recipe as Core starts it, and a memory bomb that
-# stops at the engine limit. Core reads one fixed public file, at most twice,
-# and nothing else; a watchdog stops the check on anything else. Nothing is
-# published, installed elsewhere or retried.
+# launch (design r2 §4.5, §4.10 and §8), on request only, of the reviewed
+# head of main whose push CI passed. It takes no input: the commit is
+# github.sha, the sample and the checks are fixed in
+# tools/widget-linux-check.py. Transforms stay closed in the repository and
+# in this run's checkout of that commit, checked before and after. An
+# isolated copy of it (a Git worktree under the runner's temp folder) opens
+# them on Linux x86_64 (one line of TRANSFORM_PLATFORMS, committed there and
+# never pushed, checked to be its only difference), and the release build
+# builds that copy, B'. The reviewed checkout's tools/widget-linux-check.py
+# packages it with tools/package-release.py, installs it with its update
+# helper into a new folder, starts it with `updates/start start` and checks,
+# in that Core: the runner's launch recipe as Core starts it, and a memory
+# bomb that stops at the engine limit. Core reads one fixed public file in
+# two trials and nothing else; a watchdog stops the check on anything else.
+# Nothing is published, installed elsewhere or retried.
 #
 # It runs once: the gate refuses a re-run, and a new run once an earlier
-# one's Check step has started (its reads are spent). Its one upload is the
-# report, Core's two logs and their digests, kept for 7 days; they name no
-# host, user or local address.
+# one's Check step has started (its reads are spent). Its one upload is an
+# allowlisted report and its digest, kept for 7 days: no log, environment,
+# binary or package; it names no host, user or local address.
 name: Widget Linux check
 
 on:
   workflow_dispatch:
-    inputs:
-      ci_run_id:
-        description: ID of the successful CI run for this push to main
-        required: true
-        type: string
 
 # Read-only: actions: read only to look up the CI run and this check's runs.
 permissions:
@@ -47,24 +46,25 @@ jobs:
         run: |
           [ "$RUNNER_ENVIRONMENT" = github-hosted ] || { echo "::error::not a GitHub-hosted runner"; exit 1; }
 
-      # Only main, only a commit whose push CI passed, and only once.
+      # Only main, only a commit whose push CI passed, and only once. The CI
+      # run is looked up for github.sha, never given.
       - name: Main, with passed CI, and no earlier check
+        id: gate
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
-          CI_RUN_ID: ${{ inputs.ci_run_id }}
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::the check runs on main only, not $GITHUB_REF"; exit 1; }
           [ "$GITHUB_RUN_ATTEMPT" = 1 ] || { echo "::error::the check runs once: no re-run"; exit 1; }
-          [[ "$CI_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::expected a numeric CI run ID"; exit 1; }
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
-          jq -se --arg id "$CI_RUN_ID" --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
-            length == 1 and (.[0] |
-              (.id | tostring) == $id and .repository.full_name == $repo and .head_repository.full_name == $repo and
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main&per_page=100")
+          ci_run=$(jq -r --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+            [.workflow_runs[] | select(.repository.full_name == $repo and .head_repository.full_name == $repo and
               .path == ".github/workflows/ci.yml" and .head_sha == $sha and .head_branch == "main" and
-              .event == "push" and .status == "completed" and .conclusion == "success")
-          ' <<< "$run" > /dev/null || { echo "::error::CI run $CI_RUN_ID is not a successful main push CI run for $GITHUB_SHA"; exit 1; }
-          echo "CI run $CI_RUN_ID passed on $GITHUB_SHA"
+              .event == "push" and .status == "completed" and .conclusion == "success") | .id] | max // empty
+          ' <<< "$runs")
+          [[ "$ci_run" =~ ^[1-9][0-9]*$ ]] || { echo "::error::no successful main push CI run for $GITHUB_SHA"; exit 1; }
+          echo "CI run $ci_run passed on $GITHUB_SHA"
+          echo "ci_run=$ci_run" >> "$GITHUB_OUTPUT"
           earlier=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/widget-linux-check.yml/runs?per_page=100" \
             --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | .id")
           for id in $earlier; do
@@ -76,6 +76,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Runner details
@@ -87,27 +88,29 @@ jobs:
       - name: Disk space precheck
         run: .github/scripts/disk-precheck.sh 20 "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
-      # The one line, in this run's checkout only: committed here so the
+      # The one line, in an isolated copy only: committed there so the
       # release build takes it as its fixed commit, never pushed (the
-      # checkout keeps no credentials).
-      - name: Open transforms on Linux x86_64 in this run only
+      # checkout keeps no credentials). The reviewed checkout stays closed.
+      - name: Open transforms on Linux x86_64 in an isolated copy only
         id: lab
         run: |
+          /usr/bin/python3 -I tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"
+          git worktree add --quiet --detach "$RUNNER_TEMP/bprime" "$GITHUB_SHA"
+          cd "$RUNNER_TEMP/bprime"
           /usr/bin/python3 -I tools/widget-linux-check.py open-in-this-run
           [ "$(git diff --numstat)" = "$(printf '1\t1\tcore/src/widgets/runner.rs')" ] || { echo "::error::more than the one line changed"; exit 1; }
           git -c user.name='YN-296 Linux check' -c user.email='check@invalid' -c commit.gpgsign=false \
             commit --quiet --no-verify -m 'YN-296 Linux check: transforms open on Linux x86_64, in this run only' -- core/src/widgets/runner.rs
-          [ "$(git rev-parse HEAD^)" = "$GITHUB_SHA" ] || { echo "::error::the check's commit is not on the reviewed one"; exit 1; }
-          [ -z "$(git status --porcelain --untracked-files=no)" ] || { echo "::error::tracked files differ from the check's commit"; exit 1; }
+          /usr/bin/python3 -I tools/widget-linux-check.py only-difference --reviewed "$GITHUB_SHA"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          git show --stat --format='%H %s' HEAD
 
-      # The release build of that commit, fresh toolchains and caches from
-      # checksum-locked downloads, checked as release inputs are.
+      # The release build of the copy's commit, fresh toolchains and caches
+      # from checksum-locked downloads, checked as release inputs are.
       - name: Build the test package's inputs
         env:
           LAB_SHA: ${{ steps.lab.outputs.sha }}
         run: |
+          cd "$RUNNER_TEMP/bprime"
           GITHUB_SHA="$LAB_SHA" /usr/bin/python3 -I tools/build-release-inputs-ci.py --out target/check-inputs
           GITHUB_SHA="$LAB_SHA" /usr/bin/python3 -I tools/release-inputs-check.py target/check-inputs
 
@@ -115,12 +118,16 @@ jobs:
         id: check
         env:
           LAB_SHA: ${{ steps.lab.outputs.sha }}
-          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          CI_RUN: ${{ steps.gate.outputs.ci_run }}
         run: |
-          /usr/bin/python3 -I tools/widget-linux-check.py check target/check-inputs --reviewed "$GITHUB_SHA" --lab "$LAB_SHA" \
-            --ci-run "$CI_RUN_ID" --out "$RUNNER_TEMP/widget-linux-check"
+          /usr/bin/python3 -I tools/widget-linux-check.py check "$RUNNER_TEMP/bprime/target/check-inputs" --reviewed "$GITHUB_SHA" \
+            --lab "$LAB_SHA" --ci-run "$CI_RUN" --out "$RUNNER_TEMP/widget-linux-check"
 
-      - name: Only the report, the logs and their digests
+      - name: The reviewed checkout is still closed
+        if: always() && steps.lab.outcome != 'skipped'
+        run: /usr/bin/python3 -I tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"
+
+      - name: Only the report and its digest
         id: outputs
         if: always() && steps.check.outcome != 'skipped'
         run: /usr/bin/python3 -I tools/widget-linux-check.py outputs "$RUNNER_TEMP/widget-linux-check"
