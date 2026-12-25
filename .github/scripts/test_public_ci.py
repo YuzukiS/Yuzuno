@@ -47,6 +47,20 @@ request. Its token reads contents only; no secret, model key, upload, cache
 or other runner. It installs npm's latest and next of @deepseek-ai/dsh into
 $RUNNER_TEMP only, without install scripts, and no step's failure is
 ignored.
+
+.github/workflows/widget-linux-check.yml (YN-296) checks widget transforms on
+Linux x86_64 once, in an ordinary launch of a test package. Only
+workflow_dispatch triggers it, with no input; its token reads contents and
+actions only; no secret, cache, failure ignored, push or other runner, and
+its one job has 90 minutes at most. Before checkout it requires main, a
+first attempt, a passed push CI run it looks up for github.sha, and no
+earlier run that started its Check step. It checks out github.sha, checks
+that checkout is closed, opens transforms in an isolated copy only (by
+tools/widget-linux-check.py, which checks the one line is the copy's only
+difference), builds the copy with the release build, checked as release
+inputs are, then runs its Check and checks the reviewed checkout is still
+closed. Its one upload, kept 7 days at most, follows the step that checks
+the outputs are only the allowlisted report and its digest.
 """
 from pathlib import Path
 import json
@@ -68,6 +82,7 @@ DESKTOP_MACOS = ROOT / '.github/workflows/desktop-macos.yml'
 IOS = ROOT / '.github/workflows/ios.yml'
 CORE_MACOS = ROOT / '.github/workflows/core-macos.yml'
 DSH_CONTRACT = ROOT / '.github/workflows/dsh-contract.yml'
+WIDGET_CHECK = ROOT / '.github/workflows/widget-linux-check.yml'
 JOB = re.compile(r'^  ([A-Za-z0-9_-]+):\s*$')
 
 
@@ -460,6 +475,84 @@ def dsh_contract_problems(text):
     return found
 
 
+WIDGET_CHECK_UPLOAD = 'name: widget-linux-check-${{ github.sha }}'
+WIDGET_CHECK_GATE = ['[ "$GITHUB_REF" = refs/heads/main ]', '[ "$GITHUB_RUN_ATTEMPT" = 1 ]',
+                     'actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main',
+                     '.head_sha == $sha', '.conclusion == "success"', 'echo "ci_run=$ci_run" >> "$GITHUB_OUTPUT"',
+                     'actions/workflows/widget-linux-check.yml/runs', 'select(.name == "Check")']
+WIDGET_CHECK_COPY = '"$RUNNER_TEMP/bprime"'
+WIDGET_CHECK_CLOSED = 'tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"'
+
+
+def widget_check_problems(text):
+    lines = code_lines(text)
+    found = []
+    body = '\n'.join(lines)
+    top = lines[:lines.index('jobs:')]
+    triggers = [key for key, _ in section(top, 'on')]
+    if triggers != ['workflow_dispatch']:
+        found.append(f'triggers are {triggers}, not workflow_dispatch only')
+    if sorted(section(top, 'permissions')) != [('actions', 'read'), ('contents', 'read')]:
+        found.append('the top-level permissions are not contents: read and actions: read')
+    for pattern, what in [(r'pull_request_target|\bworkflow_run\b', 'a privileged trigger'),
+                          (r'secrets\.', 'a secret'),
+                          (r':\s*write\b', 'a write permission'),
+                          (r'self-hosted', 'a self-hosted label'),
+                          (r'upload-pages-artifact|actions/cache|rust-cache@', 'a cache or pages upload'),
+                          (r'continue-on-error', 'a step whose failure is ignored'),
+                          (r'\bgit\b[^\n]*\bpush\b', 'a push'),
+                          (r'(?m)^\s*inputs:|\$\{\{[^}]*\binputs\b', 'an input')]:
+        if re.search(pattern, body):
+            found.append(f'it uses {what}')
+    found += unpinned(lines)
+    all_jobs = jobs(lines)
+    if list(all_jobs) != ['check']:
+        found.append(f'the jobs are {sorted(all_jobs)}, not check')
+    for name, job in all_jobs.items():
+        found += runner_problems(name, job)
+        minutes = [line.split(':', 1)[1].strip() for line in job if re.match(r'^    timeout-minutes:', line)]
+        if len(minutes) != 1 or not minutes[0].isdigit() or int(minutes[0]) > 90:
+            found.append(f'job {name} has no limit of 90 minutes or less')
+        steps = steps_of(job)
+        def first(predicate):
+            return next((i for i, step in enumerate(steps) if predicate(step)), None)
+        gate = first(lambda step: all(part in step for part in WIDGET_CHECK_GATE))
+        checkout = first(lambda step: 'actions/checkout@' in step)
+        opened = first(lambda step: all(part in step for part in (
+            WIDGET_CHECK_CLOSED, f'git worktree add --quiet --detach {WIDGET_CHECK_COPY} "$GITHUB_SHA"', f'cd {WIDGET_CHECK_COPY}',
+            'tools/widget-linux-check.py open-in-this-run', 'git diff --numstat',
+            'tools/widget-linux-check.py only-difference --reviewed "$GITHUB_SHA"'))
+            and step.index(WIDGET_CHECK_CLOSED) < step.index('git worktree add') < step.index('open-in-this-run') < step.index('only-difference'))
+        build = first(lambda step: f'cd {WIDGET_CHECK_COPY}' in step and 'tools/build-release-inputs-ci.py' in step
+                      and 'tools/release-inputs-check.py' in step)
+        check = first(lambda step: re.search(r'^      - name: Check$', step, re.M) and 'tools/widget-linux-check.py check' in step
+                      and 'CI_RUN: ${{ steps.gate.outputs.ci_run }}' in step)
+        still = first(lambda step: WIDGET_CHECK_CLOSED in step and "if: always() && steps.lab.outcome != 'skipped'" in step
+                      and 'open-in-this-run' not in step)
+        outputs = first(lambda step: 'tools/widget-linux-check.py outputs' in step)
+        uploads = [i for i, step in enumerate(steps) if 'actions/upload-artifact@' in step]
+        if gate is None or checkout is None or gate > checkout:
+            found.append(f'job {name} does not require main with passed CI, a first attempt and no earlier check before checkout')
+        if checkout is not None and 'persist-credentials: false' not in steps[checkout]:
+            found.append(f'job {name} keeps the checkout credentials')
+        if checkout is not None and 'ref: ${{ github.sha }}' not in steps[checkout]:
+            found.append(f'job {name} does not check out github.sha')
+        if None in (checkout, opened, build, check) or not checkout < opened < build < check:
+            found.append(f'job {name} does not open transforms in an isolated copy, build it as a release and check it, in that order')
+        if None in (check, still) or still < check:
+            found.append(f'job {name} does not check the reviewed checkout is still closed after its check')
+        if len(uploads) != 1 or WIDGET_CHECK_UPLOAD not in steps[uploads[0]]:
+            found.append(f'job {name} does not upload exactly its one report artifact')
+        else:
+            upload = steps[uploads[0]]
+            days = re.findall(r'retention-days:\s*(\d+)', upload)
+            if len(days) != 1 or int(days[0]) > 7:
+                found.append(f'job {name} keeps its upload over 7 days')
+            if outputs is None or outputs > uploads[0] or "steps.outputs.outcome == 'success'" not in upload:
+                found.append(f'job {name} uploads without checking its outputs first')
+    return found
+
+
 class PublicCi(unittest.TestCase):
     def test_the_public_workflow_keeps_the_rules(self):
         self.assertEqual(problems(workflow().read_text()), [])
@@ -766,6 +859,56 @@ class PublicCi(unittest.TestCase):
             with self.subTest(label):
                 self.assertNotEqual(text, good, 'the fixture edit did not apply')
                 self.assertTrue(any(message in problem for problem in dsh_contract_problems(text)), dsh_contract_problems(text))
+
+    def test_the_widget_check_workflow_keeps_its_rules(self):
+        self.assertEqual(widget_check_problems(WIDGET_CHECK.read_text()), [])
+
+    def test_each_broken_widget_check_rule_is_reported(self):
+        good = WIDGET_CHECK.read_text()
+        upload = '      - uses: actions/upload-artifact@'
+        cases = {
+            'a push trigger': (good.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n  push:\n', 1), 'triggers'),
+            'a write permission': (good.replace('  actions: read', '  actions: write', 1), 'permissions'),
+            'a wider token': (good.replace('  actions: read\n', '  actions: read\n  pull-requests: read\n', 1), 'permissions'),
+            'a secret': (good.replace('GH_TOKEN: ${{ github.token }}', 'GH_TOKEN: ${{ secrets.X }}', 1), 'a secret'),
+            'a self-hosted runner': (good.replace('runs-on: ubuntu-24.04', 'runs-on: [self-hosted, linux]', 1), 'self-hosted'),
+            'another hosted image': (good.replace('runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest', 1), 'not ubuntu-24.04'),
+            'a cache': (good.replace('      - name: Runner details', '      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830\n      - name: Runner details', 1), 'cache'),
+            'a failure ignored': (good.replace('        id: check\n', '        id: check\n        continue-on-error: true\n', 1), 'failure is ignored'),
+            'a push': (good.replace('echo "sha=$(git rev-parse HEAD)"', 'git push origin HEAD:main; echo "sha=$(git rev-parse HEAD)"', 1), 'a push'),
+            'an unpinned action': (good.replace('@3d3c42e5aac5ba805825da76410c181273ba90b1', '@v7', 1), 'not pinned'),
+            'no first-step runner check': (good.replace('[ "$RUNNER_ENVIRONMENT" = github-hosted ] ||', 'true ||', 1), 'first step'),
+            'over 90 minutes': (good.replace('timeout-minutes: 90', 'timeout-minutes: 150', 1), '90 minutes'),
+            'no limit': (good.replace('    timeout-minutes: 90\n', '', 1), '90 minutes'),
+            'any branch': (good.replace('[ "$GITHUB_REF" = refs/heads/main ] ||', 'true ||', 1), 'before checkout'),
+            'a re-run': (good.replace('[ "$GITHUB_RUN_ATTEMPT" = 1 ] ||', 'true ||', 1), 'before checkout'),
+            'earlier checks not looked at': (good.replace('select(.name == "Check")', 'select(.name == "Build")', 1), 'before checkout'),
+            'another commit\'s CI': (good.replace('head_sha=$GITHUB_SHA&', 'head_sha=$OTHER&', 1), 'before checkout'),
+            'an input': (good.replace('  workflow_dispatch:\n', '  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\n', 1), 'an input'),
+            'an input used': (good.replace('CI_RUN: ${{ steps.gate.outputs.ci_run }}', 'CI_RUN: ${{ github.event.inputs.run }}', 1), 'an input'),
+            'checkout credentials kept': (good.replace('          persist-credentials: false\n', '', 1), 'credentials'),
+            'another ref': (good.replace('          ref: ${{ github.sha }}\n', '', 1), 'github.sha'),
+            'not opened by the tool': (good.replace('tools/widget-linux-check.py open-in-this-run', 'sed -i s/x/y/ core/src/widgets/runner.rs', 1), 'in that order'),
+            'opened in the reviewed checkout': (good.replace('          cd "$RUNNER_TEMP/bprime"\n          /usr/bin/python3 -I tools/widget-linux-check.py open-in-this-run',
+                                                             '          /usr/bin/python3 -I tools/widget-linux-check.py open-in-this-run', 1), 'in that order'),
+            'closed not checked first': (good.replace('          /usr/bin/python3 -I tools/widget-linux-check.py closed --reviewed "$GITHUB_SHA"\n          git worktree', '          git worktree', 1), 'in that order'),
+            'only difference not checked': (good.replace('only-difference --reviewed', 'open-in-this-run --reviewed', 1), 'in that order'),
+            'built in the reviewed checkout': (good.replace('          cd "$RUNNER_TEMP/bprime"\n          GITHUB_SHA=', '          GITHUB_SHA=', 1), 'in that order'),
+            'not built as a release': (good.replace('-I tools/build-release-inputs-ci.py', '-I tools/other.py', 1), 'in that order'),
+            'inputs not checked': (good.replace('-I tools/release-inputs-check.py', '-I tools/other.py', 1), 'in that order'),
+            'another check': (good.replace('tools/widget-linux-check.py check', 'tools/other.py check', 1), 'in that order'),
+            'a CI run not looked up': (good.replace('CI_RUN: ${{ steps.gate.outputs.ci_run }}', 'CI_RUN: 1', 1), 'in that order'),
+            'not closed after': (good.replace("        if: always() && steps.lab.outcome != 'skipped'\n", '', 1), 'still closed'),
+            'another artifact name': (good.replace(WIDGET_CHECK_UPLOAD, 'name: report', 1), 'one report artifact'),
+            'a second upload': (good.replace(upload, upload + 'ea165f8d65b6e75b540449e92b4886f43607fa02\n        with:\n          path: target\n' + upload, 1), 'one report artifact'),
+            'kept longer': (good.replace('retention-days: 7', 'retention-days: 30', 1), 'over 7 days'),
+            'outputs not checked': (good.replace("steps.outputs.outcome == 'success'", 'always()', 1), 'checking its outputs'),
+            'a second job': (good + '\n  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: true\n', 'the jobs are'),
+        }
+        for label, (text, message) in cases.items():
+            with self.subTest(label):
+                self.assertNotEqual(text, good, 'the fixture edit did not apply')
+                self.assertTrue(any(message in problem for problem in widget_check_problems(text)), widget_check_problems(text))
 
     def test_the_guard_refuses_any_runner_but_a_github_hosted_one(self):
         for environment, code in [('self-hosted', 1), ('', 1), ('github-hosted', 0)]:
