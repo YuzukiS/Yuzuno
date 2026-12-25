@@ -456,6 +456,17 @@
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+/* What the count counts (R-126 H-02); a phone's bar keeps the number only, its name saying the rest. */
+.home-jump-unit {
+  flex: none;
+  color: var(--home-ink-2);
+  font-size: 0.92em;
+}
+@media (max-width: 520px) {
+  .home-jump-unit {
+    display: none;
+  }
+}
 .home-jump:not([aria-disabled="true"]):hover {
   background: var(--home-soft);
 }
@@ -477,25 +488,40 @@
   align-items: center;
   gap: 5px;
 }
-/* Home's error says itself over the top of what is below, which stays where it
-   was (T-19 HM:H2): it fades in over small and out over exit-small; under
-   reduced motion it is there and gone at once. */
+/* Home's error takes a row of its own above what it is about: drawn over the
+   content it once covered Needs you's title and counts, and a project's
+   title row with its Refresh, the one thing a failed read needs (S-01,
+   R-126; it was T-19 HM:H2's overlay). Its row opens over small as it fades
+   in, and closes over exit-small as it fades out, so nothing below jumps;
+   under reduced motion it is there and gone at once. */
 .home-error-slot {
-  position: relative;
-  z-index: 3;
-  height: 0;
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 0 0 10px;
+  animation: home-banner-row-in var(--motion-small) var(--ease-standard);
+}
+.home-error-slot.is-leaving {
+  animation: home-banner-row-out var(--motion-exit-small) var(--ease-exit) forwards;
 }
 .home-error-banner {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 0;
+  overflow: hidden;
   margin: 0;
-  box-shadow: 0 8px 16px -14px var(--palette-shadow, #00000040);
   animation: home-banner-in var(--motion-small) var(--ease-standard);
+}
+.home-error-banner > span {
+  flex: 1 1 14rem;
+  min-width: 0;
 }
 .home-error-banner.is-leaving {
   animation: home-banner-out var(--motion-exit-small) var(--ease-exit) forwards;
+}
+.home-error-retry {
+  flex: none;
 }
 @keyframes home-banner-in {
   from {
@@ -505,6 +531,18 @@
 @keyframes home-banner-out {
   to {
     opacity: 0;
+  }
+}
+@keyframes home-banner-row-in {
+  from {
+    grid-template-rows: 0fr;
+    margin-bottom: 0;
+  }
+}
+@keyframes home-banner-row-out {
+  to {
+    grid-template-rows: 0fr;
+    margin-bottom: 0;
   }
 }
 .home-view h2,
@@ -529,6 +567,19 @@
   gap: 6px;
   font-size: calc(12px + var(--font-adjust, 3px));
   font-weight: 600;
+}
+/* Needs you's numbers with their units, and how its entries are merged (R-126 H-02). */
+.home-count-unit {
+  margin-left: -3px;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 400;
+  color: var(--home-ink-2);
+}
+.home-needs-rule {
+  margin: -4px 0 0;
+  font-size: calc(9px + var(--font-adjust, 3px));
+  line-height: 1.5;
+  color: var(--home-ink-2);
 }
 .home-needs-note {
   margin-left: auto;
@@ -1728,6 +1779,11 @@ ul.home-widget {
   display: flex;
   gap: 6px;
 }
+/* Why a reply is unconfirmed, inside its block (R-126 S-05). */
+.home-ask-unconfirmed > .inline-error {
+  margin: 6px 0;
+  scroll-margin: 12px;
+}
 .home-reply-target {
   display: flex;
   align-items: center;
@@ -2507,7 +2563,9 @@ fieldset.home-ask-options {
     animation: none;
   }
   .home-error-banner,
-  .home-error-banner.is-leaving {
+  .home-error-banner.is-leaving,
+  .home-error-slot,
+  .home-error-slot.is-leaving {
     animation: none;
   }
 }

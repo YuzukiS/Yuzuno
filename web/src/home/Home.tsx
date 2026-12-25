@@ -1113,11 +1113,19 @@ export function Home({
       {!project && data && asks.length > 0 && (
         <HomeJumps asks={asks.length} widgets={widgetsOnShow || undefined} onAsk={toAsk} onWidgets={toWidgets} />
       )}
+      {/* A row of its own, never over the titles, counts and Refresh below it (S-01, R-126). */}
       {banner.shown && bannerError && (
-        <div className="home-error-slot">
+        <div className={`home-error-slot${banner.leaving ? " is-leaving" : ""}`}>
           <p className={`inline-error home-error-banner${banner.leaving ? " is-leaving" : ""}`} role="alert">
-            {bannerError.kind === "unavailable" ? t.unavailable : bannerError.kind === "order" ? t.orderNotSaved(bannerError.reason) : bannerError.reason}
-            {data && t.lastReading}
+            <span>
+              {bannerError.kind === "unavailable" ? t.unavailable : bannerError.kind === "order" ? t.orderNotSaved(bannerError.reason) : bannerError.reason}
+              {data && t.lastReading}
+            </span>
+            {!readOnly && bannerError.kind !== "order" && (
+              <button type="button" className="quiet-button home-error-retry" disabled={refreshing} onClick={explicitRefresh}>
+                {t.historyBody.retry}
+              </button>
+            )}
           </p>
         </div>
       )}

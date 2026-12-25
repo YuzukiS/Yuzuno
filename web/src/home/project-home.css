@@ -19,6 +19,43 @@
   border-radius: 50%;
   flex: none;
 }
+/* The front desk has an error (S-03, R-126): the dot in the error colour and a line under the name, with the way to
+   its Agent. */
+.project-home-head .project-dot[data-state="error"] {
+  background: var(--home-error);
+}
+.project-desk-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: -4px 0 10px;
+  color: var(--home-error-ink);
+  font-size: calc(10px + var(--font-adjust, 3px));
+}
+.project-desk-error > svg {
+  flex: none;
+}
+/* Where the requests stand before they are listed (S-02, S-04, R-126): being read, or a read that failed. */
+.request-read-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.request-read-failed {
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0;
+}
+.request-read-failed > span {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.project-view-count[data-count] {
+  min-width: 1.4em;
+  text-align: center;
+}
 /* The cards' deck container: their columns follow the column's own width (T-18). */
 .project-home-main {
   min-width: 0;

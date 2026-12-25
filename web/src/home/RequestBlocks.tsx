@@ -173,6 +173,12 @@ export const blockText = strings(
     olderRequests: "Read older requests",
     needsNone: "Needs you · none",
     needsUnknown: "Needs you · requests could not be read",
+    // The requests not read yet, or not read at all: their count is not 0 (S-02, S-04, R-126).
+    requestsReading: "Reading requests…",
+    requestsCountReading: "Requests: reading",
+    requestsFailed: "The requests could not be read, so their count is not known.",
+    requestsCountFailed: "Requests: could not be read",
+    requestsRetry: "Try again",
   },
   {
     groups: { needs: "等你", doing: "进行中", done: "已完成" },
@@ -287,6 +293,11 @@ export const blockText = strings(
     olderRequests: "读更早的请求",
     needsNone: "等你 · 无",
     needsUnknown: "等你 · 请求暂时读不到",
+    requestsReading: "正在读取请求…",
+    requestsCountReading: "请求：读取中",
+    requestsFailed: "请求读取失败，暂时不知道有几项。",
+    requestsCountFailed: "请求：读取失败",
+    requestsRetry: "再试一次",
   },
 );
 

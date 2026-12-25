@@ -111,6 +111,7 @@ export function HomeJumps({
         icon={<MessageCircleQuestion size={14} />}
         label={t.jumpAsks}
         count={asks}
+        unit={t.jumpAsksUnit(asks)}
         name={t.jumpAsksLabel(asks)}
         help={asks ? t.jumpAsksHelp(asks) : t.jumpAsksNone}
         enabled={asks > 0}
@@ -163,6 +164,7 @@ function Jump({
   icon,
   label,
   count,
+  unit,
   name,
   help,
   enabled,
@@ -172,6 +174,8 @@ function Jump({
   icon: ReactNode;
   label: string;
   count?: number;
+  /** What the count counts, beside it where the label doesn't say (R-126 H-02). */
+  unit?: string;
   name?: string;
   help: string;
   enabled: boolean;
@@ -195,6 +199,7 @@ function Jump({
         {icon}
         <span className="home-jump-label">{label}</span>
         {count !== undefined && <span className="home-jump-count">{count}</span>}
+        {count !== undefined && unit && <span className="home-jump-unit">{unit}</span>}
       </button>
     </Tip>
   );

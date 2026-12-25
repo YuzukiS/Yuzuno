@@ -120,6 +120,8 @@ export const talkText = strings(
     suggestionWords: (words: string) => `Suggested: “${words}”`,
     hint: (desk: string) =>
       `The project (front desk ${desk}) passes it to the right responsible Agent or opens a card; your words go as they are.`,
+    // The front desk is in error (S-03, R-126): what is sent waits, never "passes it on".
+    deskError: (desk: string) => `The front desk ${desk} has an error: what you send waits until it is working again.`,
     send: "Send",
     kept: "No answer from Core yet. Sending again sends the same message, never a second one.",
     // What the user just sent, where its block is not in sight (YN-226).
@@ -278,6 +280,7 @@ export const talkText = strings(
     suggestionKeep: "保留草稿",
     suggestionWords: (words) => `建议：「${words}」`,
     hint: (desk) => `项目（前台 ${desk}）会转给合适的负责人或新开卡片，你的原话原样带过去`,
+    deskError: (desk) => `前台 ${desk} 出错了：发出的内容要等它恢复后才会处理`,
     send: "发送",
     kept: "还没收到 Core 的回答。再发一次发的是同一条消息，不会发两遍。",
     sending: "发送中…",

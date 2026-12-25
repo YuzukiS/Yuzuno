@@ -60,6 +60,8 @@ export const homeText = strings({
   jumps: "Jump to",
   jumpAsks: "Asks",
   jumpAsksLabel: (count: number) => `Asks waiting for you: ${count}`,
+  /** What the Asks jump counts, beside its number (R-126 H-02): English says it in the label. */
+  jumpAsksUnit: (_count: number) => "",
   jumpAsksHelp: (count: number) =>
     count > 1 ? `Go to the next Ask waiting for you (${count} open). Approvals and questions stay in Needs you.` : "Go to the Ask waiting for you. Approvals and questions stay in Needs you.",
   jumpAsksNone: "No Ask is waiting for you. Approvals and questions are in Needs you.",
@@ -106,7 +108,11 @@ export const homeText = strings({
     missing: "History no longer keeps this entry.",
   },
   newCount: (count: number) => `${count} new`,
-  needCount: (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`,
+  /** The things that need the user on a Project's page (R-126 B-01): its card on Home counts requests. */
+  needCount: (count: number) => `${count} ${count === 1 ? "item needs" : "items need"} you`,
+  // A project's front desk in error, under its name (S-03, R-126).
+  deskError: (name: string) => `The front desk ${name} has an error`,
+  deskErrorOpen: "See details",
   move: (project: string) => `Move ${project}`,
   moveUp: (project: string) => `Move ${project} up`,
   moveDown: (project: string) => `Move ${project} down`,
@@ -124,7 +130,8 @@ export const homeText = strings({
   summaryOpenAtLeast: (count: number) => `${count}+ open`,
   summaryCounted: (read: number) => `Counted from the ${read} requests read`,
   summaryNoneRead: (read: number) => `None open in the ${read} requests read`,
-  summaryNeeds: (count: number) => `${count} ${count === 1 ? "needs" : "need"} you`,
+  /** Requests, as the card counts (R-126 B-01): the page's header counts the things in them. */
+  summaryNeeds: (count: number) => `${count} ${count === 1 ? "request needs" : "requests need"} you`,
   summaryDoing: (count: number) => `${count} in progress`,
   summaryWaiting: (count: number) => `of which ${count} waiting`,
   summaryNoneOpen: "No open requests",
@@ -391,6 +398,17 @@ export const homeText = strings({
   replyOwnerResolves: (recipient: string, owner: string) => `Delivered to ${recipient} · ${owner} marks it handled`,
   needsMarks: { decide: "Decide", check: "Check", accept: "To accept" } as Record<"decide" | "check" | "accept", string>,
   needsAll: (n: number) => `All ${n}`,
+  /** Each number on Needs you with its unit (R-126 H-02): entries in the title, items in the marks. */
+  needsUnit: (n: number) => (n === 1 ? "entry" : "entries"),
+  needsMarkCount: (n: number) => (n === 1 ? "1 item" : `${n} items`),
+  needsCountName: (entries: number, items: number, other: number) =>
+    `${entries} ${entries === 1 ? "entry" : "entries"}`
+    + (items > entries ? `: ${items} things, a request's asks shown as one entry` : "")
+    + (other ? `; the marks count asks and requests, not the other ${other}` : ""),
+  needsRule: (entries: number, items: number, other: number) =>
+    (items > entries ? `${items} things shown as ${entries} entries: a request's asks share one` : "")
+    + (items > entries && other ? "; " : "")
+    + (other ? `the marks leave out the other ${other}, such as approvals` : ""),
   needsMore: (n: number) => `${n} more in this request`,
   needsOpenItem: (title: string) => `Open ${title}`,
   // The widgets column.
@@ -585,6 +603,7 @@ export const homeText = strings({
   jumps: "页内跳转",
   jumpAsks: "待回复",
   jumpAsksLabel: (count) => `等你回复的提问：${count} 个`,
+  jumpAsksUnit: () => "个提问",
   jumpAsksHelp: (count) =>
     count > 1 ? `到下一个等你回复的提问（共 ${count} 个）。审批和问题仍在“需要你处理”里。` : "到等你回复的提问。审批和问题仍在“需要你处理”里。",
   jumpAsksNone: "没有等你回复的提问。审批和问题在“需要你处理”里。",
@@ -625,6 +644,8 @@ export const homeText = strings({
   },
   newCount: (count) => `${count} 条新内容`,
   needCount: (count) => `${count} 项需要你`,
+  deskError: (name) => `前台 ${name} 遇到错误`,
+  deskErrorOpen: "查看详情",
   move: (project) => `移动 ${project}`,
   moveUp: (project) => `上移 ${project}`,
   moveDown: (project) => `下移 ${project}`,
@@ -638,7 +659,7 @@ export const homeText = strings({
   summaryOpenAtLeast: (count) => `${count}+ 项未完成`,
   summaryCounted: (read) => `只数了读到的 ${read} 条请求`,
   summaryNoneRead: (read) => `读到的 ${read} 条请求里没有未完成的`,
-  summaryNeeds: (count) => `${count} 等你`,
+  summaryNeeds: (count) => `${count} 个请求等你`,
   summaryDoing: (count) => `${count} 进行中`,
   summaryWaiting: (count) => `其中 ${count} 等条件`,
   summaryNoneOpen: "没有未完成的请求",
@@ -875,6 +896,16 @@ export const homeText = strings({
   replyOwnerResolves: (recipient, owner) => `已送达 ${recipient} · 由 ${owner} 标记已处理`,
   needsMarks: { decide: "需要决定", check: "请检查", accept: "待验收" },
   needsAll: (n) => `全部 ${n}`,
+  needsUnit: () => "条",
+  needsMarkCount: (n) => `${n} 项`,
+  needsCountName: (entries, items, other) =>
+    `${entries} 条`
+    + (items > entries ? `：${items} 个事项，同一请求的提问合为一条` : "")
+    + (other ? `；分类只数提问和请求，不含其余 ${other} 项` : ""),
+  needsRule: (entries, items, other) =>
+    (items > entries ? `${items} 个事项合并为 ${entries} 条显示：同一请求的提问合为一条` : "")
+    + (items > entries && other ? "；" : "")
+    + (other ? `分类不含审批等其余 ${other} 项` : ""),
   needsMore: (n) => `这个请求还有 ${n} 项`,
   needsOpenItem: (title) => `打开 ${title}`,
   widgets: "我的组件",

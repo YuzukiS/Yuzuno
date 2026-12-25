@@ -791,6 +791,23 @@ export function AskReply({
     // Only as Reply again brings it back.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reopened]);
+  // A reply refused (R-126 S-05): the button pressed was disabled while it went, so focus fell to the page. It comes
+  // back to Retry beside why the reply is unconfirmed, or to the reply's own send, and the reason is scrolled into view.
+  // Focus the user moved on their own, into a field or elsewhere, stays where it is.
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const refusedNote = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (!error) return;
+    const now = document.activeElement;
+    if (!now || now === document.body) {
+      const send = retryButton.current
+        ?? replyUi.current?.querySelector<HTMLButtonElement>(".home-ask-actions .primary-button:not([disabled]), .clarification footer .primary-button:not([disabled])");
+      send?.focus({ preventScroll: true });
+    }
+    (refusedNote.current ?? retryButton.current)?.scrollIntoView?.({ block: "nearest" });
+    // Only as a refusal arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
   // The answer card's Reply again (YN-3): what the button below does.
   const askedAgain = useRef(againRequest);
   useEffect(() => {
@@ -1010,6 +1027,8 @@ export function AskReply({
                 {unconfirmed.askVersion !== undefined && ` ${t.askPendingVersion(unconfirmed.askVersion)}`}
               </span>
             </p>
+            {/* Why it is unconfirmed, beside what it said and its Retry (R-126 S-05). */}
+            {error && <p ref={refusedNote} className="inline-error" role="alert">{error}</p>}
             <blockquote>{long && !wholePreview ? `${preview.slice(0, 239)}…` : preview}</blockquote>
             {long && (
               <button type="button" className="inline-link" onClick={() => setWholePreview((whole) => !whole)}>
@@ -1018,7 +1037,7 @@ export function AskReply({
             )}
             <p className="home-note">{t.askPendingMayHave}</p>
             <div className="home-ask-options" role="group" aria-label={t.askPendingTitle}>
-              <button type="button" className="secondary-button" disabled={busy} onClick={() => void sendAgain()}>
+              <button ref={retryButton} type="button" className="secondary-button" disabled={busy} onClick={() => void sendAgain()}>
                 {resending ? <LoaderCircle size={13} className="spin" /> : <RotateCcw size={13} />}
                 {resending ? t.sending : t.askRetryPrevious}
               </button>
@@ -1284,7 +1303,7 @@ export function AskReply({
       )}
       {onlyHere && <p className="home-note">{t.askDraftOnlyHere}</p>}
       {busy && <p className="home-note" role="status">{t.sending}</p>}
-      {error && <p className="inline-error" role="alert">{error}</p>}
+      {error && !unconfirmed && <p ref={refusedNote} className="inline-error" role="alert">{error}</p>}
     </div>
   );
 }

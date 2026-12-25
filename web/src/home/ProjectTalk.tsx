@@ -193,6 +193,8 @@ export function ProjectTalk({
   onNavigate,
   reveal = null,
   onRequests,
+  onReload,
+  onDesk,
   onInstalled,
   onOlder,
   onFetch,
@@ -227,6 +229,10 @@ export function ProjectTalk({
    * same as a Project with none (R-38 §2.1).
    */
   onRequests?: (requests: readonly ProjectRequest[], known: boolean) => void;
+  /** How the page reads the requests again, for its Try again where a read failed (S-02, R-126). */
+  onReload?: (reload: () => void) => void;
+  /** The front desk as Core names it, or null with none (S-03, R-126: its error is said on the page). */
+  onDesk?: (agentId: string | null) => void;
   /** The release this Core runs and how many PRs merged after it, as the requests' page says (R-38 §2.6). */
   onInstalled?: (installed: InstalledFacts) => void;
   onOlder?: (older: TalkOlder) => void;
@@ -365,6 +371,7 @@ export function ProjectTalk({
   useEffect(() => {
     if (page) onInstalled?.({ release: page.installedRelease ?? null, mergedAfter: page.mergedAfterInstalled ?? null });
   }, [page, onInstalled]);
+  useEffect(() => onReload?.(() => setReads((n) => n + 1)), [onReload]);
 
   // The conversation is the page (YN-212 §3.1): Home's scroller holds it, the newest last next to the dock. It opens
   // at its newest, goes there again after the user's own message, and stays there while the user is there as the
@@ -486,6 +493,9 @@ export function ProjectTalk({
   const blocked = quote ? !!desk && !deskId : !deskId;
   // Who takes a new request is known here; a follow-up's Agents only Core knows, and it refuses for them (YN-134 D14, YN-145).
   const deskAgent = deskId ? agents.get(deskId) : undefined;
+  useEffect(() => {
+    if (desk) onDesk?.(deskId);
+  }, [desk, deskId, onDesk]);
   const refusal = !quote && deskAgent && !takesImages(deskAgent.harness) ? t.deskNoImages(deskName) : null;
   const filesRefusal = !quote && deskAgent && !agentTakesFiles(deskAgent) ? t.deskNoFiles(deskName) : null;
   // The words could go now, but for a send under way (YN-226: the button shows it is ready, then that they go).
@@ -989,12 +999,17 @@ export function ProjectTalk({
       <ReplyLength text={words.text} />
       {unanswered && <p className="home-note" role="status">{t.kept}</p>}
       {aboutDropped !== null && <p className="home-note" role="status" data-about-dropped="">{t.aboutDropped(aboutDropped)}</p>}
-      {(sendError || loadError) && (
+      {/* A first read of the requests that failed is said above their list in the Requests view, with Try again
+          (S-02, R-126); here in the Conversation view, which has no list, and for a later read that failed while
+          the requests read before are still shown. */}
+      {(sendError || (loadError && (mode !== "requests" || page))) && (
         <p className="inline-error" role="alert">
           {sendError || loadError}
         </p>
       )}
-      {deskId && !quote ? (
+      {deskId && !quote && deskAgent?.status === "error" ? (
+        <p className="project-talk-hint" data-desk-error="">{t.deskError(deskName)}</p>
+      ) : deskId && !quote ? (
         <p className="project-talk-hint">{t.hint(deskName)}</p>
       ) : deskId && quote ? (
         <p className="project-talk-hint">
