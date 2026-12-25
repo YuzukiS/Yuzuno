@@ -204,7 +204,7 @@ test("§8 #1, #5: Read this issue opens that very version; the strip leaves only
   assert.deepEqual(p.receipts()[0].body, { workspaceId: "ws-1", sectionId: 7, key: KEY, version: 5 });
   assert.ok(p.strip(), "not hidden on the press: Home has not read Core again");
   page.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   // Core's change reaches Home (a Brief event): the next read has it read.
   p.window.renderHome({ refreshRevision: 1 });
   await until(() => !p.strip(), "the strip gone after the next read");
@@ -220,7 +220,7 @@ test("§8 #5: a page that does not draw whole, or one in the background, sends n
   await tick(200);
   assert.equal(p.receipts().length, 0, "a block that cannot draw: no receipt");
   page.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   p.window.renderHome({ refreshRevision: 1 });
   await tick(80);
   assert.ok(p.strip(), "still there");
@@ -277,7 +277,7 @@ test("§8 #4, #7: Past issues opens the newest earlier issue read only, and read
   await tick(200);
   assert.equal(p.receipts().length, 0, "a past issue is never recorded");
   page.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   p.window.renderHome({ refreshRevision: 1 });
   await tick(80);
   assert.ok(p.strip() && !p.strip().classList.contains("is-slim"), "this issue is still new");

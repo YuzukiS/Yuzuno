@@ -64,6 +64,9 @@ window.renderHomeNow=(report=null,revision=0,workspaceId='ws-1')=>flushSync(()=>
 }
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+// Closed: the page gone and Home in reach again. The page goes at the press (R-126 M-04); Home is inert until the
+// report's entry has left (its Back's popstate), and only then are its address, its focus and where it returns settled.
+const closed = (page) => !page.report() && !page.document.querySelector(".home-view")?.hasAttribute("inert");
 async function until(read, description, ms = 3000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -341,7 +344,7 @@ test("Back, Escape and the browser's Back close the report, and focus returns to
     opener.click();
     const report = await until(page.report, `the report, before ${how}`);
     close(report);
-    await until(() => !page.report(), `the report closed by ${how}`);
+    await until(() => closed(page), `the report closed by ${how}`);
     await tick();
     assert.equal(page.document.activeElement, opener, `${how}: focus is back on Open report`);
     assert.ok(page.card("eval").hasAttribute("data-report-return"), `${how}: the card says where the page returned`);
@@ -388,7 +391,7 @@ test("a link from the address takes its own history entry, and the page's Back s
   assert.equal(page.window.history.length, length, "no entry added");
   assert.equal(page.window.location.hash, address(3));
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "closed");
+  await until(() => closed(page), "closed");
   assert.equal(page.window.history.length, length);
   assert.equal(page.window.location.hash, "");
   assert.equal(page.window.location.href, "https://report.test/", "still this page");
@@ -439,7 +442,7 @@ test("only the very version linked is shown, live or in History; otherwise the v
   assert.match(notice(page), /^Home has no report it can tell is the one linked/);
   assert.equal(report.querySelector(".report-article"), null);
   await page.press(report, "Show the project on Home");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.window.actions.some(([kind]) => kind === "project"), "the Project's page opened");
   assert.deepEqual(JSON.parse(JSON.stringify(page.window.actions.find(([kind]) => kind === "project"))), ["project", "p1", "eval"]);
   await until(() => page.document.querySelector('[data-project-home="p1"]'), "on the Project's page");
@@ -496,7 +499,7 @@ test("Seen on the report marks the version shown; Back then focuses its project'
   assert.equal(composerText(field), "Kept through Seen");
   assert.equal(page.button(report.querySelector(".report-actions"), "Reply")?.getAttribute("aria-expanded"), "true", "Reply stays, open");
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "closed");
+  await until(() => closed(page), "closed");
   await tick();
   assert.equal(page.card("eval"), null, "the card left for History");
   const head = page.document.querySelector('[data-project-home="p1"] .project-home-head h1');
@@ -593,7 +596,7 @@ test("an explicit way to Home closes a report a card opened: its entry left, the
   await until(page.report, "the report");
   assert.equal(page.window.history.length, before + 1);
   page.window.renderHome(null, 0, "ws-1", 1);
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(page.window.location.hash, "", "no report in the address");
   assert.equal(page.window.history.state?.yuzunoReport, undefined, "no report entry under Home");
   assert.equal(page.window.history.length, before + 1, "its entry left, as its Back leaves it; none added");
@@ -621,7 +624,7 @@ test("an explicit way to Home closes a report from the address or a message: its
   page.window.renderHome(incoming);
   await until(() => page.report()?.querySelector(".report-head h1"), "the report");
   page.window.renderHome(incoming, 0, "ws-1", 1);
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(page.window.location.hash, "");
   assert.equal(page.window.location.href, "https://report.test/", "still this page");
   assert.equal(page.window.history.length, length, "the same entry, Home's again");
@@ -670,7 +673,7 @@ test("a reply's Open on Home while a report is open lands on its card once the r
   await until(page.report, "the report");
   const origin = { workspaceId: "ws-1", projectId: "p1", key: "eval", version: 3, sectionId: 7 };
   page.window.renderHome(null, 0, "ws-1", 1, { origin, back, n: 1 });
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.card("eval").hasAttribute("data-home-highlight"), "the arrival lands on its card");
   assert.equal(page.document.activeElement, page.card("eval"), "the card has focus, Home being in reach");
   assert.equal(page.card("eval").hasAttribute("data-report-return"), false);
@@ -916,7 +919,7 @@ test("R-82 S1: a report of the page's project leaves the dock live below it, aft
   assert.ok(page.report(), "Escape in the dock's field leaves the report open");
   // Closed, the dock is the page's as before.
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.ok(!stage(page).hasAttribute("data-report") && !stage(page).hasAttribute("data-dock-live"));
   assert.ok(!dock(page).hasAttribute("inert"));
   assert.equal(dock(page).querySelector(".project-dock-form"), form);
@@ -940,7 +943,7 @@ test("R-82 S1/S3 A15: another project's report has that project's composer in th
   assert.match(forms[0].querySelector(".cm-placeholder")?.textContent ?? forms[0].textContent, /beta-notes/, "p2's, not p1's");
   // Closed, p1's own composer is back.
   page.report().querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => /atlas-notes/.test(dock(page)?.querySelector(".cm-placeholder")?.textContent ?? ""), "p1's composer again");
   assert.deepEqual(page.errors, []);
 });
@@ -1017,7 +1020,7 @@ test("R-82 A1/A7/A13: an archived report of R-79 read while its follow-up is hal
   // Show: the report goes, and R-79's conversation opens at that follow-up, marked.
   await until(() => page.document.querySelector('[data-request-block="79"]') && replies.length, "the reply listed");
   show.click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="2"]'), "R-79's follow-up 2");
   await until(() => page.document.activeElement === landed, "the follow-up focused");
   assert.ok(landed.hasAttribute("data-focus"), "and marked");
@@ -1116,7 +1119,7 @@ test("R-82 S3 A1/A10: a report opened on the whole of Home has its project's com
   assert.deepEqual(posts, ["/api/projects/p1/requests/79/replies"]);
   assert.equal(show.getAttribute("aria-label"), "Show this follow-up to R-79");
   show.click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.window.actions.some((a) => a[0] === "request"), "the request asked for");
   assert.deepEqual([...page.window.actions.find((a) => a[0] === "request")], ["request", "p1", 79, false, 3]);
   const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="3"]'), "R-79's follow-up 3 on p1's page");
@@ -1139,7 +1142,7 @@ test("R-82 S3: closing a report on the whole of Home takes its dock away; the re
   assert.ok(page.report(), "still reading");
   assert.equal(page.window.actions.filter((a) => a[0] === "request").length, 0);
   page.report().querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(dock(page), null, "the dock went with it");
   assert.deepEqual(page.errors, []);
 });
@@ -1170,7 +1173,7 @@ test("R-107: a decision opens the report version it rests on, read by the report
   assert.equal(report.querySelector(".home-seen"), null, "no Seen while a decision on it waits");
   // Go answer closes the page and lands on the decision where it is answered; nothing was sent.
   await page.press(report, "Go answer");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.document.activeElement?.getAttribute?.("data-section-key") === "eval/pick", "focus on the decision");
   assert.deepEqual(page.requests.filter((r) => r.method !== "GET" && /reply|seen|defer/.test(r.url)).map((r) => r.url), [], "reading and Go answer send nothing");
   assert.deepEqual(page.errors, []);
@@ -1261,7 +1264,7 @@ test("R-107: a decision apart from its report, another card of its Project, refu
   const report = await until(page.report, "the report");
   await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
   await page.press(report, "Go answer");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(core.replies.length, 1, "reading sends nothing");
   // Sent for version 4, as the user confirms it there: once, a new message, the first never having been sent.
   decideOf(decision()).click();
@@ -1330,7 +1333,7 @@ test("R-107: a decision apart from its report, which is already at version 4, sa
   const report = await until(page.report, "the report");
   await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(core.replies.length, 0, "reading sends nothing");
   decideOf(decision()).click();
   await until(() => core.replies.length === 1, "the reply");
