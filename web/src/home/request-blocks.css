@@ -734,9 +734,19 @@
 .request-bar-seg[data-state="doing"] {
   background: color-mix(in srgb, var(--state-working, var(--green)) 80%, var(--home-surface));
 }
+/* What waits on a condition, in the bar and as the mark before "Waiting ·":
+   a dashed box in the attention ink, 3:1 or more on the card in both themes;
+   the idle colour, which the default palette lacks, fell back to the line
+   colour at 1.2:1 (B-02, R-126). */
 .request-bar-seg[data-state="blocked"] {
   background: transparent;
-  border: 1.5px dashed var(--state-idle, var(--line));
+  border: 1.5px dashed var(--home-attention-ink);
+}
+/* A step not reached yet keeps an edge of 3:1 or more on the card, so the
+   steps left can be counted (its fill alone was 1.07:1). Inset, so it takes
+   no room. */
+.request-bar-seg:is([data-state="todo"], :not([data-state])) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--home-ink-2) 80%, var(--home-surface));
 }
 .request-bar-seg[data-asking] {
   box-shadow: 0 0 0 2px var(--home-attention);

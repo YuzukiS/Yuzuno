@@ -395,7 +395,7 @@ try {
   assert.match(zh.cards.load.meta[1], /^数据截至 .+前$/);
   assert.match(zh.outOfDate, /^已过期 · 1 个状态 · 最新数据 .+$/);
   assert.deepEqual(zh.ask.target, ["发送给", "Mori"]);
-  assert.deepEqual([zh.ask.placeholder, zh.ask.send, zh.ask.waitWhat], ["补充说明（可选）", "发送回复", "Wait, what?"]);
+  assert.deepEqual([zh.ask.placeholder, zh.ask.send, zh.ask.waitWhat], ["补充说明（可选）", "发送回复", "有疑问"]);
   assert.deepEqual(zh.ask.defer, ["推迟", "1 小时", "明天", "下周"]);
   assert.deepEqual(zh.reply, { head: "回复 “Progress” · 版本 1", to: "发给", placeholder: "给 Mori 的回复…", typed: DRAFT, send: "发送", close: "关闭回复；草稿会保留" });
   assert.deepEqual([zh.seenAll, zh.team], ["全部标为已看", "团队详情与历史"]);

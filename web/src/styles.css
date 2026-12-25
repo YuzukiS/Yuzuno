@@ -2692,9 +2692,12 @@ p {
   margin: -6px 0 11px;
   color: var(--text-secondary);
 }
+/* The tag, the path and "Request details" in the accent ink, which every
+   palette sets at 4.5:1 or more on its paper and tints: their own tans read
+   at 2.3:1 (A-02, R-126). Dark and other palettes set the same (appearance.css). */
 .pending-tag {
   font-size: calc(8px + var(--font-adjust, 3px));
-  color: #b49a6c;
+  color: var(--accent-ink, #786637);
   background: #f5ecd4;
   border-radius: 4px;
   padding: 3px 6px;
@@ -2775,12 +2778,12 @@ p {
 }
 .request-details summary {
   cursor: pointer;
-  color: #b2a080;
+  color: var(--accent-ink, #786637);
 }
 .mono-small {
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: calc(9px + var(--font-adjust, 3px)) !important;
-  color: #b2a383;
+  color: var(--accent-ink, #786637);
 }
 .catchup-view {
   overflow: auto;

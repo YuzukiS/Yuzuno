@@ -3834,7 +3834,7 @@ export function App() {
               <span>
                 yuzuno<span className="brand-dot">.</span>
               </span>
-              <span className="early-label">early days</span>
+              <span className="early-label">{shell.earlyDays}</span>
             </>
           )}
         </div>

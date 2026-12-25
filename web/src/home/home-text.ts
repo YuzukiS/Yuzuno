@@ -184,6 +184,9 @@ export const homeText = strings({
   pinLabel: (title: string) => `Pin “${title}” to My widgets`,
   unpin: "Unpin from My widgets",
   pin: "Pin to My widgets",
+  // Said once after the press, where it was pressed (P-10, R-126).
+  pinnedNote: "Pinned to My widgets on Home",
+  unpinnedNote: "Unpinned from My widgets",
   changedTitle: "Changed since you last opened or marked it seen",
   updated: "Updated",
   new: "New",
@@ -691,6 +694,8 @@ export const homeText = strings({
   pinLabel: (title) => `将“${title}”固定到我的组件`,
   unpin: "从我的组件取消固定",
   pin: "固定到我的组件",
+  pinnedNote: "已固定到 Home 的「我的组件」",
+  unpinnedNote: "已从「我的组件」取消固定",
   changedTitle: "自你上次打开或标为已看后有变化",
   updated: "已更新",
   new: "新",
@@ -825,7 +830,8 @@ export const homeText = strings({
   decisionNote: "补充说明（可选）",
   decisionNoteField: (title) => `随答案发给 ${title} 的补充说明`,
   suggested: (labels, source) => `推荐：${labels}（${source}）。由你选中才会作为答案发送。`,
-  waitWhat: "Wait, what?",
+  // The same action as a stage check's question (A-03, R-126).
+  waitWhat: "有疑问",
   noteHeading: "想跟 Agent 说什么？",
   noteHint: "这条消息单独发送，原问题仍待决定。",
   notePlaceholder: "比如：预览打不开，能先发一张图吗？",
