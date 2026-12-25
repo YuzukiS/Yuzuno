@@ -129,14 +129,23 @@ mod tests {
             1
         }).unwrap();
         hold.wait();
-        let queued = lane.submit(|| 2).unwrap();
+        // The queued job says when the lane's thread takes it, apart from
+        // its answer, which goes to a caller that stops waiting below.
+        let (taken, taken_rx) = oneshot::channel();
+        let queued = lane.submit(move || {
+            let _ = taken.send(());
+            2
+        }).unwrap();
         assert_eq!(lane.submit(|| 3).err(), Some(Unanswered::Full), "nothing queues beyond the lane's capacity");
         assert_eq!(lane.run(Duration::from_millis(50), || 4).await, Err(Unanswered::Full));
         // A caller that waits for the queued job gives up at its budget...
         assert_eq!(tokio::time::timeout(Duration::from_millis(50), queued).await.ok(), None);
-        // ...and the lane serves again once the held job ends.
+        // ...and the lane serves again once the held job ends. Its answer
+        // comes before the thread takes the queued job, so the queue has
+        // room only once that job has been taken.
         release.wait();
         assert_eq!(running.await, Ok(1));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(5), taken_rx).await, Ok(Ok(()))), "the lane's thread takes the queued job");
         assert_eq!(lane.run(Duration::from_secs(5), || 5).await, Ok(5));
     }
 

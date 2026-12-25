@@ -967,20 +967,36 @@ async fn acceptance_to_kill_is_within_117s() {
         native.delays_for(request, [Duration::from_secs(14)]);
         native.results_for(request, [Delivery::Delivered]);
     }
+    // The first of the three POSTs holds the session's turn at the gate until
+    // a is accepted: the three 14 s POSTs run from that instant, whatever the
+    // setup's real-time waits took (`eventually` lets the clock run).
+    let gate = native.hold();
+    let _open = OpenGate(gate.clone());
     let runtime = FakeRuntime::live();
     let (engine, connection) = held_fs(native.clone(), runtime.clone(), TestJudge(Arc::new(|_, _| once())));
     let xs: Vec<_> = ["per_x1", "per_x2", "per_x3"].iter().map(|id| accepted(engine.submit(&asked(id, "ses_main")))).collect();
-    eventually("the three are decided", || ["per_x1", "per_x2", "per_x3"].iter().all(|id| decided(&engine, id))).await;
+    eventually("the three are decided, one POST holds the turn and two wait", || {
+        ["per_x1", "per_x2", "per_x3"].iter().all(|id| decided(&engine, id)) && native.entered_count() == 1 && waiting(&engine) == 2
+    }).await;
     release_after(&connection, PREPARE_LIMIT + Duration::from_secs(5));
     let accepted_at = Instant::now();
-    let a = report(accepted(engine.submit(&asked("per_a", "ses_main")))).await;
+    let a = accepted(engine.submit(&asked("per_a", "ses_main")));
+    gate.close();
+    let a = report(a).await;
     for receiver in xs {
         assert_eq!(report(receiver).await.outcome, Outcome::Delivered);
     }
     assert_eq!(a.answer, Some(Answer::Reject(Reason::PreparationTimeout)));
     assert_eq!(a.outcome, Outcome::Killed);
-    let first = native.sent_for("per_a")[0].at - accepted_at;
-    // accepted_at can be read a timer tick after the three POSTs began.
+    // One after another: each POST of the three takes the turn as the one
+    // before it ends, the first from a's acceptance, and a's after the third.
+    let mut x_sent: Vec<Instant> = ["per_x1", "per_x2", "per_x3"].iter().map(|id| native.sent_for(id)[0].at).collect();
+    x_sent.sort();
+    let a_sent = native.sent_for("per_a");
+    assert!(right_after(x_sent[1], accepted_at, Duration::from_secs(14)), "the second POST: {:?}", x_sent[1] - accepted_at);
+    assert!(right_after(x_sent[2], x_sent[1], Duration::from_secs(14)), "the third POST: {:?}", x_sent[2] - x_sent[1]);
+    assert!(right_after(a_sent[0].at, x_sent[2], Duration::from_secs(14)), "a's first POST: {:?}", a_sent[0].at - x_sent[2]);
+    let first = a_sent[0].at - accepted_at;
     assert!(first >= Duration::from_secs(42) - TICK && first < PREPARE_LIMIT + FIRST_POST_LIMIT, "its first POST waited its turn: {first:?}");
     let killed = runtime.killed_at.lock().unwrap().unwrap() - accepted_at;
     assert!(killed <= BOUND, "{killed:?} > {BOUND:?}");
