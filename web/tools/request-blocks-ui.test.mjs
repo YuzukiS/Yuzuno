@@ -653,6 +653,31 @@ test("R-70 Other: the Project's cards of no request, the lead's status one of th
   assert.deepEqual([...page.errors, ...zh.errors], []);
 });
 
+// R-126 M-03: without motion (here, and under reduced motion) a press on Other's summary opens it with its cards drawn in
+// that same task, never one frame open and empty until its toggle event; pressed again, it closes as it always did.
+test("R-126 M-03 Other pressed open without motion: its cards drawn with the press, not after its toggle event", async () => {
+  const page = mount();
+  const { requests, sections } = fixtures();
+  page.window.renderHead({ requests, sections });
+  const other = page.document.querySelector("#head details.project-others");
+  assert.equal(other.open, false);
+  assert.equal(other.querySelector("[data-section-key]"), null, "nothing drawn while folded");
+  other.querySelector("summary").click();
+  // No task has run yet: its toggle event, queued as one, has not come.
+  assert.equal(other.open, true);
+  assert.deepEqual([...other.querySelectorAll(".project-block-cards [data-section-key]")].map((el) => el.dataset.sectionKey), ["development"],
+    "its card drawn with the press");
+  assert.deepEqual(page.calls().at(-1), { others: true });
+  await tick(40);
+  assert.equal(other.open, true, "the toggle event after it keeps it open");
+  other.querySelector("summary").click();
+  await tick(40);
+  assert.equal(other.open, false);
+  assert.deepEqual(page.calls().at(-1), { others: false });
+  assert.equal(other.querySelector("[data-section-key]"), null, "nothing drawn once closed");
+  assert.deepEqual(page.errors, []);
+});
+
 // YN-230 (R-41's design): an answered Ask under Other reads the question as the user answered it, then one line of what
 // they chose; its record, one toggle away, has the form's answers by field. Read only, nothing can be sent from it.
 test("an answered Ask under Other, as R-41 settled it: a form's answers on one line and in its record, read only, in Chinese", async () => {

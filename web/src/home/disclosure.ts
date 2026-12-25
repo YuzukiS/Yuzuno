@@ -178,7 +178,7 @@ export function useBodyFold(open: boolean, body: RefObject<HTMLElement | null>):
  * user's own press on the summary moves one: one opened by find-in-page or a jump to what it holds is open at once.
  * `onOpen`, for one whose part under its summary the page draws only while it is open (Other): asked to open it, and
  * drawn at once, before it is measured; asked to close it once it has closed. Under reduced motion, or without the
- * Web Animations API, a press toggles it as it always did.
+ * Web Animations API, a press toggles it at once, one with `onOpen` opening with that part drawn in the same frame.
  */
 export function useDetailsFolds(root: RefObject<HTMLElement | null>, selector: string, onOpen?: (details: HTMLDetailsElement, open: boolean) => void) {
   const latest = useRef(onOpen);
@@ -206,8 +206,14 @@ export function useDetailsFolds(root: RefObject<HTMLElement | null>, selector: s
       const style = getComputedStyle(details);
       const kept = () => summary.getBoundingClientRect().bottom - details.getBoundingClientRect().top + px(style.paddingBottom) + px(style.borderBottomWidth);
       if (!animates()) {
-        // It toggles as it always did; one closing near the end of the page still leaves what is above it in place.
+        // It toggles at once. One whose body is drawn only while it is open opens with its body in that same frame,
+        // never empty for the frame its toggle event comes after; one closing near the end of the page still leaves
+        // what is above it in place.
         if (details.open) keepPlace(details, details.getBoundingClientRect().height - kept());
+        else if (latest.current) {
+          event.preventDefault();
+          set(details, true);
+        }
         return;
       }
       event.preventDefault();
