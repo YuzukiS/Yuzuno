@@ -52,23 +52,37 @@ function homeView(element: HTMLElement): { view: HTMLElement; padding: number } 
 const LANDING_ROOM = 8;
 
 /**
- * The height Home's view has for `below` when `head`, above it, is just under the jump bar (R-126 P-02); null outside
- * Home's scroller.
+ * Above `keep`, where a landing puts it at the top of Home's view: the room the view keeps clear there, from its top
+ * edge. Under `head`, sticky at that edge (a short window, request-blocks.css), that is the head's height; else the
+ * view's scroll-padding (the jump bar's height, and a little).
  */
-export function roomUnder(head: HTMLElement, below: HTMLElement): number | null {
+function keptAbove(padding: number, head: HTMLElement, keep: HTMLElement): number {
+  if (keep !== head && getComputedStyle(head).position === "sticky") return head.getBoundingClientRect().height;
+  return padding;
+}
+
+/**
+ * The height Home's view has for `below` when `keep`, above it, is at the top of the view: just under the jump bar, or
+ * under `head` where `head` stays there (R-126 P-02). `keep` is `head` itself unless given. Null outside Home's
+ * scroller.
+ */
+export function roomUnder(head: HTMLElement, below: HTMLElement, keep: HTMLElement = head): number | null {
   const home = homeView(head);
   if (!home) return null;
-  return home.view.clientHeight - home.padding - (below.getBoundingClientRect().top - head.getBoundingClientRect().top) - LANDING_ROOM;
+  const above = keptAbove(home.padding, head, keep);
+  return home.view.clientHeight - above - (below.getBoundingClientRect().top - keep.getBoundingClientRect().top) - LANDING_ROOM;
 }
 
 /**
  * Shows a block's `head` and `last`, a line under it, together in Home's view (R-126 P-02, M-01): the least scroll that
- * shows both, the head never under the jump bar; where both do not fit, the head just under the bar. While the block
- * opens (`opening`, its fold), the page moves with it, at its pace, so it moves once and only as far as the open block
- * lets it; else smoothly, or at once under reduced motion (`smooth` false). Outside Home's scroller the head comes to
- * the top.
+ * shows both, the head never under the jump bar; where both do not fit, the head just under the bar. `keep`, given,
+ * is what stays at the top instead (a short window: the row of actions under the first look, the head staying over
+ * it where it is sticky). While the block opens (`opening`, its fold), the page moves with it, at its pace, so it
+ * moves once and only as far as the open block lets it; else smoothly, or at once under reduced motion (`smooth`
+ * false). The user's own wheel, touch, key or press meanwhile ends it where it is, and so does the block closing
+ * again. Outside Home's scroller the head comes to the top.
  */
-export function revealWithHead(head: HTMLElement, last: HTMLElement, smooth: boolean, opening: Animation | null) {
+export function revealWithHead(head: HTMLElement, last: HTMLElement, smooth: boolean, opening: Animation | null, keep: HTMLElement = head) {
   const home = homeView(head);
   if (!home) {
     head.scrollIntoView({ block: "start", behavior: smooth ? "smooth" : "auto" });
@@ -77,9 +91,9 @@ export function revealWithHead(head: HTMLElement, last: HTMLElement, smooth: boo
   const { view, padding } = home;
   const frame = view.getBoundingClientRect().top + view.clientTop;
   const from = view.scrollTop;
-  const headAt = head.getBoundingClientRect().top - frame + from;
+  const keepAt = keep.getBoundingClientRect().top - frame + from;
   const lastEnd = last.getBoundingClientRect().bottom - frame + from;
-  const most = headAt - padding;
+  const most = keepAt - keptAbove(padding, head, keep);
   const least = lastEnd + LANDING_ROOM - view.clientHeight;
   const to = Math.max(0, least > most ? most : Math.min(Math.max(from, least), most));
   if (Math.abs(to - from) < 1) return;
@@ -87,19 +101,24 @@ export function revealWithHead(head: HTMLElement, last: HTMLElement, smooth: boo
     glideTo(view, to, smooth);
     return;
   }
-  // Each frame where the fold has come to, until it ends; the user's own scroll meanwhile ends it.
+  // Each frame where the fold has come to, until it ends. Every way the user can take over is listened for until then
+  // and no longer, whichever ends it (R-126 P-02: an interrupted landing left the others behind).
+  const ways = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
   let stopped = false;
   const stop = () => {
+    if (stopped) return;
     stopped = true;
+    for (const way of ways) view.removeEventListener(way, stop);
   };
-  const ways = ["wheel", "touchstart", "keydown"] as const;
-  for (const way of ways) view.addEventListener(way, stop, { passive: true, once: true });
+  for (const way of ways) view.addEventListener(way, stop, { passive: true });
   const step = () => {
     if (stopped) return;
+    // Closed again before it opened: the page stays where the user left it.
+    if (opening.playState === "idle") return stop();
     const progress = foldProgress(opening);
     view.scrollTop = from + (to - from) * progress;
     if (progress < 1) requestAnimationFrame(step);
-    else for (const way of ways) view.removeEventListener(way, stop);
+    else stop();
   };
   step();
 }

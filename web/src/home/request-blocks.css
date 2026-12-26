@@ -430,6 +430,26 @@
   max-block-size: min(30rem, 55dvh);
   overflow-y: auto;
 }
+/* A short window (R-126 P-02: 720 × 450, a 200 % zoom): a block's head stays at the top of Home's view while the page
+   scrolls through the block, so an open conversation is seen under its title and its row of actions, the first look
+   scrolled under the head (RequestBlocks.tsx landingFor) and back into view by scrolling up. Every block, open or
+   not, so closing one leaves its head where it is. The block clips rather than scrolls, which a sticky head needs;
+   whatever takes the focus inside it keeps clear of the head. */
+@media (max-height: 500px) {
+  .request-block {
+    overflow: clip;
+  }
+  .request-block > .request-block-head {
+    position: sticky;
+    top: calc(-1 * var(--home-pad-top, 0px));
+    z-index: 2;
+    padding-bottom: 6px;
+    background: var(--home-surface);
+  }
+  .request-block :is(a[href], button, input, select, textarea, [tabindex]) {
+    scroll-margin-top: 3.5em;
+  }
+}
 .request-thread > li {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

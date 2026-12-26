@@ -1175,6 +1175,26 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
 
 /** The least the conversation's box is made for a landing to show it with the block's head: a few lines (R-126 P-02). */
 const THREAD_ROOM = 120;
+/** The least it is ever made, with only its row of actions over it: two short lines, still a box to scroll. */
+const THREAD_LEAST = 64;
+
+/**
+ * Where a landing on a block's conversation puts the block, and how tall the conversation's box is for it (R-126
+ * P-02): its head at the top and the box in the rest, as long as a few lines fit there; else, in a short window, the
+ * block's row of actions at the top under its head (sticky there, request-blocks.css), the first look scrolled under
+ * the head and reachable again by scrolling up, and the box in the rest, so the line it lands on is seen with the
+ * actions and never under the composer. Null outside Home's scroller.
+ */
+function landingFor(ol: HTMLElement): { head: HTMLElement; keep: HTMLElement; room: number | null } | null {
+  const block = ol.closest(".home-view") ? ol.closest<HTMLElement>(".request-block") : null;
+  const head = block?.querySelector<HTMLElement>(":scope > .request-block-head") ?? null;
+  if (!block || !head) return null;
+  const room = roomUnder(head, ol);
+  if (room === null || room >= THREAD_ROOM) return { head, keep: head, room };
+  const keep = block.querySelector<HTMLElement>(":scope > .request-block-act") ?? block.querySelector<HTMLElement>(":scope > .request-block-foot");
+  const under = keep ? roomUnder(head, ol, keep) : null;
+  return keep && under !== null ? { head, keep, room: Math.max(THREAD_LEAST, under) } : { head, keep: head, room };
+}
 
 /**
  * The line a conversation landed on stays whole in its box as its images come in (R-126 P-02): an image's height is
@@ -1187,10 +1207,14 @@ function keepWholeAsImagesLoad(ol: HTMLElement, target: HTMLElement) {
   const until = performance.now() + 4000;
   let left = false;
   const leave = () => {
+    if (left) return;
     left = true;
+    for (const way of ways) ol.removeEventListener(way, leave);
   };
-  const ways = ["wheel", "touchstart", "keydown"] as const;
-  for (const way of ways) ol.addEventListener(way, leave, { passive: true, once: true });
+  const ways = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+  // Each way of taking over is listened for until one is taken, then none (R-126 P-02).
+  for (const way of ways) ol.addEventListener(way, leave, { passive: true });
+  setTimeout(leave, until - performance.now());
   const keep = () => {
     if (left || performance.now() > until || !target.isConnected) return;
     const row = target.getBoundingClientRect();
@@ -1369,11 +1393,10 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
     if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
     // The block's head and the line it lands on are shown together (R-126 P-02): where the view under the head is
-    // shorter than the conversation's box, the box is that much shorter for this view, as long as a few lines fit.
-    const head = ol.closest(".home-view") ? ol.closest(".request-block")?.querySelector<HTMLElement>(".request-block-head") ?? null : null;
-    if (head && !landedAlready) ol.style.removeProperty("max-block-size");
-    const room = head && !landedAlready ? roomUnder(head, ol) : null;
-    if (room !== null && room >= THREAD_ROOM && room < ol.getBoundingClientRect().height) ol.style.maxBlockSize = `${Math.floor(room)}px`;
+    // shorter than the conversation's box, the box is that much shorter for this view (landingFor).
+    if (!landedAlready && ol.closest(".home-view")) ol.style.removeProperty("max-block-size");
+    const landing = landedAlready ? null : landingFor(ol);
+    if (landing?.room != null && landing.room < ol.getBoundingClientRect().height) ol.style.maxBlockSize = `${Math.floor(landing.room)}px`;
     const scrolls = ol.scrollHeight > ol.clientHeight;
     if (scrolls && target !== ol) {
       const row = target.getBoundingClientRect();
@@ -1387,7 +1410,7 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
     if (landedAlready) return;
     landed.current = focus.seq;
     // As the block opens, the page moves with it, once (R-126 M-01).
-    if (head) revealWithHead(head, target, smooth, foldOf(ol.closest<HTMLElement>(".request-block-body")));
+    if (landing) revealWithHead(landing.head, target, smooth, foldOf(ol.closest<HTMLElement>(".request-block-body")), landing.keep);
     else scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
