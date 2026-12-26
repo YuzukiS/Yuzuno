@@ -79,6 +79,15 @@ def new_check(tmp, product=None):
         return check.Check(product or Path(tmp), 'a' * 40, 'b' * 40, '1', Path(tmp) / 'out')
 
 
+def closed_runner_rs():
+    """The repository's runner.rs as the check takes a reviewed commit: transforms
+    closed. The repository opens Linux x86_64 (PR 2-5), so it is that file
+    with its one open line closed."""
+    source = (ROOT / check.RUNNER_RS).read_text()
+    assert source.count(check.OPEN) == 1 and check.CLOSED not in source
+    return source.replace(check.OPEN, check.CLOSED, 1)
+
+
 class OneLine(unittest.TestCase):
     def test_only_the_closed_line_is_opened_once(self):
         text = f'// before\n{check.CLOSED}\n// after\n'
@@ -88,11 +97,14 @@ class OneLine(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.open_in_this_run(bad)
 
-    def test_the_repository_is_closed_and_the_line_opens_only_linux_x86_64(self):
+    def test_the_repository_opens_the_very_line_the_check_opened_and_only_linux_x86_64(self):
+        # PR 2-5: the repository's runner.rs is the closed one the check ran
+        # on, with the line it opened in its copy, and nothing more.
         source = (ROOT / check.RUNNER_RS).read_text()
-        self.assertEqual(source.count(check.CLOSED), 1)
-        opened = check.open_in_this_run(source)
-        self.assertEqual([line for line in opened.splitlines() if line not in source.splitlines()], [check.OPEN])
+        self.assertEqual((source.count(check.OPEN), source.count(check.CLOSED)), (1, 0))
+        closed = closed_runner_rs()
+        self.assertEqual(check.open_in_this_run(closed), source)
+        self.assertEqual([line for line in source.splitlines() if line not in closed.splitlines()], [check.OPEN])
         self.assertIn('("linux", "x86_64")', check.OPEN)
 
 
@@ -100,7 +112,7 @@ class Checkouts(unittest.TestCase):
     """The reviewed checkout stays closed; the isolated copy's commit differs from it by the one line only."""
 
     def setUp(self):
-        self.closed = (ROOT / check.RUNNER_RS).read_text()
+        self.closed = closed_runner_rs()
         self.opened = check.open_in_this_run(self.closed)
 
     def test_the_reviewed_checkout(self):
@@ -139,6 +151,8 @@ class CheckoutCommands(unittest.TestCase):
             for name in ('tools/widget-linux-check.py', 'tools/release_common.py', check.RUNNER_RS):
                 (reviewed_dir / name).parent.mkdir(parents=True, exist_ok=True)
                 (reviewed_dir / name).write_bytes((ROOT / name).read_bytes())
+            # A reviewed commit as the check takes one: transforms closed.
+            (reviewed_dir / check.RUNNER_RS).write_text(closed_runner_rs())
             self.git(reviewed_dir, 'init', '-q')
             self.git(reviewed_dir, 'add', '.')
             self.git(reviewed_dir, 'commit', '-qm', 'reviewed')

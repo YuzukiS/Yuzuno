@@ -7,9 +7,9 @@ use super::*;
 use std::os::unix::process::ExitStatusExt;
 
 #[test]
-fn transforms_are_open_on_no_platform() {
-    assert!(TRANSFORM_PLATFORMS.is_empty(), "design r2 §4.10: each platform opens in a PR of its own");
-    assert!(!platform_open());
+fn transforms_are_open_on_linux_x86_64_alone() {
+    assert_eq!(TRANSFORM_PLATFORMS, &[("linux", "x86_64")], "design r2 §4.10: each platform opens in a PR of its own (2-5: Linux x86_64)");
+    assert_eq!(platform_open(), cfg!(all(target_os = "linux", target_arch = "x86_64")));
 }
 
 #[test]

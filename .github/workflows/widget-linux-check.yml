@@ -15,6 +15,10 @@
 # two trials and nothing else; a watchdog stops the check on anything else.
 # Nothing is published, installed elsewhere or retried.
 #
+# It ran once (run 51861838207, of main ad4e575b). PR 2-5 opened Linux
+# x86_64 in the repository since, so the `closed` step refuses every later
+# main: the workflow stays as the record of how that check ran.
+#
 # It runs once: the gate refuses a re-run, and a new run once an earlier
 # one's Check step has started (its reads are spent). Its one upload is an
 # allowlisted report and its digest, kept for 7 days: no log, environment,

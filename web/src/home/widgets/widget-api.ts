@@ -95,7 +95,7 @@ export type WidgetOffer = {
   flowDigest?: string;
 };
 /** Whether this Core runs a version's code now (transform.rs `Capability`, design r2 §4.10), the first of these that
- * holds: its platform isn't open to it (every platform for now), the user turned code off in the run limits, the
+ * holds: its platform isn't open to it (every platform but Linux x86_64), the user turned code off in the run limits, the
  * runner isn't there or can't be read, or its bytes aren't the ones this Core trusts; else `ready`. */
 export type TransformsState = "unsupported" | "off" | "missing" | "untrusted" | "ready";
 /** What a Core reads of a definition (routes.rs `capabilities`, design r2 §5.5): the definition formats, and whether

@@ -162,10 +162,12 @@ pub(crate) struct Service {
     /// What runs transforms: the runner process this Core was given
     /// (runner.rs `ProcessRunner::from_env`), or a test's stand-in.
     runner: OnceLock<Arc<dyn Runner>>,
-    /// While set, a test's Core takes its platform as open for transforms;
-    /// nothing in a build that is not a test's opens one.
+    /// A test's own platform for transforms (`set_platform`): open or
+    /// closed whatever this Core was built for, or, unset, as it was built
+    /// (runner.rs `TRANSFORM_PLATFORMS`). A test's alone: nothing in a build
+    /// that is not a test's opens or closes one.
     #[cfg(test)]
-    pub(crate) open: std::sync::atomic::AtomicBool,
+    platform: Mutex<Option<bool>>,
 }
 
 /// A test's hold at one step: Core says it `reached` it, then waits for `go`.
@@ -281,10 +283,18 @@ impl Service {
     /// `TRANSFORM_PLATFORMS`).
     fn platform_open(&self) -> bool {
         #[cfg(test)]
-        if self.open.load(std::sync::atomic::Ordering::SeqCst) {
-            return true;
+        if let Some(open) = *self.platform.lock().unwrap() {
+            return open;
         }
         runner::platform_open()
+    }
+
+    /// A test's Core takes its platform as open, or as closed, for
+    /// transforms from now on, whatever it was built for: what a test of
+    /// either state asserts holds on every platform CI runs it on.
+    #[cfg(test)]
+    pub(crate) fn set_platform(&self, open: bool) {
+        *self.platform.lock().unwrap() = Some(open);
     }
 
     /// Whether a transform may run now with `run_limits` (design r2 §4.10):

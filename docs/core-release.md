@@ -71,8 +71,9 @@ a symlink or not executable, or, with `--build-json`, not the bytes the build
 recorded. The manifest lists its SHA-256, which Core checks before every run.
 Core does not require the runner to verify a release, so an older package
 without it remains a valid previous or rollback release: that Core has no
-runner to start. Transforms stay off on every platform until a PR of their own
-opens one.
+runner to start. Transforms are open on Linux x86_64 alone (`TRANSFORM_PLATFORMS`
+in `core/src/widgets/runner.rs`); macOS stays closed until a PR of its own opens
+it.
 
 **Public inputs on request.** `.github/workflows/release-inputs.yml` runs only when someone starts it (`workflow_dispatch`), on GitHub-hosted runners, with a token that reads contents and actions and no secret. It has one job per platform: Linux x86_64 on ubuntu-24.04, and macOS on Apple silicon on the standard macos-26 runner (YN-108):
 - Each job builds `github.sha`, the head of `main` when it was started, and verifies the supplied CI run ID directly against GitHub before checkout. It must be a completed, successful `ci.yml` push on `main` in this repository for that exact commit. It cannot build an older commit: start it right after choosing a candidate, before anything else is merged.

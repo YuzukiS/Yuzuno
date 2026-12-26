@@ -43,10 +43,10 @@
 //!   deleted, a key set again or transforms turned off while its run waited
 //!   for a turn or while the file was read starts no runner.
 //!
-//! Transforms are off on every platform: `TRANSFORM_PLATFORMS` is empty, so
-//! no widget's run, trial or check reaches the runner. PRs 2-5 and 2-6 open
-//! Linux and macOS, each with the product acceptance of a release on that
-//! platform (§4.10).
+//! Transforms are open on Linux x86_64 alone (`TRANSFORM_PLATFORMS`, PR
+//! 2-5): elsewhere no widget's run, trial or check reaches the runner. PR
+//! 2-6 would open macOS, with the product acceptance of a release there
+//! (§4.10).
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::json;
@@ -69,9 +69,10 @@ use tokio::{
 };
 
 /// The platforms transforms are open on, as (`std::env::consts::OS`,
-/// `ARCH`): none yet (design r2 §4.10). Each is added by a PR of its own
-/// with the product acceptance of a release on that platform.
-pub const TRANSFORM_PLATFORMS: &[(&str, &str)] = &[];
+/// `ARCH`) (design r2 §4.10). Each is added by a PR of its own with the
+/// product acceptance of a release on that platform: Linux x86_64 by PR 2-5
+/// (YN-296); macOS is not open.
+pub const TRANSFORM_PLATFORMS: &[(&str, &str)] = &[("linux", "x86_64")];
 
 /// Whether transforms are open on the platform this Core was built for.
 pub fn platform_open() -> bool {

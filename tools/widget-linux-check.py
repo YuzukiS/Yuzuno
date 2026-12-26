@@ -2,9 +2,13 @@
 """YN-296: one check of widget transforms on Linux x86_64 in an ordinary
 launch, on a GitHub-hosted runner (design r2 §4.5, §4.10 and §8).
 
-Only .github/workflows/widget-linux-check.yml runs it. Transforms stay closed
-in the repository and in the run's own checkout of the reviewed commit
-(`closed`, before and after). In an isolated copy of that commit (a Git
+Only .github/workflows/widget-linux-check.yml runs it, and it ran once (run
+51861838207, of main ad4e575b). It checks a reviewed commit where transforms
+are closed, as main was then, and that the run's own checkout of it stays
+closed (`closed`, before and after). PR 2-5 opened Linux x86_64 in the
+repository since, so `closed` refuses every later main and the check does
+not run again: it stays as the record of how that run checked. In an
+isolated copy of that commit (a Git
 worktree of the run), `open-in-this-run` changes the one line of
 TRANSFORM_PLATFORMS; the workflow commits it there (never pushed),
 `only-difference` checks that the one line is the only difference, and the
