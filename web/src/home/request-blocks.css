@@ -16,6 +16,12 @@
   flex-direction: column;
   gap: 8px;
 }
+/* A closed group that folds (Other, Done) is its title alone (R-126 M-03): Chrome lays out a closed details' hidden
+   content as an empty item, and the gap above it made the closed group 8 px taller than what its fold keeps of it
+   (disclosure.ts), so each fold opened from 8 px less than was drawn, and closed 8 px short of it. */
+details.request-group:not([open]) {
+  row-gap: 0;
+}
 /* Its note goes under it when the row is short, never the name: on a 320 px
    phone "其他" once shrank to a column of one character each (P-06, R-126). */
 .request-group-title {
