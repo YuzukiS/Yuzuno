@@ -5085,6 +5085,27 @@ test("R-126 A-03 A-06 in Chinese: an Ask's Wait, what? is 有疑问, and Organiz
   }
 });
 
+test("R-126 A-06 Organize Home closed by its close button or by Escape gives the focus back to what opened it, still there", async () => {
+  const p = await mount();
+  try {
+    const entry = () => p.doc.querySelector(".home-header .home-widgets-open");
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    await waitFor(() => entry(), "Home's My widgets");
+    for (const how of ["close", "Escape"]) {
+      entry().focus();
+      entry().click();
+      await waitFor(() => dialog()?.contains(p.doc.activeElement), `Organize opens, the focus in it (${how})`);
+      if (how === "close") dialog().querySelector('button[aria-label="Close dialog"]').click();
+      else p.doc.activeElement.dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await waitFor(() => !dialog(), `Organize closes (${how})`);
+      await waitFor(() => p.doc.activeElement === entry(), `the focus is back on My widgets (${how}), never on the page`);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out leaves the focus on the next row, the last on the words", async () => {
   const home = withReport();
   home.projects.forEach((panel, n) => panel.brief.sections.forEach((s, i) => (s.id = 100 * (n + 1) + i)));
@@ -5127,7 +5148,8 @@ test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out 
 test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
   const p = await mount({ open: "p-app" });
   try {
-    const opener = () => card(p, "p-app", "notes").querySelector(".home-report-open");
+    const opener = () => card(p, "p-app", "notes")?.querySelector(".home-report-open") ?? null;
+    await waitFor(() => opener(), "the notes card's Open on its page");
     opener().focus();
     await openReport(p, "p-app", "notes");
     const back = p.doc.querySelector(".home-report .report-back");

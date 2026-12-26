@@ -227,11 +227,14 @@ export function HomeWidgets({
             opener.current = document.activeElement;
           }}
           onCloseAutoFocus={(event) => {
-            // A click focuses no button in Safari: then, too, the focus goes to Organize rather than the page.
-            const back = opener.current;
-            if (back instanceof HTMLElement && back !== document.body && back.isConnected) return;
+            // Back to what opened it (R-126 A-06): opened without a Dialog.Trigger, Radix would give the focus back to
+            // nothing. A click focuses no button in Safari, and showing the first widget replaces the header's My
+            // widgets with the column's own Organize: then, too, the focus goes to Organize rather than the page.
             event.preventDefault();
-            document.querySelector<HTMLElement>(".home-widget-organize, .home-widgets-open")?.focus();
+            const back = opener.current;
+            opener.current = null;
+            const target = back instanceof HTMLElement && back !== document.body && back.isConnected ? back : document.querySelector<HTMLElement>(".home-widget-organize, .home-widgets-open");
+            target?.focus();
           }}
         >
           <h3>{t.onShow}</h3>
