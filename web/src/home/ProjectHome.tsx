@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Eye, LoaderCircle, Settings } from "lucide-react";
+import { CircleAlert, Eye, LoaderCircle, Settings } from "lucide-react";
 import { errorText } from "../api";
 import { PendingCard } from "../components";
 import { useMessageLinks } from "../deep-link";
@@ -8,7 +8,7 @@ import { projectColour } from "../project-groups";
 import type { Agent, PendingRequest } from "../types";
 import { changedSinceSeen, requestDomId, sectionDomId } from "./brief-layout";
 import { settleWhenLanded } from "../settle";
-import { arriveIn } from "../surface";
+import { arriveIn, glideTo } from "../surface";
 import { inSight, markArrived, whenInSight } from "./request-arrival";
 import { unfoldAround } from "./card-fold";
 import { DeckSizes } from "./card-sizes";
@@ -34,6 +34,7 @@ import {
 import { blockText, ProjectAsks, RequestBlockView, useAsksUpFront, type BlockCommon, type BlockView, type ThreadFocus } from "./RequestBlocks";
 import type { ReportReading } from "./report/report-model";
 import { useLeaveOut, writingIn } from "./confirm-leave";
+import { useDetailsFolds } from "./disclosure";
 import { ProjectOthers } from "./ProjectOthers";
 import type { OpenDeliveredReport } from "./DeliverableLine";
 import { projectUnseen } from "./unseen";
@@ -199,6 +200,8 @@ export function ProjectHome({
   const tb = blockText(language);
   const tt = talkText(language);
   const root = useRef<HTMLDivElement>(null);
+  // Done opens and closes as a fold (R-126 M-03).
+  useDetailsFolds(root, "details.request-done");
   const [wide, setWide] = useState(false);
   const [activityOpen, setActivityOpen] = useState(false);
   const [seeingAll, setSeeingAll] = useState(false);
@@ -213,6 +216,13 @@ export function ProjectHome({
   const takeRequests = useCallback((read: readonly ProjectRequest[], known: boolean) => {
     setTalkRequests(read);
     setRequestsKnown(known);
+  }, []);
+  // The front desk as its conversation reads it: its error is said under the project's name (S-03, R-126).
+  const [deskId, setDeskId] = useState<string | null>(null);
+  // How to read them again, for Try again where their read failed (S-02, R-126).
+  const reloadRequests = useRef<(() => void) | null>(null);
+  const takeReload = useCallback((reload: () => void) => {
+    reloadRequests.current = reload;
   }, []);
   const [installed, setInstalled] = useState<InstalledFacts | null>(null);
   const requests = useMemo(() => talkRequests ?? [], [talkRequests]);
@@ -615,7 +625,11 @@ export function ProjectHome({
   function toTop() {
     const page = root.current;
     if (!page) return;
-    scrollWithinHome(page, "start", !reducedMotion());
+    // Home's own top, not just the page's: what Home shows above the page there is about it too, a failed read's
+    // banner and its Retry (R-126 S-01), which the page's top alone scrolled out of sight under the toolbar.
+    const view = page.closest<HTMLElement>(".home-view");
+    if (view) glideTo(view, 0, !reducedMotion());
+    else scrollWithinHome(page, "start", !reducedMotion());
     page.querySelector<HTMLElement>(".project-home-head h1")?.focus({ preventScroll: true });
   }
   const jumped = useRef(0);
@@ -681,7 +695,20 @@ export function ProjectHome({
     }
   }
   const links = useMessageLinks();
-  const onReport: OpenDeliveredReport = (link) => links?.openReport({ workspaceId, projectId: id, ...link });
+  // What the cards are given to act with, the same from one draw of the page to the next while what they act on is,
+  // so a card whose section is unchanged is not drawn again when the page is: as a report opens over it (R-126 M-04).
+  const onReport = useCallback<OpenDeliveredReport>(
+    (link) => links?.openReport({ workspaceId, projectId: id, ...link }),
+    [links, workspaceId, id],
+  );
+  const seenHere = useCallback((marks: SeenMark[]) => onSeen(id, marks), [onSeen, id]);
+  const notice = useCallback(
+    (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined),
+    [arrival],
+  );
+  // A decision's report, live among the Project's cards or its team's (R-107): read for its version where the decision
+  // is drawn apart from it, never drawn there.
+  const reportOf = useCallback((decision: Section) => decidedReport([...sections, ...(team ?? [])], decision), [sections, team]);
   if (!panel) {
     return (
       <div className="project-home" data-project-home={id}>
@@ -692,12 +719,8 @@ export function ProjectHome({
       </div>
     );
   }
-  const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
-  // A decision's report, live among the Project's cards or its team's (R-107): read for its version where the decision
-  // is drawn apart from it, never drawn there.
-  const reportOf = (decision: Section) => decidedReport([...sections, ...(team ?? [])], decision);
   const common: BlockCommon = {
-    projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront, reportOf,
+    projectId: id, workspaceId, agents, readOnly, onSeen: seenHere, onChanged, onReport, notice, upFront, reportOf,
   };
   const release = installed?.release ?? null;
   const activity = (
@@ -785,6 +808,7 @@ export function ProjectHome({
   );
   // The requests' read failed: neither "none" nor "nothing here" can be said.
   const unread = talkRequests !== null && !requestsKnown;
+  const deskFailed = deskId ? agents.find((agent) => agent.id === deskId && agent.status === "error") ?? null : null;
   const empty = !needsDrawn && !groups.doing.length && !groups.done.length && !projectBlock && !historyCount;
   return (
     <ProjectTalkLink.Provider value={talkLink}>
@@ -792,10 +816,12 @@ export function ProjectHome({
       <header className="home-header project-home-head">
         {/* Where focus returns from a report whose card has left the page (Home.tsx). */}
         <h1 tabIndex={-1}>
-          <span className="project-dot" style={{ background: projectColour(id) }} aria-hidden />
+          {/* In the error colour while the front desk has an error, so nothing here reads as well (S-03, R-126). */}
+          <span className="project-dot" data-state={deskFailed ? "error" : undefined} style={deskFailed ? undefined : { background: projectColour(id) }} aria-hidden />
           {panel.project.name}
           <span className="home-panel-chips">
-            {needsCount > 0 && <span className="home-chip is-attention">{t.needCount(needsCount)}</span>}
+            {/* Not while the requests are still being read: a count of the rest alone would be too low (S-04, R-126). */}
+            {needsCount > 0 && talkRequests !== null && <span className="home-chip is-attention">{t.needCount(needsCount)}</span>}
             {/* R-38 §2.7: updated, never a to-do: a quiet chip, not counted with Needs you. */}
             {unseen > 0 && <span className="home-chip is-new is-quiet">{t.newCount(unseen)}</span>}
           </span>
@@ -820,6 +846,15 @@ export function ProjectHome({
           {!readOnly && <RefreshHome busy={refreshing} onRefresh={onRefresh} />}
         </span>
       </header>
+      {deskFailed && (
+        <p className="project-desk-error" role="status">
+          <CircleAlert size={14} aria-hidden="true" />
+          <span>{t.deskError(deskFailed.name)}</span>
+          <button type="button" className="talk-link" onClick={() => onNavigate({ kind: "agent", agentId: deskFailed.id })}>
+            {t.deskErrorOpen} ›
+          </button>
+        </p>
+      )}
       {/* The page's one bar (R-36): the jumps, then Requests or Conversation beside them, stuck together at the top of
           Home's scroller as R-25's tabs were; its measured height is what a jump keeps clear (HomeJumps.tsx). */}
       <HomeJumps
@@ -840,10 +875,19 @@ export function ProjectHome({
                 onClick={() => chooseView(tab)}
               >
                 <span className="project-view-label">{tab === "requests" ? tb.requestsTab : tb.chatTab}</span>
+                {/* Never 0 for requests not read yet or not read at all: "…" while reading, "—" when the read
+                    failed, each said in words to assistive technology (S-02, S-04, R-126). */}
                 {tab === "requests" && (
                   <>
                     {" "}
-                    <span className="project-view-count">{counts.needs + counts.doing}</span>
+                    {talkRequests === null || unread ? (
+                      <span className="project-view-count" data-count={talkRequests === null ? "reading" : "failed"}>
+                        <span aria-hidden="true">{talkRequests === null ? "…" : "—"}</span>
+                        <span className="sr-only">{talkRequests === null ? tb.requestsCountReading : tb.requestsCountFailed}</span>
+                      </span>
+                    ) : (
+                      <span className="project-view-count">{counts.needs + counts.doing}</span>
+                    )}
                   </>
                 )}
               </button>
@@ -866,6 +910,8 @@ export function ProjectHome({
         onNavigate={onNavigate}
         reveal={reveal}
         onRequests={takeRequests}
+        onReload={takeReload}
+        onDesk={setDeskId}
         onInstalled={setInstalled}
         onOlder={setOlder}
         onFetch={takeFetch}
@@ -886,8 +932,25 @@ export function ProjectHome({
       <div className="project-home-body" hidden={view === "chat"}>
         <div className="project-home-main" id={`project-requests-${id}`}>
           {arrival && !arrival.inCard && arrival.note}
-          {empty && !unread && <p className="home-note home-brief-empty">{t.noContent}</p>}
+          {empty && !unread && talkRequests !== null && <p className="home-note home-brief-empty">{t.noContent}</p>}
           <div className="request-blocks">
+            {/* Where the requests stand before they are listed: being read, or not read, with Try again (S-02, S-04). */}
+            {talkRequests === null && (
+              <p className="home-note request-read-state" role="status">
+                <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                {tb.requestsReading}
+              </p>
+            )}
+            {unread && (
+              <p className="inline-error request-read-failed" role="alert">
+                <span>{tb.requestsFailed}</span>
+                {!readOnly && (
+                  <button type="button" className="quiet-button" onClick={() => reloadRequests.current?.()}>
+                    {tb.requestsRetry}
+                  </button>
+                )}
+              </p>
+            )}
             {bound.failed && <p role="alert">{t.historyPageFailed} <button type="button" className="quiet-button" onClick={bound.retry}>{t.historyBody.retry}</button></p>}
             {needsDrawn ? (
               <section className="request-group" data-group="needs" aria-label={tb.groups.needs}>

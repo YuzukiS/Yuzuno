@@ -226,7 +226,7 @@ import { DraftRecovery } from "./DraftRecovery";
 import { PendingQuestions, type PendingQuestionsHandle } from "./PendingQuestions";
 import { QuestionIndex, questionKey } from "./pending-questions";
 import { pruneRequestDrafts } from "./request-draft";
-import { usePhone } from "./phone-layout";
+import { usePhone, useShortWindow } from "./phone-layout";
 import { PhoneDockButtons, usePhoneDockMotion, type PhoneDock } from "./PhoneDocks";
 import { useArrivalsIn, useDelayedPresence, useSurfaceIn } from "./surface";
 import { ConversationStrips } from "./ConversationStrips";
@@ -560,6 +560,23 @@ export function App() {
   // The list covers the open view instead of replacing it, so its drafts,
   // reading place and any annotation stay as they were.
   const phone = usePhone();
+  // A short window with a mouse (R-126 D-01): the rail is a drawer over what is open, folded as the window turns short
+  // and back as it was once it is tall again; a press anywhere in what is open folds it again.
+  const short = useShortWindow() && !phone;
+  const foldedShort = useRef(false);
+  useEffect(() => {
+    if (short) {
+      if (railOpen) {
+        foldedShort.current = true;
+        setRailOpen(false);
+      }
+    } else if (foldedShort.current) {
+      foldedShort.current = false;
+      setRailOpen(true);
+    }
+    // Only as the window turns short or tall again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [short]);
   // The docks' own entries (R-92: the work dock's heading, the Turn dock's
   // position) open a view *in the rail*, so opening one has to bring the rail
   // back: collapsed from the toolbar the rail is `display: none` (styles.css
@@ -3795,7 +3812,7 @@ export function App() {
     <RequestLinks.Provider value={previewMode || !workspaceId ? null : requestLinks}>
     <WorkActivityProvider>
     <div
-      className={`app ${isNative ? "native" : "web"} ${railOpen || phone ? "" : "rail-hidden"} ${inspectorShown && !phone ? "with-inspector" : ""}${phone ? ` phone${listShown ? " phone-list" : ""}${inspectorShown ? " phone-inspector" : ""}` : ""}`}
+      className={`app ${isNative ? "native" : "web"} ${railOpen || phone ? "" : "rail-hidden"} ${inspectorShown && !phone ? "with-inspector" : ""}${short ? " short-window" : ""}${phone ? ` phone${listShown ? " phone-list" : ""}${inspectorShown ? " phone-inspector" : ""}` : ""}`}
       style={panelWidths.style}
     >
       {previewMode && (
@@ -3825,7 +3842,7 @@ export function App() {
             <Tip side="bottom" content={<TipText title={shell.backTitle} />}>
               <button ref={phoneBack} className="phone-back" onClick={showAgentList}>
                 <ChevronLeft size={18} />
-                {shell.back}
+                <span className="phone-back-label">{shell.back}</span>
               </button>
             </Tip>
           ) : (
@@ -3834,7 +3851,7 @@ export function App() {
               <span>
                 yuzuno<span className="brand-dot">.</span>
               </span>
-              <span className="early-label">early days</span>
+              <span className="early-label">{shell.earlyDays}</span>
             </>
           )}
         </div>
@@ -4128,7 +4145,8 @@ export function App() {
 
       <ClarificationHost.Provider value={{ workspaceId, detail: currentDetail, outgoing, pendingInputs, readOnly: previewMode, submit: submitMessage, refresh }}>
       {/* On a phone the list or the context panel covers it, still mounted. */}
-      <main className="main-panel" ref={mainBox} inert={listShown || (phone && inspectorShown) ? true : undefined}>
+      <main className="main-panel" ref={mainBox} inert={listShown || (phone && inspectorShown) ? true : undefined}
+        onPointerDown={short && railOpen ? () => setRailOpen(false) : undefined}>
         {coreBanner.shown && (
           <div className={`banner-reveal${coreBanner.leaving ? " is-leaving" : ""}`}>
             <div className="banner-reveal-clip">

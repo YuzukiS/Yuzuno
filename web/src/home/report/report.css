@@ -45,15 +45,36 @@
 .home-report:focus {
   outline: none;
 }
+/* In over medium, out over exit-medium before it goes (R-126 M-04: it was 220 ms in and gone at once), as a dialog
+   comes and goes; Home is itself again under it as it goes. Home.tsx leaveReport plays the way out from the press
+   itself, over this one; this one stays for a report it found nothing to play on. */
 @media (prefers-reduced-motion: no-preference) {
   .home-report {
-    animation: report-open 220ms ease-out;
+    /* Timed from the open (report-entrance.tsx): a frame drawn before it holds the first keyframe. */
+    animation: report-open var(--motion-medium) var(--ease-standard) backwards;
   }
+  .home-report[data-leaving] {
+    animation: report-close var(--motion-exit-medium) var(--ease-exit) forwards;
+  }
+}
+/* Closed (R-126 M-04): no pointer reaches it while it goes; where no way out plays, it is unseen at once, kept only
+   so the focus it held is never on nothing until Home is in reach again (Home.tsx). */
+.home-report[data-leaving] {
+  pointer-events: none;
+}
+.home-report[data-leaving="hidden"] {
+  opacity: 0;
 }
 @keyframes report-open {
   from {
     opacity: 0;
     transform: translateY(8px);
+  }
+}
+@keyframes report-close {
+  to {
+    opacity: 0;
+    transform: translateY(4px);
   }
 }
 
@@ -96,9 +117,22 @@
   color: var(--home-ink-2);
   font-size: calc(9.5px + var(--font-adjust, 3px));
   white-space: nowrap;
+  /* Nothing in it ever widens the page: a 40-character project name once
+     made a 390 px report page scroll sideways by 240 px and squeezed the
+     report's own title to nothing (P-08, R-126). */
+  overflow: hidden;
 }
 .report-crumb > span {
   flex: none;
+}
+/* The project's name takes at most two fifths of the crumb and keeps its
+   first characters; the report's title has the rest. */
+.report-crumb > .report-crumb-project {
+  flex: 0 1 auto;
+  min-width: 3em;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .report-crumb > span + span::before {
   content: "/";
@@ -107,7 +141,7 @@
 }
 .report-crumb-title {
   flex: 0 1 auto !important;
-  min-width: 0;
+  min-width: 3em;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--ink);

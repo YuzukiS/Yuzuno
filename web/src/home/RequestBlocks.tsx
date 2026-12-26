@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
@@ -15,7 +15,8 @@ import { DeckSizes } from "./card-sizes";
 import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import { homeText } from "./home-text";
-import { scrollWithinHome } from "./HomeJumps";
+import { revealWithHead, roomUnder, scrollWithinHome } from "./HomeJumps";
+import { foldOf, useBodyFold } from "./disclosure";
 import { homeFileUrl, type HomeFile } from "./home-files";
 import { homeImageUrl } from "./home-images";
 import { conversation, untitledHint } from "./project-talk";
@@ -173,6 +174,12 @@ export const blockText = strings(
     olderRequests: "Read older requests",
     needsNone: "Needs you · none",
     needsUnknown: "Needs you · requests could not be read",
+    // The requests not read yet, or not read at all: their count is not 0 (S-02, S-04, R-126).
+    requestsReading: "Reading requests…",
+    requestsCountReading: "Requests: reading",
+    requestsFailed: "The requests could not be read, so their count is not known.",
+    requestsCountFailed: "Requests: could not be read",
+    requestsRetry: "Try again",
   },
   {
     groups: { needs: "等你", doing: "进行中", done: "已完成" },
@@ -287,6 +294,11 @@ export const blockText = strings(
     olderRequests: "读更早的请求",
     needsNone: "等你 · 无",
     needsUnknown: "等你 · 请求暂时读不到",
+    requestsReading: "正在读取请求…",
+    requestsCountReading: "请求：读取中",
+    requestsFailed: "请求读取失败，暂时不知道有几项。",
+    requestsCountFailed: "请求：读取失败",
+    requestsRetry: "再试一次",
   },
 );
 
@@ -495,6 +507,9 @@ function FactLines({ fact, own, settle, settledAt, closed, reply }: {
  * resolved and asked again under its key gives way to the new one and is an Answered line again, never a second
  * card beside it. `asks` are every Ask on the page, read first so that this holds whichever block is drawn first.
  * An older Core names no identity: then only a live entry is held, by its key.
+ *
+ * The answer is one function for the whole visit, as what it reads is the visit's, so that what it is given to (a
+ * card's memo, Other's) sees no change when nothing did (R-126 M-04).
  */
 export function useAsksUpFront(asks: readonly Section[]) {
   const sizes = useContext(DeckSizes);
@@ -502,18 +517,23 @@ export function useAsksUpFront(asks: readonly Section[]) {
   const shown = useRef({ visit, latest: new Map<string, string>() });
   if (shown.current.visit !== visit) shown.current = { visit, latest: new Map() };
   const { latest } = shown.current;
-  const identity = (section: Section) => (section.id === undefined ? `k:${section.key}` : `i:${section.id}`);
-  for (const ask of asks) if (openAsk(ask)) latest.set(ask.key, identity(ask));
-  return (section: Section) => {
-    // An Ask, or a report's check (R-107).
-    if (section.kind !== "ask" && !section.ask?.check) return false;
-    if (openAsk(section)) {
-      latest.set(section.key, identity(section));
-      return true;
-    }
-    return latest.get(section.key) === identity(section) && (section.id !== undefined || !section.history);
-  };
+  for (const ask of asks) if (openAsk(ask)) latest.set(ask.key, askIdentity(ask));
+  return useMemo(
+    () => (section: Section) => {
+      // An Ask, or a report's check (R-107).
+      if (section.kind !== "ask" && !section.ask?.check) return false;
+      if (openAsk(section)) {
+        latest.set(section.key, askIdentity(section));
+        return true;
+      }
+      return latest.get(section.key) === askIdentity(section) && (section.id !== undefined || !section.history);
+    },
+    [latest],
+  );
 }
+
+/** Home's identity for an Ask (useAsksUpFront): its section's id, or its key where an older Core names none. */
+const askIdentity = (section: Section) => (section.id === undefined ? `k:${section.key}` : `i:${section.id}`);
 
 /**
  * An Ask of the task answered before this visit (YN-223): one compact line, the question and the reply; opened, by
@@ -704,6 +724,20 @@ export function RequestBlockView({
   const cards = tasks > 0 || block.asks.length > 0;
   const shown: BlockView = cards ? view : "thread";
   const bodyId = useId();
+  // Opened and closed as a fold (R-126 M-01, M-02): drawn while it closes, what is above it staying where it was.
+  const body = useRef<HTMLDivElement>(null);
+  const fold = useBodyFold(open, body);
+  // Its head's height, kept on the block for a short window, where the head stays stuck over it (request-blocks.css,
+  // R-126 P-02): what the focus brings into sight stops just below the head, and what is already below it stays put.
+  const head = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = head.current;
+    const article = element?.parentElement;
+    if (!element || !article || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => article.style.setProperty("--request-head-size", `${element.offsetHeight}px`));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   // The jump its conversation landed last: once each, however often the view is shown again.
   const landed = useRef(0);
   // Its foot's ways in: each unfolds the block at its view; the one shown folds it again.
@@ -887,7 +921,7 @@ export function RequestBlockView({
       data-open={open ? "" : undefined}
       tabIndex={-1}
     >
-      <header className="request-block-head">
+      <header ref={head} className="request-block-head">
         {dated ? <Updated at={updated} created={request.createdAt}>{number}</Updated> : number}
         <button type="button" className="request-block-title" data-untitled={request.title ? undefined : ""} aria-expanded={open} onClick={onToggle}>
           {title}
@@ -951,8 +985,8 @@ export function RequestBlockView({
           </button>
         )}
       </div>
-      {open && (
-        <div className="request-block-body" id={bodyId} data-view={shown}>
+      {fold.drawn && (
+        <div ref={body} className="request-block-body" id={bodyId} data-view={shown} inert={fold.closing || undefined}>
           {shown === "cards" ? (
             <>
               {passive && firstLook}
@@ -1158,14 +1192,67 @@ function useRequestHistory(projectId: string, n: number, stamp: number) {
   return { updates, failed };
 }
 
+/** The least the conversation's box is made for a landing to show it with the block's head: a few lines (R-126 P-02). */
+const THREAD_ROOM = 120;
+/** The least it is ever made, with only its row of actions over it: two short lines, still a box to scroll. */
+const THREAD_LEAST = 64;
+
+/**
+ * Where a landing on a block's conversation puts the block, and how tall the conversation's box is for it (R-126
+ * P-02): its head at the top and the box in the rest, as long as a few lines fit there; else, in a short window, the
+ * block's row of actions at the top under its head (sticky there, request-blocks.css), the first look scrolled under
+ * the head and reachable again by scrolling up, and the box in the rest, so the line it lands on is seen with the
+ * actions and never under the composer. Null outside Home's scroller.
+ */
+function landingFor(ol: HTMLElement): { head: HTMLElement; keep: HTMLElement; room: number | null } | null {
+  const block = ol.closest(".home-view") ? ol.closest<HTMLElement>(".request-block") : null;
+  const head = block?.querySelector<HTMLElement>(":scope > .request-block-head") ?? null;
+  if (!block || !head) return null;
+  const room = roomUnder(head, ol);
+  if (room === null || room >= THREAD_ROOM) return { head, keep: head, room };
+  const keep = block.querySelector<HTMLElement>(":scope > .request-block-act") ?? block.querySelector<HTMLElement>(":scope > .request-block-foot");
+  const under = keep ? roomUnder(head, ol, keep) : null;
+  return keep && under !== null ? { head, keep, room: Math.max(THREAD_LEAST, under) } : { head, keep: head, room };
+}
+
+/**
+ * The line a conversation landed on stays whole in its box as its images come in (R-126 P-02): an image's height is
+ * not known until it has loaded, after the landing, and the newest line ran past the box's end by it. For a few
+ * seconds, and until the user scrolls the box: never later, so a late image never moves what the user went on to read.
+ */
+function keepWholeAsImagesLoad(ol: HTMLElement, target: HTMLElement) {
+  const loading = [...target.querySelectorAll("img")].filter((img) => !img.complete);
+  if (!loading.length) return;
+  const until = performance.now() + 4000;
+  let left = false;
+  const leave = () => {
+    if (left) return;
+    left = true;
+    for (const way of ways) ol.removeEventListener(way, leave);
+  };
+  const ways = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+  // Each way of taking over is listened for until one is taken, then none (R-126 P-02).
+  for (const way of ways) ol.addEventListener(way, leave, { passive: true });
+  setTimeout(leave, until - performance.now());
+  const keep = () => {
+    if (left || performance.now() > until || !target.isConnected) return;
+    const row = target.getBoundingClientRect();
+    const inside = ol.getBoundingClientRect().top + ol.clientTop;
+    const past = row.bottom - (inside + ol.clientHeight);
+    // Its end into view, never its start out of it.
+    if (past > 1) ol.scrollTop += Math.min(past, Math.max(0, row.top - inside));
+  };
+  for (const img of loading) img.addEventListener("load", keep, { once: true });
+}
+
 /**
  * A request's own conversation, oldest first, unfolded in its view (R-45 §3.4): its words with the images and files they
  * took, the project's notes, follow-ups and Core's lines; and, once Core gives them (R-87 §3.3, read when it opens and
  * again as the request changes, `stamp`), what its tasks said and delivered on the way, each by who the record names,
  * the one its first look's Now shows (`now`) marked. A Core without them shows the rest as before. A jump (`focus`)
- * lands once on its follow-up, in the middle of Home's scroller clear of the dock, with the focus; that line and the
- * ones it names stay marked, and flash once as it lands (not under reduced motion). A follow-up it does not have lands
- * on the conversation itself.
+ * lands once on its follow-up, whole in the conversation's box, shown with the block's head (R-126 P-02), with the
+ * focus; that line and the ones it names stay marked, and flash once as it lands (not under reduced motion). A
+ * follow-up it does not have lands on the conversation itself.
  */
 function RequestThread({ request, follow, now, stamp, focus, landed, common, asks, onDecide }: {
   request: ProjectRequest; follow: BlockFollowUp | null; now: RequestBlock["look"]["now"]; stamp: number; focus: ThreadFocus | null;
@@ -1324,19 +1411,29 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
     // The initial history read can insert rows above the selected message. Reveal it without taking focus again.
     if (landedAlready && (!historyLoaded || document.activeElement !== target || target === ol)) return;
     const smooth = !reducedMotion();
+    // The block's head and the line it lands on are shown together (R-126 P-02): where the view under the head is
+    // shorter than the conversation's box, the box is that much shorter for this view (landingFor).
+    if (!landedAlready && ol.closest(".home-view")) ol.style.removeProperty("max-block-size");
+    const landing = landedAlready ? null : landingFor(ol);
+    if (landing?.room != null && landing.room < ol.getBoundingClientRect().height) ol.style.maxBlockSize = `${Math.floor(landing.room)}px`;
     const scrolls = ol.scrollHeight > ol.clientHeight;
     if (scrolls && target !== ol) {
       const row = target.getBoundingClientRect();
       const bounds = ol.getBoundingClientRect();
-      if (landedAlready && row.bottom > bounds.top && row.top < bounds.bottom) return;
-      const offset = row.top - bounds.top - ol.clientTop;
+      const inside = bounds.top + ol.clientTop;
+      // Shown whole, not only in part: a line the history read pushed down lands again (R-126 P-02).
+      if (landedAlready && row.top >= inside - 1 && row.bottom <= inside + ol.clientHeight + 1) return;
+      const offset = row.top - inside;
       ol.scrollTop += offset - Math.max(0, (ol.clientHeight - row.height) / 2);
     }
     if (landedAlready) return;
     landed.current = focus.seq;
-    scrollWithinHome(scrolls ? ol : target, "center", smooth);
+    // As the block opens, the page moves with it, once (R-126 M-01).
+    if (landing) revealWithHead(landing.head, target, smooth, foldOf(ol.closest<HTMLElement>(".request-block-body")), landing.keep);
+    else scrollWithinHome(scrolls ? ol : target, "center", smooth);
     target.focus({ preventScroll: true });
     flash.current = settleWhenLanded(ol, "data-flash", smooth, "animation");
+    if (target !== ol) keepWholeAsImagesLoad(ol, target);
   }, [focus, focusKey, progressKey, historyLoaded, failed, landed]);
   // A note by its place among the request's notes, a line by its place among Core's lines: as Core lists them.
   const keyOf = (item: (typeof items)[number]) =>

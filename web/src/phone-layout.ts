@@ -15,3 +15,14 @@ function watch(listener: () => void) {
 }
 
 export const usePhone = () => useSyncExternalStore(watch, () => canWatch() && window.matchMedia(PHONE).matches);
+
+/** A short window that is no phone (R-126 D-01): a desktop at 200 % zoom, or one dragged low. There the rail folds
+ * into a drawer over what is open, so the page and its field keep the width and the height they need. */
+export const SHORT = "(max-height: 500px)";
+function watchShort(listener: () => void) {
+  if (!canWatch()) return () => {};
+  const query = window.matchMedia(SHORT);
+  query.addEventListener?.("change", listener);
+  return () => query.removeEventListener?.("change", listener);
+}
+export const useShortWindow = () => useSyncExternalStore(watchShort, () => canWatch() && window.matchMedia(SHORT).matches);

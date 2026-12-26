@@ -364,10 +364,10 @@ async function looks(run) {
       document.querySelector('[data-project-row="q-next"] .project-list-card[data-summary="open"]'), null, { timeout: 20_000 });
     await page.waitForTimeout(400);
     const expected = {
-      "q-next": w("yuzuno-next61+ open3 need you58 in progressof which 5 waitingCounted from the 70 requests read",
-        "yuzuno-next61+ 项未完成3 等你58 进行中其中 5 等条件只数了读到的 70 条请求"),
-      "q-long": w("Synthetic research workspace for long-running evaluation pipelines12 open2 need you10 in progressof which 1 waiting",
-        "Synthetic research workspace for long-running evaluation pipelines12 项未完成2 等你10 进行中其中 1 等条件"),
+      "q-next": w("yuzuno-next61+ open3 requests need you58 in progressof which 5 waitingCounted from the 70 requests read",
+        "yuzuno-next61+ 项未完成3 个请求等你58 进行中其中 5 等条件只数了读到的 70 条请求"),
+      "q-long": w("Synthetic research workspace for long-running evaluation pipelines12 open2 requests need you10 in progressof which 1 waiting",
+        "Synthetic research workspace for long-running evaluation pipelines12 项未完成2 个请求等你10 进行中其中 1 等条件"),
       "q-wait": w("Atlas3 open3 in progressof which 3 waiting", "Atlas3 项未完成3 进行中其中 3 等条件"),
       "q-fail": w("BeaconCouldn't read requestsRetry", "Beacon请求读取失败重试"),
       "q-none": w("CedarNo requests yet", "Cedar还没有请求"),
@@ -542,7 +542,7 @@ async function incomplete(run) {
     if (await page.locator("#app-recovery-title").count()) await shot("error-screen", page);
     assert.equal(await page.locator("#app-recovery-title").count(), 0, "Home, not its error screen");
     const expected = {
-      "s-ok": w("yuzuno-next2 open1 needs you1 in progress", "yuzuno-next2 项未完成1 等你1 进行中"),
+      "s-ok": w("yuzuno-next2 open1 request needs you1 in progress", "yuzuno-next2 项未完成1 个请求等你1 进行中"),
       "s-nonotes": w("AtlasCouldn't read requestsRetry", "Atlas请求读取失败重试"),
       "s-keptbad": w("BeaconCouldn't read requestsRetry", "Beacon请求读取失败重试"),
       "s-later": w("Cedar2 open2 in progress", "Cedar2 项未完成2 进行中"),

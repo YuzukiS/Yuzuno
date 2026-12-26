@@ -6,7 +6,13 @@
     "Segoe UI",
     "Yuzuno Han",
     sans-serif;
-  color: #364b3c;
+  /* The theme's ink, as the background below follows the theme. App's own
+     imports bring appearance.css into the bundle before this file, so a
+     literal here beat its :root { color: var(--ink) } and every text that
+     only inherits its colour (the rail's state line and Lead badge among
+     them) stayed the light theme's #364b3c in a dark theme, at 1.3:1
+     (A-01, R-126). */
+  color: var(--ink, #364b3c);
   /* The root's background is the page canvas: it is what an overscroll or
      rubber-band area shows, and what is left beside the shell when the
      on-screen keyboard shortens it (:root[data-keyboard]). A fixed light
@@ -191,6 +197,36 @@ p {
   grid-template-columns: minmax(0, 1fr) var(--inspector-width, 272px);
 }
 .rail-hidden .rail {
+  display: none;
+}
+/* A short window with a mouse (R-126 D-01, phone-layout.ts SHORT): no 500 px floor that pushed the field and the
+   rail's foot off the bottom, and the rail a drawer over what is open rather than a column beside it. */
+@media (max-height: 500px) {
+  .app:not(.phone) {
+    min-height: 0;
+  }
+}
+.app.short-window:not(.phone),
+.app.short-window:not(.phone).rail-hidden {
+  grid-template-columns: minmax(0, 1fr);
+}
+.app.short-window:not(.phone).with-inspector {
+  grid-template-columns: minmax(0, 1fr) var(--inspector-width, 272px);
+}
+.app.short-window:not(.phone) > .rail,
+.app.short-window:not(.phone) > .main-panel {
+  grid-column: 1;
+  grid-row: -3 / -2;
+}
+.app.short-window:not(.phone) > .rail {
+  z-index: 3;
+  justify-self: start;
+  width: min(var(--rail-width, 244px), 85vw);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: 8px 0 24px rgb(0 0 0 / 14%);
+}
+.app.short-window:not(.phone) > .rail > .panel-resize-handle {
   display: none;
 }
 .toolbar {
@@ -2675,7 +2711,9 @@ p {
   border: 1px solid #e7d9b7;
   background: #fcf7e9;
   border-radius: 8px;
-  color: #9b8761;
+  /* Its heading, words and command at 5.2:1 or more on the card and its command's tint; the old tan read at 3.25:1
+     (A-02, R-126). Dark and other palettes set their accent ink (appearance.css). */
+  color: #73603f;
 }
 .pending-heading {
   display: flex;
@@ -2692,9 +2730,12 @@ p {
   margin: -6px 0 11px;
   color: var(--text-secondary);
 }
+/* The tag, the path and "Request details" in the accent ink, which every
+   palette sets at 4.5:1 or more on its paper and tints: their own tans read
+   at 2.3:1 (A-02, R-126). Dark and other palettes set the same (appearance.css). */
 .pending-tag {
   font-size: calc(8px + var(--font-adjust, 3px));
-  color: #b49a6c;
+  color: var(--accent-ink, #786637);
   background: #f5ecd4;
   border-radius: 4px;
   padding: 3px 6px;
@@ -2775,12 +2816,18 @@ p {
 }
 .request-details summary {
   cursor: pointer;
-  color: #b2a080;
+  color: var(--accent-ink, #786637);
+}
+/* Allow once in an approval card (A-02, R-126): darker words on the same gold, 5.7:1 at rest and 5.1:1 hovered in
+   garden light, where the app-wide primary button's read 3.7:1 and 3.3:1. Only here: the primary button elsewhere keeps
+   its own. Dark and the other palettes keep the button ink they set (appearance.css), whose selectors weigh more. */
+.pending-card .primary-button {
+  color: #574a20;
 }
 .mono-small {
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: calc(9px + var(--font-adjust, 3px)) !important;
-  color: #b2a383;
+  color: var(--accent-ink, #786637);
 }
 .catchup-view {
   overflow: auto;
@@ -3120,7 +3167,14 @@ p {
   .toolbar-context {
     display: none;
   }
-  /* Icon and count only; the label stays for assistive tech. */
+}
+/* Icon and count only where the toolbar's middle has no room for the words (R-126 N-02): by the room it has, not by
+   the window's width, so at 1024 px with the rail the words stay; on a phone always. The label stays for assistive
+   tech. */
+.app:not(.phone) .toolbar-middle {
+  container: toolbar-middle / inline-size;
+}
+@container toolbar-middle (max-width: 459px) {
   .catchup-nav {
     padding: 0 7px;
     gap: 4px;
@@ -3133,6 +3187,17 @@ p {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
+.app.phone .catchup-nav {
+  gap: 4px;
+}
+.app.phone .toolbar-nav-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 @media (max-width: 720px) {
   .app,
@@ -3656,6 +3721,71 @@ p {
 }
 .app.phone .toolbar-brand {
   min-width: 0;
+}
+/* A phone's bar holds six ways in, each 44 × 44: back (or the brand), Home,
+   Tasks, Jobs, Settings and the context panel. At 320 px the nav once shrank
+   below its buttons and drew Jobs under Settings, so a tap on Jobs opened
+   Settings (N-01, R-126). The nav and the actions keep their width and never
+   share a pixel; the brand gives way instead, its words first, and Home's
+   count sits on its icon rather than beside it, so "12" costs no more room
+   than "6". 6 × 44 + 12 of padding is 276 of a 320 px bar. */
+.app.phone .toolbar {
+  padding: 0 6px;
+}
+.app.phone .toolbar-brand {
+  flex: 0 1 auto;
+  min-width: 44px;
+  margin-right: 4px;
+  overflow: hidden;
+}
+.app.phone .phone-back {
+  margin-left: 0;
+  min-width: 44px;
+}
+.app.phone .toolbar-middle,
+.app.phone .toolbar-nav,
+.app.phone .toolbar-actions {
+  flex: none;
+  gap: 0;
+}
+.app.phone .toolbar-middle {
+  flex: 1 0 auto;
+}
+.app.phone .toolbar-nav {
+  margin-left: 0;
+}
+.app.phone .toolbar-nav .catchup-nav {
+  position: relative;
+  justify-content: center;
+  padding: 0;
+}
+.app.phone .toolbar-nav .catchup-nav > .nav-count {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 3px);
+  min-width: 16px;
+  height: 16px;
+  padding-inline: 4px;
+  font-size: calc(9px + min(var(--font-adjust, 3px), 4px));
+}
+/* Under 360 px the back button keeps its chevron and its name, which is
+   read; the word is not drawn. The list's brand keeps its mark. */
+@media (max-width: 359px) {
+  .app.phone .phone-back-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .app.phone .phone-back {
+    justify-content: center;
+    padding: 0;
+  }
+  .app.phone .toolbar-brand > span:first-of-type {
+    display: none;
+  }
 }
 .phone-back {
   display: inline-flex;

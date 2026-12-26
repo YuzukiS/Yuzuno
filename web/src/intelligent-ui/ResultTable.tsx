@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpDown, Search, X } from "lucide-react";
 import {
   flexRender,
@@ -56,6 +56,79 @@ const numericColumn = (rows: TableProps["rows"], key: string) =>
 
 /** Folding leaves at least this many rows out, or shows them all. */
 const FOLD_SLACK = 2;
+
+/** The nearest box that scrolls `element` up and down, or null for the page itself. */
+function verticalScroller(element: HTMLElement): HTMLElement | null {
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    if (/(auto|scroll|overlay)/.test(getComputedStyle(at).overflowY)) return at;
+  }
+  return null;
+}
+
+/**
+ * A table wider than its box (R-126 P-09): which sides still scroll, as `data-overflow` ("start", "end" or both) for a
+ * cue on that side, gone at its end; and the header kept in view under whatever stays at the top of the box the page
+ * scrolls in (a report's bar, Home's jumps) while the table passes under it. Its box scrolls sideways, which a header's
+ * own `position: sticky` cannot see past, so the shift is measured here and drawn by CSS (`--result-head-shift`).
+ */
+function useTableScroll(box: RefObject<HTMLDivElement | null>, deps: readonly unknown[]) {
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // The box the page scrolls in, found at the first measure (below), and listened to from then on.
+    let page: HTMLElement | null | undefined;
+    let on: EventTarget | null = null;
+    const sides = () => {
+      const start = el.scrollLeft > 1;
+      const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+      const value = [start && "start", end && "end"].filter(Boolean).join(" ");
+      if (value) el.dataset.overflow = value;
+      else delete el.dataset.overflow;
+    };
+    const head = () => {
+      const table = el.querySelector("table"), thead = table?.tHead;
+      if (!table || !thead || !thead.rows.length) return;
+      // What stays at the top of the page's box: its own top, or the lowest of its sticky children's bottoms.
+      let limit = page ? page.getBoundingClientRect().top + page.clientTop : 0;
+      if (page) {
+        for (const child of page.children) {
+          if (getComputedStyle(child).position !== "sticky") continue;
+          const rect = child.getBoundingClientRect();
+          if (rect.height && rect.top <= limit + 1) limit = Math.max(limit, rect.bottom);
+        }
+      }
+      const at = table.getBoundingClientRect();
+      const high = thead.rows[0].getBoundingClientRect().height;
+      const shift = Math.round(Math.max(0, Math.min(limit - at.top, at.height - 2 * high)));
+      el.style.setProperty("--result-head-shift", `${shift}px`);
+      el.toggleAttribute("data-head-stuck", shift > 0);
+    };
+    const both = () => {
+      if (page === undefined) {
+        page = verticalScroller(el);
+        on = page ?? window;
+        on.addEventListener("scroll", head, { passive: true });
+      }
+      sides();
+      head();
+    };
+    el.addEventListener("scroll", sides, { passive: true });
+    // First measured by the observer's first report, once the page is laid out and before that frame is drawn, so the
+    // cue and the header are there from the first frame without laying the page out again as it mounts (R-126 M-04).
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(both) : null;
+    if (observer) {
+      observer.observe(el);
+      const table = el.querySelector("table");
+      if (table) observer.observe(table);
+    } else both();
+    return () => {
+      el.removeEventListener("scroll", sides);
+      on?.removeEventListener("scroll", head);
+      observer?.disconnect();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, deps);
+}
 
 export function ResultTable({
   id,
@@ -117,6 +190,8 @@ export function ResultTable({
     rows.some((row) => row.id === selected),
   );
   const hasSources = rows.some((row) => row.sourceIds?.length);
+  const scroll = useRef<HTMLDivElement>(null);
+  useTableScroll(scroll, [visibleRows.length, definitions.length, hasSources, selectable]);
   return (
     <section className="result-table-section" aria-label={title}>
       <div className="result-table-tools">
@@ -142,6 +217,7 @@ export function ResultTable({
         </label>
       </div>
       <div
+        ref={scroll}
         className="result-table-scroll"
         tabIndex={0}
         role="region"

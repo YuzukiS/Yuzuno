@@ -599,12 +599,15 @@ function DeliveryItems({ delivery, projectId, onResult, all }: {
           <li key={index} className="request-look-item" data-item={kind} hidden={!all && index + Number(!!answer) >= 2}>
             <span className="request-look-kind">{t.kind[kind]}</span>
             <div className="request-look-item-body">
-              <span className="request-look-said" data-lines={1}>
-                {named(one.title)}
-                {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
-                {one.item?.kind === "pr" && <span className="request-look-version"> · #{one.item.number}</span>}
-                {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
-              </span>
+              {/* A PR's number before its title, never cut with it (R-126 P-03); the title whole in its tip while it is cut. */}
+              {one.item?.kind === "pr" && <span className="request-look-number">#{one.item.number}</span>}
+              <Tip content={one.title ? <TipText title={one.title} /> : null} cut describe={false}>
+                <span className="request-look-said" data-lines={1}>
+                  {named(one.title)}
+                  {one.version !== null && <span className="request-look-version"> · {t.version(one.version)}</span>}
+                  {one.item?.kind === "release" && <span className="request-look-version"> · {one.item.tag}</span>}
+                </span>
+              </Tip>
               {one.before !== null && (
                 <span className="request-look-tag" data-state={one.before ? "before" : "new"}>{one.before ? t.before : t.fresh}</span>
               )}

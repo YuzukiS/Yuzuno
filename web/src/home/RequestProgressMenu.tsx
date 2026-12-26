@@ -13,9 +13,11 @@ const menuText = strings({
  * The trigger stays where it was, including when updates arrive or the view changes. It shows the outcomes only
  * (R-113 §2.3, A): the bar's count as its title, the list, focused as it opens with the step the bar's line names in
  * view, and at its foot the way to the request's progress in its conversation (`onHistory`). */
-export function RequestProgressMenu({ id, label, anchor, onClose, onHistory, children }: {
+export function RequestProgressMenu({ id, label, anchor, leaving = false, onClose, onHistory, children }: {
   id: string;
   label: string;
+  /** Closed, and fading out before it goes (R-126 M-08): it takes no input. */
+  leaving?: boolean;
   anchor: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onHistory: () => void;
@@ -103,7 +105,8 @@ export function RequestProgressMenu({ id, label, anchor, onClose, onHistory, chi
   }, [anchor, onClose]);
 
   return createPortal(
-    <div className="request-progress-menu" ref={menu} role="dialog" aria-label={label} id={id}>
+    <div className="request-progress-menu" ref={menu} role="dialog" aria-label={label} id={leaving ? undefined : id}
+      data-leaving={leaving ? "" : undefined} inert={leaving || undefined}>
       <div className="request-progress-head">
         <p className="request-progress-title">{label}</p>
         <button type="button" aria-label={t.close} onClick={() => {

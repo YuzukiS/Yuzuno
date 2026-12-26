@@ -134,14 +134,14 @@ function fixture(waiting) {
 // and R-2 (ended) need the user, R-3 is done; Field notes' R-1 ended; Site has none.
 const rows = {
   en: [
-    ["p-dev", "Atlas app", "open", ["2+ open", "2 need you", "Counted from the 3 requests read"],
-      "Open Atlas app's project page. 2+ open, 2 need you, Counted from the 3 requests read."],
-    ["p-notes", "Field notes", "open", ["1 open", "1 needs you"], "Open Field notes's project page. 1 open, 1 needs you."],
+    ["p-dev", "Atlas app", "open", ["2+ open", "2 requests need you", "Counted from the 3 requests read"],
+      "Open Atlas app's project page. 2+ open, 2 requests need you, Counted from the 3 requests read."],
+    ["p-notes", "Field notes", "open", ["1 open", "1 request needs you"], "Open Field notes's project page. 1 open, 1 request needs you."],
     ["p-site", "Site", "empty", ["No requests yet"], "Open Site's project page. No requests yet."],
   ],
   "zh-Hans": [
-    ["p-dev", "Atlas app", "open", ["2+ 项未完成", "2 等你", "只数了读到的 3 条请求"], "打开 Atlas app 的项目页。2+ 项未完成，2 等你，只数了读到的 3 条请求。"],
-    ["p-notes", "Field notes", "open", ["1 项未完成", "1 等你"], "打开 Field notes 的项目页。1 项未完成，1 等你。"],
+    ["p-dev", "Atlas app", "open", ["2+ 项未完成", "2 个请求等你", "只数了读到的 3 条请求"], "打开 Atlas app 的项目页。2+ 项未完成，2 个请求等你，只数了读到的 3 条请求。"],
+    ["p-notes", "Field notes", "open", ["1 项未完成", "1 个请求等你"], "打开 Field notes 的项目页。1 项未完成，1 个请求等你。"],
     ["p-site", "Site", "empty", ["还没有请求"], "打开 Site 的项目页。还没有请求。"],
   ],
 };

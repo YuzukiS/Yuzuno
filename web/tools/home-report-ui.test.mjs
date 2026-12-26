@@ -64,6 +64,9 @@ window.renderHomeNow=(report=null,revision=0,workspaceId='ws-1')=>flushSync(()=>
 }
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+// Closed: the page gone and Home in reach again. The page goes at the press (R-126 M-04); Home is inert until the
+// report's entry has left (its Back's popstate), and only then are its address, its focus and where it returns settled.
+const closed = (page) => !page.report() && !page.document.querySelector(".home-view")?.hasAttribute("inert");
 async function until(read, description, ms = 3000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -341,7 +344,7 @@ test("Back, Escape and the browser's Back close the report, and focus returns to
     opener.click();
     const report = await until(page.report, `the report, before ${how}`);
     close(report);
-    await until(() => !page.report(), `the report closed by ${how}`);
+    await until(() => closed(page), `the report closed by ${how}`);
     await tick();
     assert.equal(page.document.activeElement, opener, `${how}: focus is back on Open report`);
     assert.ok(page.card("eval").hasAttribute("data-report-return"), `${how}: the card says where the page returned`);
@@ -388,7 +391,7 @@ test("a link from the address takes its own history entry, and the page's Back s
   assert.equal(page.window.history.length, length, "no entry added");
   assert.equal(page.window.location.hash, address(3));
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "closed");
+  await until(() => closed(page), "closed");
   assert.equal(page.window.history.length, length);
   assert.equal(page.window.location.hash, "");
   assert.equal(page.window.location.href, "https://report.test/", "still this page");
@@ -439,7 +442,7 @@ test("only the very version linked is shown, live or in History; otherwise the v
   assert.match(notice(page), /^Home has no report it can tell is the one linked/);
   assert.equal(report.querySelector(".report-article"), null);
   await page.press(report, "Show the project on Home");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.window.actions.some(([kind]) => kind === "project"), "the Project's page opened");
   assert.deepEqual(JSON.parse(JSON.stringify(page.window.actions.find(([kind]) => kind === "project"))), ["project", "p1", "eval"]);
   await until(() => page.document.querySelector('[data-project-home="p1"]'), "on the Project's page");
@@ -496,7 +499,7 @@ test("Seen on the report marks the version shown; Back then focuses its project'
   assert.equal(composerText(field), "Kept through Seen");
   assert.equal(page.button(report.querySelector(".report-actions"), "Reply")?.getAttribute("aria-expanded"), "true", "Reply stays, open");
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "closed");
+  await until(() => closed(page), "closed");
   await tick();
   assert.equal(page.card("eval"), null, "the card left for History");
   const head = page.document.querySelector('[data-project-home="p1"] .project-home-head h1');
@@ -593,7 +596,7 @@ test("an explicit way to Home closes a report a card opened: its entry left, the
   await until(page.report, "the report");
   assert.equal(page.window.history.length, before + 1);
   page.window.renderHome(null, 0, "ws-1", 1);
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(page.window.location.hash, "", "no report in the address");
   assert.equal(page.window.history.state?.yuzunoReport, undefined, "no report entry under Home");
   assert.equal(page.window.history.length, before + 1, "its entry left, as its Back leaves it; none added");
@@ -621,7 +624,7 @@ test("an explicit way to Home closes a report from the address or a message: its
   page.window.renderHome(incoming);
   await until(() => page.report()?.querySelector(".report-head h1"), "the report");
   page.window.renderHome(incoming, 0, "ws-1", 1);
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(page.window.location.hash, "");
   assert.equal(page.window.location.href, "https://report.test/", "still this page");
   assert.equal(page.window.history.length, length, "the same entry, Home's again");
@@ -647,13 +650,19 @@ test("an explicit way to Home while the report's own Back is under way keeps Hom
   page.report().querySelector(".report-back").click();
   await tick();
   assert.equal(backs, 1, "the report's Back asked the browser to go back");
+  // The page goes at the press, not at its entry's Back (R-126 M-04): without motion, unseen at once, drawn only to keep
+  // the focus it held until the entry has left, and taking nothing in.
+  assert.equal(page.report()?.dataset.leaving, "hidden", "closed as Back is pressed: unseen at once");
+  assert.ok(page.document.querySelector(".home-view").hasAttribute("inert"), "Home in reach only once the entry has left");
   // Before its popstate, an explicit way to Home (the toolbar, a push).
   page.window.renderHome(incoming, 0, "ws-1", 1);
   await tick(40);
   assert.equal(backs, 1, "not a second Back");
   history.back = goBack;
   goBack();
-  await until(() => !page.report(), "the report closed");
+  await until(() => page.window.location.hash === "", "the report's entry left");
+  await tick(40);
+  assert.equal(page.report(), null, "and it does not come back");
   assert.deepEqual(page.window.actions.filter(([kind]) => kind === "back"), [], "the latest way out, Home, holds: not on to the message");
   assert.equal(page.window.location.hash, "");
   assert.deepEqual(page.errors, []);
@@ -666,7 +675,7 @@ test("a reply's Open on Home while a report is open lands on its card once the r
   await until(page.report, "the report");
   const origin = { workspaceId: "ws-1", projectId: "p1", key: "eval", version: 3, sectionId: 7 };
   page.window.renderHome(null, 0, "ws-1", 1, { origin, back, n: 1 });
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.card("eval").hasAttribute("data-home-highlight"), "the arrival lands on its card");
   assert.equal(page.document.activeElement, page.card("eval"), "the card has focus, Home being in reach");
   assert.equal(page.card("eval").hasAttribute("data-report-return"), false);
@@ -912,7 +921,7 @@ test("R-82 S1: a report of the page's project leaves the dock live below it, aft
   assert.ok(page.report(), "Escape in the dock's field leaves the report open");
   // Closed, the dock is the page's as before.
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.ok(!stage(page).hasAttribute("data-report") && !stage(page).hasAttribute("data-dock-live"));
   assert.ok(!dock(page).hasAttribute("inert"));
   assert.equal(dock(page).querySelector(".project-dock-form"), form);
@@ -936,7 +945,7 @@ test("R-82 S1/S3 A15: another project's report has that project's composer in th
   assert.match(forms[0].querySelector(".cm-placeholder")?.textContent ?? forms[0].textContent, /beta-notes/, "p2's, not p1's");
   // Closed, p1's own composer is back.
   page.report().querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => /atlas-notes/.test(dock(page)?.querySelector(".cm-placeholder")?.textContent ?? ""), "p1's composer again");
   assert.deepEqual(page.errors, []);
 });
@@ -1013,7 +1022,7 @@ test("R-82 A1/A7/A13: an archived report of R-79 read while its follow-up is hal
   // Show: the report goes, and R-79's conversation opens at that follow-up, marked.
   await until(() => page.document.querySelector('[data-request-block="79"]') && replies.length, "the reply listed");
   show.click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="2"]'), "R-79's follow-up 2");
   await until(() => page.document.activeElement === landed, "the follow-up focused");
   assert.ok(landed.hasAttribute("data-focus"), "and marked");
@@ -1112,7 +1121,7 @@ test("R-82 S3 A1/A10: a report opened on the whole of Home has its project's com
   assert.deepEqual(posts, ["/api/projects/p1/requests/79/replies"]);
   assert.equal(show.getAttribute("aria-label"), "Show this follow-up to R-79");
   show.click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.window.actions.some((a) => a[0] === "request"), "the request asked for");
   assert.deepEqual([...page.window.actions.find((a) => a[0] === "request")], ["request", "p1", 79, false, 3]);
   const landed = await until(() => page.document.querySelector('[data-request-block="79"] .request-thread li[data-reply="3"]'), "R-79's follow-up 3 on p1's page");
@@ -1135,7 +1144,7 @@ test("R-82 S3: closing a report on the whole of Home takes its dock away; the re
   assert.ok(page.report(), "still reading");
   assert.equal(page.window.actions.filter((a) => a[0] === "request").length, 0);
   page.report().querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(dock(page), null, "the dock went with it");
   assert.deepEqual(page.errors, []);
 });
@@ -1166,7 +1175,7 @@ test("R-107: a decision opens the report version it rests on, read by the report
   assert.equal(report.querySelector(".home-seen"), null, "no Seen while a decision on it waits");
   // Go answer closes the page and lands on the decision where it is answered; nothing was sent.
   await page.press(report, "Go answer");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   await until(() => page.document.activeElement?.getAttribute?.("data-section-key") === "eval/pick", "focus on the decision");
   assert.deepEqual(page.requests.filter((r) => r.method !== "GET" && /reply|seen|defer/.test(r.url)).map((r) => r.url), [], "reading and Go answer send nothing");
   assert.deepEqual(page.errors, []);
@@ -1257,7 +1266,7 @@ test("R-107: a decision apart from its report, another card of its Project, refu
   const report = await until(page.report, "the report");
   await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
   await page.press(report, "Go answer");
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(core.replies.length, 1, "reading sends nothing");
   // Sent for version 4, as the user confirms it there: once, a new message, the first never having been sent.
   decideOf(decision()).click();
@@ -1326,7 +1335,7 @@ test("R-107: a decision apart from its report, which is already at version 4, sa
   const report = await until(page.report, "the report");
   await until(() => /25 ms sooner/.test(report.textContent), "version 4 on the page");
   report.querySelector(".report-back").click();
-  await until(() => !page.report(), "the report closed");
+  await until(() => closed(page), "the report closed");
   assert.equal(core.replies.length, 0, "reading sends nothing");
   decideOf(decision()).click();
   await until(() => core.replies.length === 1, "the reply");
@@ -1351,4 +1360,120 @@ test("R-107: on its Project's page, which draws its team's cards, a decision on 
   await tick(200);
   assert.equal(core.replies.length, 1, "once");
   assert.deepEqual(page.errors, []);
+});
+
+// R-126 M-04: a report page's entrance is timed from the open itself, and its charts draw their plots as it ends
+// (report-entrance.tsx). jsdom plays no Web Animations, so they are stood in for here: the page's own entrance, which
+// ends when the test says (`finish`) or never, and every other animation over at once.
+function playEntrances(window, { reduced = false } = {}) {
+  window.matchMedia = (query) => ({ matches: reduced && /reduce/.test(query), media: query, addEventListener() {}, removeEventListener() {} });
+  window.Element.prototype.animate = function () {
+    const played = { startTime: null, currentTime: 0, playState: "finished", effect: { getComputedTiming: () => ({ endTime: 0 }) },
+      addEventListener() {}, removeEventListener() {}, cancel() {}, finish() {}, pause() {}, play() {}, commitStyles() {}, persist() {} };
+    played.finished = Promise.resolve(played);
+    return played;
+  };
+  const entrances = [];
+  const of = new WeakMap();
+  window.Element.prototype.getAnimations = function () {
+    if (reduced || !this.matches(".home-report:not([data-leaving])")) return [];
+    if (!of.has(this)) {
+      let finish;
+      const entrance = { animationName: "report-open", startTime: null, effect: { getComputedTiming: () => ({ endTime: 240 }) },
+        finished: new Promise((resolve) => { finish = resolve; }) };
+      entrance.finish = () => finish(entrance);
+      entrances.push(entrance);
+      of.set(this, entrance);
+    }
+    return [of.get(this)];
+  };
+  return entrances;
+}
+// A report of two charts: one whose points are in its body, one whose points Core reads from its CSV attachment.
+const chartedBody = () => ({ root: "body", elements: {
+  body: { type: "BriefBody", props: {}, children: ["answer", "inline", "curve"] },
+  answer: { type: "Markdown", props: { text: "Loss falls in both runs; the curve says how fast." } },
+  inline: { type: "LineChart", props: { id: "inline", title: "Accuracy", x: { label: "Epoch" }, y: { label: "Accuracy", unit: "%" },
+    series: [{ name: "A", points: [[1, 50], [2, 60], [3, 70]] }, { name: "B", points: [[1, 52], [2, 63], [3, 74]] }] } },
+  curve: { type: "LineChart", props: { id: "curve", title: "Loss", x: { label: "Step" }, y: { label: "Loss", unit: "nats" },
+    data: { attachment: "curve.csv", x: "step", series: [{ name: "train", column: "train" }, { name: "val", column: "val" }] } } },
+} });
+const charted = () => section("eval", 7, 3, { body: chartedBody(),
+  attachments: [{ name: "curve.csv", kind: "data", mime: "text/csv", size: 120, snapshot: true, mayChange: false, takenAt: "2026-11-02T10:00:00Z" }] });
+const curvePoints = { series: [{ name: "train", points: [[0, 2.4], [1, 1.8], [2, 1.3]] }, { name: "val", points: [[0, 2.6], [1, 2.0], [2, 1.6]] }], downsampled: false, sourcePoints: 6 };
+const isCurve = (url) => url.includes("/brief/chart/eval/curve");
+const plots = (page) => [...page.report().querySelectorAll(".brief-chart")].map((chart) => ({
+  title: chart.querySelector("h4")?.textContent ?? null,
+  busy: chart.querySelector(".brief-chart-plot").getAttribute("aria-busy"),
+  state: chart.querySelector(".brief-chart-state")?.textContent ?? null,
+  drawn: !!chart.querySelector(".recharts-responsive-container"),
+}));
+const loading = (title) => ({ title, busy: "true", state: "Loading chart data…", drawn: false });
+const drawn = (title) => ({ title, busy: null, state: null, drawn: true });
+
+test("R-126 M-04 a report's entrance is timed from the open, and its charts draw as it ends: until then each holds its plot's place, saying it is loading, while its data is read", async (t) => {
+  let send;
+  const data = new Promise((resolve) => { send = resolve; });
+  const page = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? data : undefined));
+  t.after(page.close);
+  const entrances = playEntrances(page.window);
+  const reads = () => page.requests.filter((r) => isCurve(r.url)).length;
+  const readBefore = reads();
+  const before = page.window.performance.now();
+  page.card("eval").querySelector(".home-report-open").click();
+  const after = page.window.performance.now();
+  const report = await until(page.report, "the report");
+  await tick();
+  // From the open itself, never from before it: the click's own work is part of the entrance, not added to it.
+  assert.equal(entrances.length, 1);
+  assert.ok(entrances[0].startTime >= before && entrances[0].startTime <= after, `${before} ≤ ${entrances[0].startTime} ≤ ${after}`);
+  // The page whole from its first frame, each chart's title, legend, axes and source with it; only the plots held.
+  assert.match(report.querySelector(".report-main").textContent, /Loss falls in both runs/);
+  assert.deepEqual(plots(page), [loading("Accuracy"), loading("Loss")]);
+  assert.deepEqual([...report.querySelectorAll(".brief-chart .brief-legend li")].map((li) => li.textContent), ["A", "B", "train", "val"]);
+  assert.deepEqual([...report.querySelectorAll(".brief-chart-axis.is-y")].map((el) => el.textContent), ["Accuracy (%)", "Loss (nats)"]);
+  assert.match(report.querySelectorAll(".brief-chart-foot")[1].textContent, /curve\.csv/);
+  // Its data read at once, as ever; arrived, it still waits for the entrance's end.
+  assert.ok(reads() > readBefore, "the attachment's points are read while the plot is held");
+  send(curvePoints);
+  await tick(40);
+  assert.deepEqual(plots(page), [loading("Accuracy"), loading("Loss")]);
+  assert.match(report.querySelectorAll(".brief-chart-foot")[1].textContent, /6 points/);
+  entrances[0].finish();
+  await until(() => plots(page).every((p) => p.drawn), "the plots drawn as the entrance ends");
+  assert.deepEqual(plots(page), [drawn("Accuracy"), drawn("Loss")]);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-126 M-04 a report's charts draw a little after its entrance's end should it never say it ended, an error is said at once, and under reduced motion they draw at once", async (t) => {
+  const page = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? new Error("This attachment is no longer kept.") : undefined));
+  t.after(page.close);
+  const entrances = playEntrances(page.window);
+  const opened = page.window.performance.now();
+  page.card("eval").querySelector(".home-report-open").click();
+  await until(page.report, "the report");
+  await tick(40);
+  assert.equal(entrances.length, 1);
+  // The attachment refused: said at once, never held as loading.
+  const [inline, curve] = plots(page);
+  assert.deepEqual(inline, loading("Accuracy"));
+  assert.match(curve.state ?? "", /no longer kept/);
+  assert.equal(curve.busy, null);
+  // Its entrance never says it ended: drawn by its end on the clock it runs on (240 ms), a little after.
+  await until(() => plots(page)[0].drawn, "the inline plot drawn without the entrance's end", 2000);
+  assert.ok(page.window.performance.now() - opened >= 240, "not before the entrance's end");
+  assert.deepEqual(plots(page)[0], drawn("Accuracy"));
+  assert.deepEqual(page.errors, []);
+
+  const still = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? curvePoints : undefined));
+  t.after(still.close);
+  const none = playEntrances(still.window, { reduced: true });
+  still.card("eval").querySelector(".home-report-open").click();
+  await until(still.report, "the report");
+  // Nothing plays: nothing to wait for, the inline plot drawn with the page, the other once its points are there.
+  assert.equal(plots(still)[0].drawn, true);
+  await until(() => plots(still)[1].drawn, "the attachment's plot");
+  assert.deepEqual(plots(still), [drawn("Accuracy"), drawn("Loss")]);
+  assert.equal(none.length, 0);
+  assert.deepEqual(still.errors, []);
 });

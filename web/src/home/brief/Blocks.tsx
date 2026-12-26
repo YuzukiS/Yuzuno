@@ -238,6 +238,10 @@ export function BriefFindings({ title, items }: FindingsProps) {
 }
 
 const shown = (value: number | string) => String(value);
+/** A number and the unit after it kept on one line (R-126 P-07): "320 px" in a label never parts at its space. */
+const UNIT_GAP = /(\d) (?=(?:px|pt|em|rem|ms|s|min|h|%|B|KB|MB|GB|TB|KiB|MiB|GiB|TiB|k|M|x|×|fps)(?![\p{L}\p{N}]))/gu;
+const keepUnits = (text: string) => text.replace(UNIT_GAP, "$1\u00a0");
+
 function Metric({ item, lead }: { item: MetricsProps["items"][number]; lead?: boolean }) {
   const t = useStrings(briefText);
   const delta = item.previous === undefined ? null : metricDelta(item.value, item.previous);
@@ -245,7 +249,7 @@ function Metric({ item, lead }: { item: MetricsProps["items"][number]; lead?: bo
   const Arrow = delta ? (delta.sign > 0 ? ArrowUp : delta.sign < 0 ? ArrowDown : Minus) : null;
   return (
     <div data-lead={lead || undefined}>
-      <dt>{item.label}</dt>
+      <dt>{keepUnits(item.label)}</dt>
       <dd>
         {shown(item.value)}
         {item.unit && <span className="brief-unit">{item.unit}</span>}
@@ -262,7 +266,7 @@ function Metric({ item, lead }: { item: MetricsProps["items"][number]; lead?: bo
       ) : (
         item.previous !== undefined && <small className="brief-delta">{t.previously(`${shown(item.previous)}${unit}`)}</small>
       )}
-      {item.detail && <small>{item.detail}</small>}
+      {item.detail && <small>{keepUnits(item.detail)}</small>}
     </div>
   );
 }

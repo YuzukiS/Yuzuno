@@ -342,9 +342,11 @@ async function openReport(p, projectId, key) {
   await waitFor(() => p.doc.querySelector(".home-report .report-head h1"), `the report ${key}`);
   return p.doc.querySelector(".home-report");
 }
+// The page goes at the press (R-126 M-04); Home is in reach again once the report's entry has left, as a pointer or
+// the keyboard would find it (jsdom's click() does not keep to inert).
 async function closeReport(p) {
   p.doc.querySelector(".home-report .report-back").click();
-  await waitFor(() => !p.doc.querySelector(".home-report"), "the report closed");
+  await waitFor(() => !p.doc.querySelector(".home-report") && !p.doc.querySelector(".home-view[inert]"), "the report closed, Home in reach");
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -4782,9 +4784,10 @@ test("a Project's name on the rail opens its page; the arrow only folds; Back re
     assert.equal(name.getAttribute("aria-current"), "page", "the rail says which Project's page is open");
     assert.equal(p.doc.querySelector(".project-home-head h1").textContent.startsWith("App"), true);
     await pageOpened(p, "p-app");
-    // YN-212 §3.4, R-27 §3.7: "n need you" counts the blocks in Needs you, the approvals, the executors' matters and
-    // the Project's own open Asks: here its two, each on its own in Needs you.
-    assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-attention").textContent, "2 need you");
+    // YN-212 §3.4, R-27 §3.7, R-126 B-01: "n items need you" counts the blocks in Needs you, the approvals, the executors' matters and
+    // the Project's own open Asks: here its two, each on its own in Needs you. Said once the requests are read (S-04).
+    await waitFor(() => p.doc.querySelector(".project-home-head .home-chip.is-attention"), "the requests read: what needs you counted");
+    assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-attention").textContent, "2 items need you");
     assert.equal(p.doc.querySelector(".project-home-head .home-chip.is-new").textContent, "2 new");
     const needs = p.doc.querySelector('[data-project-home="p-app"] .request-group[data-group="needs"]');
     assert.deepEqual([...needs.querySelectorAll(".project-ask")].map((el) => el.dataset.projectAsk).sort(), ["budget", "release"], "both open Asks, each on its own");
@@ -4932,6 +4935,300 @@ test("R-70 no summary leads a Project's page: the lead's status is a card under 
     p.doc.getElementById("home-section-p-app-development").querySelector(".home-seen").click();
     await waitFor(() => p.posts(/brief\/seen$/).length === 1, "Seen sent");
     assert.deepEqual(p.posts(/brief\/seen$/)[0].body.sections, [{ key: "development", version: 3 }]);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-126: what Home and a project's page say while their reads are pending or failed, where focus goes, the units of
+// their numbers, and the Chinese words, against the same in-memory Core. Layout and motion are measured in a browser.
+
+test("R-126 S-02 S-04 a project's requests never read as 0: … with a note while read, — with Try again once a read fails", async () => {
+  // While `held`, App's requests are not read yet; while `failing`, their read fails.
+  let release = null;
+  let held = new Promise((resolve) => (release = resolve));
+  let failing = false;
+  const requestsRead = (url) => {
+    if (!url.includes("/api/projects/p-app/")) return undefined;
+    if (failing) return Promise.reject(new Error("connection lost"));
+    return held ?? undefined;
+  };
+  const tab = (panel) => panel.querySelector(".project-view-count");
+  const p = await mount({ requestsRead });
+  try {
+    const panel = await openProject(p, "p-app");
+    await waitFor(() => tab(panel)?.dataset.count === "reading", "the Requests tab says they are being read");
+    assert.equal(tab(panel).querySelector("[aria-hidden]").textContent, "…");
+    assert.equal(tab(panel).querySelector(".sr-only").textContent, "Requests: reading");
+    assert.doesNotMatch(tab(panel).textContent, /\d/, "no number while they are read");
+    assert.equal(panel.querySelector(".request-read-state[role=status]")?.textContent, "Reading requests…");
+    assert.equal(panel.querySelector(".project-home-head .home-chip.is-attention"), null, "no count of what needs you from the rest alone");
+    assert.equal(panel.querySelector(".home-brief-empty"), null, "never said to be empty");
+    release();
+    held = null;
+    await waitFor(() => /^\d+$/.test(tab(panel)?.textContent ?? "") && !tab(panel).dataset.count, "the count once read");
+    assert.equal(panel.querySelector(".request-read-state"), null);
+    await waitFor(() => panel.querySelector(".project-home-head .home-chip.is-attention"), "what needs you is counted once read");
+    assert.match(panel.querySelector(".project-home-head .home-chip.is-attention").textContent, /^\d+ items? needs? you$/, "R-126 B-01: in items");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+  failing = true;
+  const q = await mount({ requestsRead });
+  try {
+    const panel = await openProject(q, "p-app");
+    await waitFor(() => tab(panel)?.dataset.count === "failed", "the Requests tab says they could not be read");
+    assert.equal(tab(panel).querySelector("[aria-hidden]").textContent, "—");
+    assert.equal(tab(panel).querySelector(".sr-only").textContent, "Requests: could not be read");
+    const failed = panel.querySelector(".request-read-failed[role=alert]");
+    assert.match(failed.textContent, /The requests could not be read, so their count is not known\./);
+    const reads = () => q.calls.filter((c) => c.method === "GET" && /\/api\/projects\/p-app\/requests$/.test(c.url)).length;
+    const before = reads();
+    failing = false;
+    q.button("Try again", failed).click();
+    await waitFor(() => /^\d+$/.test(tab(panel)?.textContent ?? ""), "read again, the count");
+    assert.ok(reads() > before, "Try again reads them again");
+    assert.equal(panel.querySelector(".request-read-failed"), null);
+    assert.deepEqual(q.errors, []);
+  } finally {
+    q.close();
+  }
+});
+
+test("R-126 S-03 a front desk in error is said under the project's name, whose dot is no longer the project's colour", async () => {
+  const p = await mount({ open: "p-app", workspaceAgents: agents.map((a) => (a.id === "b" ? { ...a, status: "error" } : a)) });
+  try {
+    const panel = p.panel("p-app");
+    await waitFor(() => panel.querySelector(".project-desk-error"), "the front desk's error is said");
+    const said = panel.querySelector(".project-desk-error");
+    assert.equal(said.getAttribute("role"), "status");
+    assert.match(said.textContent, /The front desk Hana has an error/);
+    assert.ok(p.button("See details", said), "with the way to its Agent");
+    const dot = panel.querySelector(".project-home-head .project-dot");
+    assert.equal(dot.dataset.state, "error");
+    assert.equal(dot.style.background, "", "not drawn in the project's colour");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+  // A desk that works: nothing said, the project's colour.
+  const q = await mount({ open: "p-app" });
+  try {
+    await waitFor(() => !q.doc.querySelector(".home-composer[data-readonly]"), "the front desk is read");
+    assert.equal(q.panel("p-app").querySelector(".project-desk-error"), null);
+    assert.equal(q.panel("p-app").querySelector(".project-home-head .project-dot").dataset.state, undefined);
+  } finally {
+    q.close();
+  }
+});
+
+test("R-126 S-05 a reply Core refused keeps the focus on Retry, its reason beside it and said once", async () => {
+  const p = await mount({ open: "p-app", failReplies: 1 });
+  try {
+    const release = card(p, "p-app", "release");
+    await type(p, replyField(release), "Ship it after the docs fix");
+    // Send is disabled while the reply goes, and a browser takes the focus off it to the page: so here too.
+    p.doc.activeElement?.blur?.();
+    p.button("Send", release).click();
+    await waitFor(() => p.button("Retry previous reply", release), "the reply is unconfirmed, with Retry");
+    const retry = p.button("Retry previous reply", release);
+    await waitFor(() => p.doc.activeElement === retry, "the focus is on Retry, not the page");
+    const alerts = release.querySelectorAll('[role="alert"]');
+    assert.equal(alerts.length, 1, "its reason said once");
+    assert.ok(alerts[0].closest(".home-ask-unconfirmed")?.contains(retry), "beside Retry, in what says the reply is unconfirmed");
+    assert.ok(alerts[0].compareDocumentPosition(retry) & p.w.Node.DOCUMENT_POSITION_FOLLOWING, "the reason before Retry");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-126 H-02 Needs you's count says its unit, and read aloud what it counts", async () => {
+  const p = await mount();
+  try {
+    const title = p.doc.querySelector("#home-needs-title");
+    assert.ok(title, "Needs you");
+    assert.equal(title.querySelector(".nav-count").textContent, "2");
+    assert.equal(title.querySelector(".nav-count").getAttribute("aria-hidden"), "true");
+    assert.equal(title.querySelector(".home-count-unit").textContent, "entries");
+    assert.ok([...title.querySelectorAll(".sr-only")].some((said) => /^2 entries/.test(said.textContent)), "read aloud: 2 entries");
+    assert.equal(p.doc.querySelector(".home-needs-you").getAttribute("aria-labelledby"), "home-needs-name", "the region is named by its words alone");
+  } finally {
+    p.close();
+  }
+});
+
+test("R-126 A-03 A-06 in Chinese: an Ask's Wait, what? is 有疑问, and Organize Home's close button is read in Chinese", async () => {
+  const p = await mount();
+  try {
+    p.w.localStorage.setItem("yuzuno.language", JSON.stringify({ language: "zh-Hans" }));
+    p.w.dispatchEvent(new p.w.StorageEvent("storage", { key: "yuzuno.language" }));
+    const entry = () => p.doc.querySelector(".home-header .home-widgets-open");
+    await waitFor(() => entry() && /需要你处理/.test(p.doc.querySelector("#home-needs-title")?.textContent ?? ""), "Home in Chinese");
+    entry().click();
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    await waitFor(() => dialog(), "Organize opens");
+    const close = dialog().querySelector('button[aria-label="关闭对话框"]');
+    assert.ok(close, "its close button read in Chinese");
+    assert.doesNotMatch(dialog().innerHTML, /Close dialog/);
+    close.click();
+    await waitFor(() => !dialog(), "Organize closes");
+    await openProject(p, "p-app");
+    const release = card(p, "p-app", "release");
+    assert.ok(p.button("有疑问", release), "有疑问, as on a stage check");
+    assert.doesNotMatch(release.textContent, /Wait, what\?/);
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-126 A-06 Organize Home closed by its close button or by Escape gives the focus back to what opened it, still there", async () => {
+  const p = await mount();
+  try {
+    const entry = () => p.doc.querySelector(".home-header .home-widgets-open");
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    await waitFor(() => entry(), "Home's My widgets");
+    for (const how of ["close", "Escape"]) {
+      entry().focus();
+      entry().click();
+      await waitFor(() => dialog()?.contains(p.doc.activeElement), `Organize opens, the focus in it (${how})`);
+      if (how === "close") dialog().querySelector('button[aria-label="Close dialog"]').click();
+      else p.doc.activeElement.dispatchEvent(new p.w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await waitFor(() => !dialog(), `Organize closes (${how})`);
+      await waitFor(() => p.doc.activeElement === entry(), `the focus is back on My widgets (${how}), never on the page`);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out leaves the focus on the next row, the last on the words", async () => {
+  const home = withReport();
+  home.projects.forEach((panel, n) => panel.brief.sections.forEach((s, i) => (s.id = 100 * (n + 1) + i)));
+  const p = await mount({ open: "p-app", home, storage: machinesOnShow() });
+  try {
+    await waitFor(() => card(p, "p-app", "research"), "the report");
+    const report = card(p, "p-app", "research");
+    await openMore(p, report);
+    const list = report.querySelector(".home-summary-more-list");
+    const pin = p.button("Pin to My widgets", list);
+    assert.ok(pin, "More actions lists Pin with its words");
+    pin.click();
+    const layout = () => JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home"));
+    await waitFor(() => layout()?.pins?.length === 1, "the report is pinned");
+    const note = card(p, "p-app", "research").querySelector(".home-summary-more-list .home-pin-note[role=status]");
+    assert.equal(note?.textContent, "Pinned to My widgets on Home", "said once where it went");
+    // In Organize, Machines and the pinned report on show.
+    await wholeHome(p);
+    const column = p.doc.querySelector(".home-widget-column");
+    p.button("Organize", column).click();
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    await waitFor(() => dialog()?.querySelectorAll(".home-organize-list > li").length === 2, "Organize lists both");
+    const row = (name, where = "ol") => [...dialog().querySelectorAll(`${where}.home-organize-list > li`)].find((li) => li.textContent.includes(name));
+    dialog().querySelector('[aria-label="Hide Machines"]').click();
+    await waitFor(() => row("Machines", "ul"), "Machines is hidden");
+    assert.ok(row("Research notes").contains(p.doc.activeElement) && p.doc.activeElement.matches("button"), "the focus on a button of the row that stays");
+    dialog().querySelector('[aria-label="Hide Research notes"]').click();
+    await waitFor(() => !dialog().querySelector("ol.home-organize-list"), "none on show");
+    assert.equal(p.doc.activeElement, dialog().querySelector('[data-none="shown"]'), "the last row's focus on the words that say none is on show");
+    dialog().querySelector('[aria-label="Show Machines"]').click();
+    await waitFor(() => row("Machines", "ol"), "Machines on show again");
+    assert.ok(row("Research notes", "ul").contains(p.doc.activeElement) && p.doc.activeElement.matches("button"), "the focus on the hidden row that stays");
+    assert.notEqual(p.doc.activeElement, dialog(), "never the dialog box");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+// R-126 M-09 (review f76eff34): a row's Hide or Show is made once the row has left, so a second row pressed while the
+// first still leaves (its focus already on the next row's same button) must not undo the first change.
+test("R-126 M-09 two rows hidden one after the other, the second while the first still leaves, both stay hidden; shown again the same way, both on show", async () => {
+  const home = homeFixture();
+  home.projects.forEach((panel, n) => panel.brief.sections.forEach((s, i) => (s.id = 100 * (n + 1) + i)));
+  const pin = "pin:p-app:101:notes";
+  const pins = [{ projectId: "p-app", key: "notes", id: 101, title: "Notes", projectName: "App" }];
+  const p = await mount({ home, storage: { "yuzuno.homeWidgets.ws-home": JSON.stringify({ order: ["machines", pin], hidden: [], pins }) } });
+  try {
+    const layout = () => JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home"));
+    await waitFor(() => p.doc.querySelector(`.home-widget-column [data-widget="${pin}"]`), "both on Home");
+    p.button("Organize", p.doc.querySelector(".home-widget-column")).click();
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    const rows = (where) => [...(dialog()?.querySelectorAll(`${where}.home-organize-list > li`) ?? [])];
+    await waitFor(() => rows("ol").length === 2, "Organize lists both on show");
+    // jsdom plays no Web Animations: a row's fade and close are stood in for, each ending when the test says; any
+    // other animation is over at once. The motion tokens a row's leave is timed by, as the app's CSS sets them.
+    const leaving = [];
+    const animation = (finished) => {
+      const played = { startTime: null, currentTime: 0, playState: "running", effect: { getComputedTiming: () => ({ endTime: 0 }) }, addEventListener() {},
+        removeEventListener() {}, cancel() {}, finish() {}, pause() {}, play() {}, commitStyles() {}, persist() {} };
+      played.finished = finished ?? Promise.resolve(played);
+      return played;
+    };
+    p.w.Element.prototype.animate = function () {
+      if (!this.matches(".home-organize-list > li")) return animation();
+      let end;
+      const played = animation(new Promise((resolve) => (end = resolve)));
+      played.end = () => end(played);
+      leaving.push(played);
+      return played;
+    };
+    const tokens = p.doc.createElement("style");
+    tokens.textContent = ":root { --motion-exit-small: 130ms; --motion-small: 180ms; }";
+    p.doc.head.append(tokens);
+    p.doc.documentElement.style.setProperty("--motion-exit-small", "130ms");
+    p.doc.documentElement.style.setProperty("--motion-small", "180ms");
+    const [first, second] = rows("ol");
+    first.querySelector('[aria-label^="Hide "]').click();
+    assert.equal(leaving.length, 2, "the first row fades, then closes, before it is hidden");
+    second.querySelector('[aria-label^="Hide "]').click();
+    assert.equal(leaving.length, 4, "the second row leaves while the first still does");
+    for (const one of leaving.splice(0)) one.end();
+    await waitFor(() => rows("ul").length === 2, "both hidden");
+    assert.equal(rows("ol").length, 0, "none left on show");
+    assert.deepEqual([...layout().hidden].sort(), ["machines", pin].sort(), "both stay hidden");
+    const [again, other] = rows("ul");
+    again.querySelector('[aria-label^="Show "]').click();
+    other.querySelector('[aria-label^="Show "]').click();
+    assert.equal(leaving.length, 4, "both hidden rows leave before they are shown");
+    for (const one of leaving.splice(0)) one.end();
+    await waitFor(() => rows("ol").length === 2, "both on show again");
+    assert.deepEqual(layout().hidden, [], "none hidden");
+    assert.deepEqual([...layout().order].sort(), ["machines", pin].sort(), "each once in the order");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
+  // A card that is its whole report opens no page (YN-3): the review notes say more than their card shows.
+  const home = homeFixture();
+  home.projects[0].brief.sections.find((s) => s.key === "notes/review").body = body("What the review found.\n\nRead whole on its page.");
+  const p = await mount({ open: "p-app", home });
+  try {
+    const opener = () => card(p, "p-app", "notes/review")?.querySelector(".home-report-open") ?? null;
+    await waitFor(() => opener(), "the review notes card's Open on its page");
+    opener().focus();
+    await openReport(p, "p-app", "notes/review");
+    const back = p.doc.querySelector(".home-report .report-back");
+    back.focus();
+    back.click();
+    // Home waits under it until the report's entry has left: meanwhile its Back keeps the focus, the page unseen.
+    assert.equal(p.doc.activeElement, back, "its Back keeps the focus as the page goes");
+    let onNothing = 0;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && (p.doc.querySelector(".home-report") || p.doc.querySelector(".home-view[inert]"))) {
+      if (p.doc.activeElement === p.doc.body || !p.doc.activeElement) onNothing++;
+      await pause(2);
+    }
+    assert.equal(p.doc.querySelector(".home-report"), null, "the report closed");
+    assert.equal(onNothing, 0, "the focus was never on nothing");
+    assert.equal(p.doc.activeElement, opener(), "back on what opened it");
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();

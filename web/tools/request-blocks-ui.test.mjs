@@ -214,8 +214,9 @@ test("each request's first look: what goes on now, what needs you, its result an
   const delivered8 = lineOf(page, 8, "delivery");
   assert.deepEqual([...delivered8.querySelectorAll(".request-look-item")].map((row) =>
     [row.dataset.item, page.text(row.querySelector(".request-look-kind")), page.text(row.querySelector(".request-look-said")), page.text(row.querySelector(".request-look-step"))]),
-  [["report", "Report", "Export formats compared · version 3", "Full text"], ["pr", "PR", "Export as CSV · #7", "Full text"]],
+  [["report", "Report", "Export formats compared · version 3", "Full text"], ["pr", "PR", "Export as CSV", "Full text"]],
   "R-87: each thing it delivered, one row each");
+  assert.equal(page.text(delivered8.querySelector('[data-item="pr"] .request-look-number')), "#7", "R-126 P-03: a PR's number before its title, apart from it");
   assert.equal(page.text(delivered8.querySelector(".request-look-label")), "Delivered");
   assert.equal(page.text(delivered8.querySelector(".request-look-by")), "YN-92 · 10 min ago", "an older Core names no one: its task, and when");
   assert.equal(delivered8.querySelector(".request-look-tag"), null, "no follow-up: nothing said before or new");
@@ -650,6 +651,31 @@ test("R-70 Other: the Project's cards of no request, the lead's status one of th
   zh.window.renderHead({ requests, sections });
   assert.equal(zh.text(zh.document.querySelector("#head details.project-others summary")), "其他 1新项目自己的卡片和报告，不属于任何请求");
   assert.deepEqual([...page.errors, ...zh.errors], []);
+});
+
+// R-126 M-03: without motion (here, and under reduced motion) a press on Other's summary opens it with its cards drawn in
+// that same task, never one frame open and empty until its toggle event; pressed again, it closes as it always did.
+test("R-126 M-03 Other pressed open without motion: its cards drawn with the press, not after its toggle event", async () => {
+  const page = mount();
+  const { requests, sections } = fixtures();
+  page.window.renderHead({ requests, sections });
+  const other = page.document.querySelector("#head details.project-others");
+  assert.equal(other.open, false);
+  assert.equal(other.querySelector("[data-section-key]"), null, "nothing drawn while folded");
+  other.querySelector("summary").click();
+  // No task has run yet: its toggle event, queued as one, has not come.
+  assert.equal(other.open, true);
+  assert.deepEqual([...other.querySelectorAll(".project-block-cards [data-section-key]")].map((el) => el.dataset.sectionKey), ["development"],
+    "its card drawn with the press");
+  assert.deepEqual(page.calls().at(-1), { others: true });
+  await tick(40);
+  assert.equal(other.open, true, "the toggle event after it keeps it open");
+  other.querySelector("summary").click();
+  await tick(40);
+  assert.equal(other.open, false);
+  assert.deepEqual(page.calls().at(-1), { others: false });
+  assert.equal(other.querySelector("[data-section-key]"), null, "nothing drawn once closed");
+  assert.deepEqual(page.errors, []);
 });
 
 // YN-230 (R-41's design): an answered Ask under Other reads the question as the user answered it, then one line of what

@@ -25,6 +25,7 @@ import { SectionTime } from "../SectionCard";
 import type { HomeData, ProjectPanel, Section, SectionAttachment } from "../types";
 import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, reportRequests, type FigureEntry, type OutlineEntry, type ReportPlace, type ReportReading, type ReportRequest } from "./report-model";
 import { reportText } from "./report-text";
+import { ReportEntrance } from "./report-entrance";
 import { useOpenedReceipt } from "./report-opened";
 import { RefreshPanel } from "../RefreshPanel";
 import { RefreshVersions } from "../RefreshVersions";
@@ -70,6 +71,9 @@ export function ReportPage({
   onShowRequest,
   onReading,
   onAnswer,
+  leaving = false,
+  held = false,
+  openedAt,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -103,6 +107,13 @@ export function ReportPage({
   onReading?: (reading: ReportReading | null) => void;
   /** Closes the page and shows the Ask, check or decision `key` where it is answered (R-107 "Go answer"). */
   onAnswer?: (key: string) => void;
+  /** Closed (R-126 M-04): fading out over Home before it goes, or unseen at once where nothing plays; it takes no
+      pointer input. */
+  leaving?: false | "fade" | "hidden";
+  /** Closed with its entry not yet left: it keeps the focus where it was until Home is in reach again. */
+  held?: boolean;
+  /** When Home acted on the open (performance.now()): the page's entrance is timed from it (R-126 M-04). */
+  openedAt?: number;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -351,6 +362,8 @@ export function ReportPage({
     <section
       ref={root}
       className="home-report"
+      data-leaving={leaving || undefined}
+      inert={(leaving && !held) || undefined}
       tabIndex={-1}
       lang={langTag(language)}
       aria-label={t.page(title ?? t.report)}
@@ -367,9 +380,20 @@ export function ReportPage({
           <span>{back ? t.backToMessage : t.home}</span>
         </button>
         <p className="report-crumb">
-          {panel && <span>{panel.project.name}</span>}
+          {/* Both names give way on a narrow bar, the project's first and
+              never below a few characters; each is whole in its tip while it
+              is cut, and in the text read aloud (P-08, R-126). */}
+          {panel && (
+            <Tip content={<TipText title={panel.project.name} />} cut describe={false}>
+              <span className="report-crumb-project">{panel.project.name}</span>
+            </Tip>
+          )}
           <span>{t.report}</span>
-          {title && <span className="report-crumb-title">{title}</span>}
+          {title && (
+            <Tip content={<TipText title={title} />} cut describe={false}>
+              <span className="report-crumb-title">{title}</span>
+            </Tip>
+          )}
         </p>
         <span className="report-actions" role="group" aria-label={t.actions}>
           {href && <CopyButton text={href} label={t.copyLink} />}
@@ -398,7 +422,7 @@ export function ReportPage({
           )}
         </span>
       </header>
-      <div className="report-page">
+      <ReportEntrance openedAt={openedAt} leaving={!!leaving}>
         {/* A past issue is read from Core, read only, and says which it is (YN-113 §3.4). */}
         {oldIssue && (
           <div className="report-issue-banner" ref={banner} role="status" tabIndex={-1}>
@@ -643,7 +667,7 @@ export function ReportPage({
             </article>
           </BriefStateScope>
         )}
-      </div>
+      </ReportEntrance>
     </section>
   );
 }

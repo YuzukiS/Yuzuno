@@ -183,7 +183,7 @@ export function Modal({
   onCloseAutoFocus,
   onEscapeKeyDown,
   lang,
-  closeLabel = "Close dialog",
+  closeLabel,
   confirm = false,
 }: {
   open: boolean;
@@ -203,6 +203,8 @@ export function Modal({
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   /** The language of its title and close button, when not the page's. */
   lang?: string;
+  /** The close button's name; by default "Close dialog" in the language
+      shown, so a Chinese page never reads it in English (A-06, R-126). */
   closeLabel?: string;
   /** Its main action approves or destroys something: the box only fades, so
       that action never moves under the pointer (T-19). */
@@ -210,6 +212,7 @@ export function Modal({
 }) {
   const overlay = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
+  const words = useStrings(turnWords);
   // Its entrance as it opened, kept until it has gone: a change while open
   // (Agent actions → Delete) would restart it, and one as it closes (the
   // confirmation's mode cleared) would change its animation, which Radix
@@ -237,7 +240,7 @@ export function Modal({
                 <Dialog.Description>{description}</Dialog.Description>
               )}
             </div>
-            <Dialog.Close className="icon-button" aria-label={closeLabel}>
+            <Dialog.Close className="icon-button" aria-label={closeLabel ?? words.closeDialog}>
               <X size={18} />
             </Dialog.Close>
           </div>

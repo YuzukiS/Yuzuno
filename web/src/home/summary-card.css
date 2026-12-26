@@ -574,6 +574,16 @@ button.home-card-image-open:focus-visible .brief-image-zoom {
   justify-content: flex-start;
   color: var(--text-secondary);
 }
+/* Where a pinned card went, said once under its Pin (P-10, R-126). Empty, it
+   has no height, and stays in place so a reader hears it fill. */
+.home-pin-note {
+  max-width: 220px;
+  padding: 0 8px;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  overflow-wrap: anywhere;
+}
+
 /* Metrics on a small card (Dev 7's v12, 2437): the first value large under
    its label, the second smaller beside it, or under it where the two do not
    fit; never smaller type or an ellipsis, and a number stays with its unit. */

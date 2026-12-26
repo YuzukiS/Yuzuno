@@ -197,7 +197,7 @@ test("a live report its page drew whole is recorded once at that version, apart 
   await tick(80);
   assert.equal(p.receipts().length, 1, "once for this version");
   shown.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   // On Home in its place, not New, still offered Seen; the count follows Core's.
   assert.deepEqual([...p.document.querySelectorAll(".project-home [data-section-key]")].map((el) => el.dataset.sectionKey), ["eval", "other"]);
   assert.equal(mark(p.card("eval")), null);
@@ -214,7 +214,7 @@ test("a live report its page drew whole is recorded once at that version, apart 
   // Seen still archives it, as before.
   const before = writes(p).length;
   p.page().querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   p.card("eval").querySelector(".home-seen").click();
   await until(() => writes(p).length > before, "Seen sent");
   assert.deepEqual(writes(p).at(-1), { url: "/api/projects/p1/brief/seen", method: "POST", body: { sections: [{ key: "eval", version: 4 }] } });
@@ -265,7 +265,7 @@ test("nothing is recorded for a version not drawn whole and live: History, unkno
     await tick(120);
     assert.equal(p.receipts().length, 0, "the kept version, no longer live, is not recorded; nor is the newer one, not shown");
     p.page().querySelector(".report-back").click();
-    await until(() => !p.page(), "back on Home");
+    await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
     p.setVisible(false);
     await openReport(p, "next");
     await tick(120);
@@ -319,7 +319,7 @@ test("a receipt Core refuses is said on the page, never sent again from it, and 
   await tick(120);
   assert.equal(p.receipts().length, 1, "not tried again by drawing");
   shown.querySelector(".report-back").click();
-  await until(() => !p.page(), "back on Home");
+  await until(() => !p.page() && !p.document.querySelector(".home-view")?.hasAttribute("inert"), "back on Home, in reach");
   assert.equal(mark(p.card("eval")), "New", "the card stays New");
   await openReport(p, "eval");
   await until(() => p.receipts().length === 2, "opened again, it tries again");

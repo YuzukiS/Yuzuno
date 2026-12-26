@@ -400,6 +400,14 @@
   border: 0;
   border-radius: 0;
 }
+/* On a card the table's own ground is the card's (R-126 P-09): its kept first column and header are drawn on it. */
+.home-section .result-table-scroll {
+  --result-table-bg: var(--home-surface);
+}
+/* Wider than its box, it keeps a line under it, so where it ends shows (R-126 P-09). */
+.brief-body .result-table-scroll[data-overflow] {
+  border-bottom: 1px solid var(--line);
+}
 .brief-body .result-table-scroll table {
   font-size: 0.82rem;
 }
@@ -1144,16 +1152,10 @@ p.brief-preview-frame {
   outline: 2px solid var(--focus, var(--green));
   outline-offset: 2px;
 }
-/* Copy all (YN-102) in a text frame's top corner, the user's choice: it
- * stays put while the text scrolls under it, clear of the frame's scroll
- * bar where that takes room (--frame-scroll-bar, measured on the frame). */
-.brief-preview:has(> .copy-button) {
-  position: relative;
-}
+/* Copy all (YN-102) heads its text frame at the right (R-126 P-04): above
+ * the lines, so none scrolls under it. */
 .brief-preview > .copy-button {
-  position: absolute;
-  top: 6px;
-  right: calc(6px + var(--frame-scroll-bar, 0px));
+  align-self: flex-end;
   padding: 3px 7px;
   border: 1px solid var(--line);
   background: var(--paper);

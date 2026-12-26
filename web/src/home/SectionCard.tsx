@@ -176,30 +176,47 @@ export class CardResize extends Component<ResizeProps, object, Before | null> {
  * `anchor` is the control that keeps its place while the widget comes in
  * (T-19 HM:W5), when this button is not itself always in view: a summary
  * card's More actions pass their trigger (Lead 3643, 3722). `labelled`, in a
- * menu of named actions (a card's one menu in a request's block, R-55 §6.4):
- * its words beside its icon, as theirs are. */
+ * menu of named actions (a card's More actions, a card's one menu in a
+ * request's block, R-55 §6.4): its words beside its icon, as theirs are.
+ * After a press it says once where the card went or that it left, in a
+ * status beside it: shown in a menu, read aloud everywhere (P-10, R-126).
+ * Pinning stays this device's layout and sends nothing. */
 export function PinButton({ section, projectId, anchor, labelled = false }: {
   section: Section; projectId: string; anchor?: RefObject<HTMLElement | null>; labelled?: boolean;
 }) {
   const pins = useContext(PinsContext);
   const t = useStrings(homeText);
+  const [note, setNote] = useState("");
+  useEffect(() => {
+    if (!note) return;
+    const timer = setTimeout(() => setNote(""), 4000);
+    return () => clearTimeout(timer);
+  }, [note]);
   if (!pins || !pinnable(section)) return null;
   const pinned = pins.isPinned(projectId, section);
   // Content Home keeps out of the default view (or history) is never pinned.
   if (!pinned && !pins.canPin(projectId, section)) return null;
   return (
-    <Tip content={<TipText title={pinned ? t.unpin : t.pin} />} describe={false}>
-      <button
-        type="button"
-        className={`${labelled ? "quiet-button" : "icon-button"} home-pin`}
-        aria-pressed={pinned}
-        aria-label={pinned ? t.unpinLabel(section.title) : t.pinLabel(section.title)}
-        onClick={(event) => pins.toggle(projectId, section, anchor?.current ?? event.currentTarget)}
-      >
-        {pinned ? <PinOff size={13} /> : <Pin size={13} />}
-        {labelled && (pinned ? t.unpin : t.pin)}
-      </button>
-    </Tip>
+    <>
+      <Tip content={<TipText title={pinned ? t.unpin : t.pin} />} describe={false}>
+        <button
+          type="button"
+          className={`${labelled ? "quiet-button" : "icon-button"} home-pin`}
+          aria-pressed={pinned}
+          aria-label={pinned ? t.unpinLabel(section.title) : t.pinLabel(section.title)}
+          onClick={(event) => {
+            pins.toggle(projectId, section, anchor?.current ?? event.currentTarget);
+            setNote(pinned ? t.unpinnedNote : t.pinnedNote);
+          }}
+        >
+          {pinned ? <PinOff size={13} /> : <Pin size={13} />}
+          {labelled && (pinned ? t.unpin : t.pin)}
+        </button>
+      </Tip>
+      <span className={labelled ? "home-pin-note" : "sr-only"} role="status">
+        {note}
+      </span>
+    </>
   );
 }
 
@@ -772,7 +789,11 @@ export const SectionCard = memo(function SectionCard({
         <span className={`home-kind kind-${section.kind}${replied ? " is-replied" : ""}`}>
           {replied ? t.replied : t.kind[section.kind]}
         </span>
-        {heading}
+        {/* The pin beside the title it pins (R-126 P-07): the title wraps before the pin leaves its line. */}
+        <span className="home-section-title">
+          {heading}
+          {!readOnly && <PinButton section={section} projectId={projectId} />}
+        </span>
         <span className="home-section-meta">
           {!bound && (
             <span className="home-owner">
@@ -827,7 +848,6 @@ export const SectionCard = memo(function SectionCard({
         {(section.kind === "report" || !!(section.kind === "ask" && summary)) && (
           <CopyButton text={() => reportMarkdown(section, projectId, language, time)} label={t.copyReport} />
         )}
-        {!readOnly && <PinButton section={section} projectId={projectId} />}
         {seenButton}
       </header>
       {collapsed && (summary || section.status) && (

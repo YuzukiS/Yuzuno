@@ -10,6 +10,7 @@ import { absolute, relative } from "./format";
 import type { SeenMark } from "./home-api";
 import type { HomeTarget } from "./home-navigation";
 import { useLeaveOut, writingIn } from "./confirm-leave";
+import { useDetailsFolds } from "./disclosure";
 import { RequestAccept } from "./RequestAccept";
 import { SectionCard } from "./SectionCard";
 import type { HomeData, NeedsYouItem, Section } from "./types";
@@ -205,9 +206,15 @@ export function NeedsYou({
   const rows = shown.filter((entry): entry is Extract<Shown, { kind: "row" }> => entry.kind === "row");
   // Counted by entry (R-107 §2.5): one for each request, and one for each item that is no request's.
   const counted = needsEntries(items, needsYouKey).length;
-  const marks = markCounts(items.filter((item) => item.kind === "ask" || item.kind === "request"));
+  const marked = items.filter((item) => item.kind === "ask" || item.kind === "request");
+  const marks = markCounts(marked);
+  // What the marks leave out, said with them only while they show (R-126 H-02).
+  const unmarked = marks.length > 1 ? items.length - marked.length : 0;
+  const rule = t.needsRule(counted, items.length, unmarked);
   const leaving = order.filter((key) => !byKey.has(key) && (confirmedFor(key, before.items.get(key)) || answeredHere(key)));
   const section = useRef<HTMLElement>(null);
+  // A request's other lines open and close as a fold (R-126 M-03).
+  useDetailsFolds(section, "details.home-needs-more");
   useLeaveOut(leaving, {
     find: (key) => [...(section.current?.querySelectorAll<HTMLElement>(".home-needs-card, .home-needs-unit") ?? [])].find((card) => holdsNeed(card, key)) ?? null,
     // The last card goes with the section, which Home draws no more once nothing waits for the user (R-70).
@@ -300,22 +307,27 @@ export function NeedsYou({
   // Nothing waits for the user: no section and no empty state, so the projects come first (R-70).
   if (shown.length === 0) return null;
   return (
-    <section ref={section} className={`home-needs-you${collapsed ? " is-collapsed" : ""}`} aria-labelledby="home-needs-title">
+    <section ref={section} className={`home-needs-you${collapsed ? " is-collapsed" : ""}`} aria-labelledby="home-needs-name">
       <h2 id="home-needs-title">
         <FoldButton collapsed={collapsed} onToggle={toggleFold} label={t.needsYou} controls="home-needs-you-body" />
         <Bell size={14} />
-        {t.needsYou}
-        <span className={`nav-count${items.length ? " attention" : ""}`} aria-label={t.needsAll(counted)}>{counted}</span>
+        <span id="home-needs-name">{t.needsYou}</span>
+        {/* Each number with its unit (R-126 H-02): entries here, a request's asks as one; items in the marks. Read
+            out, the count says how they are merged. */}
+        <span className={`nav-count${items.length ? " attention" : ""}`} aria-hidden>{counted}</span>
+        <span className="home-count-unit" aria-hidden>{t.needsUnit(counted)}</span>
+        <span className="sr-only">{t.needsCountName(counted, items.length, unmarked)}</span>
         {/* Each kind of thing asked, counted (R-107 §2.5): not a filter. */}
         {marks.length > 1 && (
           <span className="home-needs-marks">
             {marks.map(([mark, n]) => (
-              <span key={mark} className={`home-mark is-${mark}`}>{t.needsMarks[mark]} {n}</span>
+              <span key={mark} className={`home-mark is-${mark}`}>{t.needsMarks[mark]} {t.needsMarkCount(n)}</span>
             ))}
           </span>
         )}
         {cards.length > 0 && <span className="home-needs-note">{t.needsAnswerHere}</span>}
       </h2>
+      {rule && !collapsed && <p className="home-needs-rule" aria-hidden>{rule}</p>}
       <div className="home-card-body" id="home-needs-you-body" hidden={collapsed}>
         {cards.length > 0 && (
           <div className="home-needs-cards">
@@ -335,7 +347,7 @@ export function NeedsYou({
                       <strong>{requestName(entry)}</strong>
                       <span className="home-needs-marks">
                         {markCounts(entry.items).map(([mark, n]) => (
-                          <span key={mark} className={`home-mark is-${mark}`}>{t.needsMarks[mark]} {n}</span>
+                          <span key={mark} className={`home-mark is-${mark}`}>{t.needsMarks[mark]} {t.needsMarkCount(n)}</span>
                         ))}
                       </span>
                     </p>
