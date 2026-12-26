@@ -5145,6 +5145,66 @@ test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out 
   }
 });
 
+// R-126 M-09 (review f76eff34): a row's Hide or Show is made once the row has left, so a second row pressed while the
+// first still leaves (its focus already on the next row's same button) must not undo the first change.
+test("R-126 M-09 two rows hidden one after the other, the second while the first still leaves, both stay hidden; shown again the same way, both on show", async () => {
+  const home = homeFixture();
+  home.projects.forEach((panel, n) => panel.brief.sections.forEach((s, i) => (s.id = 100 * (n + 1) + i)));
+  const pin = "pin:p-app:101:notes";
+  const pins = [{ projectId: "p-app", key: "notes", id: 101, title: "Notes", projectName: "App" }];
+  const p = await mount({ home, storage: { "yuzuno.homeWidgets.ws-home": JSON.stringify({ order: ["machines", pin], hidden: [], pins }) } });
+  try {
+    const layout = () => JSON.parse(p.w.localStorage.getItem("yuzuno.homeWidgets.ws-home"));
+    await waitFor(() => p.doc.querySelector(`.home-widget-column [data-widget="${pin}"]`), "both on Home");
+    p.button("Organize", p.doc.querySelector(".home-widget-column")).click();
+    const dialog = () => p.doc.querySelector('[role="dialog"]');
+    const rows = (where) => [...(dialog()?.querySelectorAll(`${where}.home-organize-list > li`) ?? [])];
+    await waitFor(() => rows("ol").length === 2, "Organize lists both on show");
+    // jsdom plays no Web Animations: a row's fade and close are stood in for, each ending when the test says; any
+    // other animation is over at once. The motion tokens a row's leave is timed by, as the app's CSS sets them.
+    const leaving = [];
+    const animation = (finished) => {
+      const played = { startTime: null, currentTime: 0, playState: "running", effect: { getComputedTiming: () => ({ endTime: 0 }) }, addEventListener() {},
+        removeEventListener() {}, cancel() {}, finish() {}, pause() {}, play() {}, commitStyles() {}, persist() {} };
+      played.finished = finished ?? Promise.resolve(played);
+      return played;
+    };
+    p.w.Element.prototype.animate = function () {
+      if (!this.matches(".home-organize-list > li")) return animation();
+      let end;
+      const played = animation(new Promise((resolve) => (end = resolve)));
+      played.end = () => end(played);
+      leaving.push(played);
+      return played;
+    };
+    const tokens = p.doc.createElement("style");
+    tokens.textContent = ":root { --motion-exit-small: 130ms; --motion-small: 180ms; }";
+    p.doc.head.append(tokens);
+    p.doc.documentElement.style.setProperty("--motion-exit-small", "130ms");
+    p.doc.documentElement.style.setProperty("--motion-small", "180ms");
+    const [first, second] = rows("ol");
+    first.querySelector('[aria-label^="Hide "]').click();
+    assert.equal(leaving.length, 2, "the first row fades, then closes, before it is hidden");
+    second.querySelector('[aria-label^="Hide "]').click();
+    assert.equal(leaving.length, 4, "the second row leaves while the first still does");
+    for (const one of leaving.splice(0)) one.end();
+    await waitFor(() => rows("ul").length === 2, "both hidden");
+    assert.equal(rows("ol").length, 0, "none left on show");
+    assert.deepEqual([...layout().hidden].sort(), ["machines", pin].sort(), "both stay hidden");
+    const [again, other] = rows("ul");
+    again.querySelector('[aria-label^="Show "]').click();
+    other.querySelector('[aria-label^="Show "]').click();
+    assert.equal(leaving.length, 4, "both hidden rows leave before they are shown");
+    for (const one of leaving.splice(0)) one.end();
+    await waitFor(() => rows("ol").length === 2, "both on show again");
+    assert.deepEqual(layout().hidden, [], "none hidden");
+    assert.deepEqual([...layout().order].sort(), ["machines", pin].sort(), "each once in the order");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
 test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
   // A card that is its whole report opens no page (YN-3): the review notes say more than their card shows.
   const home = homeFixture();

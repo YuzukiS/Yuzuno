@@ -158,17 +158,28 @@ export function HomeWidgets({
     if (!played.length) done(run);
     else void closed.then(() => done(() => flushSync(run)));
   }
+  // Hide and Show are made once their row has left (leaveThen), so from the layout as it is then, not as it was drawn
+  // when pressed: another row may have been taken out meanwhile, its change made first (the focus is already on the
+  // next row's same button, a second press away).
+  const latest = useRef(widgets);
+  latest.current = widgets;
+  function arrange(next: (now: { shown: string[]; hidden: string[] }, current: WidgetLayout) => { order: string[]; hidden: string[] }) {
+    onChange?.((current) => {
+      const now = arrangeWidgets(latest.current, current);
+      return { ...current, ...next({ shown: now.shown.map((one) => one.id), hidden: now.hidden.map((one) => one.id) }, current) };
+    });
+  }
   const hide = (widget: HomeWidget) => {
     if (!layout) return;
-    change([...shown, ...hidden], [...layout.hidden.filter((id) => id !== widget.id), widget.id]);
+    arrange((now, current) => ({ order: [...now.shown, ...now.hidden], hidden: [...current.hidden.filter((id) => id !== widget.id), widget.id] }));
   };
   // Shown again after the others on show.
   const show = (widget: HomeWidget) => {
     if (!layout) return;
-    change(
-      [...shown, widget, ...hidden.filter((other) => other !== widget)],
-      layout.hidden.filter((id) => id !== widget.id),
-    );
+    arrange((now, current) => ({
+      order: [...now.shown.filter((id) => id !== widget.id), widget.id, ...now.hidden.filter((id) => id !== widget.id)],
+      hidden: current.hidden.filter((id) => id !== widget.id),
+    }));
   };
   const unpin = (widget: HomeWidget) =>
     widget.onUnpin && (
