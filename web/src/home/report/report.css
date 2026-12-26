@@ -50,7 +50,8 @@
    itself, over this one; this one stays for a report it found nothing to play on. */
 @media (prefers-reduced-motion: no-preference) {
   .home-report {
-    animation: report-open var(--motion-medium) var(--ease-standard);
+    /* Timed from the open (report-entrance.tsx): a frame drawn before it holds the first keyframe. */
+    animation: report-open var(--motion-medium) var(--ease-standard) backwards;
   }
   .home-report[data-leaving] {
     animation: report-close var(--motion-exit-medium) var(--ease-exit) forwards;

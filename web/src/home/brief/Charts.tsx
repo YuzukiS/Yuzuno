@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTimeDisplay } from "../../time-preferences";
 import {
   Bar,
@@ -21,6 +21,7 @@ import { chartTip } from "../../Tip";
 import { briefText } from "./brief-text";
 import { useBrief } from "./BriefContext";
 import { useBriefDensity } from "./density";
+import { PlotsDue } from "./plots-due";
 import {
   chartPath,
   formatTime,
@@ -348,6 +349,22 @@ function DataTable({ kind, props, series }: { kind: Kind; props: ChartProps; ser
   );
 }
 
+/**
+ * Whether a chart may draw its plot now, and the size to draw it at first (R-126 M-04). A chart on a report page that is
+ * entering holds its plot until the entrance ends (PlotsDue); then it is drawn at once at its box's size, measured
+ * before that frame, so the box goes from saying it is loading to the chart in one frame, never blank between. Its data
+ * is read meanwhile as ever. Anywhere else, and once the page is in, a chart draws as it mounts.
+ */
+function usePlotDue(plot: RefObject<HTMLDivElement | null>, height: number) {
+  const due = useContext(PlotsDue);
+  const [held] = useState(!due);
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    if (due && held && !size) setSize({ width: plot.current?.clientWidth ?? 0, height });
+  }, [due, held, size, height, plot]);
+  return { draw: due && (!held || size !== null), initial: size && size.width > 0 ? size : undefined };
+}
+
 function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
   const time = useTimeDisplay();
   const t = useStrings(briefText);
@@ -355,6 +372,9 @@ function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
   const { series, data, error, loading } = useSeries(props, props.elementKey);
   const density = useBriefDensity();
   const mini = kind === "line" && density === "low";
+  const height = mini ? MINI_CHART_HEIGHT : CHART_HEIGHT;
+  const plot = useRef<HTMLDivElement>(null);
+  const due = usePlotDue(plot, height);
   // The legend comes from the chart's own declaration, so its height is
   // known before attachment data arrives.
   const names = (props.series ?? props.data?.series ?? []).map((item) => item.name);
@@ -362,6 +382,8 @@ function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
     ? section.attachments.find((item) => item.name === props.data!.attachment)
     : undefined;
   const points = series.reduce((sum, item) => sum + item.points.length, 0);
+  // Its data on its way, or its plot held while the report it is on enters: the box keeps its size and says so.
+  const waiting = !error && ((loading && !points) || (points > 0 && !due.draw));
   return (
     <section className="brief-chart" data-density={mini ? "low" : undefined} aria-label={props.title}>
       <header>
@@ -383,19 +405,19 @@ function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
         )}
       </header>
       <div className="brief-chart-axis is-y">{withUnit(props.y)}</div>
-      <div className="brief-chart-plot">
+      <div className="brief-chart-plot" ref={plot} aria-busy={waiting || undefined}>
         {error ? (
           <p className="brief-chart-state" role="status">
             {t.chartError("reason" in error ? error.reason : t[error.word])}
           </p>
-        ) : loading && !points ? (
+        ) : waiting ? (
           <p className="brief-chart-state" role="status">
             {t.loadingChart}
           </p>
         ) : !points ? (
           <p className="brief-chart-state">{t.noPoints}</p>
         ) : (
-          <ResponsiveContainer width="100%" height={mini ? MINI_CHART_HEIGHT : CHART_HEIGHT}>
+          <ResponsiveContainer width="100%" height={height} initialDimension={due.initial}>
             <Plot kind={kind} props={props} series={series} mini={mini} />
           </ResponsiveContainer>
         )}

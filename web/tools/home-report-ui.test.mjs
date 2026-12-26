@@ -1361,3 +1361,119 @@ test("R-107: on its Project's page, which draws its team's cards, a decision on 
   assert.equal(core.replies.length, 1, "once");
   assert.deepEqual(page.errors, []);
 });
+
+// R-126 M-04: a report page's entrance is timed from the open itself, and its charts draw their plots as it ends
+// (report-entrance.tsx). jsdom plays no Web Animations, so they are stood in for here: the page's own entrance, which
+// ends when the test says (`finish`) or never, and every other animation over at once.
+function playEntrances(window, { reduced = false } = {}) {
+  window.matchMedia = (query) => ({ matches: reduced && /reduce/.test(query), media: query, addEventListener() {}, removeEventListener() {} });
+  window.Element.prototype.animate = function () {
+    const played = { startTime: null, currentTime: 0, playState: "finished", effect: { getComputedTiming: () => ({ endTime: 0 }) },
+      addEventListener() {}, removeEventListener() {}, cancel() {}, finish() {}, pause() {}, play() {}, commitStyles() {}, persist() {} };
+    played.finished = Promise.resolve(played);
+    return played;
+  };
+  const entrances = [];
+  const of = new WeakMap();
+  window.Element.prototype.getAnimations = function () {
+    if (reduced || !this.matches(".home-report:not([data-leaving])")) return [];
+    if (!of.has(this)) {
+      let finish;
+      const entrance = { animationName: "report-open", startTime: null, effect: { getComputedTiming: () => ({ endTime: 240 }) },
+        finished: new Promise((resolve) => { finish = resolve; }) };
+      entrance.finish = () => finish(entrance);
+      entrances.push(entrance);
+      of.set(this, entrance);
+    }
+    return [of.get(this)];
+  };
+  return entrances;
+}
+// A report of two charts: one whose points are in its body, one whose points Core reads from its CSV attachment.
+const chartedBody = () => ({ root: "body", elements: {
+  body: { type: "BriefBody", props: {}, children: ["answer", "inline", "curve"] },
+  answer: { type: "Markdown", props: { text: "Loss falls in both runs; the curve says how fast." } },
+  inline: { type: "LineChart", props: { id: "inline", title: "Accuracy", x: { label: "Epoch" }, y: { label: "Accuracy", unit: "%" },
+    series: [{ name: "A", points: [[1, 50], [2, 60], [3, 70]] }, { name: "B", points: [[1, 52], [2, 63], [3, 74]] }] } },
+  curve: { type: "LineChart", props: { id: "curve", title: "Loss", x: { label: "Step" }, y: { label: "Loss", unit: "nats" },
+    data: { attachment: "curve.csv", x: "step", series: [{ name: "train", column: "train" }, { name: "val", column: "val" }] } } },
+} });
+const charted = () => section("eval", 7, 3, { body: chartedBody(),
+  attachments: [{ name: "curve.csv", kind: "data", mime: "text/csv", size: 120, snapshot: true, mayChange: false, takenAt: "2026-11-02T10:00:00Z" }] });
+const curvePoints = { series: [{ name: "train", points: [[0, 2.4], [1, 1.8], [2, 1.3]] }, { name: "val", points: [[0, 2.6], [1, 2.0], [2, 1.6]] }], downsampled: false, sourcePoints: 6 };
+const isCurve = (url) => url.includes("/brief/chart/eval/curve");
+const plots = (page) => [...page.report().querySelectorAll(".brief-chart")].map((chart) => ({
+  title: chart.querySelector("h4")?.textContent ?? null,
+  busy: chart.querySelector(".brief-chart-plot").getAttribute("aria-busy"),
+  state: chart.querySelector(".brief-chart-state")?.textContent ?? null,
+  drawn: !!chart.querySelector(".recharts-responsive-container"),
+}));
+const loading = (title) => ({ title, busy: "true", state: "Loading chart data…", drawn: false });
+const drawn = (title) => ({ title, busy: null, state: null, drawn: true });
+
+test("R-126 M-04 a report's entrance is timed from the open, and its charts draw as it ends: until then each holds its plot's place, saying it is loading, while its data is read", async (t) => {
+  let send;
+  const data = new Promise((resolve) => { send = resolve; });
+  const page = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? data : undefined));
+  t.after(page.close);
+  const entrances = playEntrances(page.window);
+  const reads = () => page.requests.filter((r) => isCurve(r.url)).length;
+  const readBefore = reads();
+  const before = page.window.performance.now();
+  page.card("eval").querySelector(".home-report-open").click();
+  const after = page.window.performance.now();
+  const report = await until(page.report, "the report");
+  await tick();
+  // From the open itself, never from before it: the click's own work is part of the entrance, not added to it.
+  assert.equal(entrances.length, 1);
+  assert.ok(entrances[0].startTime >= before && entrances[0].startTime <= after, `${before} ≤ ${entrances[0].startTime} ≤ ${after}`);
+  // The page whole from its first frame, each chart's title, legend, axes and source with it; only the plots held.
+  assert.match(report.querySelector(".report-main").textContent, /Loss falls in both runs/);
+  assert.deepEqual(plots(page), [loading("Accuracy"), loading("Loss")]);
+  assert.deepEqual([...report.querySelectorAll(".brief-chart .brief-legend li")].map((li) => li.textContent), ["A", "B", "train", "val"]);
+  assert.deepEqual([...report.querySelectorAll(".brief-chart-axis.is-y")].map((el) => el.textContent), ["Accuracy (%)", "Loss (nats)"]);
+  assert.match(report.querySelectorAll(".brief-chart-foot")[1].textContent, /curve\.csv/);
+  // Its data read at once, as ever; arrived, it still waits for the entrance's end.
+  assert.ok(reads() > readBefore, "the attachment's points are read while the plot is held");
+  send(curvePoints);
+  await tick(40);
+  assert.deepEqual(plots(page), [loading("Accuracy"), loading("Loss")]);
+  assert.match(report.querySelectorAll(".brief-chart-foot")[1].textContent, /6 points/);
+  entrances[0].finish();
+  await until(() => plots(page).every((p) => p.drawn), "the plots drawn as the entrance ends");
+  assert.deepEqual(plots(page), [drawn("Accuracy"), drawn("Loss")]);
+  assert.deepEqual(page.errors, []);
+});
+
+test("R-126 M-04 a report's charts draw a little after its entrance's end should it never say it ended, an error is said at once, and under reduced motion they draw at once", async (t) => {
+  const page = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? new Error("This attachment is no longer kept.") : undefined));
+  t.after(page.close);
+  const entrances = playEntrances(page.window);
+  const opened = page.window.performance.now();
+  page.card("eval").querySelector(".home-report-open").click();
+  await until(page.report, "the report");
+  await tick(40);
+  assert.equal(entrances.length, 1);
+  // The attachment refused: said at once, never held as loading.
+  const [inline, curve] = plots(page);
+  assert.deepEqual(inline, loading("Accuracy"));
+  assert.match(curve.state ?? "", /no longer kept/);
+  assert.equal(curve.busy, null);
+  // Its entrance never says it ended: drawn by its end on the clock it runs on (240 ms), a little after.
+  await until(() => plots(page)[0].drawn, "the inline plot drawn without the entrance's end", 2000);
+  assert.ok(page.window.performance.now() - opened >= 240, "not before the entrance's end");
+  assert.deepEqual(plots(page)[0], drawn("Accuracy"));
+  assert.deepEqual(page.errors, []);
+
+  const still = await openHome(() => homeData([charted()]), null, (url) => (isCurve(url) ? curvePoints : undefined));
+  t.after(still.close);
+  const none = playEntrances(still.window, { reduced: true });
+  still.card("eval").querySelector(".home-report-open").click();
+  await until(still.report, "the report");
+  // Nothing plays: nothing to wait for, the inline plot drawn with the page, the other once its points are there.
+  assert.equal(plots(still)[0].drawn, true);
+  await until(() => plots(still)[1].drawn, "the attachment's plot");
+  assert.deepEqual(plots(still), [drawn("Accuracy"), drawn("Loss")]);
+  assert.equal(none.length, 0);
+  assert.deepEqual(still.errors, []);
+});

@@ -25,6 +25,7 @@ import { SectionTime } from "../SectionCard";
 import type { HomeData, ProjectPanel, Section, SectionAttachment } from "../types";
 import { figuresOf, linkTo, outlineOf, partsOf, reportPlace, reportRequests, type FigureEntry, type OutlineEntry, type ReportPlace, type ReportReading, type ReportRequest } from "./report-model";
 import { reportText } from "./report-text";
+import { ReportEntrance } from "./report-entrance";
 import { useOpenedReceipt } from "./report-opened";
 import { RefreshPanel } from "../RefreshPanel";
 import { RefreshVersions } from "../RefreshVersions";
@@ -72,6 +73,7 @@ export function ReportPage({
   onAnswer,
   leaving = false,
   held = false,
+  openedAt,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -110,6 +112,8 @@ export function ReportPage({
   leaving?: false | "fade" | "hidden";
   /** Closed with its entry not yet left: it keeps the focus where it was until Home is in reach again. */
   held?: boolean;
+  /** When Home acted on the open (performance.now()): the page's entrance is timed from it (R-126 M-04). */
+  openedAt?: number;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -272,22 +276,6 @@ export function ReportPage({
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  // The page's frame draws first and its body a frame later (R-126 M-04): the
-  // body's figures lay themselves out as they mount, which held the page's
-  // first frame near 100 ms after the click. Only where a browser paints
-  // (not jsdom, which has no Web Animations): there it all draws at once.
-  const [bodyDue, setBodyDue] = useState(() => typeof Element.prototype.animate !== "function");
-  useEffect(() => {
-    if (bodyDue) return;
-    let timer = 0;
-    const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => setBodyDue(true));
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, [bodyDue]);
   const titled = !!page;
   useEffect(() => {
     if (titled && document.activeElement === root.current) heading.current?.focus({ preventScroll: true });
@@ -434,7 +422,7 @@ export function ReportPage({
           )}
         </span>
       </header>
-      <div className="report-page">
+      <ReportEntrance openedAt={openedAt} leaving={!!leaving}>
         {/* A past issue is read from Core, read only, and says which it is (YN-113 §3.4). */}
         {oldIssue && (
           <div className="report-issue-banner" ref={banner} role="status" tabIndex={-1}>
@@ -610,13 +598,13 @@ export function ReportPage({
                       <Outline entries={[...outline, ...(railed ? [{ id: RAIL_ID, title: t.sourcesAndAttachments }] : [])]} />
                     </details>
                   )}
-                  {bodyDue && summary?.visual && (
+                  {summary?.visual && (
                     // The figure says its own source (a chart its data file, an image its caption).
                     <figure className="report-hero" id={reportBlockDomId(summary.visual)} tabIndex={-1}>
                       {block(summary.visual)}
                     </figure>
                   )}
-                  {bodyDue && parts.flow.map((id) =>
+                  {parts.flow.map((id) =>
                     parts.details.has(id) ? (
                       <Detail key={id} id={id} title={groupTitle(page, id)}>
                         {block(id)}
@@ -644,7 +632,7 @@ export function ReportPage({
                     </section>
                   )}
                   {railed && <h2 className="report-rail-heading">{t.sourcesAndAttachments}</h2>}
-                  {bodyDue && (parts.sources.length > 0 || dataFiles.length > 0) && (
+                  {(parts.sources.length > 0 || dataFiles.length > 0) && (
                     <section className="report-rail-part">
                       <h2>{t.sources}</h2>
                       {dataFiles.length > 0 && <DataFiles files={dataFiles} />}
@@ -655,7 +643,7 @@ export function ReportPage({
                       ))}
                     </section>
                   )}
-                  {bodyDue && parts.attachments.length > 0 && (
+                  {parts.attachments.length > 0 && (
                     <section className="report-rail-part">
                       <h2>{t.attachments}</h2>
                       {parts.attachments.map((id) => (
@@ -679,7 +667,7 @@ export function ReportPage({
             </article>
           </BriefStateScope>
         )}
-      </div>
+      </ReportEntrance>
     </section>
   );
 }

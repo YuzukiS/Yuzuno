@@ -77,7 +77,8 @@ function displayOrder(data: HomeData, local: string[] | null) {
  * opened from the address (a link, a reload, the browser's Forward), in the
  * entry it came in, which closing turns back into Home's.
  */
-type OpenReport = { link: ReportLink; back: MessageLink | null; from: HTMLElement | null; entry: number; mode: "push" | "replace" };
+/** `at`: when the open was acted on (performance.now()), which its page's entrance is timed from (R-126 M-04). */
+type OpenReport = { link: ReportLink; back: MessageLink | null; from: HTMLElement | null; entry: number; mode: "push" | "replace"; at: number };
 /** Each project's open Agents; in the design specimen, whose Agents belong to no project, the ones it names. */
 function agentsByProject(agents: readonly Agent[], readOnly: boolean) {
   const map = new Map<string, Agent[]>();
@@ -781,7 +782,7 @@ export function Home({
     if (over || mode === "replace") history.replaceState(state, "", address);
     else history.pushState(state, "", address);
     setFading(null);
-    setReport({ link, back: over ? over.back : back, from: over ? over.from : from, entry, mode: over ? over.mode : mode });
+    setReport({ link, back: over ? over.back : back, from: over ? over.from : from, entry, mode: over ? over.mode : mode, at: performance.now() });
   }
   const openReportNow = useRef(openReport);
   openReportNow.current = openReport;
@@ -1322,6 +1323,7 @@ export function Home({
         key={drawnReport.entry}
         leaving={leavingAs}
         held={!!report}
+        openedAt={drawnReport.at}
         link={drawnReport.link}
         historyEpoch={visibleHistoryEpoch}
         back={!!drawnReport.back}
