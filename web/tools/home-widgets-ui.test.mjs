@@ -2464,7 +2464,10 @@ test("R-114 · Settings: step limits Core can't read say so, show code off, and 
   t.after(zh.close);
   const shown = await until(() => zh.document.querySelector(".widget-run-unreadable"), "said", zh);
   assert.equal(words(shown), "保存的多步上限无法读取，所以组件代码已关闭，这里显示的是默认值。检查后保存即可保留。期间暂停的组件仍保持暂停：请在 Home 上逐个恢复。");
-  zh.document.querySelector('.widget-code-switch button[role="switch"]').click();
+  const zhSwitch = zh.document.querySelector('.widget-code-switch button[role="switch"]');
+  zhSwitch.click();
+  // Drawn on before Save is pressed, as a person sees it.
+  await until(() => zhSwitch.getAttribute("aria-checked") === "true", "turned on", zh);
   zh.button("保存多步上限").click();
   await until(() => core.state.runLimitsStored?.version === 9, "saved", zh);
   assert.equal(core.state.runLimitsStored.transforms, "on");
