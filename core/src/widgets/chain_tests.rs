@@ -977,16 +977,33 @@ impl Lab {
 /// The lead's review of #1227 ②, as PR 2-4 reads it (design r2 §4.10, X9):
 /// a spec 2 definition with a transform is drafted and read, and runs only
 /// where transforms may run. Enabled where they could (here, as a later
-/// Core would have before a rollback, or before the platform was closed),
-/// it pauses as failing at its first run (`transforms_off`), sending
-/// nothing, starting nothing and keeping its last good read; no later look
-/// starts it, and resuming or trying it is refused. A transform no Core
-/// keeps (on spec 1, not an object, or with the rest of its definition
-/// refused) is a definition refused as it is: tried again after a minute
-/// (`core_error`), never taken for a later one.
+/// Core would have before a rollback, before the platform was closed, or
+/// before the user turned transforms off), it pauses as failing at its first
+/// run (`transforms_off`), sending nothing, starting nothing and keeping its
+/// last good read; no later look starts it, and resuming or trying it is
+/// refused. A transform no Core keeps (on spec 1, not an object, or with the
+/// rest of its definition refused) is a definition refused as it is: tried
+/// again after a minute (`core_error`), never taken for a later one.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_transform_enabled_where_none_may_run_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
+async fn a_transform_enabled_where_the_platform_is_closed_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
     let lab = lab().await;
+    lab.ws.widgets.set_platform(false);
+    a_transform_enabled_where_none_may_run(lab).await;
+}
+
+/// The same with the platform open and the user's switch off: no runner is
+/// read or started (this lab has none to check).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transform_enabled_where_transforms_are_off_pauses_at_once_sends_nothing_and_keeps_the_last_read() {
+    let lab = lab().await;
+    lab.ws.widgets.set_platform(true);
+    let now = lab.ws.stored(|store| limits::run_limits(&*store.db.read()?)).await.unwrap();
+    let changes = json!({"version": now.version, "transforms": "off"}).as_object().unwrap().clone();
+    assert!(!schedule::save_run_limits(&lab.ws, changes).await.unwrap().transforms_on());
+    a_transform_enabled_where_none_may_run(lab).await;
+}
+
+async fn a_transform_enabled_where_none_may_run(lab: Lab) {
     let transform = json!({"lang": "js", "fields": {"temp": {"path": "/current/temperature_2m"}},
         "code": "function transform({temp}) { return {metrics: [{label: 'Now', value: temp}]}; }"});
     let coded = with(with(chain(), "/transform", transform.clone()), "/display", json!({}));
@@ -1229,6 +1246,7 @@ async fn t6_t8_a_spec_2_version_is_enabled_once_with_the_id_of_a_good_trial_of_i
 #[tokio::test(flavor = "multi_thread")]
 async fn run_limits_are_kept_apart_from_the_limits_and_keep_what_a_later_core_saved() {
     let lab = lab().await;
+    lab.ws.widgets.set_platform(false);
     let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
     let (status, read) = call(&app, "GET", "/api/widgets/run-limits", None).await;
     assert_eq!((status, read), (StatusCode::OK, json!({"version": 0, "maxSteps": 3, "runTimeoutSeconds": 45, "maxRunKiB": 2048,
@@ -1264,6 +1282,116 @@ async fn run_limits_are_kept_apart_from_the_limits_and_keep_what_a_later_core_sa
     assert_eq!(limits["version"], json!(1), "the limits are their own: only this lab's save");
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
     assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "unsupported"}));
+    // Open, the switch kept off is what the list says (no runner is read).
+    lab.ws.widgets.set_platform(true);
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "off"}));
+}
+
+/// Writes `text` as the run limits saved, as a damaged file or another
+/// Core would have.
+async fn store_run_limits(lab: &Lab, text: &str) {
+    let text = text.to_owned();
+    lab.ws.stored(move |store| Ok(store.db.write()?.execute(
+        "INSERT INTO workspace_meta(key,value) VALUES('widgets.runLimits', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [text])?)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_limits_core_cannot_read_turn_transforms_off_and_say_so_until_a_valid_save() {
+    let lab = lab().await;
+    lab.ws.widgets.set_platform(true);
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    let app = &app;
+    let defaults = |version: i64, transforms: &str| json!({"version": version, "maxSteps": 3, "runTimeoutSeconds": 45, "maxRunKiB": 2048,
+        "transforms": transforms, "transformMemoryMiB": 64, "transformDeadlineMs": 500, "transformInputKiB": 1024, "transformOutputKiB": 256});
+    let capability = move || async move { call(app, "GET", "/api/widgets", None).await.1["capabilities"]["transforms"].clone() };
+    // None saved: the defaults, transforms on, nothing to say.
+    let (status, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+    assert_eq!((status, read), (StatusCode::OK, defaults(0, "on")));
+    let on = capability().await;
+    assert_ne!(on, json!("off"));
+    // Saved ones that read, each as saved: on, off, an earlier Core's with no switch (on, as it always read), a later
+    // Core's field beside them.
+    for (text, transforms) in [
+        (r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on"}"#, "on"),
+        (r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"off"}"#, "off"),
+        (r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048}"#, "on"),
+        (r#"{"version":4,"maxSteps":2,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"off","transformCpus":2}"#, "off"),
+    ] {
+        store_run_limits(&lab, text).await;
+        let (_, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+        assert_eq!((read["version"].clone(), read["maxSteps"].clone(), read["transforms"].clone(), read.get(limits::UNREADABLE)),
+            (json!(4), json!(2), json!(transforms), None), "{text}");
+        assert_eq!(capability().await, if transforms == "on" { on.clone() } else { json!("off") }, "{text}");
+    }
+    // Saved ones that don't: not JSON, not an object, a field of another type, a value out of its range with the switch
+    // off or on, a switch this Core has no word for, no version. Each reads as the defaults with transforms off, at the
+    // version saved where that reads, and says so without anything saved (a key pasted in a field included).
+    let secret = "sk-test-RUNLIMITS-5c1e9a07";
+    let pasted = format!(r#"{{"version":6,"maxSteps":"{secret}","runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on"}}"#);
+    for (text, version) in [
+        ("{not json", 0),
+        (r#"[{"version":6,"transforms":"on"}]"#, 0),
+        (pasted.as_str(), 6),
+        (r#"{"version":6,"maxSteps":3,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":true}"#, 6),
+        (r#"{"version":6,"maxSteps":99,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"off"}"#, 6),
+        (r#"{"version":6,"maxSteps":3,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on","transformMemoryMiB":512}"#, 6),
+        (r#"{"version":6,"maxSteps":3,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"auto"}"#, 6),
+        (r#"{"maxSteps":3,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on"}"#, 0),
+    ] {
+        store_run_limits(&lab, text).await;
+        let (status, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+        let mut expected = defaults(version, "off");
+        expected[limits::UNREADABLE] = json!(true);
+        assert_eq!((status, &read), (StatusCode::OK, &expected), "{text}");
+        assert!(!read.to_string().contains(secret), "{text}");
+        assert_eq!(capability().await, json!("off"), "{text}");
+    }
+    // Damaged with a later Core's field beside it, the switch on. Refused saves leave it as it was: an older version, a
+    // value out of range, a field this Core doesn't know.
+    store_run_limits(&lab, r#"{"version":6,"maxSteps":99,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on","transformCpus":2}"#).await;
+    for (body, expected) in [
+        (json!({"version": 5, "maxSteps": 4}), "version_conflict"),
+        (json!({"version": 6, "maxSteps": 6}), "invalid_input"),
+        (json!({"version": 6, "transformCpus": 3}), "invalid_input"),
+    ] {
+        let (_, refused) = call(app, "PUT", "/api/widgets/run-limits", Some(body.clone())).await;
+        assert_eq!(refused["error"], json!(expected), "{body}");
+        let (_, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+        assert_eq!((read["version"].clone(), read["transforms"].clone(), read[limits::UNREADABLE].clone()), (json!(6), json!("off"), json!(true)));
+    }
+    // A save that names no switch reads it as off, and keeps it off: valid again, nothing to say.
+    let (status, saved) = call(app, "PUT", "/api/widgets/run-limits", Some(json!({"version": 6, "maxSteps": 4}))).await;
+    let mut expected = defaults(7, "off");
+    expected["maxSteps"] = json!(4);
+    assert_eq!((status, &saved), (StatusCode::OK, &expected));
+    let (_, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+    assert_eq!(read, saved);
+    let stored: String = lab.ws.stored(|store| Ok(store.db.read()?.query_row(
+        "SELECT value FROM workspace_meta WHERE key='widgets.runLimits'", [], |row| row.get(0))?)).await.unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!((stored["maxSteps"].clone(), stored["transforms"].clone(), stored["transformCpus"].clone()), (json!(4), json!("off"), json!(2)),
+        "valid as saved, a later Core's field kept");
+    assert_eq!(capability().await, json!("off"));
+    // Damaged again, then saved as a page sends what it read: every field, `unreadable` too, the switch turned on. Two
+    // pages that read it at once: the first saves, the second is refused (version_conflict), as for any save.
+    store_run_limits(&lab, "{not json").await;
+    let (_, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+    let mut page = read.clone();
+    page["transforms"] = json!("on");
+    let (status, saved) = call(app, "PUT", "/api/widgets/run-limits", Some(page.clone())).await;
+    assert_eq!((status, saved["version"].clone(), saved["transforms"].clone(), saved.get(limits::UNREADABLE)),
+        (StatusCode::OK, json!(1), json!("on"), None));
+    let (_, refused) = call(app, "PUT", "/api/widgets/run-limits", Some(page)).await;
+    assert_eq!(refused["error"], json!("version_conflict"));
+    let (_, read) = call(app, "GET", "/api/widgets/run-limits", None).await;
+    assert_eq!(read, defaults(1, "on"));
+    assert_eq!(capability().await, on);
+    // A database that can't be read is an error, as ever: not the defaults.
+    let broken = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(limits::read_run_limits(&broken).is_err());
+    assert!(limits::run_limits(&broken).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

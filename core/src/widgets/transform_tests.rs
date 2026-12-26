@@ -3,9 +3,11 @@
 //! confirmed it. A Workspace in a temporary folder; every read goes to a
 //! stand-in on 127.0.0.1 through the test network (fetch.rs `TestNet`), and
 //! a stand-in runner (runner.rs `FakeRunner`) counts each run it starts as a
-//! runner process would be counted. The platform is open only where a test
-//! opens it (`Service::open`, a test's alone). Synthetic hosts, keys and
-//! values only; no model is started.
+//! runner process would be counted. Each lab sets its platform open or
+//! closed itself (`Service::set_platform`, a test's alone), so what a test
+//! of either state asserts holds on Linux, where transforms are open, and on
+//! macOS, where they are not. Synthetic hosts, keys and values only; no
+//! model is started.
 //!
 //! The `real_` tests run the real runner binary, which `cargo test` builds
 //! beside the test binary: the price example (X6), a trial and a run that
@@ -105,8 +107,16 @@ fn prices(n: usize, every: i64) -> Value {
     json!({"prices": (0..n).map(|i| json!([T0 + i as i64 * every, 40_000.0 + i as f64 * 10.0])).collect::<Vec<_>>()})
 }
 
-/// A Workspace whose transforms `runner` runs; with `open`, its platform is open.
+/// A Workspace whose transforms `runner` runs; its platform open with
+/// `open`, else closed, whatever this Core was built for.
 async fn lab_with(open: bool, runner: Option<Arc<dyn Runner>>) -> Lab {
+    lab_of(Some(open), runner).await
+}
+
+/// A Workspace whose transforms `runner` runs; its platform as `platform`
+/// sets it, or, with none, as this Core was built (runner.rs
+/// `TRANSFORM_PLATFORMS`).
+async fn lab_of(platform: Option<bool>, runner: Option<Arc<dyn Runner>>) -> Lab {
     let dir = tempfile::tempdir().unwrap();
     let replies = Arc::new(Mutex::new(BTreeMap::from([
         (CHART.to_owned(), Reply::Ok(prices(168, HOUR))),
@@ -126,7 +136,9 @@ async fn lab_with(open: bool, runner: Option<Arc<dyn Runner>>) -> Lab {
     let ws = Workspace::new(dir.path().join("data"), dir.path().display().to_string(), "unused-codex".into()).unwrap();
     ws.widgets.hold.store(true, Ordering::SeqCst);
     *ws.widgets.test.lock().unwrap() = Some(net(&server));
-    ws.widgets.open.store(open, Ordering::SeqCst);
+    if let Some(open) = platform {
+        ws.widgets.set_platform(open);
+    }
     let fake = Arc::new(FakeRunner::answering([]));
     ws.widgets.use_runner(runner.unwrap_or_else(|| fake.clone()));
     let lab = Lab { _dir: dir, ws, server, replies, fake };
@@ -136,7 +148,8 @@ async fn lab_with(open: bool, runner: Option<Arc<dyn Runner>>) -> Lab {
     lab
 }
 
-/// Transforms closed, as on every platform of this Core.
+/// Transforms closed, as on a platform not open to them (macOS) or a Core
+/// rolled back to a build that opens none.
 async fn closed() -> Lab {
     lab_with(false, None).await
 }
@@ -476,7 +489,7 @@ async fn x10_capabilities_say_why_no_transform_runs_in_the_order_the_design_give
     lab.run_limits(json!({"transforms": "off"})).await;
     assert_eq!(transforms().await, "unsupported");
     assert_eq!(lab.fake.checks.load(Ordering::SeqCst), 0, "a platform not open reads no runner");
-    lab.ws.widgets.open.store(true, Ordering::SeqCst);
+    lab.ws.widgets.set_platform(true);
     assert_eq!(transforms().await, "off");
     lab.run_limits(json!({"transforms": "on"})).await;
     *lab.fake.ready.lock().unwrap() = Err(Failure::Missing("not there".into()));
@@ -488,6 +501,31 @@ async fn x10_capabilities_say_why_no_transform_runs_in_the_order_the_design_give
     *lab.fake.ready.lock().unwrap() = Ok(());
     assert_eq!(transforms().await, "ready");
     assert_eq!(lab.fake.launched(), 0, "reading the capability starts nothing");
+    // Closed again (a build that opens none, or a rollback): unsupported
+    // whatever the switch, and the runner is read no more.
+    let checks = lab.fake.checks.load(Ordering::SeqCst);
+    lab.ws.widgets.set_platform(false);
+    assert_eq!(transforms().await, "unsupported");
+    lab.run_limits(json!({"transforms": "off"})).await;
+    assert_eq!(transforms().await, "unsupported");
+    assert_eq!(lab.fake.checks.load(Ordering::SeqCst), checks, "a platform closed again reads no runner");
+}
+
+/// The platform as this Core was built (runner.rs `TRANSFORM_PLATFORMS`,
+/// PR 2-5): open on Linux x86_64, where the capability goes on to the
+/// user's switch and the runner, and closed on every other platform, where
+/// it reads neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn x10_a_core_as_built_runs_transforms_on_linux_x86_64_alone() {
+    let lab = lab_of(None, None).await;
+    let linux = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+    let read = schedule::capability(&lab.ws).await;
+    assert_eq!((read, lab.fake.checks.load(Ordering::SeqCst)),
+        if linux { (transform::Capability::Ready, 1) } else { (transform::Capability::Unsupported, 0) });
+    lab.run_limits(json!({"transforms": "off"})).await;
+    assert_eq!(schedule::capability(&lab.ws).await, if linux { transform::Capability::Off } else { transform::Capability::Unsupported });
+    assert_eq!((lab.fake.checks.load(Ordering::SeqCst), lab.fake.launched()), (u64::from(linux), 0), "the switch off reads no runner");
+    record("x10_as_built", json!({"os": std::env::consts::OS, "arch": std::env::consts::ARCH, "open": linux}));
 }
 
 // ---- X9: no platform open, or the switch off: nothing is sent or started.
@@ -607,6 +645,175 @@ async fn x9_transforms_turned_off_while_a_trial_reads_start_no_runner_for_it() {
     assert_eq!((tried.error.as_deref(), tried.trial_id.as_deref(), tried.snapshot.as_ref()), (Some("transforms_off"), None, None), "{tried:?}");
     assert_eq!((lab.requests(), lab.fake.launched()), (1, 0), "its read alone");
     record("x9_off_during_trial", json!({"requests": lab.requests(), "launched": lab.fake.launched(), "error": tried.error}));
+}
+
+// ---- Widgets with no code, whatever the state of transforms (design r2 §4.10, §6).
+
+/// A spec 1 widget on the same host, a definition from before spec 2: a
+/// request of its own (another query than `plain`'s), so that neither
+/// shares the other's read.
+fn plain_one() -> Value {
+    json!({"spec": 1, "title": "Coin now, spec 1", "intervalMinutes": 15, "size": "small",
+        "source": {"type": "http", "url": "https://prices.example.test/v3/simple/price?ids=coin&vs=eur", "headers": {},
+            "secretHeaders": {"x-api-key": "prices-key"}},
+        "display": {"metrics": [{"label": "Now", "path": "/coin/usd", "unit": "$"}]}})
+}
+
+/// The runner as a state's check finds it.
+#[derive(Clone, Copy, Debug)]
+enum Found {
+    Ready,
+    Missing,
+    Untrusted,
+}
+
+/// Each state a Core can be in for transforms: its platform closed or open,
+/// the user's switch, the runner, and what the list says of it. In each a
+/// spec 1 widget and a spec 2 widget with no code are tried, enabled, run,
+/// refreshed, paused and resumed as ever, reading their source and starting
+/// no runner; a version with code beside them runs only where the list says
+/// `ready`, and elsewhere pauses at its first run with the state's code.
+#[tokio::test(flavor = "multi_thread")]
+async fn widgets_without_code_run_alike_whether_the_platform_is_open_or_closed_the_switch_on_or_off() {
+    let states = [
+        (false, "on", Found::Ready, "unsupported", Some("transforms_off")),
+        (false, "off", Found::Ready, "unsupported", Some("transforms_off")),
+        (true, "off", Found::Ready, "off", Some("transforms_off")),
+        (true, "on", Found::Missing, "missing", Some("runner_missing")),
+        (true, "on", Found::Untrusted, "untrusted", Some("runner_untrusted")),
+        (true, "on", Found::Ready, "ready", None),
+    ];
+    let mut seen = Vec::new();
+    for (open, switch, found, listed_as, paused_as) in states {
+        let state = format!("open {open}, switch {switch}, runner {found:?}");
+        let lab = lab_with(open, None).await;
+        let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+        lab.run_limits(json!({"transforms": switch})).await;
+        *lab.fake.ready.lock().unwrap() = match found {
+            Found::Ready => Ok(()),
+            Found::Missing => Err(Failure::Missing("not there".into())),
+            Found::Untrusted => Err(Failure::Untrusted("other bytes".into())),
+        };
+        let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+        assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": listed_as}), "{state}");
+        // Spec 2 with no code: tried, and enabled with its trial's ID.
+        let two = lab.draft(plain()).await;
+        let tried = lab.try_now(&two, 1).await.unwrap();
+        assert!(tried.ok && tried.error.is_none() && tried.trial_id.is_some(), "{state}: {tried:?}");
+        lab.enable(&two, 1).await.unwrap();
+        // Spec 1: tried without a body, as an older page does, and enabled with its four fields.
+        let one = lab.draft(plain_one()).await;
+        let tried = schedule::trial(&lab.ws, &one, 1, None).await.unwrap();
+        assert!(tried.ok && tried.error.is_none(), "{state}: {tried:?}");
+        let offer = lab.offer(&one, 1).await;
+        schedule::enable(&lab.ws, &one, 1, offer.hash, offer.targets, offer.account, None, None).await.unwrap();
+        // A version with code beside them, enabled as a Core where it ran would have.
+        let coded_id = lab.draft(coded()).await;
+        lab.granted(&coded_id, 1).await;
+        lab.fake.answer([Ok(output(1.0))]);
+        let (sent, launched) = (lab.requests(), lab.fake.launched());
+        let now = Utc::now();
+        assert_eq!(lab.run(now).await.len(), 3, "{state}");
+        for id in [&two, &one] {
+            let widget = lab.widget(id).await;
+            assert_eq!((widget.state, widget.last_error.as_deref()), (State::Active, None), "{state}");
+            assert!(lab.snapshot(id).await.is_some(), "{state}");
+        }
+        let coded_widget = lab.widget(&coded_id).await;
+        match paused_as {
+            Some(code) => {
+                assert_eq!((coded_widget.state, coded_widget.paused, coded_widget.last_error.as_deref()),
+                    (State::Paused, Some(Paused::Failing), Some(code)), "{state}");
+                assert!(lab.snapshot(&coded_id).await.is_none(), "{state}");
+            }
+            None => {
+                assert_eq!((coded_widget.state, lab.history(&coded_id).await), (State::Active, vec![1.0]), "{state}");
+            }
+        }
+        let runs_code = paused_as.is_none();
+        assert_eq!(lab.requests() - sent, 2 + usize::from(runs_code), "{state}: one read each, the code's only where it runs");
+        assert_eq!(lab.fake.launched() - launched, usize::from(runs_code), "{state}: a runner only for the code that runs");
+        // Refreshed, paused and resumed by the user, as ever.
+        for id in [&two, &one] {
+            let before = lab.requests();
+            schedule::refresh_now(&lab.ws, id).await.unwrap();
+            lab.settle(id).await;
+            assert_eq!(lab.requests(), before + 1, "{state}");
+            assert!(schedule::pause(&lab.ws, id).await.unwrap(), "{state}");
+            assert!(schedule::resume(&lab.ws, id).await.unwrap(), "{state}");
+            let widget = lab.widget(id).await;
+            assert_eq!((widget.state, widget.last_error.as_deref()), (State::Active, None), "{state}");
+        }
+        assert_eq!(lab.fake.launched() - launched, usize::from(runs_code), "{state}: no runner for a widget with no code");
+        seen.push(json!({"open": open, "switch": switch, "runner": format!("{found:?}"), "listed": listed_as,
+            "codeReads": usize::from(runs_code), "plainReads": 4, "launched": lab.fake.launched() - launched}));
+    }
+    record("plain_in_every_state", json!({"states": seen}));
+}
+
+/// Writes `text` as the run limits saved, as a damaged file or another
+/// Core would have.
+async fn store_run_limits(lab: &Lab, text: &str) {
+    let text = text.to_owned();
+    lab.ws.stored(move |store| Ok(store.db.write()?.execute(
+        "INSERT INTO workspace_meta(key,value) VALUES('widgets.runLimits', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [text])?)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_limits_core_cannot_read_pause_code_alone_and_resume_none_when_saved_again() {
+    let lab = open().await;
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    lab.fake.answer([Ok(output(1.0))]);
+    let coded_id = lab.draft(coded()).await;
+    lab.enable(&coded_id, 1).await.unwrap();
+    let two = lab.draft(plain()).await;
+    lab.enable(&two, 1).await.unwrap();
+    let one = lab.draft(plain_one()).await;
+    schedule::trial(&lab.ws, &one, 1, None).await.unwrap();
+    let offer = lab.offer(&one, 1).await;
+    schedule::enable(&lab.ws, &one, 1, offer.hash, offer.targets, offer.account, None, None).await.unwrap();
+    assert_eq!(lab.fake.launched(), 1, "its trial");
+    // Saved with the switch on, then damaged: a value out of its range, the switch still saying on.
+    lab.run_limits(json!({"transforms": "on"})).await;
+    store_run_limits(&lab, r#"{"version":1,"maxSteps":99,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on"}"#).await;
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("off"));
+    // Its next run reads nothing and starts no runner: it pauses as failing, keeping what it had. The widgets with no
+    // code read as ever.
+    let (sent, launched) = (lab.requests(), lab.fake.launched());
+    let now = Utc::now();
+    assert_eq!(lab.run(now).await.len(), 3);
+    let widget = lab.widget(&coded_id).await;
+    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Failing), Some("transforms_off")));
+    for id in [&two, &one] {
+        let widget = lab.widget(id).await;
+        assert_eq!((widget.state, widget.last_error.as_deref()), (State::Active, None));
+        assert!(lab.snapshot(id).await.is_some());
+    }
+    assert_eq!((lab.requests() - sent, lab.fake.launched() - launched), (2, 0), "the plain widgets' reads alone, no runner");
+    let refused = lab.try_now(&coded_id, 1).await.unwrap_err();
+    assert_eq!(code(&refused), "transforms_off");
+    assert_eq!(code(&schedule::resume(&lab.ws, &coded_id).await.unwrap_err()), "transforms_off");
+    // A save that names no switch makes them valid again with it off.
+    let saved = lab.run_limits(json!({"maxSteps": 2})).await;
+    assert_eq!((saved.version, saved.max_steps, saved.transforms_on()), (2, 2, false));
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("off"));
+    // On again: code may run, but the widget paused meanwhile stays paused until the user resumes it.
+    lab.run_limits(json!({"transforms": "on"})).await;
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("ready"));
+    assert_eq!(lab.widget(&coded_id).await.state, State::Paused);
+    assert!(lab.run(now + Span::minutes(15)).await.iter().all(|run| run.widget_id != coded_id));
+    assert_eq!(lab.fake.launched(), launched);
+    assert!(schedule::resume(&lab.ws, &coded_id).await.unwrap());
+    lab.fake.answer([Ok(output(2.0))]);
+    lab.run(Utc::now()).await;
+    assert_eq!((lab.widget(&coded_id).await.state, lab.history(&coded_id).await), (State::Active, vec![2.0]));
+    assert_eq!(lab.fake.launched(), launched + 1);
+    record("run_limits_unreadable", json!({"pausedAs": "transforms_off", "plainReads": 2, "launchedWhileUnreadable": 0,
+        "resumedBySave": false, "launchedAfterResume": 1}));
 }
 
 // ---- T9–T12: a trial runs code once, as the user confirmed it.

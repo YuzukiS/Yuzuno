@@ -22,11 +22,11 @@
 //!   permanent; `transforms_off` (`Closed`) pauses at once. A detail is for a
 //!   trial alone, redacted and at most 200 characters.
 //! - **Whether one may run** (§4.10, `Capability`): this Core's platform is
-//!   open (runner.rs `TRANSFORM_PLATFORMS`, empty), the user's switch is on
-//!   (limits.rs `RunLimits::transforms`), and the runner is there with its
-//!   trusted bytes, checked in that order; the first that fails is the
-//!   answer. A platform that is not open checks nothing further, so it never
-//!   reads the runner's file.
+//!   open (runner.rs `TRANSFORM_PLATFORMS`: Linux x86_64 alone), the user's
+//!   switch is on (limits.rs `RunLimits::transforms`), and the runner is
+//!   there with its trusted bytes, checked in that order; the first that
+//!   fails is the answer. A platform that is not open checks nothing
+//!   further, so it never reads the runner's file.
 use super::{
     chain::Values,
     map::{self, Mapped, MAX_POINTS, MAX_X_TEXT},

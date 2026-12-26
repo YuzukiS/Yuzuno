@@ -297,8 +297,16 @@ async fn put_limits(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
     Ok(Json(json!(saved)))
 }
 
+/// The run limits as they hold, and `unreadable: true` beside them while
+/// the saved ones cannot be read (limits.rs `read_run_limits`): the page
+/// says so, without what was saved, until a valid save.
 async fn get_run_limits(State(ws): State<Arc<Workspace>>) -> Answer {
-    Ok(Json(json!(ws.stored(|store| limits::run_limits(&*store.db.read()?)).await?)))
+    let read = ws.stored(|store| limits::read_run_limits(&*store.db.read()?)).await?;
+    let mut answer = json!(read.limits);
+    if read.unreadable {
+        answer[limits::UNREADABLE] = json!(true);
+    }
+    Ok(Json(answer))
 }
 
 /// The run limits a page changes: the version it read and the fields it

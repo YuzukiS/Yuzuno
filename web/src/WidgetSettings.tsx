@@ -127,6 +127,7 @@ const text = strings(
     runLimitsHelp: "They hold for each run and each trial of a widget that reads in steps. Lowering one stops nothing already on: a run that goes past it fails and says why.",
     runSave: "Save step limits",
     runConflict: "The step limits changed meanwhile and were read again. Save again to apply yours.",
+    runUnreadable: "The saved step limits couldn't be read, so widgets' code is off and the defaults are shown. Check them and save to keep them. Widgets paused meanwhile stay paused: resume each on Home.",
     runLabel: { maxSteps: "Steps in a run", runTimeoutSeconds: "Run timeout", maxRunKiB: "Answers in a run" } as Record<RunLimitName, string>,
     runHelp: {
       maxSteps: "Requests one run makes at most, its source included. A version with more steps fails without sending any.",
@@ -209,6 +210,7 @@ const text = strings(
     runLimitsHelp: "对分步读取的组件每次运行和试读生效。调低不会停掉已经开启的：超出上限的那次运行会失败并说明原因。",
     runSave: "保存多步上限",
     runConflict: "多步上限已被更改，已重新读取。再次保存以应用你的值。",
+    runUnreadable: "保存的多步上限无法读取，所以组件代码已关闭，这里显示的是默认值。检查后保存即可保留。期间暂停的组件仍保持暂停：请在 Home 上逐个恢复。",
     runLabel: { maxSteps: "每次运行的步骤", runTimeoutSeconds: "单次运行超时", maxRunKiB: "单次运行的回答总量" },
     runHelp: {
       maxSteps: "一次运行最多发出的请求数，含最后的数据源。步骤更多的版本不发任何请求就失败。",
@@ -540,7 +542,9 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
   }, [active, reads, again]);
 
   const limits = read.status === "ready" ? read.limits : null;
-  const changed = !!limits && !!draft && !sameRunLimits(draft, limits);
+  // Saved ones Core couldn't read (limits.rs `read_run_limits`): the defaults, code off, until saved as they are or changed.
+  const unreadable = limits?.unreadable === true;
+  const changed = !!limits && !!draft && (unreadable || !sameRunLimits(draft, limits));
   const code = codeLimits(limits);
   const valid = !!draft && RUN_LIMIT_NAMES.every((name) => inRange(draft[name], RUN_LIMIT_RANGES[name]))
     && (!code || (CODE_LIMIT_NAMES.every((name) => inRange(draft[name], CODE_LIMIT_RANGES[name]))
@@ -551,8 +555,10 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
     setSaving(true);
     setError("");
     try {
-      // Every field as read, a later Core's included, with the user's values and the version they were read at.
-      const saved = await saveRunLimits({ ...limits, ...Object.fromEntries(setNames(limits).map((name) => [name, draft[name]])), version: limits.version });
+      // Every field as read, a later Core's included, with the user's values and the version they were read at; not
+      // whether Core could read them.
+      const { unreadable: _unreadable, ...fields } = limits;
+      const saved = await saveRunLimits({ ...fields, ...Object.fromEntries(setNames(limits).map((name) => [name, draft[name]])), version: limits.version });
       setRead({ status: "ready", limits: saved });
       setDraft(saved);
       setDone(true);
@@ -603,6 +609,8 @@ function RunLimitsGroup({ active, reads, t, w, transforms }: { active: boolean; 
           <span className="settings-row-help">{t.runLimitsHelp}</span>
         </span>
       </div>
+      {/* Why code is off: the saved limits couldn't be read. Said without what was saved, until a save. */}
+      {unreadable && <p className="inline-error widget-run-unreadable" role="status">{t.runUnreadable}</p>}
       {/* Why the last save didn't take, under the group's name: in view after Save, wherever it was pressed. Each change
           below is made to the draft as it is then, so two made before the page draws again both stand. */}
       {error && <p key={failures} ref={errorLine} className="inline-error widget-run-error" role="alert">{error}</p>}

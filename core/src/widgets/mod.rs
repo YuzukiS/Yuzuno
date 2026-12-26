@@ -26,7 +26,8 @@
 //! (runner.rs). PR 2-4 lets a spec 2 definition carry a transform
 //! (transform.rs): drafted and shown with its code, tried only with the
 //! user's confirmation of that very code, and run with the fields it names
-//! alone. Transforms are open on no platform, so none is tried or run.
+//! alone. PR 2-5 opens transforms on Linux x86_64 alone; elsewhere none is
+//! tried or run.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant

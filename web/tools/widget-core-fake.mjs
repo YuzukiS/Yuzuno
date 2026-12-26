@@ -225,8 +225,10 @@ function fromOutput(output, previous = null) {
  * (`runCode.sha256`), in Core's order; enable and resume refuse a version that runs code while none can run, before a
  * trial's ID is taken; a run of one pauses as failing, sending nothing and keeping its snapshot; and the run limits
  * take a partial update, the switch and code's limits included, turning it off pausing every widget that runs code.
- * Nothing here runs the code: `outputs` (widget id → output | {fail, detail?} | (answer) => either) is what its
- * runner would have returned.
+ * `runLimitsUnreadable` (null, or the version saved where it reads) stands for saved run limits Core can't read
+ * (limits.rs `read_run_limits`, YN-296 2-5): the defaults with the switch off and `unreadable: true`, until a valid
+ * save; a save lets `unreadable` be. Nothing here runs the code: `outputs` (widget id → output | {fail, detail?} |
+ * (answer) => either) is what its runner would have returned.
  */
 export function widgetCore({ clock = () => Date.now(), specs = [1], code = false } = {}) {
   const state = {
@@ -256,6 +258,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     platform: "unsupported",
     runner: "ok",
     outputs: new Map(),
+    runLimitsUnreadable: null,
   };
   const now = () => clock();
   const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec && !state.code);
@@ -487,6 +490,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   /** limits.rs `run_limits`: the fields this Core knows of what is saved, or the defaults. */
   function runLimits() {
     if (state.code) {
+      // Saved ones it can't read: the defaults, the switch off, and said (limits.rs `read_run_limits`).
+      if (state.runLimitsUnreadable !== null) {
+        return { version: state.runLimitsUnreadable, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048, ...CODE_LIMIT_DEFAULTS, transforms: "off",
+          unreadable: true };
+      }
       // limits.rs `run_limits` of PR 2-4: every field, each saved one over its default.
       return { version: 0, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048, ...CODE_LIMIT_DEFAULTS, ...(state.runLimitsStored ?? {}) };
     }
@@ -622,7 +630,9 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     ["PUT", /^\/widgets\/run-limits$/, (_m, body) => {
       if (!chains()) return { status: 404, body: { error: "", message: "no route" }, missing: true };
       if (state.code) {
-        // PR 2-4's `put_run_limits`: the version read, and only the fields given change; none unknown.
+        // PR 2-4's `put_run_limits`: the version read, and only the fields given change; none unknown. `unreadable`, as
+        // a page read it, is let be.
+        body = Object.fromEntries(Object.entries(body ?? {}).filter(([name]) => name !== "unreadable"));
         const known = ["version", ...Object.keys(RUN_LIMIT_RANGES), "transforms", ...Object.keys(CODE_LIMIT_RANGES)];
         const names = Object.keys(body ?? {});
         if (!names.includes("version") || !names.every((name) => known.includes(name))) {
@@ -639,7 +649,9 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         }
         if ("transforms" in body && body.transforms !== "on" && body.transforms !== "off") return refused(400, "invalid_input", "transforms is on or off");
         const wasOn = current.transforms === "on";
-        state.runLimitsStored = { ...(state.runLimitsStored ?? {}), ...body, version: current.version + 1 };
+        const { unreadable: _unreadable, ...holding } = current;
+        state.runLimitsStored = { ...(state.runLimitsUnreadable !== null ? holding : state.runLimitsStored ?? {}), ...body, version: current.version + 1 };
+        state.runLimitsUnreadable = null;
         state.runLimitsPuts = [...(state.runLimitsPuts ?? []), body];
         if (wasOn && runLimits().transforms === "off") {
           // Turned off: every enabled widget that runs code pauses at once as failing, keeping its snapshot; chains go on.
