@@ -2818,6 +2818,12 @@ p {
   cursor: pointer;
   color: var(--accent-ink, #786637);
 }
+/* Allow once in an approval card (A-02, R-126): darker words on the same gold, 5.7:1 at rest and 5.1:1 hovered in
+   garden light, where the app-wide primary button's read 3.7:1 and 3.3:1. Only here: the primary button elsewhere keeps
+   its own. Dark and the other palettes keep the button ink they set (appearance.css), whose selectors weigh more. */
+.pending-card .primary-button {
+  color: #574a20;
+}
 .mono-small {
   font-family: "SFMono-Regular", Consolas, monospace;
   font-size: calc(9px + var(--font-adjust, 3px)) !important;
