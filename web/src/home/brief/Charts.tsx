@@ -351,18 +351,21 @@ function DataTable({ kind, props, series }: { kind: Kind; props: ChartProps; ser
 
 /**
  * Whether a chart may draw its plot now, and the size to draw it at first (R-126 M-04). A chart on a report page that is
- * entering holds its plot until the entrance ends (PlotsDue); then it is drawn at once at its box's size, measured
- * before that frame, so the box goes from saying it is loading to the chart in one frame, never blank between. Its data
- * is read meanwhile as ever. Anywhere else, and once the page is in, a chart draws as it mounts.
+ * entering holds its plot until the entrance ends (PlotsDue); anywhere else, and once the page is in, it draws as its
+ * points are there. Its data is read meanwhile as ever. Its box is measured just before the frame it first draws in
+ * (`ready`: it has points), and the chart drawn at that size, so the box goes from saying it is loading to the chart in
+ * one frame, never blank between, as it would be while the chart measured itself. The width is read as the chart reads
+ * it once drawn (ResponsiveContainer: its box's width, rounded), so it is not drawn again at another.
  */
-function usePlotDue(plot: RefObject<HTMLDivElement | null>, height: number) {
+function usePlotDue(plot: RefObject<HTMLDivElement | null>, height: number, ready: boolean) {
   const due = useContext(PlotsDue);
-  const [held] = useState(!due);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   useLayoutEffect(() => {
-    if (due && held && !size) setSize({ width: plot.current?.clientWidth ?? 0, height });
-  }, [due, held, size, height, plot]);
-  return { draw: due && (!held || size !== null), initial: size && size.width > 0 ? size : undefined };
+    if (due && ready && !size) setSize({ width: Math.round(plot.current?.getBoundingClientRect().width ?? 0), height });
+    // Its points gone (read anew, or an error): measured again before it draws again.
+    else if (!ready && size) setSize(null);
+  }, [due, ready, size, height, plot]);
+  return { draw: due && size !== null, initial: size && size.width > 0 ? size : undefined };
 }
 
 function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
@@ -374,7 +377,6 @@ function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
   const mini = kind === "line" && density === "low";
   const height = mini ? MINI_CHART_HEIGHT : CHART_HEIGHT;
   const plot = useRef<HTMLDivElement>(null);
-  const due = usePlotDue(plot, height);
   // The legend comes from the chart's own declaration, so its height is
   // known before attachment data arrives.
   const names = (props.series ?? props.data?.series ?? []).map((item) => item.name);
@@ -382,6 +384,7 @@ function BriefChart({ kind, props }: { kind: Kind; props: Placed }) {
     ? section.attachments.find((item) => item.name === props.data!.attachment)
     : undefined;
   const points = series.reduce((sum, item) => sum + item.points.length, 0);
+  const due = usePlotDue(plot, height, !error && points > 0);
   // Its data on its way, or its plot held while the report it is on enters: the box keeps its size and says so.
   const waiting = !error && ((loading && !points) || (points > 0 && !due.draw));
   return (
