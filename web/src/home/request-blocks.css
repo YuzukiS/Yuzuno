@@ -446,8 +446,11 @@
     padding-bottom: 6px;
     background: var(--home-surface);
   }
-  .request-block :is(a[href], button, input, select, textarea, [tabindex]) {
-    scroll-margin-top: 3.5em;
+  /* What the focus brings into sight stops 2px below the stuck head, whose height the block keeps (RequestBlocks.tsx,
+     --request-head-size), the view's 8px scroll padding taken off; what is already below it stays where it is, so a
+     press on the conversation's toggle moves nothing as it closes. The head's own controls are in sight with it. */
+  .request-block > :not(.request-block-head) :is(a[href], button, input, select, textarea, [tabindex]) {
+    scroll-margin-top: calc(var(--request-head-size, 3.5em) - 6px);
   }
 }
 .request-thread > li {

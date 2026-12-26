@@ -4,8 +4,9 @@
 // over it counts against it; the conversation's box under none of them and inside what the view shows. In a short
 // window (720 × 450 at DPR 2, a 200 % zoom) the block's row of ways in stays with it under its sticky head; at 1440 and
 // on a 390 px phone the head itself. Normal and reduced motion; opened by a press and with Enter; its image coming in
-// late; the user's wheel in the middle of the landing (the page stays, nothing is left listening); closed again (its
-// head and the toggle stay put on every frame). The text keeps its size and every line is still there.
+// late; the user's wheel in the middle of the landing (the page stays, nothing is left listening); Shift+Tab back up to a
+// control under the stuck head (it comes out from under it, seen whole); closed again (its head and the toggle stay
+// put on every frame). The text keeps its size and every line is still there.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-thread-room-check.mjs
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
@@ -288,6 +289,39 @@ try {
       await p.waitForTimeout(3600);
       const later = await takeOver(p);
       ok(`${viewName} interrupted: none left on the conversation`, later.thread === "0,0,0,0", later);
+    } finally { await context.close(); }
+  }
+  // The keyboard back up from the conversation, its row of ways in scrolled under the stuck head: the control the focus
+  // lands on comes out from under it, seen whole.
+  for (const reduced of [false, true]) {
+    const name = `short${reduced ? "-reduced" : ""} Shift+Tab`;
+    const { context, page: p, view } = await page("short", reduced);
+    try {
+      await openThread(p, view, "press");
+      await p.waitForTimeout(1200);
+      await p.evaluate(() => { document.querySelector(".home-view").scrollTop += 70; });
+      await p.waitForTimeout(300);
+      const under = await p.evaluate(() => {
+        const b = document.querySelector('[data-request-block="87"]');
+        const head = b.querySelector(":scope > .request-block-head").getBoundingClientRect();
+        const foot = b.querySelector(":scope > .request-block-foot").getBoundingClientRect();
+        return foot.bottom <= head.bottom + 1;
+      });
+      await p.keyboard.press("Shift+Tab");
+      await p.waitForTimeout(reduced ? 300 : 700);
+      const f = await p.evaluate(() => {
+        const el = document.activeElement, b = document.querySelector('[data-request-block="87"]');
+        const r = el.getBoundingClientRect();
+        let hit = 0;
+        for (let i = 0; i < 5; i++) for (let j = 0; j < 3; j++) {
+          const t = document.elementFromPoint(r.x + ((i + 0.5) / 5) * r.width, r.y + ((j + 0.5) / 3) * r.height);
+          if (t && (t === el || el.contains(t))) hit++;
+        }
+        const head = b.querySelector(":scope > .request-block-head").getBoundingClientRect();
+        return { on: el.className || el.tagName, inBlock: b.contains(el) && !b.querySelector(":scope > .request-block-head").contains(el), seen: hit / 15, top: r.top, headBottom: head.bottom };
+      });
+      ok(`${name}: the row was under the head before`, under, under);
+      ok(`${name}: the control it lands on comes out from under the head, seen whole`, f.inBlock && f.seen === 1 && f.top >= f.headBottom, f);
     } finally { await context.close(); }
   }
   // Closed again: its head and the toggle pressed stay where they are on every frame.

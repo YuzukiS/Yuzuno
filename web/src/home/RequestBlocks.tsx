@@ -719,6 +719,17 @@ export function RequestBlockView({
   // Opened and closed as a fold (R-126 M-01, M-02): drawn while it closes, what is above it staying where it was.
   const body = useRef<HTMLDivElement>(null);
   const fold = useBodyFold(open, body);
+  // Its head's height, kept on the block for a short window, where the head stays stuck over it (request-blocks.css,
+  // R-126 P-02): what the focus brings into sight stops just below the head, and what is already below it stays put.
+  const head = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const element = head.current;
+    const article = element?.parentElement;
+    if (!element || !article || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => article.style.setProperty("--request-head-size", `${element.offsetHeight}px`));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   // The jump its conversation landed last: once each, however often the view is shown again.
   const landed = useRef(0);
   // Its foot's ways in: each unfolds the block at its view; the one shown folds it again.
@@ -902,7 +913,7 @@ export function RequestBlockView({
       data-open={open ? "" : undefined}
       tabIndex={-1}
     >
-      <header className="request-block-head">
+      <header ref={head} className="request-block-head">
         {dated ? <Updated at={updated} created={request.createdAt}>{number}</Updated> : number}
         <button type="button" className="request-block-title" data-untitled={request.title ? undefined : ""} aria-expanded={open} onClick={onToggle}>
           {title}
