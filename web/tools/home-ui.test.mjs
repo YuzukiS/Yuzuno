@@ -5148,10 +5148,10 @@ test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out 
 test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
   const p = await mount({ open: "p-app" });
   try {
-    const opener = () => card(p, "p-app", "notes")?.querySelector(".home-report-open") ?? null;
-    await waitFor(() => opener(), "the notes card's Open on its page");
+    const opener = () => card(p, "p-app", "notes/review")?.querySelector(".home-report-open") ?? null;
+    await waitFor(() => opener(), "the review notes card's Open on its page");
     opener().focus();
-    await openReport(p, "p-app", "notes");
+    await openReport(p, "p-app", "notes/review");
     const back = p.doc.querySelector(".home-report .report-back");
     back.focus();
     back.click();
