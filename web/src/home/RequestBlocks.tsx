@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
+import { useContext, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactElement, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, LoaderCircle, MessageSquare, Send } from "lucide-react";
 import { strings, useLanguage } from "../i18n";
 import { MessageContent } from "../MessageContent";
@@ -507,6 +507,9 @@ function FactLines({ fact, own, settle, settledAt, closed, reply }: {
  * resolved and asked again under its key gives way to the new one and is an Answered line again, never a second
  * card beside it. `asks` are every Ask on the page, read first so that this holds whichever block is drawn first.
  * An older Core names no identity: then only a live entry is held, by its key.
+ *
+ * The answer is one function for the whole visit, as what it reads is the visit's, so that what it is given to (a
+ * card's memo, Other's) sees no change when nothing did (R-126 M-04).
  */
 export function useAsksUpFront(asks: readonly Section[]) {
   const sizes = useContext(DeckSizes);
@@ -514,18 +517,23 @@ export function useAsksUpFront(asks: readonly Section[]) {
   const shown = useRef({ visit, latest: new Map<string, string>() });
   if (shown.current.visit !== visit) shown.current = { visit, latest: new Map() };
   const { latest } = shown.current;
-  const identity = (section: Section) => (section.id === undefined ? `k:${section.key}` : `i:${section.id}`);
-  for (const ask of asks) if (openAsk(ask)) latest.set(ask.key, identity(ask));
-  return (section: Section) => {
-    // An Ask, or a report's check (R-107).
-    if (section.kind !== "ask" && !section.ask?.check) return false;
-    if (openAsk(section)) {
-      latest.set(section.key, identity(section));
-      return true;
-    }
-    return latest.get(section.key) === identity(section) && (section.id !== undefined || !section.history);
-  };
+  for (const ask of asks) if (openAsk(ask)) latest.set(ask.key, askIdentity(ask));
+  return useMemo(
+    () => (section: Section) => {
+      // An Ask, or a report's check (R-107).
+      if (section.kind !== "ask" && !section.ask?.check) return false;
+      if (openAsk(section)) {
+        latest.set(section.key, askIdentity(section));
+        return true;
+      }
+      return latest.get(section.key) === askIdentity(section) && (section.id !== undefined || !section.history);
+    },
+    [latest],
+  );
 }
+
+/** Home's identity for an Ask (useAsksUpFront): its section's id, or its key where an older Core names none. */
+const askIdentity = (section: Section) => (section.id === undefined ? `k:${section.key}` : `i:${section.id}`);
 
 /**
  * An Ask of the task answered before this visit (YN-223): one compact line, the question and the reply; opened, by

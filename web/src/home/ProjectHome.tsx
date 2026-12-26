@@ -695,7 +695,20 @@ export function ProjectHome({
     }
   }
   const links = useMessageLinks();
-  const onReport: OpenDeliveredReport = (link) => links?.openReport({ workspaceId, projectId: id, ...link });
+  // What the cards are given to act with, the same from one draw of the page to the next while what they act on is,
+  // so a card whose section is unchanged is not drawn again when the page is: as a report opens over it (R-126 M-04).
+  const onReport = useCallback<OpenDeliveredReport>(
+    (link) => links?.openReport({ workspaceId, projectId: id, ...link }),
+    [links, workspaceId, id],
+  );
+  const seenHere = useCallback((marks: SeenMark[]) => onSeen(id, marks), [onSeen, id]);
+  const notice = useCallback(
+    (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined),
+    [arrival],
+  );
+  // A decision's report, live among the Project's cards or its team's (R-107): read for its version where the decision
+  // is drawn apart from it, never drawn there.
+  const reportOf = useCallback((decision: Section) => decidedReport([...sections, ...(team ?? [])], decision), [sections, team]);
   if (!panel) {
     return (
       <div className="project-home" data-project-home={id}>
@@ -706,12 +719,8 @@ export function ProjectHome({
       </div>
     );
   }
-  const notice = (section: Section) => (arrival?.inCard && arrival.key === section.key ? arrival.note : undefined);
-  // A decision's report, live among the Project's cards or its team's (R-107): read for its version where the decision
-  // is drawn apart from it, never drawn there.
-  const reportOf = (decision: Section) => decidedReport([...sections, ...(team ?? [])], decision);
   const common: BlockCommon = {
-    projectId: id, workspaceId, agents, readOnly, onSeen: (marks) => onSeen(id, marks), onChanged, onReport, notice, upFront, reportOf,
+    projectId: id, workspaceId, agents, readOnly, onSeen: seenHere, onChanged, onReport, notice, upFront, reportOf,
   };
   const release = installed?.release ?? null;
   const activity = (
