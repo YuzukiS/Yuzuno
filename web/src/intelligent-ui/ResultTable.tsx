@@ -75,7 +75,9 @@ function useTableScroll(box: RefObject<HTMLDivElement | null>, deps: readonly un
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const page = verticalScroller(el);
+    // The box the page scrolls in, found at the first measure (below), and listened to from then on.
+    let page: HTMLElement | null | undefined;
+    let on: EventTarget | null = null;
     const sides = () => {
       const start = el.scrollLeft > 1;
       const end = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
@@ -102,20 +104,26 @@ function useTableScroll(box: RefObject<HTMLDivElement | null>, deps: readonly un
       el.toggleAttribute("data-head-stuck", shift > 0);
     };
     const both = () => {
+      if (page === undefined) {
+        page = verticalScroller(el);
+        on = page ?? window;
+        on.addEventListener("scroll", head, { passive: true });
+      }
       sides();
       head();
     };
-    both();
     el.addEventListener("scroll", sides, { passive: true });
-    const on: EventTarget = page ?? window;
-    on.addEventListener("scroll", head, { passive: true });
+    // First measured by the observer's first report, once the page is laid out and before that frame is drawn, so the
+    // cue and the header are there from the first frame without laying the page out again as it mounts (R-126 M-04).
     const observer = typeof ResizeObserver === "function" ? new ResizeObserver(both) : null;
-    observer?.observe(el);
-    const table = el.querySelector("table");
-    if (table) observer?.observe(table);
+    if (observer) {
+      observer.observe(el);
+      const table = el.querySelector("table");
+      if (table) observer.observe(table);
+    } else both();
     return () => {
       el.removeEventListener("scroll", sides);
-      on.removeEventListener("scroll", head);
+      on?.removeEventListener("scroll", head);
       observer?.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
