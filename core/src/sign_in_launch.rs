@@ -678,9 +678,10 @@ impl Workspace {
     }
 
     /// The browser that started this launch opened its check address: if
-    /// the launch still waits and its way back is still held here (by its
-    /// CLI, or the forward to its machine), its return link is given from
-    /// now on. Otherwise nothing changes.
+    /// the launch still waits, wasn't reached already and its way back is
+    /// still held here (by its CLI, or the forward to its machine), its
+    /// return link is given from now on. Otherwise nothing changes: of
+    /// requests that come at once, one alone reaches it.
     fn sign_in_reached(&self, slot: &(String, Harness), launch_id: &str) -> bool {
         let mut entries = self.sign_in.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(slot).filter(|entry| entry.launch.id == launch_id) else {
@@ -693,12 +694,12 @@ impl Workspace {
         let held = launch.return_page.as_ref()
             .and_then(|page| claude_return_of(&json!(page.url)).ok())
             .is_some_and(|(_, port)| crate::sign_in_drivers::port_at(port) == crate::sign_in_drivers::Port::Held);
-        if launch.phase != Phase::Waiting || launch.ended_at.is_some() || !held {
+        if launch.phase != Phase::Waiting || launch.ended_at.is_some() || launch.reached || !held {
             return false;
         }
         launch.reached = true;
         launch.reach = None;
-        // Its check ends by itself once it answered.
+        // Its check closes by itself, before it tells that browser.
         entry.check = None;
         true
     }
@@ -782,13 +783,15 @@ fn open_check(ws: Arc<Workspace>, slot: (String, Harness), launch_id: String) ->
 }
 
 /// Answers a launch's check until a browser opened it while the way back
-/// held: then 204 and it closes. Anything else is a 404: another path,
-/// method or nonce, a launch that no longer waits or whose way back is gone.
+/// held: then it closes, the other connections it holds with it, and only
+/// then tells that browser 204, so once told, nothing answers there any
+/// more. Anything else is a 404: another path, method or nonce, a launch
+/// that no longer waits, was reached already or whose way back is gone.
 /// Up to 8 connections at once, so a browser's idle one doesn't hold up the
 /// request it then sends on another.
 async fn answer_checks(listener: tokio::net::TcpListener, nonce: String, ws: Arc<Workspace>, slot: (String, Harness), launch_id: String) {
     let mut open = tokio::task::JoinSet::new();
-    loop {
+    let mut browser = loop {
         tokio::select! {
             accepted = listener.accept(), if open.len() < 8 => {
                 let Ok((stream, _)) = accepted else {
@@ -799,30 +802,41 @@ async fn answer_checks(listener: tokio::net::TcpListener, nonce: String, ws: Arc
                 open.spawn(async move { answer_check(stream, &nonce, &ws, &slot, &launch_id).await });
             }
             Some(done) = open.join_next() => {
-                if done.unwrap_or(false) {
-                    return;
+                if let Ok(Some(stream)) = done {
+                    break stream;
                 }
             }
         }
-    }
+    };
+    drop(listener);
+    drop(open);
+    answer(&mut browser, "204 No Content").await;
 }
 
-/// One connection to a launch's check: whether it was that launch's browser,
-/// while the way back held (`sign_in_reached`). Only the request's first line
-/// is read, for 2 s at most.
-async fn answer_check(mut stream: tokio::net::TcpStream, nonce: &str, ws: &Workspace, slot: &(String, Harness), launch_id: &str) -> bool {
-    use tokio::io::AsyncWriteExt;
+/// One connection to a launch's check: that launch's browser, while the way
+/// back held (`sign_in_reached`), given back unanswered for `answer_checks`
+/// to tell once it closed; anything else is answered 404 here. Only the
+/// request's first line is read, for 2 s at most.
+async fn answer_check(mut stream: tokio::net::TcpStream, nonce: &str, ws: &Workspace, slot: &(String, Harness), launch_id: &str)
+    -> Option<tokio::net::TcpStream> {
     let line = tokio::time::timeout(std::time::Duration::from_secs(2), request_line(&mut stream)).await.ok().flatten();
     let mine = line.as_deref().and_then(|line| line.strip_prefix("GET "))
         .and_then(|rest| rest.split(' ').next())
         .and_then(|target| target.strip_prefix(CHECK_PATH))
         .is_some_and(|given| digest(given) == nonce);
-    let reached = mine && ws.sign_in_reached(slot, launch_id);
-    let status = if reached { "204 No Content" } else { "404 Not Found" };
+    if mine && ws.sign_in_reached(slot, launch_id) {
+        return Some(stream);
+    }
+    answer(&mut stream, "404 Not Found").await;
+    None
+}
+
+/// Tells a connection to a launch's check `status`, and ends it.
+async fn answer(stream: &mut tokio::net::TcpStream, status: &str) {
+    use tokio::io::AsyncWriteExt;
     let answer = format!("HTTP/1.1 {status}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = stream.write_all(answer.as_bytes()).await;
     let _ = stream.shutdown().await;
-    reached
 }
 
 /// A request's first line, up to 2 KiB; none if it doesn't come whole.
