@@ -2435,6 +2435,43 @@ test("R-114 · Settings: the code switch and limits where Core names them; saved
   assert.deepEqual(older.errors, []);
 });
 
+test("R-114 · Settings: step limits Core can't read say so, show code off, and are kept as shown by one save", async (t) => {
+  const core = openCode(codeCore());
+  core.state.runLimitsUnreadable = 6;
+  const page = await openSettings(core);
+  t.after(page.close);
+  const group = await until(() => page.document.querySelector(".widget-code-switch") && page.document.querySelector(".widget-run-limits"), "the run limits", page);
+  const said = group.querySelector(".widget-run-unreadable");
+  assert.equal(said.getAttribute("role"), "status");
+  assert.equal(words(said), "The saved step limits couldn't be read, so widgets' code is off and the defaults are shown. Check them and save to keep them. Widgets paused meanwhile stay paused: resume each on Home.");
+  assert.equal(said.previousElementSibling, page.document.querySelector(".widget-run-limits > .settings-row"), "right under the group's name");
+  assert.equal(group.querySelector('.widget-code-switch button[role="switch"]').getAttribute("aria-checked"), "false");
+  assert.equal(page.sent("PUT", "/api/widgets/run-limits").length, 0, "nothing saved by opening them");
+  // Saved as shown, nothing changed: what Core read, valid again; nothing left to say.
+  const save = page.button("Save step limits");
+  assert.ok(save && !save.disabled, "a save to keep them");
+  save.click();
+  await until(() => core.state.runLimitsStored?.version === 7, "saved", page);
+  assert.deepEqual(page.sent("PUT", "/api/widgets/run-limits")[0].body, { version: 6, maxSteps: 3, runTimeoutSeconds: 45, maxRunKiB: 2048,
+    transforms: "off", transformMemoryMiB: 64, transformDeadlineMs: 500, transformInputKiB: 1024, transformOutputKiB: 256 }, "not whether Core could read them");
+  await until(() => !page.document.querySelector(".widget-run-unreadable"), "nothing left to say", page);
+  assert.match(words(page.document.querySelector(".widget-run-limits")), /Saved\./);
+  assert.ok(page.button("Save step limits").disabled, "nothing more to save");
+  page.close();
+  // In Chinese, and turned on by the user: saved with the switch on.
+  core.state.runLimitsUnreadable = 8;
+  const zh = await openSettings(core, { language: "zh-Hans" });
+  t.after(zh.close);
+  const shown = await until(() => zh.document.querySelector(".widget-run-unreadable"), "said", zh);
+  assert.equal(words(shown), "保存的多步上限无法读取，所以组件代码已关闭，这里显示的是默认值。检查后保存即可保留。期间暂停的组件仍保持暂停：请在 Home 上逐个恢复。");
+  zh.document.querySelector('.widget-code-switch button[role="switch"]').click();
+  zh.button("保存多步上限").click();
+  await until(() => core.state.runLimitsStored?.version === 9, "saved", zh);
+  assert.equal(core.state.runLimitsStored.transforms, "on");
+  assert.deepEqual(page.errors, []);
+  assert.deepEqual(zh.errors, []);
+});
+
 test("R-114 · W7 · in Chinese: the code, why it can't run, both buttons, a failure and the card", async (t) => {
   const core = openCode(codeCore());
   core.draft("code", codeSpec());

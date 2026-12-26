@@ -192,8 +192,10 @@ export const LIMIT_NAMES = Object.keys(LIMIT_RANGES) as LimitName[];
 /**
  * A chain's limits for each run (limits.rs `RunLimits`, design r2 §6.4), kept by Core apart from `WidgetLimits` with a
  * version of their own. The fields this page knows; any other a later Core keeps beside them is sent back as read.
+ * `unreadable: true` while the saved ones couldn't be read (limits.rs `read_run_limits`): the defaults, code off.
  */
-export type RunLimits = { version: number; maxSteps: number; runTimeoutSeconds: number; maxRunKiB: number } & Record<string, unknown>;
+export type RunLimits = { version: number; maxSteps: number; runTimeoutSeconds: number; maxRunKiB: number; unreadable?: boolean }
+  & Record<string, unknown>;
 export type RunLimitName = "maxSteps" | "runTimeoutSeconds" | "maxRunKiB";
 /** Each run limit's range, as limits.rs checks it (`maxSteps` to chain.rs `MAX_STEPS`). */
 export const RUN_LIMIT_RANGES: Record<RunLimitName, [number, number]> = {

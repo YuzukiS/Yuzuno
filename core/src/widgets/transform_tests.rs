@@ -751,6 +751,71 @@ async fn widgets_without_code_run_alike_whether_the_platform_is_open_or_closed_t
     record("plain_in_every_state", json!({"states": seen}));
 }
 
+/// Writes `text` as the run limits saved, as a damaged file or another
+/// Core would have.
+async fn store_run_limits(lab: &Lab, text: &str) {
+    let text = text.to_owned();
+    lab.ws.stored(move |store| Ok(store.db.write()?.execute(
+        "INSERT INTO workspace_meta(key,value) VALUES('widgets.runLimits', ?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [text])?)).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_limits_core_cannot_read_pause_code_alone_and_resume_none_when_saved_again() {
+    let lab = open().await;
+    let app = server::router(lab.ws.clone(), lab.ws.data_dir.join("assets"));
+    lab.fake.answer([Ok(output(1.0))]);
+    let coded_id = lab.draft(coded()).await;
+    lab.enable(&coded_id, 1).await.unwrap();
+    let two = lab.draft(plain()).await;
+    lab.enable(&two, 1).await.unwrap();
+    let one = lab.draft(plain_one()).await;
+    schedule::trial(&lab.ws, &one, 1, None).await.unwrap();
+    let offer = lab.offer(&one, 1).await;
+    schedule::enable(&lab.ws, &one, 1, offer.hash, offer.targets, offer.account, None, None).await.unwrap();
+    assert_eq!(lab.fake.launched(), 1, "its trial");
+    // Saved with the switch on, then damaged: a value out of its range, the switch still saying on.
+    lab.run_limits(json!({"transforms": "on"})).await;
+    store_run_limits(&lab, r#"{"version":1,"maxSteps":99,"runTimeoutSeconds":45,"maxRunKiB":2048,"transforms":"on"}"#).await;
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("off"));
+    // Its next run reads nothing and starts no runner: it pauses as failing, keeping what it had. The widgets with no
+    // code read as ever.
+    let (sent, launched) = (lab.requests(), lab.fake.launched());
+    let now = Utc::now();
+    assert_eq!(lab.run(now).await.len(), 3);
+    let widget = lab.widget(&coded_id).await;
+    assert_eq!((widget.state, widget.paused, widget.last_error.as_deref()), (State::Paused, Some(Paused::Failing), Some("transforms_off")));
+    for id in [&two, &one] {
+        let widget = lab.widget(id).await;
+        assert_eq!((widget.state, widget.last_error.as_deref()), (State::Active, None));
+        assert!(lab.snapshot(id).await.is_some());
+    }
+    assert_eq!((lab.requests() - sent, lab.fake.launched() - launched), (2, 0), "the plain widgets' reads alone, no runner");
+    let refused = lab.try_now(&coded_id, 1).await.unwrap_err();
+    assert_eq!(code(&refused), "transforms_off");
+    assert_eq!(code(&schedule::resume(&lab.ws, &coded_id).await.unwrap_err()), "transforms_off");
+    // A save that names no switch makes them valid again with it off.
+    let saved = lab.run_limits(json!({"maxSteps": 2})).await;
+    assert_eq!((saved.version, saved.max_steps, saved.transforms_on()), (2, 2, false));
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("off"));
+    // On again: code may run, but the widget paused meanwhile stays paused until the user resumes it.
+    lab.run_limits(json!({"transforms": "on"})).await;
+    let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
+    assert_eq!(listed["capabilities"]["transforms"], json!("ready"));
+    assert_eq!(lab.widget(&coded_id).await.state, State::Paused);
+    assert!(lab.run(now + Span::minutes(15)).await.iter().all(|run| run.widget_id != coded_id));
+    assert_eq!(lab.fake.launched(), launched);
+    assert!(schedule::resume(&lab.ws, &coded_id).await.unwrap());
+    lab.fake.answer([Ok(output(2.0))]);
+    lab.run(Utc::now()).await;
+    assert_eq!((lab.widget(&coded_id).await.state, lab.history(&coded_id).await), (State::Active, vec![2.0]));
+    assert_eq!(lab.fake.launched(), launched + 1);
+    record("run_limits_unreadable", json!({"pausedAs": "transforms_off", "plainReads": 2, "launchedWhileUnreadable": 0,
+        "resumedBySave": false, "launchedAfterResume": 1}));
+}
+
 // ---- T9–T12: a trial runs code once, as the user confirmed it.
 
 #[tokio::test(flavor = "multi_thread")]

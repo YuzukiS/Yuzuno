@@ -245,16 +245,49 @@ impl RunLimits {
     }
 }
 
-/// The run limits saved, or the defaults. Fields a later Core saved beside
-/// them are let be; a value out of its range gives the defaults.
-pub(crate) fn run_limits(db: &Connection) -> Result<RunLimits> {
+/// What the run limits' answer names beside them (`GET
+/// /api/widgets/run-limits`) when the saved ones could not be read; a page
+/// sends it back with them, and a save lets it be.
+pub(crate) const UNREADABLE: &str = "unreadable";
+
+/// The run limits as read (`read_run_limits`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadRunLimits {
+    pub(crate) limits: RunLimits,
+    /// Saved run limits this Core could not read: not an object of their
+    /// fields, a field of another type, or a value out of its range.
+    pub(crate) unreadable: bool,
+}
+
+/// The run limits saved, or the defaults where none were. Fields a later
+/// Core saved beside them are let be, and a field an earlier Core saved
+/// none of reads as its default. Saved ones that cannot be read (damaged,
+/// or a later Core's value out of this one's range) are `unreadable`: the
+/// defaults with transforms off, at the version saved where that reads,
+/// until the user saves valid ones, so that a switch the user turned off is
+/// never read as on (design r2 §4.10). A database that cannot be read is
+/// an error, as ever.
+pub(crate) fn read_run_limits(db: &Connection) -> Result<ReadRunLimits> {
     let stored: Option<String> = db.query_row("SELECT value FROM workspace_meta WHERE key=?1", [RUN_KEY], |row| row.get(0)).optional()?;
-    let known = |text: &str| -> Option<RunLimits> {
-        let mut object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text).ok()?;
+    let Some(text) = stored else { return Ok(ReadRunLimits { limits: RunLimits::default(), unreadable: false }) };
+    let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok();
+    let version = object.as_ref().and_then(|object| object.get("version")).and_then(serde_json::Value::as_i64);
+    let known = object.and_then(|mut object| {
         object.retain(|name, _| RUN_FIELDS.contains(&name.as_str()));
-        serde_json::from_value(serde_json::Value::Object(object)).ok()
-    };
-    Ok(stored.as_deref().and_then(known).filter(|limits| limits.check().is_ok()).unwrap_or_default())
+        serde_json::from_value::<RunLimits>(serde_json::Value::Object(object)).ok()
+    });
+    Ok(match known.filter(|limits| limits.check().is_ok()) {
+        Some(limits) => ReadRunLimits { limits, unreadable: false },
+        None => ReadRunLimits {
+            limits: RunLimits { version: version.unwrap_or(0), transforms: Switch::Off, ..RunLimits::default() },
+            unreadable: true,
+        },
+    })
+}
+
+/// The run limits as they hold (`read_run_limits`).
+pub(crate) fn run_limits(db: &Connection) -> Result<RunLimits> {
+    Ok(read_run_limits(db)?.limits)
 }
 
 /// Saves the user's run limits against the version the page read
@@ -283,9 +316,13 @@ pub(crate) fn save_run_limits(db: &Connection, input: RunLimits) -> Result<RunLi
 /// `version`, the version it read, and the fields it changes, each as
 /// `RunLimits` names it; a field it leaves out keeps its value now, so a
 /// page that knows fewer fields than this Core changes none of the others
-/// (a switch turned off stays off). `invalid_input` for a field it does not
-/// know or a value out of its range.
+/// (a switch turned off stays off, and one read as off because the saved
+/// limits were unreadable stays off). `UNREADABLE`, as the page read it, is
+/// let be. `invalid_input` for a field it does not know or a value out of
+/// its range.
 pub(crate) fn changed_run_limits(db: &Connection, changes: &serde_json::Map<String, serde_json::Value>) -> Result<RunLimits> {
+    let mut changes = changes.clone();
+    changes.remove(UNREADABLE);
     ensure!(changes.get("version").is_some_and(serde_json::Value::is_i64),
         "invalid_input: the run limits saved name the version the page read");
     // Not named: a field's name could be a key pasted into the wrong place.
@@ -294,7 +331,7 @@ pub(crate) fn changed_run_limits(db: &Connection, changes: &serde_json::Map<Stri
         serde_json::Value::Object(fields) => fields,
         _ => serde_json::Map::new(),
     };
-    merged.extend(changes.clone());
+    merged.extend(changes);
     serde_json::from_value(serde_json::Value::Object(merged))
         .map_err(|_| anyhow::anyhow!("invalid_input: a run limit is not a whole number, or transforms is not \"on\" or \"off\""))
 }

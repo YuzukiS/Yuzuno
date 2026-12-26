@@ -484,9 +484,10 @@
   justify-content: flex-end;
   gap: 8px;
 }
-/* Why a run-limit save didn't take, under the group's name: inset like the rows around it (over `.inline-error`'s own
-   margin, styles.css). */
-.widget-run-limits > .widget-run-error {
+/* Why a run-limit save didn't take, or why code is off (the saved limits couldn't be read), under the group's name:
+   inset like the rows around it (over `.inline-error`'s own margin, styles.css). */
+.widget-run-limits > .widget-run-error,
+.widget-run-limits > .widget-run-unreadable {
   margin: 2px 16px 8px;
 }
 @media (max-width: 560px) {
