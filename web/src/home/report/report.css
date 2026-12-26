@@ -56,6 +56,14 @@
     animation: report-close var(--motion-exit-medium) var(--ease-exit) forwards;
   }
 }
+/* Closed (R-126 M-04): no pointer reaches it while it goes; where no way out plays, it is unseen at once, kept only
+   so the focus it held is never on nothing until Home is in reach again (Home.tsx). */
+.home-report[data-leaving] {
+  pointer-events: none;
+}
+.home-report[data-leaving="hidden"] {
+  opacity: 0;
+}
 @keyframes report-open {
   from {
     opacity: 0;

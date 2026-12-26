@@ -644,7 +644,13 @@ export function Home({
     setFading(box ? open : null);
   };
   const shownLive = report && report.entry !== closedEntry ? report : null;
-  const drawnReport = shownLive ?? (fading?.link.workspaceId === workspaceId ? fading : null);
+  const fadingHere = fading?.link.workspaceId === workspaceId ? fading : null;
+  // Closed, and its entry not yet left (its Back's popstate comes after the press): still drawn, as it fades or, with
+  // no way out to play, unseen at once, and keeping the focus where it was, so it is never on nothing while Home waits
+  // under it (Home is in reach again only once the entry has left). Then the focus goes back where the report was
+  // opened from (below).
+  const drawnReport = shownLive ?? fadingHere ?? report;
+  const leavingAs = shownLive ? false : fadingHere ? "fade" : "hidden";
   // The page's own dock stays usable under a report of its project (R-82 S1): the report takes the first row only.
   // As drawn, so a report on its way out keeps its place over Home and its dock until it is gone (R-126 M-04).
   const ownDock = !!project && !!drawnReport && drawnReport.link.projectId === project;
@@ -859,8 +865,10 @@ export function Home({
   }, [incomingReport]);
   // Back on Home: focus where the report was opened from (a card), with a
   // short ring; when that is gone (the card marked seen, say), its project:
-  // its row on the whole of Home, the heading of its page.
-  useEffect(() => {
+  // its row on the whole of Home, the heading of its page. Before the frame
+  // is drawn, so the report's own control, which held the focus until now,
+  // hands it straight over (R-126 M-04).
+  useLayoutEffect(() => {
     if (report) return;
     const back = returnTo.current;
     returnTo.current = null;
@@ -1312,7 +1320,8 @@ export function Home({
     {drawnReport && (
       <ReportPage
         key={drawnReport.entry}
-        leaving={!shownLive}
+        leaving={leavingAs}
+        held={!!report}
         link={drawnReport.link}
         historyEpoch={visibleHistoryEpoch}
         back={!!drawnReport.back}

@@ -71,6 +71,7 @@ export function ReportPage({
   onReading,
   onAnswer,
   leaving = false,
+  held = false,
 }: {
   link: ReportLink;
   /** Whether Back goes to the message the link was opened from. */
@@ -104,8 +105,11 @@ export function ReportPage({
   onReading?: (reading: ReportReading | null) => void;
   /** Closes the page and shows the Ask, check or decision `key` where it is answered (R-107 "Go answer"). */
   onAnswer?: (key: string) => void;
-  /** Closed, and fading out over Home before it goes (R-126 M-04): it takes no input. */
-  leaving?: boolean;
+  /** Closed (R-126 M-04): fading out over Home before it goes, or unseen at once where nothing plays; it takes no
+      pointer input. */
+  leaving?: false | "fade" | "hidden";
+  /** Closed with its entry not yet left: it keeps the focus where it was until Home is in reach again. */
+  held?: boolean;
 }) {
   const language = useLanguage();
   const time = useTimeDisplay();
@@ -370,8 +374,8 @@ export function ReportPage({
     <section
       ref={root}
       className="home-report"
-      data-leaving={leaving ? "" : undefined}
-      inert={leaving || undefined}
+      data-leaving={leaving || undefined}
+      inert={(leaving && !held) || undefined}
       tabIndex={-1}
       lang={langTag(language)}
       aria-label={t.page(title ?? t.report)}

@@ -5123,3 +5123,29 @@ test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out 
     p.close();
   }
 });
+
+test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
+  const p = await mount({ open: "p-app" });
+  try {
+    const opener = () => card(p, "p-app", "notes").querySelector(".home-report-open");
+    opener().focus();
+    await openReport(p, "p-app", "notes");
+    const back = p.doc.querySelector(".home-report .report-back");
+    back.focus();
+    back.click();
+    // Home waits under it until the report's entry has left: meanwhile its Back keeps the focus, the page unseen.
+    assert.equal(p.doc.activeElement, back, "its Back keeps the focus as the page goes");
+    let onNothing = 0;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && (p.doc.querySelector(".home-report") || p.doc.querySelector(".home-view[inert]"))) {
+      if (p.doc.activeElement === p.doc.body || !p.doc.activeElement) onNothing++;
+      await pause(2);
+    }
+    assert.equal(p.doc.querySelector(".home-report"), null, "the report closed");
+    assert.equal(onNothing, 0, "the focus was never on nothing");
+    assert.equal(p.doc.activeElement, opener(), "back on what opened it");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});

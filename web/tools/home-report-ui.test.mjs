@@ -650,8 +650,10 @@ test("an explicit way to Home while the report's own Back is under way keeps Hom
   page.report().querySelector(".report-back").click();
   await tick();
   assert.equal(backs, 1, "the report's Back asked the browser to go back");
-  // The page goes at the press, not at its entry's Back (R-126 M-04); without motion, at once.
-  assert.equal(page.report(), null, "closed as Back is pressed");
+  // The page goes at the press, not at its entry's Back (R-126 M-04): without motion, unseen at once, drawn only to keep
+  // the focus it held until the entry has left, and taking nothing in.
+  assert.equal(page.report()?.dataset.leaving, "hidden", "closed as Back is pressed: unseen at once");
+  assert.ok(page.document.querySelector(".home-view").hasAttribute("inert"), "Home in reach only once the entry has left");
   // Before its popstate, an explicit way to Home (the toolbar, a push).
   page.window.renderHome(incoming, 0, "ws-1", 1);
   await tick(40);
