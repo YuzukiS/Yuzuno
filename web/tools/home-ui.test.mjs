@@ -5146,7 +5146,10 @@ test("R-126 P-10 M-09 Pin says where the card went; in Organize a row taken out 
 });
 
 test("R-126 M-04 a report closed from its card hands the focus from its Back straight to the card, never to nothing", async () => {
-  const p = await mount({ open: "p-app" });
+  // A card that is its whole report opens no page (YN-3): the review notes say more than their card shows.
+  const home = homeFixture();
+  home.projects[0].brief.sections.find((s) => s.key === "notes/review").body = body("What the review found.\n\nRead whole on its page.");
+  const p = await mount({ open: "p-app", home });
   try {
     const opener = () => card(p, "p-app", "notes/review")?.querySelector(".home-report-open") ?? null;
     await waitFor(() => opener(), "the review notes card's Open on its page");
