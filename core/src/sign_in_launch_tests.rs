@@ -1560,6 +1560,118 @@ fn claude_return_of_test(port: u16) -> Authorize {
     crate::sign_in_drivers::claude_return_of(&json!(returning(port))).unwrap().0
 }
 
+/// Waits until the other end acknowledged all that was written on `stream`,
+/// up to 5 s: on this host's loopback, it is then queued at that end, its
+/// connection taken in.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+fn acknowledged(stream: &std::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    let clock = std::time::Instant::now();
+    loop {
+        let mut left: libc::c_int = 0;
+        #[cfg(target_os = "linux")]
+        let read = unsafe { libc::ioctl(stream.as_raw_fd(), libc::TIOCOUTQ, &mut left) };
+        #[cfg(target_os = "macos")]
+        let read = {
+            let mut size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_NWRITE, (&mut left as *mut libc::c_int).cast(), &mut size) }
+        };
+        assert_eq!(read, 0, "{}", std::io::Error::last_os_error());
+        if left == 0 {
+            return;
+        }
+        assert!(clock.elapsed() < Duration::from_secs(5), "{left} bytes never acknowledged");
+        std::thread::yield_now();
+    }
+}
+
+/// What came back on `stream` until the other end closed it, or none if it
+/// was still open after 5 s.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+async fn answered(stream: std::net::TcpStream) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    stream.set_nonblocking(true).unwrap();
+    let mut stream = tokio::net::TcpStream::from_std(stream).unwrap();
+    let mut seen = Vec::new();
+    let closed = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut seen)).await.is_ok();
+    closed.then(|| String::from_utf8_lossy(&seen).into_owned())
+}
+
+/// A launch's check is reached once, and closes before it says so (R-128):
+/// of two requests for it that came together, before it answered either,
+/// one is told 204 and the other not; once a browser is told, nothing
+/// listens there any more, and a connection left idle there is closed with
+/// it, unanswered. A check whose launch ended closes too, a connection it
+/// held with it. The checks run on a runtime of this test's own, one thread
+/// that runs only while the test drives it, and each request is in the
+/// check's queue before it runs: both wait at the check before it answers
+/// either, on every run, as a busy host may have them.
+#[cfg(any(all(target_os = "linux", target_env = "gnu"), target_os = "macos"))]
+#[test]
+fn a_check_tells_one_browser_once_and_closes_before_it_tells() {
+    use std::io::Write;
+    let checks = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _on = checks.enter();
+    let (_tmp, ws) = lab("/nonexistent/codex");
+    // Its way back held here, as by its CLI.
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let back = held.local_addr().unwrap().port();
+    let waiting = |machine: &str| {
+        let slot = (machine.to_owned(), Harness::Claude);
+        let mut waits = launch(Harness::Claude);
+        (waits.machine_id, waits.phase, waits.return_page) = (machine.to_owned(), Phase::Waiting, Some(claude_return_of_test(back)));
+        let (cancel, _) = watch::channel(false);
+        let (code, _) = mpsc::channel(1);
+        ws.sign_in.entries.lock().unwrap().insert(slot.clone(), Entry { launch: waits.clone(), holder: String::new(), cancel, code, check: None });
+        ws.sign_in_check(&waits);
+        let check = ws.sign_in.entries.lock().unwrap()[&slot].launch.reach.clone().expect("its check is open").url;
+        (slot, waits, reqwest::Url::parse(&check).unwrap())
+    };
+    let connect = |at: u16| std::net::TcpStream::connect(("127.0.0.1", at));
+    let ask = |at: u16, path: &str| {
+        let mut stream = connect(at).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost:{at}\r\n\r\n").unwrap();
+        acknowledged(&stream);
+        stream
+    };
+
+    let (slot, _, check) = waiting("check-once");
+    let at = check.port().unwrap();
+    let idle = connect(at).unwrap();
+    let asked = [ask(at, check.path()), ask(at, check.path())];
+    // Only now does the check run, with both requests waiting for it.
+    let (told, idle) = checks.block_on(async move {
+        let mut told = Vec::new();
+        for stream in asked {
+            told.push(answered(stream).await.expect("each request is answered"));
+        }
+        (told, answered(idle).await)
+    });
+    let yes = told.iter().filter(|answer| answer.starts_with("HTTP/1.1 204 ")).count();
+    assert_eq!(yes, 1, "a reached check closes: told once, {told:?}");
+    assert!(connect(at).is_err(), "a reached check closes before it tells");
+    assert_eq!(idle.as_deref(), Some(""), "a connection left idle closes with it, unanswered");
+    {
+        let entries = ws.sign_in.entries.lock().unwrap();
+        let entry = &entries[&slot];
+        assert!(entry.launch.reached && entry.launch.reach.is_none() && entry.check.is_none(), "{:?}", entry.launch);
+    }
+
+    // A check whose launch ended: closed, and the connection it held (taken
+    // before a wrong request that came after it was answered) with it.
+    let (slot, ended, check) = waiting("check-ends");
+    let at = check.port().unwrap();
+    let idle = connect(at).unwrap();
+    let wrong = ask(at, &format!("/yuzuno-reach/{}", "0".repeat(64)));
+    let refused = checks.block_on(answered(wrong)).expect("answered");
+    assert!(refused.starts_with("HTTP/1.1 404 "), "{refused}");
+    ws.sign_in.entries.lock().unwrap().get_mut(&slot).unwrap().launch.phase = Phase::Cancelled;
+    ws.sign_in_check(&ended);
+    assert_eq!(checks.block_on(answered(idle)).as_deref(), Some(""), "an ended launch's check lets its connections go");
+    assert!(connect(at).is_err(), "an ended launch's check closes");
+    drop(held);
+}
+
 /// A Claude sign-in with no way back, as built for users (no code taken):
 /// its CLI gave its BROWSER no link within NO_RETURN_AFTER of asking for a
 /// code, on the Core host or over SSH, or the forward to the machine failed
