@@ -472,6 +472,21 @@ export function WeatherPlacesSheet({ t, widget, places, defaultId, minutes, chan
       setRemoving(null);
     }
   }, [change.change.step]);
+  // A removal asked: focus goes to its question; cancelled, back to that place's Remove.
+  const removingWas = useRef<string | null>(null);
+  useEffect(() => {
+    const root = sheet.current;
+    const row = (id: string) => root?.querySelector(`[data-place-row="${id}"]`);
+    if (removing) row(removing)?.querySelector<HTMLElement>(".wx-m-confirm button")?.focus();
+    else if (removingWas.current) row(removingWas.current)?.querySelector<HTMLElement>(".wx-m-actions button:last-child")?.focus();
+    removingWas.current = removing;
+  }, [removing]);
+  // A control that goes with what it did (Make default, Remove, a confirmation) takes focus with it: keep focus in the
+  // panel, so Escape and Tab still work there.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (sheet.current && (!active || active === document.body)) sheet.current.focus({ preventScroll: true });
+  });
   const ordered = (() => {
     const first = places.find((place) => place.id === defaultId);
     return first ? [first, ...places.filter((place) => place !== first)] : places;
@@ -491,7 +506,7 @@ export function WeatherPlacesSheet({ t, widget, places, defaultId, minutes, chan
     if (!all.length) return;
     const first = all[0];
     const last = all[all.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
+    if (event.shiftKey && (document.activeElement === first || document.activeElement === sheet.current)) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && document.activeElement === last) {
@@ -512,7 +527,8 @@ export function WeatherPlacesSheet({ t, widget, places, defaultId, minutes, chan
     }} />;
   }
   return (
-    <div className="wx-sheet" role="dialog" aria-modal="true" aria-labelledby={headingId} ref={sheet} onKeyDown={keys} data-widget={widget.id}>
+    <div className="wx-sheet" role="dialog" aria-modal="true" aria-labelledby={headingId} ref={sheet} tabIndex={-1} onKeyDown={keys}
+      data-widget={widget.id}>
       <div className="wx-sheet-head">
         <h3 id={headingId}>{t.manage}</h3>
         <span className="wx-count">{t.count(places.length, MAX_PLACES)}</span>

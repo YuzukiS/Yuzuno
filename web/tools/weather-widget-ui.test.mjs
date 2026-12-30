@@ -479,8 +479,11 @@ test("the places panel: add a second, make it the default, remove one; the last 
   // The default: a setting, sent alone; no version, no read.
   const reads = core.forecasts;
   const versions = page.sent("POST", "/api/widgets/wx/versions").length;
+  page.button("Make Southbay the default city", sheet).focus();
   page.button("Make Southbay the default city", sheet).click();
   await until(() => sheet.querySelector('[data-place-row="southbay"] .wx-badge'), "Southbay the default", page);
+  // Its button went with it; focus stays in the panel, where Escape and Tab work.
+  await until(() => sheet.contains(page.document.activeElement), "focus kept in the panel", page);
   assert.deepEqual(page.sent("PUT", "/api/widgets/wx/weather/default").map((r) => r.body), [{ place: "southbay" }]);
   assert.deepEqual([...sheet.querySelectorAll("[data-place-row]")].map((row) => row.dataset.placeRow), ["southbay", "northport"]);
   assert.equal(core.forecasts, reads);
@@ -488,6 +491,7 @@ test("the places panel: add a second, make it the default, remove one; the last 
   // Removing one says what the list then sends, and asks first.
   page.button("Remove Southbay", sheet).click();
   const asking = await until(() => sheet.querySelector(".wx-m-confirm"), "the removal asked", page);
+  await until(() => page.document.activeElement === page.button("Remove", asking), "focus on the question", page);
   assert.match(words(asking), /Remove Southbay\? Each read then sends the coordinates of 1 city\./);
   assert.match(words(asking), /latitude=52\.52&longitude=13\.41/);
   page.button("Remove", asking).click();
@@ -506,9 +510,10 @@ test("the places panel: add a second, make it the default, remove one; the last 
   assert.equal(page.button("Remove", last), undefined);
   page.button("Cancel", last).click();
   await until(() => !card.querySelector(".wx-sheet .wx-m-confirm"), "the question gone", page);
+  await until(() => page.document.activeElement === page.button("Remove Northport", card.querySelector(".wx-sheet")), "focus back on Remove", page);
   assert.equal(writes(), sent, "nothing sent");
-  // Escape closes the panel, and focus goes back to what opened it.
-  key(page, card.querySelector(".wx-sheet"), "Escape");
+  // Escape, where focus is, closes the panel, and focus goes back to what opened it.
+  key(page, page.document.activeElement, "Escape");
   await until(() => !card.querySelector(".wx-sheet"), "closed", page);
   await until(() => page.document.activeElement === page.button("Manage the cities of Weather", card), "focus back", page);
   onlyCore(page);

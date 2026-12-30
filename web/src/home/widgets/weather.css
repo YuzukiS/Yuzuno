@@ -836,6 +836,8 @@
   background: var(--home-surface, var(--paper));
   animation: wx-in 180ms ease-out;
 }
+/* Focused itself only to keep focus in the panel when a control goes; its controls show the ring. */
+.wx-sheet:focus { outline: none; }
 @keyframes wx-in {
   from { opacity: 0; transform: translateY(6px); }
 }
