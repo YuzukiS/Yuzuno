@@ -59,6 +59,26 @@ export type BackgroundWidget = {
   snapshot: WidgetSnapshot | null;
   history: { slot: string; observedAt: string; value: number }[];
   runs: WidgetRun[];
+  /** A weather widget's places, as the version shown names them, and the one it shows first on every device while that
+   * version names it (routes.rs `weather_view`, R-130); null or missing for any other widget, and from a Core before it. */
+  weather?: WeatherList | null;
+};
+
+/** A place a weather widget shows (spec.rs `Place`): its own id, the name and region the user picked it by, its
+ * coordinates to two decimals, and the IANA time zone its hours are shown in. */
+export type WeatherPlace = { id: string; name: string; region?: string | null; latitude: number; longitude: number; timezone: string };
+export type WeatherList = { places: WeatherPlace[]; default: string | null };
+/** A place a search found (weather.rs `candidates`): what the user picks it by. */
+export type PlaceFound = {
+  name: string;
+  admin1: string;
+  admin2: string;
+  country: string;
+  countryCode: string;
+  population: number | null;
+  timezone: string;
+  latitude: number;
+  longitude: number;
 };
 
 /** A key slot as Core lists it: never its key. */
@@ -112,7 +132,9 @@ export type WidgetSpec = {
   title: string;
   intervalMinutes: number;
   size: WidgetSize;
-  source?: { type: "http" | "quota"; url?: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; show?: string[] };
+  source?: { type: "http" | "quota" | "weather"; url?: string; headers?: Record<string, string>; secretHeaders?: Record<string, string>; show?: string[];
+    /** Spec 3: the places a weather widget shows, which Core writes its one read from (R-130). */
+    places?: WeatherPlace[] };
   display?: Record<string, unknown>;
   attribution?: { text: string; url?: string };
   /** Spec 2: values the definition holds, and the reads before its source. Shown as Core's offer names them. */
@@ -292,7 +314,34 @@ function listed(widget: BackgroundWidget): BackgroundWidget {
     title: typeof widget.title === "string" ? widget.title : null,
     size: SIZES.has(widget.size) ? widget.size : null,
     intervalMinutes: typeof minutes === "number" && Number.isFinite(minutes) && minutes > 0 ? minutes : null,
+    weather: weatherListOf(widget.weather),
   };
+}
+
+/** A place as spec.rs `Place` has it, when it is one; null otherwise. */
+export function placeOf(value: unknown): WeatherPlace | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const place = value as Record<string, unknown>;
+  const { id, name, region, latitude, longitude, timezone } = place;
+  if (typeof id !== "string" || !id || typeof name !== "string" || !name || typeof timezone !== "string" || !timezone) return null;
+  if (typeof latitude !== "number" || !Number.isFinite(latitude) || Math.abs(latitude) > 90) return null;
+  if (typeof longitude !== "number" || !Number.isFinite(longitude) || Math.abs(longitude) > 180) return null;
+  if (region != null && typeof region !== "string") return null;
+  return { id, name, ...(typeof region === "string" && region ? { region } : {}), latitude, longitude, timezone };
+}
+/** A weather widget's places as the list names them, each as spec.rs has it, without one named twice; null for any
+ * other widget, or a list of another shape. Its default only while one of them is it. */
+function weatherListOf(value: unknown): WeatherList | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const list = value as { places?: unknown; default?: unknown };
+  if (!Array.isArray(list.places)) return null;
+  const places: WeatherPlace[] = [];
+  for (const item of list.places) {
+    const place = placeOf(item);
+    if (place && !places.some((known) => known.id === place.id)) places.push(place);
+  }
+  const named = typeof list.default === "string" && places.some((place) => place.id === list.default) ? list.default : null;
+  return { places, default: named };
 }
 
 /** The capabilities a list answer names, when they are of the kinds this page reads; null otherwise (an older Core). */
@@ -310,8 +359,15 @@ export async function readWidgetList(signal?: AbortSignal): Promise<{ widgets: B
 }
 export const readWidgets = (signal?: AbortSignal) => readWidgetList(signal).then((list) => list.widgets);
 
-/** The widget definition formats this page reads (design r2 §2, spec 2: reads chained on one host). */
-export const PAGE_SPECS: readonly number[] = [1, 2];
+/** The widget definition formats this page reads (design r2 §2, spec 2: reads chained on one host; spec 3: the weather
+ * of the user's places, R-130). */
+export const PAGE_SPECS: readonly number[] = [1, 2, 3];
+/** A weather widget's format (spec.rs `WEATHER_SPEC`), and the most places it shows (`MAX_PLACES`). */
+export const WEATHER_SPEC = 3;
+export const MAX_PLACES = 8;
+/** The one host a weather widget reads, and the path of its read (weather.rs `FORECAST`). */
+export const WEATHER_HOST = "api.open-meteo.com";
+export const WEATHER_PATH = "/v1/forecast";
 /** What a Core without capabilities reads (an older release, design r2 §6.6). */
 const ONLY_SPEC_1: WidgetCapabilities = { specs: [1], transforms: "unsupported" };
 /**
@@ -461,6 +517,41 @@ export const resumeWidget = (widgetId: string) => call<{ resumed: boolean }>(`/w
 export type Refreshed = { runId: string; how: "joined" | "coalesced" | "started" };
 export const refreshWidget = (widgetId: string) => call<Refreshed>(`/widgets/${id(widgetId)}/refresh`, { method: "POST", body: {} });
 export const deleteWidget = (widgetId: string) => call<{ deleted: boolean }>(`/widgets/${id(widgetId)}`, { method: "DELETE" });
+/** The user's new version of a widget (`POST …/versions`): a draft beside the version running, which reads nothing until
+ * the user tries and enables it. */
+export const redraftWidget = (widgetId: string, spec: WidgetSpec) =>
+  call<{ version: number; hash: string }>(`/widgets/${id(widgetId)}/versions`, { method: "POST", body: { spec } });
+
+/** Whether a version is a weather widget's (spec 3, R-130): its places, and the read Core writes from them. */
+export const isWeather = (spec: unknown) =>
+  specFormat(spec) === WEATHER_SPEC && (spec as WidgetSpec).source?.type === "weather";
+/**
+ * Searches Open-Meteo's places for the name the user typed, in the page's language (routes.rs `search`): Core sends
+ * that one request, keeps nothing of it, and answers what the user picks a place by. Only when the user asks.
+ */
+export async function searchPlaces(name: string, language: "zh" | "en", signal?: AbortSignal): Promise<PlaceFound[]> {
+  const answer = await call<{ results?: unknown }>("/widgets/weather/search", { method: "POST", body: { name, language }, signal });
+  if (!Array.isArray(answer.results)) return [];
+  return answer.results.filter((found): found is PlaceFound => {
+    const item = found as Partial<PlaceFound> | null;
+    return !!item && typeof item.name === "string" && !!item.name && typeof item.timezone === "string"
+      && typeof item.latitude === "number" && Number.isFinite(item.latitude) && Math.abs(item.latitude) <= 90
+      && typeof item.longitude === "number" && Number.isFinite(item.longitude) && Math.abs(item.longitude) <= 180;
+  }).map((item) => ({
+    name: item.name,
+    admin1: typeof item.admin1 === "string" ? item.admin1 : "",
+    admin2: typeof item.admin2 === "string" ? item.admin2 : "",
+    country: typeof item.country === "string" ? item.country : "",
+    countryCode: typeof item.countryCode === "string" ? item.countryCode : "",
+    population: typeof item.population === "number" && Number.isFinite(item.population) ? item.population : null,
+    timezone: item.timezone,
+    latitude: item.latitude,
+    longitude: item.longitude,
+  }));
+}
+/** Sets the place a weather widget shows first on every device, or none (its first place). No version, no read. */
+export const setDefaultPlace = (widgetId: string, place: string | null) =>
+  call<{ default: string | null }>(`/widgets/${id(widgetId)}/weather/default`, { method: "PUT", body: { place } });
 
 export async function readKeys(signal?: AbortSignal): Promise<KeySlot[]> {
   const answer = await call<{ keys?: unknown }>("/widget-keys", { signal });
@@ -514,8 +605,10 @@ export function snapshotStale(widget: Pick<BackgroundWidget, "snapshot" | "inter
 export const isUsage = (spec: Pick<WidgetSpec, "source"> | null | undefined) => spec?.source?.type === "quota";
 export const isUsageGrant = (grant: WidgetGrant | null | undefined) => !!grant?.targets.some((target) => target.startsWith("quota:"));
 
-/** The host a spec reads from, as a key is bound to it; null for a usage widget or an address it can't read. */
+/** The host a spec reads from, as a key is bound to it; null for a usage widget or an address it can't read. A weather
+ * widget's is the one Core writes its read for. */
 export function specHost(spec: WidgetSpec | null | undefined): string | null {
+  if (isWeather(spec)) return WEATHER_HOST;
   const url = spec?.source?.url;
   if (!spec || isUsage(spec) || typeof url !== "string" || !url) return null;
   try {

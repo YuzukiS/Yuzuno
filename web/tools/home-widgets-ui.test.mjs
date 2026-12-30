@@ -863,7 +863,7 @@ async function pressEveryWay(page, button) {
   await tick(40);
 }
 const CORE_BEHIND = /This Core can't read this version's definition \(format 2\)\. Update Core, or ask the Agent for a version this Core reads\./;
-const PAGE_BEHIND = /This version's definition is in format 3, which this page doesn't know yet\. Refresh the page\./;
+const PAGE_BEHIND = /This version's definition is in format 4, which this page doesn't know yet\. Refresh the page\./;
 // The line under the review's title: what can be done with the version here.
 const INTRO = /^Check what it reads, where it sends it and how often\. Try it once; then enable this exact version\.$/;
 const INTRO_CORE = /^This version can't be tried or enabled with this Core; only its definition can be read here\.$/;
@@ -915,17 +915,18 @@ test("W0 · a later format on this Core: the review says Core can't read it, and
 });
 
 test("W0 · a later format a newer Core reads: the review asks to refresh the page, its card keeps working as Core runs it", async (t) => {
-  // Since 2-1w this page reads spec 2: a later format is one past it, here a spec 3 a newer Core would read.
-  const core = widgetCore({ specs: [1, 2, 3, 7] });
+  // Since 2-1w this page reads spec 2, and since R-130 spec 3 (weather): a later format is one past it, here a spec 4 a
+  // newer Core would read.
+  const core = widgetCore({ specs: [1, 2, 3, 4, 7] });
   sources(core);
   // Enabled from a newer page, as this Core asks of a later format.
-  core.draft("city", chainSpec({ spec: 3 }));
+  core.draft("city", chainSpec({ spec: 4 }));
   core.run(core.enabledByNewer("city", 1));
   // Two Core runs with snapshots of its own: a later definition without `display`, its credit where spec 1 has it;
   // and one of a format no Core has yet, without source or display, with parts this page never saw.
   const snapshot = (value) => ({ observedAt: new Date().toISOString(), runId: "run-x",
     body: { root: "r", elements: { r: { type: "Group", props: {}, children: ["m"] }, m: { type: "Metrics", props: { items: [{ label: "Now", value, unit: "°C" }] } } } } });
-  core.draft("credit", chainSpec({ spec: 3, title: "Credited", display: undefined }));
+  core.draft("credit", chainSpec({ spec: 4, title: "Credited", display: undefined }));
   core.enabledByNewer("credit", 1).snapshot = snapshot(3.2);
   core.draft("odd", unknownSpec());
   core.enabledByNewer("odd", 1).snapshot = snapshot(4.4);
@@ -1172,7 +1173,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   const core = widgetCore();
   sources(core);
   core.draft("city", chainSpec({ title: "按城市查天气" }));
-  core.draft("newer", chainSpec({ spec: 3, title: "更新的" }));
+  core.draft("newer", chainSpec({ spec: 4, title: "更新的" }));
   core.draft("plain", weatherSpec({ title: "普通" }));
   core.draft("later", weatherSpec({ title: "稍后" }));
   core.run(enableNow(core, "later"));
@@ -1196,8 +1197,8 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   assert.ok(page.button("试读一次", dialog).disabled && page.button("启用版本 1", dialog).disabled);
   page.button("关闭", dialog.querySelector(".modal-actions")).click();
   await until(() => !page.dialog(), "closed", page);
-  // A newer Core: spec 2 this page reads (2-1w), spec 3 it doesn't.
-  core.state.specs = [1, 2, 3];
+  // A newer Core: spec 2 this page reads (2-1w), spec 4 it doesn't.
+  core.state.specs = [1, 2, 3, 4];
   page.window.renderHome({ widgetsRevision: 1 });
   await tick(80);
   page.button("审阅", page.card("city")).click();
@@ -1208,7 +1209,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   await until(() => !page.dialog(), "closed", page);
   page.button("审阅", page.card("newer")).click();
   const newer = await until(() => page.dialog()?.querySelector('.home-bg-format[data-side="page"]') && page.dialog(), "the review on a newer Core", page);
-  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 3，这个页面还不认识。请刷新页面。/);
+  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 4，这个页面还不认识。请刷新页面。/);
   assert.match(described(page, newer), /^这个页面还不能审阅这个版本，所以这里不能试读或启用它。$/);
   assert.doesNotMatch(words(newer), /先试读一次|升级 Core|Agent 生成/);
   assert.deepEqual(triesAndEnables(page), []);

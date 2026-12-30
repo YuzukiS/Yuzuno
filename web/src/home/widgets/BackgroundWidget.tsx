@@ -31,9 +31,14 @@
  * - A refresh Core started (`started`) or joined is not an update: the card
  *   says it is reading, then what came of that run as the list shows it
  *   (`runs`), updated or why not, and keeps the last data when it failed.
+ * - A weather widget (spec 3, R-130) draws its own views of the user's places
+ *   (WeatherWidget.tsx) and credits Open-Meteo. Its places are kept on the
+ *   card (WeatherPlaces.tsx): with none yet it shows the search for the first;
+ *   a list changed is a new version the user confirms, tried once and enabled
+ *   as offered, and the default place is a setting that sends nothing.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
+import { LoaderCircle, MapPin, MoreHorizontal, RefreshCw } from "lucide-react";
 import { useStrings } from "../../i18n";
 import { useTimeDisplay } from "../../time-preferences";
 import { Tip, TipText } from "../../Tip";
@@ -50,17 +55,22 @@ import {
   readVersion,
   refreshWidget,
   resumeWidget,
+  setDefaultPlace,
   snapshotStale,
   WidgetRefused,
   type BackgroundWidget as Widget,
   specFormat,
   type KeySlot,
+  type WeatherPlace,
   type WidgetCapabilities,
   type WidgetSpec,
 } from "./widget-api";
 import { widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
 import { RemoveWidget, WidgetReview } from "./WidgetReview";
+import { weatherText } from "./weather-text";
+import { orderedPlaces, WeatherWidget } from "./WeatherWidget";
+import { ChangeStatus, usePlaceChange, WeatherEmpty, WeatherPlacesSheet } from "./WeatherPlaces";
 import "./widgets.css";
 
 /** Home's id for a background widget in My widgets and its layout. */
@@ -166,6 +176,21 @@ export function BackgroundWidgetCard({
   const [watching, setWatching] = useState<string | null>(null);
   const [review, setReview] = useState<number | null>(null);
   const [removing, setRemoving] = useState(false);
+  // A weather widget's places (spec 3): the one shown, as this card keeps it, and its places panel.
+  const wt = useStrings(weatherText);
+  const weather = widget.weather ?? null;
+  const places = weather?.places ?? [];
+  const defaultPlace = weather?.default ?? null;
+  const [place, setPlace] = useState<string | null>(null);
+  const shownPlace = place !== null && places.some((item) => item.id === place) ? place : orderedPlaces(places, defaultPlace)[0]?.id ?? "";
+  const [sheet, setSheet] = useState(false);
+  const manageButton = useRef<HTMLButtonElement>(null);
+  const sheetFrom = useRef<HTMLElement | null>(null);
+  const placeChange = usePlaceChange(widget, onChanged, (what) => {
+    // The place added is shown; the one removed, if it was, gives way to the default.
+    if (what.kind === "add") setPlace(what.place);
+    else if (what.place === shownPlace) setPlace(null);
+  });
   const title = widget.title || widget.id;
   const draftOnly = widget.state === "draft";
   const stale = snapshotStale(widget, now);
@@ -276,18 +301,40 @@ export function BackgroundWidgetCard({
     if (widget.failures > 0 && authError) return { text: t.failing(widget.failures, t.reason(authError), retryAt ? clock(retryAt) : null), tone: "is-error" };
     return null;
   })();
-  const pending = !draftOnly && widget.draft && widget.enabled && widget.draft.version > widget.enabled.version ? widget.draft : null;
+  // A version the places panel is making and enabling now is no draft waiting for the user.
+  const pending = !draftOnly && !placeChange.working && widget.draft && widget.enabled && widget.draft.version > widget.enabled.version
+    ? widget.draft : null;
+  // A trial's weather, for the version it tried, until Core has read that version itself.
+  const interim = placeChange.interim;
+  const interimShown = !!weather && !!interim && !!widget.enabled && widget.enabled.version === interim.version
+    && widget.enabled.hash === interim.hash && !widget.snapshot ? interim : null;
+  const openSheet = () => {
+    // What opened it, if focus was on it; a click that focuses nothing (Safari's) goes back to Manage.
+    const from = document.activeElement;
+    sheetFrom.current = from instanceof HTMLElement && from !== document.body ? from : null;
+    setSheet(true);
+  };
+  const closeSheet = () => {
+    setSheet(false);
+    const back = sheetFrom.current?.isConnected ? sheetFrom.current : manageButton.current;
+    setTimeout(() => back?.focus(), 0);
+  };
+  const minutes = widget.intervalMinutes ?? 30;
+  const addPlace = (added: WeatherPlace) =>
+    void placeChange.apply({ kind: "add", name: added.name, place: added.id, places: [...places, added], minutes });
+  const removePlace = (gone: WeatherPlace) =>
+    void placeChange.apply({ kind: "remove", name: gone.name, place: gone.id, places: places.filter((item) => item.id !== gone.id), minutes });
   const source = usage || !widget.enabled ? (usage ? t.usageSource : null) : widget.enabled.targets.join(", ");
   const nextAt = widget.state === "active" ? retryAt ?? widget.nextDue : null;
 
   return (
     <article
-      className={`home-section home-summary-card home-bg-widget${draftOnly ? " is-draft" : ""}${widget.state === "paused" ? " is-paused" : ""}${stale ? " is-stale" : ""}`}
+      className={`home-section home-summary-card home-bg-widget${weather ? " home-bg-weather" : ""}${draftOnly ? " is-draft" : ""}${widget.state === "paused" ? " is-paused" : ""}${stale ? " is-stale" : ""}`}
       data-bg-widget={widget.id}
       data-state={widget.state}
       aria-labelledby={`${domId}-title`}
     >
-      <header className="home-summary-head">
+      <header className="home-summary-head" inert={sheet}>
         <span className="home-kind">{t.kind}</span>
         {draftOnly ? (
           <span className="home-bg-tag is-draft">{t.draftTag}</span>
@@ -311,6 +358,21 @@ export function BackgroundWidgetCard({
               </button>
             </Tip>
           )}
+          {weather && places.length > 0 && (
+            <Tip content={<TipText title={wt.manage} />} describe={false}>
+              <button
+                ref={manageButton}
+                type="button"
+                className="icon-button home-bg-places"
+                aria-label={wt.manageLabel(title)}
+                aria-haspopup="dialog"
+                aria-expanded={sheet}
+                onClick={openSheet}
+              >
+                <MapPin size={14} />
+              </button>
+            </Tip>
+          )}
           <MoreMenu
             title={title}
             items={[
@@ -323,7 +385,7 @@ export function BackgroundWidgetCard({
           />
         </span>
       </header>
-      <div className="home-summary-body">
+      <div className="home-summary-body" inert={sheet}>
         <div className="home-summary-text">
           <h3 id={`${domId}-title`} className="home-summary-title">
             {title}
@@ -363,20 +425,53 @@ export function BackgroundWidgetCard({
             </p>
           )}
         </div>
-        {draftOnly ? null : widget.snapshot ? (
+        {weather ? (
+          places.length === 0 ? (
+            <WeatherEmpty t={wt} widget={widget} minutes={minutes} change={placeChange} onAdd={addPlace} onRetry={placeChange.retry}
+              onReview={setReview} />
+          ) : draftOnly ? (
+            <p className="home-bg-places-list">{wt.places(places.map((item) => item.name).join(", "))}</p>
+          ) : widget.snapshot || interimShown ? (
+            <div className="home-bg-data">
+              <WeatherWidget
+                places={places}
+                defaultId={defaultPlace}
+                body={(widget.snapshot ?? interimShown)?.body}
+                now={now}
+                selected={shownPlace}
+                onSelect={setPlace}
+                onAdd={openSheet}
+                addDisabled={placeChange.working}
+              />
+            </div>
+          ) : (
+            <p className="home-bg-empty">{nextAt ? t.noDataNext(clock(nextAt)) : t.noData}</p>
+          )
+        ) : draftOnly ? null : widget.snapshot ? (
           <div className="home-bg-data">
             <WidgetBody body={widget.snapshot.body} widgetId={widget.id} title={title} history={history} resets={resets} />
           </div>
         ) : (
           <p className="home-bg-empty">{nextAt ? t.noDataNext(clock(nextAt)) : t.noData}</p>
         )}
+        {weather && places.length > 0 && !sheet && placeChange.change.step !== "idle" && (
+          <ChangeStatus t={wt} change={placeChange.change} onRetry={placeChange.retry} onReview={setReview} />
+        )}
       </div>
-      <footer className="home-summary-foot">
+      <footer className="home-summary-foot" inert={sheet}>
         <span className="home-summary-byline">
           {widget.snapshot && <DataAsOf at={widget.snapshot.observedAt} stale={stale} formatLabel={stale ? t.staleAsOf : undefined} />}
+          {!widget.snapshot && interimShown && <span className="home-bg-interim">{wt.trialData(clock(interimShown.observedAt))}</span>}
           {nextAt && <span className="home-bg-next">{t.next(clock(nextAt))}</span>}
           {source && <span className="home-bg-source">{source}</span>}
-          {attribution && !draftOnly && (
+          {weather && (
+            <span className="home-bg-attribution">
+              <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">{wt.attribution}</a>
+              {" · "}
+              <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">{wt.licence}</a>
+            </span>
+          )}
+          {attribution && !draftOnly && !weather && (
             <span className="home-bg-attribution">
               {attribution.url ? (
                 <a href={attribution.url} target="_blank" rel="noopener noreferrer">
@@ -388,7 +483,7 @@ export function BackgroundWidgetCard({
             </span>
           )}
         </span>
-        {draftOnly && (
+        {draftOnly && !(weather && places.length === 0) && (
           <span className="home-bg-draft-actions">
             <button type="button" className="primary-button" onClick={() => setReview(widget.latestVersion)}>
               {t.review}
@@ -405,6 +500,43 @@ export function BackgroundWidgetCard({
           onClose={() => setReview(null)}
           onChanged={onChanged}
           onEnabled={() => setNote({ text: t.enabled(title) })}
+        />
+      )}
+      {sheet && weather && (
+        <WeatherPlacesSheet
+          t={wt}
+          widget={widget}
+          places={places}
+          defaultId={defaultPlace}
+          minutes={minutes}
+          change={placeChange}
+          canPause={widget.state === "active"}
+          onAdd={addPlace}
+          onRemove={removePlace}
+          onSetDefault={async (chosen) => {
+            try {
+              await setDefaultPlace(widget.id, chosen.id);
+              return null;
+            } catch (failure) {
+              return failure instanceof WidgetRefused ? t.reason(failure.code) : String((failure as Error)?.message ?? failure);
+            } finally {
+              onChanged();
+            }
+          }}
+          onRetry={placeChange.retry}
+          onReview={(version) => {
+            setSheet(false);
+            setReview(version);
+          }}
+          onPause={() => {
+            closeSheet();
+            void act("pause");
+          }}
+          onRemoveWidget={() => {
+            setSheet(false);
+            setRemoving(true);
+          }}
+          onClose={closeSheet}
         />
       )}
       {removing && (
