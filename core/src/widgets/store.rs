@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS widget_progress(
   grant_id TEXT PRIMARY KEY REFERENCES widget_grants(id) ON DELETE CASCADE,
   done_through TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS widget_prefs(
+  widget_id TEXT PRIMARY KEY REFERENCES widgets(id) ON DELETE CASCADE,
+  default_place TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS widget_draft_requests(
   agent_id TEXT NOT NULL,
   request_id TEXT NOT NULL,
@@ -109,6 +114,35 @@ CREATE TABLE IF NOT EXISTS widget_draft_requests(
   created_at TEXT NOT NULL,
   PRIMARY KEY(agent_id, request_id)
 );";
+
+/// The place a weather widget shows first on every device, as the user set
+/// it (routes.rs); whether the places it shows still name it is the
+/// caller's to check. None when the user set none.
+pub(crate) fn default_place(db: &Connection, widget_id: &str) -> Result<Option<String>> {
+    Ok(db.query_row("SELECT default_place FROM widget_prefs WHERE widget_id=?1", params![widget_id], |row| row.get(0)).optional()?)
+}
+
+/// Sets a weather widget's default place, or clears it (`None`). It is no
+/// part of any version: setting it adds none, reads nothing and changes no
+/// grant. Gone with its widget.
+pub(crate) fn set_default_place(db: &Connection, widget_id: &str, place: Option<&str>) -> Result<()> {
+    match place {
+        Some(place) => db.execute("INSERT INTO widget_prefs(widget_id,default_place,updated_at) VALUES(?1,?2,?3)
+            ON CONFLICT(widget_id) DO UPDATE SET default_place=excluded.default_place, updated_at=excluded.updated_at",
+            params![widget_id, place, now()])?,
+        None => db.execute("DELETE FROM widget_prefs WHERE widget_id=?1", params![widget_id])?,
+    };
+    Ok(())
+}
+
+/// Clears a weather widget's default place unless `places`, the ids of the
+/// places its version enabled now shows, name it.
+pub(crate) fn keep_default_place(db: &Connection, widget_id: &str, places: &[&str]) -> Result<()> {
+    if default_place(db, widget_id)?.is_some_and(|place| !places.contains(&place.as_str())) {
+        set_default_place(db, widget_id, None)?;
+    }
+    Ok(())
+}
 
 /// The tables, made when missing; a Workspace that has them is left as it is.
 pub(crate) fn migrate(db: &Connection) -> Result<()> {

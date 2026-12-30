@@ -9,7 +9,10 @@
 //! snapshot. So a key a source echoed, which the reader has already replaced
 //! with the string `[redacted]` (secrets.rs `Redactor`), is never shown as a
 //! value and never written to history (lead comments 15612, 15640).
-use super::spec::{Display, Line};
+use super::{
+    spec::{Display, Line, Spec},
+    weather,
+};
 use serde_json::{json, Map, Value};
 
 /// The Brief's limit on a chart's points (`chartPoints`).
@@ -42,6 +45,15 @@ impl MapFailure {
 pub(crate) struct Mapped {
     pub(crate) body: Value,
     pub(crate) point: Option<f64>,
+}
+
+/// `answer` as `spec` shows it without a transform: a weather widget's
+/// places as weather.rs checks them, any other's display.
+pub(crate) fn shown(spec: &Spec, answer: &Value, previous: Option<&Value>) -> Result<Mapped, MapFailure> {
+    if spec.is_weather() {
+        return weather::map(&spec.source.places, answer);
+    }
+    map(&spec.display, answer, previous)
 }
 
 /// `answer` as `display` shows it. Each metric's `previous` is its value in

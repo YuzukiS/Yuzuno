@@ -98,6 +98,7 @@ use super::{
     spec::{self, Spec, Transform},
     store::{self, Authorization, Grant, OnFailure, Outcome, Paused, Point, Run, State, Then, Trigger, Widget},
     transform::{self, Capability, Closed, Failed},
+    weather,
 };
 use crate::workspace::Workspace;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -992,7 +993,7 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
         }
     };
     let Some(code) = &spec.transform else {
-        return match map::map(&spec.display, &reading.body, previous.as_ref()) {
+        return match map::shown(&spec, &reading.body, previous.as_ref()) {
             Err(failure) => {
                 let then = OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() };
                 (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
@@ -1357,7 +1358,7 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
         }
         if i == last {
             let Some(code) = &spec.transform else {
-                let mapped = map::map(&spec.display, &reading.body, None);
+                let mapped = map::shown(spec, &reading.body, None);
                 return Ok(Trial {
                     ok: true,
                     observed_at: Some(reading.observed_at),
@@ -1560,6 +1561,29 @@ pub(crate) async fn delete(ws: &Arc<Workspace>, widget_id: &str) -> Result<bool>
     ws.widgets.cancel(widget_id);
     announce(ws);
     Ok(deleted)
+}
+
+/// A place search the user asked for (routes.rs): one request to
+/// Open-Meteo's place search with the name typed, kept nowhere. It is read
+/// as a widget's read is, though it is no widget's: within the widgets'
+/// limits and their turn among all reads and at the host, shared with the
+/// same search under way, and not sent while the host asked to wait. No
+/// grant, epoch or key to check: it sends none. Refused as `rate_limited`
+/// or `search_failed` with the read's failure code, never its answer.
+pub(crate) async fn search(ws: &Arc<Workspace>, name: &str, language: &str) -> Result<Vec<Value>> {
+    let source = weather::search_source(name, language)?;
+    let plan = super::fetch::plan(&source, &BTreeMap::new())
+        .map_err(|failure| anyhow::anyhow!("{}: the place search was refused before it was sent", failure.code()))?;
+    let limits = ws.stored(|store| limits::get(&*store.db.read()?)).await?;
+    let check: Check = Arc::new(|| async { Ok(()) }.boxed());
+    let reading = match ws.widgets.read(plan, &limits, check).await {
+        Ok((Ok(reading), _)) => reading,
+        Ok((Err(failure @ Failure::RateLimited { .. }), _)) => bail!("rate_limited: the place search was not answered ({})", failure.code()),
+        Ok((Err(failure), _)) => bail!("search_failed: the place search was not answered ({})", failure.code()),
+        Err(NotSent::Gated(until)) => bail!("rate_limited: Open-Meteo's place search asked to wait until {}", until.to_rfc3339()),
+        Err(NotSent::Stopped(_)) => bail!("search_failed: the place search was not sent"),
+    };
+    Ok(weather::candidates(&reading.body))
 }
 
 impl Workspace {

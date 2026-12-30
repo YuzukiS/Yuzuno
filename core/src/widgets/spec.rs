@@ -21,6 +21,14 @@
 //! (`QUOTA_MINUTES`). Its accounts are what the user grants on enabling it
 //! (quota_source.rs), never part of the definition.
 //!
+//! Spec 3 (R-130, YN-309) is a weather widget and nothing else: its source is
+//! `weather`, the places it shows (`places`), each a name, a region, a
+//! latitude and longitude of at most two decimals and an IANA time zone. Its
+//! one read is Open-Meteo's forecast for them all, a URL Core writes itself
+//! (weather.rs), never the definition: it names no address, header, key,
+//! input, step, transform or mapping, and its size is `small`. A draft may
+//! name no place yet; it is tried and enabled once it names one.
+//!
 //! A definition names its keys by slot, never by value: `secretHeaders` maps
 //! a request header to a slot whose key the user keeps in the widget key file
 //! (secrets.rs), and a key goes only in a header, never in the URL. Every
@@ -38,7 +46,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The specs this Core reads, oldest first.
-pub(crate) const SPECS: [u32; 2] = [1, 2];
+pub(crate) const SPECS: [u32; 3] = [1, 2, 3];
+/// The spec of a weather widget, and of nothing else.
+pub(crate) const WEATHER_SPEC: u32 = 3;
 /// The newest spec this Core reads.
 pub(crate) const LATEST: u32 = SPECS[SPECS.len() - 1];
 const MAX_TITLE: usize = 80;
@@ -75,6 +85,14 @@ pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
 pub(crate) const QUOTA_MINUTES: u32 = (crate::routing_readings::quota::EVERY.as_secs() / 60) as u32;
 /// What a usage widget shows of each account: the share of its week left, or a key's balance.
 const QUOTA_DISPLAY: &str = "weekLeft";
+/// A weather widget's most places: as many as a definition's inputs.
+pub(crate) const MAX_PLACES: usize = MAX_INPUTS;
+/// The shortest interval of a weather widget: Open-Meteo's current
+/// conditions are 15-minutely model data (open-meteo.com/en/docs, `current`).
+pub(crate) const WEATHER_MINUTES: u32 = 15;
+const MAX_PLACE_NAME: usize = 80;
+const MAX_REGION: usize = 80;
+const MAX_TIMEZONE: usize = 64;
 /// Headers a definition never sets: what the connection itself carries,
 /// credentials outside a key slot, and an encoding Core does not decode.
 const RESERVED: &[&str] = &["host", "authorization", "cookie", "connection", "keep-alive", "te", "trailer",
@@ -206,7 +224,8 @@ pub(crate) struct Keep {
 }
 
 /// An HTTPS GET (`http`): `secretHeaders` maps a header to a key slot. Or
-/// the quota reader (`quota`), with only the scopes it `show`s.
+/// the quota reader (`quota`), with only the scopes it `show`s. Or, in spec
+/// 3, the weather of its `places` (`weather`).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct Source {
@@ -220,6 +239,23 @@ pub(crate) struct Source {
     pub(crate) secret_headers: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) show: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) places: Vec<Place>,
+}
+
+/// A place a weather widget shows: its own id in the definition, its name
+/// and region as the user picked them, where it is, to two decimals (about
+/// a kilometre), and its IANA time zone, which its hours are shown in.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Place {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) region: String,
+    pub(crate) latitude: f64,
+    pub(crate) longitude: f64,
+    pub(crate) timezone: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -324,8 +360,11 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
         }
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
-        Some("http" | "quota") => {}
-        Some(other) => bail!("source: this Core reads only \"http\" and \"quota\" sources, not {other:?}"),
+        Some("weather") => ensure!(version == u64::from(WEATHER_SPEC),
+            "spec_version: a weather source is spec {WEATHER_SPEC}, and spec {WEATHER_SPEC} is a weather source"),
+        Some("http" | "quota") => ensure!(version != u64::from(WEATHER_SPEC),
+            "spec_version: spec {WEATHER_SPEC} is a weather widget (source type \"weather\"); an http or quota source is spec 1 or 2"),
+        Some(other) => bail!("source: this Core reads only \"http\", \"quota\" and \"weather\" sources, not {other:?}"),
         None => bail!("source: a definition's source has a type"),
     }
     // serde names the field it stopped at; a definition holds no key, so its
@@ -350,11 +389,15 @@ impl Spec {
         ensure!(["small", "wide", "large"].contains(&self.size.as_str()), "size: size is small, wide or large");
         ensure!(!self.is_quota() || self.interval_minutes >= QUOTA_MINUTES,
             "interval: a usage widget reads every {QUOTA_MINUTES} minutes or more, as often as the quota reader reads at most");
-        if self.spec == 1 || self.is_quota() {
-            self.source.check()?;
+        if self.is_weather() {
+            self.check_weather()?;
+        } else {
+            if self.spec == 1 || self.is_quota() {
+                self.source.check()?;
+            }
+            self.check_chain()?;
+            self.display.check(self.is_quota(), self.transform.is_some())?;
         }
-        self.check_chain()?;
-        self.display.check(self.is_quota(), self.transform.is_some())?;
         if let Some(attribution) = &self.attribution {
             let length = attribution.text.chars().count();
             ensure!((1..=MAX_ATTRIBUTION).contains(&length) && !attribution.text.chars().any(char::is_control),
@@ -370,6 +413,26 @@ impl Spec {
     /// Whether it is a usage widget: it reads the quota reader, never a request.
     pub(crate) fn is_quota(&self) -> bool {
         self.source.kind == "quota"
+    }
+
+    /// Whether it is a weather widget (spec 3): one read Core writes for its places.
+    pub(crate) fn is_weather(&self) -> bool {
+        self.source.kind == "weather"
+    }
+
+    /// A weather widget's own rules: its source names places and nothing
+    /// else, its display is `{}`, and it has no inputs, steps or transform;
+    /// it is `small` and reads every `WEATHER_MINUTES` minutes or more.
+    fn check_weather(&self) -> Result<()> {
+        ensure!(self.inputs.is_empty() && self.before.is_empty() && self.transform.is_none(),
+            "source: a weather widget reads Open-Meteo for its places: it has no inputs, no steps before its source and no transform");
+        ensure!(self.size == "small", "size: a weather widget is small");
+        ensure!(self.interval_minutes >= WEATHER_MINUTES,
+            "interval: a weather widget reads every {WEATHER_MINUTES} minutes or more, as often as Open-Meteo's current conditions change");
+        let display = &self.display;
+        ensure!(display.metrics.is_empty() && display.line.is_none() && display.history.is_none() && display.quota.is_none(),
+            "display: a weather widget shows its places' weather as Core reads it, so its display is {{}}");
+        self.source.check()
     }
 
     /// What enabling this version lets it reach: every read, in order.
@@ -570,6 +633,10 @@ impl Source {
     /// The source's own rules, checked when it is drafted and again before
     /// each read (fetch.rs `plan`).
     pub(crate) fn check(&self) -> Result<()> {
+        if self.kind == "weather" {
+            return self.check_places();
+        }
+        ensure!(self.places.is_empty(), "source: only a weather source names places");
         if self.kind == "quota" {
             ensure!(self.url.is_empty() && self.headers.is_empty() && self.secret_headers.is_empty(),
                 "source: a quota source reads Core's own quota readings: it has no url, headers or keys");
@@ -581,7 +648,7 @@ impl Source {
             }
             return Ok(());
         }
-        ensure!(self.kind == "http", "source: this Core reads only \"http\" and \"quota\" sources");
+        ensure!(self.kind == "http", "source: this Core reads only \"http\", \"quota\" and \"weather\" sources");
         ensure!(self.show.is_empty(), "source: only a quota source shows quota scopes");
         address::url(&self.url)?;
         ensure!(self.headers.len() <= MAX_HEADERS, "header: at most {MAX_HEADERS} headers");
@@ -598,6 +665,48 @@ impl Source {
         }
         Ok(())
     }
+}
+
+impl Source {
+    /// A weather source's places: at most `MAX_PLACES`, each its own id
+    /// (`[a-z][a-z0-9-]{0,15}`), a name and a region with no control
+    /// characters, a latitude and longitude in range of at most two
+    /// decimals, and an IANA time zone name. No URL, header, key or scope:
+    /// Core writes its one read (weather.rs).
+    fn check_places(&self) -> Result<()> {
+        ensure!(self.url.is_empty() && self.headers.is_empty() && self.secret_headers.is_empty() && self.show.is_empty(),
+            "source: a weather source names its places only: Core writes the URL it reads, with no headers or keys");
+        ensure!(self.places.len() <= MAX_PLACES, "places: a weather widget shows at most {MAX_PLACES} places");
+        let mut ids = BTreeSet::new();
+        for place in &self.places {
+            ensure!(chain::step_id(&place.id) && ids.insert(place.id.as_str()),
+                "places: a place's id is 1 to 16 of a-z, 0-9 and -, starting with a letter, and its own");
+            let name = place.name.chars().count();
+            ensure!((1..=MAX_PLACE_NAME).contains(&name) && !place.name.chars().any(char::is_control) && place.name.trim() == place.name,
+                "places: {}'s name is 1 to {MAX_PLACE_NAME} characters, with no control characters or spaces at its ends", place.id);
+            ensure!(place.region.chars().count() <= MAX_REGION && !place.region.chars().any(char::is_control),
+                "places: {}'s region is at most {MAX_REGION} characters, with no control characters", place.id);
+            ensure!(coordinate(place.latitude, 90.0) && coordinate(place.longitude, 180.0),
+                "places: {}'s latitude is -90 to 90 and its longitude -180 to 180, each with at most two decimals", place.id);
+            ensure!(timezone(&place.timezone), "places: {}'s timezone is an IANA time zone name, as Europe/Berlin or UTC", place.id);
+        }
+        Ok(())
+    }
+}
+
+/// A coordinate within `±limit`, written with at most two decimals.
+fn coordinate(value: f64, limit: f64) -> bool {
+    value.is_finite() && value.abs() <= limit && ((value * 100.0).round() / 100.0 - value).abs() < 1e-9
+}
+
+/// An IANA time zone name as Open-Meteo answers it: `Area/Location`
+/// parts of letters, digits, `_`, `+` and `-`, or `UTC`, at most
+/// `MAX_TIMEZONE` bytes. Whether the zone exists is the reader's to say.
+pub(crate) fn timezone(name: &str) -> bool {
+    (1..=MAX_TIMEZONE).contains(&name.len()) && name.split('/').all(|part| {
+        !part.is_empty() && part.as_bytes()[0].is_ascii_alphabetic()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_+-".contains(&b))
+    })
 }
 
 /// A request header's name: an RFC 9110 token in lower case, not one Core

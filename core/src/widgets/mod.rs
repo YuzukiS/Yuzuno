@@ -27,7 +27,9 @@
 //! (transform.rs): drafted and shown with its code, tried only with the
 //! user's confirmation of that very code, and run with the fields it names
 //! alone. PR 2-5 opens transforms on Linux x86_64 alone; elsewhere none is
-//! tried or run.
+//! tried or run. R-130 (YN-309) adds weather widgets (weather.rs, spec 3):
+//! the places the user picked, one Open-Meteo read Core writes for them all,
+//! a place search the user asks for and the place shown first.
 //!
 //! - `widgets`: one row per widget, in one of three states. A draft has never
 //!   been enabled and has no grant. Active and paused widgets have the grant
@@ -50,6 +52,9 @@
 //!   its short history of values.
 //! - `widget_draft_requests`: each Agent's draft request by its requestId,
 //!   so a retry is the same draft (tools.rs).
+//! - `widget_prefs`: the place a weather widget shows first, as the user set
+//!   it on any device; no part of a version or grant, and gone with its
+//!   widget.
 //!
 //! No table holds a secret: a definition names key slots only, and the keys
 //! live in the Workspace's `secrets` folder (secrets.rs), which a backup never
@@ -72,6 +77,7 @@ mod spec;
 pub(crate) mod store;
 pub(crate) mod tools;
 mod transform;
+mod weather;
 
 #[cfg(test)]
 mod authorize_tests;
@@ -93,6 +99,8 @@ mod tests;
 mod tools_tests;
 #[cfg(test)]
 mod transform_tests;
+#[cfg(test)]
+mod weather_tests;
 
 pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;

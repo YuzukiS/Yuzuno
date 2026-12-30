@@ -259,7 +259,8 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
 /// version needs its `flowDigest` and the ID of a trial of this very offer
 /// (`needs_newer_page`, `trial_missing`, `trial_expired`, `trial_used`,
 /// `offer_changed`), which it takes once: of two enables with one ID, one
-/// succeeds.
+/// succeeds. Enabling a weather version whose places no longer name its
+/// default place clears that default.
 pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, trials: &TrialBook, widget_id: &str, approved: &Authorization,
     flow_digest: Option<&str>, trial_id: Option<&str>) -> Result<Grant> {
     let (offer, spec) = offered(db, keys, widget_id, approved.version)?;
@@ -275,8 +276,8 @@ pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, trials: &TrialBook,
         return store::enable(db, widget_id, approved);
     }
     let (Some(flow), Some(trial_id)) = (flow_digest, trial_id) else {
-        bail!("needs_newer_page: version {} of widget {widget_id} is spec 2; this page cannot show all it reads, so it cannot \
-               enable it. Reload Home", approved.version)
+        bail!("needs_newer_page: version {} of widget {widget_id} is spec {}; this page cannot show all it reads, so it cannot \
+               enable it. Reload Home", approved.version, spec.spec)
     };
     if flow != offer.flow_digest {
         return Err(offer_changed(offer, widget_id, "the page showed"));
@@ -291,7 +292,13 @@ pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, trials: &TrialBook,
                 _ => "trial_used",
             }, approved.version),
     }
-    store::enable(db, widget_id, approved).inspect_err(|_| trials.release(trial_id))
+    let grant = store::enable(db, widget_id, approved).inspect_err(|_| trials.release(trial_id))?;
+    if spec.is_weather() {
+        // The place shown first stays the user's only while the version enabled names it.
+        let places: Vec<&str> = spec.source.places.iter().map(|place| place.id.as_str()).collect();
+        store::keep_default_place(db, widget_id, &places)?;
+    }
+    Ok(grant)
 }
 
 /// The user resumes a paused widget under its grant, when its read checks

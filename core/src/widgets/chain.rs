@@ -35,7 +35,7 @@ use super::{
     fetch::{Class, Failure},
     secrets::REDACTED,
     spec::{Input, Keep, Source, Spec},
-    store,
+    store, weather,
 };
 use anyhow::{bail, ensure, Result};
 use serde::Serialize;
@@ -382,8 +382,16 @@ impl Read {
 }
 
 /// Every read of an `http` definition, in order, each URL checked as a
-/// draft is (spec.rs).
+/// draft is (spec.rs). A weather definition's one read is the URL Core
+/// writes for its places (weather.rs), read exactly as written; with no
+/// place yet it has none, and is not tried or enabled.
 pub(crate) fn reads(spec: &Spec) -> Result<Vec<Read>> {
+    if spec.is_weather() {
+        let Some(source) = weather::source(&spec.source.places) else {
+            bail!("source: a weather widget is tried and enabled once it names a place; add one first")
+        };
+        return Ok(vec![read(SOURCE, &source, BTreeMap::new(), None, false)?]);
+    }
     let chained = spec.spec >= 2;
     let mut reads = Vec::with_capacity(spec.before.len() + 1);
     for step in &spec.before {

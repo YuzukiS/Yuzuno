@@ -8,6 +8,13 @@
 //! No answer holds a key: the key routes are write-only (secrets.rs), a
 //! read's answer has every key sent redacted, and a refusal names its code,
 //! a slot or a host, never a value.
+//!
+//! A weather widget (spec 3) has two more: the place search, which sends the
+//! name the user typed to Open-Meteo's place search and keeps nothing
+//! (schedule.rs `search`), and its default place, the one it shows first on
+//! every device, which is no part of any version (store.rs `widget_prefs`).
+//! Its places change as any definition does: a new version the user tries
+//! and enables; enabling one without the default place clears it.
 use super::{
     authorize::{self, OfferChanged},
     limits,
@@ -51,6 +58,8 @@ pub(crate) fn router() -> Router<Arc<Workspace>> {
         .route("/api/widgets/{id}/pause", post(pause))
         .route("/api/widgets/{id}/resume", post(resume))
         .route("/api/widgets/{id}/refresh", post(refresh))
+        .route("/api/widgets/weather/search", post(search))
+        .route("/api/widgets/{id}/weather/default", put(put_default_place))
         .route("/api/widget-keys", get(keys))
         .route("/api/widget-keys/{slot}", put(put_key).delete(remove_key))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
@@ -82,8 +91,9 @@ impl IntoResponse for Refused {
         let status = match code.as_str() {
             "not_found" => StatusCode::NOT_FOUND,
             "rate_limited" | "cooldown" => StatusCode::TOO_MANY_REQUESTS,
+            "search_failed" => StatusCode::BAD_GATEWAY,
             "hash_mismatch" | "offer_changed" | "grant_changed" | "not_enabled" | "not_active" | "limit" | "version_conflict"
-            | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused"
+            | "place_unknown" | "secret_missing" | "secret_host_mismatch" | "secret_changed" | "destination_refused" | "source_refused"
             | "account_changed" | "quota_unread" | "quota_accounts" | "needs_newer_page" | "trial_running" | "trial_missing"
             | "trial_expired" | "trial_used" | "code_not_confirmed" | "transforms_off" | "runner_missing" | "runner_untrusted"
             | "runner_launch" => StatusCode::CONFLICT,
@@ -141,6 +151,7 @@ fn view(db: &rusqlite::Connection, widget: &Widget, running: bool, now: DateTime
     let runs: Vec<Value> = store::runs(db, &widget.id)?.into_iter().take(RUNS_SHOWN).map(|run| json!({"id": run.id,
         "slot": run.slot, "trigger": run.trigger.as_str(), "missed": run.missed, "status": run.status.as_str(), "reason": run.reason,
         "startedAt": run.started_at, "finishedAt": run.finished_at})).collect();
+    let weather = weather_view(db, &widget.id, &spec)?;
     let draft = match widget.grant.as_ref().map(|grant| grant.version) {
         Some(enabled) if enabled >= widget.latest_version => None,
         _ => store::version(db, &widget.id, widget.latest_version)?
@@ -170,7 +181,19 @@ fn view(db: &rusqlite::Connection, widget: &Widget, running: bool, now: DateTime
         "snapshot": snapshot,
         "history": history,
         "runs": runs,
+        "weather": weather,
     }))
+}
+
+/// A weather widget's places as the version shown names them, and its
+/// default place while they still name it; null for any other widget.
+fn weather_view(db: &rusqlite::Connection, widget_id: &str, spec: &Value) -> anyhow::Result<Value> {
+    if spec["source"]["type"] != "weather" {
+        return Ok(Value::Null);
+    }
+    let places = spec["source"]["places"].as_array().cloned().unwrap_or_default();
+    let default = store::default_place(db, widget_id)?.filter(|id| places.iter().any(|place| place["id"] == id.as_str()));
+    Ok(json!({"places": places, "default": default}))
 }
 
 async fn list(State(ws): State<Arc<Workspace>>) -> Answer {
@@ -283,6 +306,52 @@ async fn refresh(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> An
 
 async fn remove(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> Answer {
     Ok(Json(json!({"deleted": schedule::delete(&ws, &id).await?})))
+}
+
+/// A place search: `name` as the user typed it, in Home's `language`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Search {
+    name: String,
+    language: String,
+}
+
+/// Searches Open-Meteo's places for the name the user typed, for them to
+/// pick a weather widget's place from: the one request it sends, kept
+/// nowhere (schedule.rs `search`).
+async fn search(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
+    let Search { name, language } = parsed(&body, "a place search: {name, language}")?;
+    Ok(Json(json!({"results": schedule::search(&ws, &name, &language).await?})))
+}
+
+/// A weather widget's default place: the id of a place its version shown
+/// names, or null to show its first place first.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DefaultPlace {
+    place: Option<String>,
+}
+
+/// Sets the place a weather widget shows first on every device. It is no
+/// part of a version: no version is added, nothing is read, the grant stays.
+async fn put_default_place(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, body: Bytes) -> Answer {
+    let DefaultPlace { place } = parsed(&body, "the default place: {place}")?;
+    let set = place.clone();
+    ws.stored(move |store| {
+        let db = store.db.write()?;
+        let widget = store::widget(&db, &id)?.with_context(|| format!("not_found: no widget {id}"))?;
+        let shown = widget.grant.as_ref().map_or(widget.latest_version, |grant| grant.version);
+        let spec = store::version(&db, &id, shown)?.map(|version| version.spec).unwrap_or(Value::Null);
+        anyhow::ensure!(spec["source"]["type"] == "weather", "invalid_input: widget {id} is not a weather widget");
+        if let Some(place) = &set {
+            let named = spec["source"]["places"].as_array().is_some_and(|places| places.iter().any(|known| known["id"] == place.as_str()));
+            anyhow::ensure!(named, "place_unknown: widget {id} shows no place {place}");
+        }
+        store::set_default_place(&db, &id, set.as_deref())
+    })
+    .await?;
+    announce(&ws);
+    Ok(Json(json!({"default": place})))
 }
 
 async fn get_limits(State(ws): State<Arc<Workspace>>) -> Answer {

@@ -566,7 +566,8 @@ async fn every_widget_route_refuses_an_agent_credential_and_no_answer_holds_a_ke
         ("GET", "/api/widgets/run-limits"), ("PUT", "/api/widgets/run-limits"),
         ("DELETE", "/api/widgets/w-x"), ("POST", "/api/widgets/w-x/versions"), ("GET", "/api/widgets/w-x/versions/1"),
         ("POST", "/api/widgets/w-x/versions/1/trial"), ("POST", "/api/widgets/w-x/enable"), ("POST", "/api/widgets/w-x/pause"),
-        ("POST", "/api/widgets/w-x/resume"), ("POST", "/api/widgets/w-x/refresh"), ("GET", "/api/widget-keys"),
+        ("POST", "/api/widgets/w-x/resume"), ("POST", "/api/widgets/w-x/refresh"), ("POST", "/api/widgets/weather/search"),
+        ("PUT", "/api/widgets/w-x/weather/default"), ("GET", "/api/widget-keys"),
         ("PUT", "/api/widget-keys/prices-demo"), ("DELETE", "/api/widget-keys/prices-demo")];
     for (method, path) in routes {
         let (status, answer) = call(&app, method, path, Some(json!({})), &[("authorization", "Bearer agent-token-synthetic")]).await;
@@ -845,10 +846,10 @@ async fn a_run_started_before_a_pause_never_takes_the_place_of_the_run_after_the
     assert_eq!(lab.requests(), 1, "the earlier start sent nothing");
 }
 
-/// A synthetic definition of spec 3, which this Core does not read: a step
+/// A synthetic definition of spec 4, which this Core does not read: a step
 /// before its source, whose value the source's query takes.
 fn later_spec() -> Value {
-    json!({"spec":3,"title":"Weather by city","intervalMinutes":30,"size":"small",
+    json!({"spec":4,"title":"Weather by city","intervalMinutes":30,"size":"small",
         "inputs":{"city":{"label":"City","value":"Zürich"}},
         "before":[{"id":"geo","url":"https://weather.example.test/v1/geocode?name={city}","keep":{"lat":"/results/0/lat"}}],
         "source":{"type":"http","url":"https://weather.example.test/v1/forecast?lat={geo.lat}","headers":{},"secretHeaders":{}},
