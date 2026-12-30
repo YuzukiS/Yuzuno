@@ -47,14 +47,16 @@ const en = {
   shortNone: "No precipitation expected in 24 h",
   shortUnknown: "No precipitation data for the next 24 h",
   shortDry: (missing: number) => `None in the hours known; ${missing} h not known`,
-  shortFrom: (at: string, word: string, chance: string) => `${word} likely at ${at}, ${chance}`,
+  // "Likely" from 40% or 0.1 mm; an hour only over 10% is "possible" (weather.ts `LIKELY_CHANCE`, `WET_CHANCE`).
+  shortFrom: (at: string, word: string, chance: string, likely: boolean) => `${word} ${likely ? "likely" : "possible"} at ${at}, ${chance}`,
   shortNow: (word: string, chance: string, until: string | null) => `${word} now, ${chance}${until ? `, until about ${until}` : ", may go on"}`,
   // The precipitation view's sentence: the peak only here, with its hours.
   precipNone: "No precipitation expected in the next 24 hours; every hour is under 10%.",
   precipUnknown: "No precipitation data for the next 24 hours.",
   precipDry: (missing: number) => `No precipitation in the hours known; ${missing} h not known.`,
-  precipLine: (word: string, at: string | null, until: string | null, peak: { chance: number; hours: string } | null, sum: string | null, missing: number) =>
-    `${at === null ? `${word} now${until ? `, until about ${until}` : ", may go on"}` : `${word} likely from ${at}`}`
+  precipLine: (word: string, at: string | null, until: string | null, peak: { chance: number; hours: string } | null, sum: string | null, missing: number,
+    likely: boolean) =>
+    `${at === null ? `${word} now${until ? `, until about ${until}` : ", may go on"}` : `${word} ${likely ? "likely" : "possible"} from ${at}`}`
     + `${peak ? `; up to ${peak.chance}% (${peak.hours})` : ""}${sum ? `, about ${sum} mm in 24 hours` : ""}.`
     + `${missing ? ` ${missing} h not known.` : ""}`,
   // Charts.

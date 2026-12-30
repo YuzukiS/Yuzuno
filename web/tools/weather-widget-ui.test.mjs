@@ -123,6 +123,16 @@ test("an hour not known is never 0%: its chance is said to be missing, and the p
   assert.equal(said(SHANGHAI, forecast(AT, "Asia/Shanghai", { hours }), AT, "en").short, "Rain likely at 12:00, chance not known");
 });
 
+test("an hour only over 10%, with none likely, is possible precipitation, not likely", () => {
+  // As a real Tokyo forecast had it: 13% at 05:00 Thursday, no amount, nothing at 40% or more.
+  const hours = { 18: { chance: 13, mm: 0, code: 3 }, 19: { chance: 11, mm: 0, code: 3 } };
+  const english = said(TOKYO, forecast(AT, "Asia/Tokyo", { hours }), AT, "en");
+  assert.equal(english.outlook.likely, false);
+  assert.equal(english.short, "Rain possible at Thu 05:00, 13% chance");
+  assert.match(english.sentence, /^Rain possible from Thu 05:00; up to 13% \(Thu 05:00\)/);
+  assert.equal(said(TOKYO, forecast(AT, "Asia/Tokyo", { hours }), AT).short, "周四5时可能有雨，概率 13%");
+});
+
 test("nothing known says so; the hours known dry with some missing say both; none at all is no precipitation", () => {
   const unknown = {};
   for (let i = 0; i < 36; i++) unknown[i] = { chance: null, mm: null };

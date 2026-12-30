@@ -274,7 +274,7 @@ export function precipKind(code: Num): PrecipKind {
  * - `unknown`: nothing is known of any hour;
  * - `dry`: no hour known is wet, and `missing` hours are not known;
  * - `wet`: from hour `start` (0: now), the first likely or with an amount, else the first wet one, with that hour's own
- *   chance (`chance`, null when not known: never 0); while wet from now, until the first hour that isn't (`until`,
+ *   chance (`chance`, null when not known: never 0) and whether it is likely (`likely`) or only wet; while wet from now, until the first hour that isn't (`until`,
  *   null when it lasts the 24 hours); the highest chance known and the hours it holds from its first (`peak`, null
  *   with no chance known); the amount known over the 24 hours (`sum`, null with none known); and the hours not known.
  */
@@ -282,7 +282,7 @@ export type PrecipOutlook =
   | { kind: "none" }
   | { kind: "unknown" }
   | { kind: "dry"; missing: number }
-  | { kind: "wet"; start: number; code: Num; chance: Num; until: number | null; peak: { chance: number; from: number; to: number } | null;
+  | { kind: "wet"; start: number; likely: boolean; code: Num; chance: Num; until: number | null; peak: { chance: number; from: number; to: number } | null;
       sum: number | null; missing: number };
 export function precipOutlook(hours: WeatherHour[]): PrecipOutlook {
   const said = hours.slice(0, HOURS_SAID);
@@ -309,7 +309,7 @@ export function precipOutlook(hours: WeatherHour[]): PrecipOutlook {
   }
   const amounts = said.map(amount).filter((value): value is number => value !== null);
   const sum = amounts.length ? Math.round(amounts.reduce((total, value) => total + value, 0) * 10) / 10 : null;
-  return { kind: "wet", start, code: said[start].weatherCode, chance: chance(said[start]), until, peak, sum, missing };
+  return { kind: "wet", start, likely: likely >= 0, code: said[start].weatherCode, chance: chance(said[start]), until, peak, sum, missing };
 }
 
 /** The now view's one line of precipitation: the hour it starts and that hour's own chance, never the day's highest
@@ -326,7 +326,7 @@ export function precipShort(t: WeatherText, outlook: PrecipOutlook, hour: (i: nu
       const word = t.precipWord[precipKind(outlook.code)];
       const chance = t.chanceOf(outlook.chance);
       return outlook.start === 0 ? t.shortNow(word, chance, outlook.until === null ? null : hour(outlook.until))
-        : t.shortFrom(hour(outlook.start), word, chance);
+        : t.shortFrom(hour(outlook.start), word, chance, outlook.likely);
     }
   }
 }
@@ -346,7 +346,7 @@ export function precipSentence(t: WeatherText, outlook: PrecipOutlook, namer: { 
       const peak = outlook.peak && { chance: outlook.peak.chance, hours: namer.span(outlook.peak.from, outlook.peak.to) };
       const now = outlook.start === 0;
       return t.precipLine(word, now ? null : hour(outlook.start), now && outlook.until !== null ? hour(outlook.until) : null, peak,
-        outlook.sum ? millimetres(outlook.sum) : null, outlook.missing);
+        outlook.sum ? millimetres(outlook.sum) : null, outlook.missing, outlook.likely);
     }
   }
 }
