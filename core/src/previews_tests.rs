@@ -589,3 +589,38 @@ fn utf8_is_checked_across_chunk_boundaries() {
         }
     }
 }
+
+/// A Home widget's page (YN-310): the page a version of its definition
+/// holds, opened on its card from this origin, in the same sandbox, and
+/// given again for the same version while its page is the same; the
+/// version's page as drafted, never another version's.
+#[tokio::test]
+async fn a_widgets_page_opens_on_its_card_as_its_version_holds_it() {
+    let lab = lab();
+    let definition = |page: &str| json!({"spec":3,"title":"Places","intervalMinutes":30,"size":"wide",
+        "source":{"type":"http","url":"https://weather.example.test/v1/forecast?current=temperature_2m"},
+        "view":{"fields":{"now":{"path":"/current/temperature_2m"}},"html":page},"display":{}});
+    let other = PAGE.replace("Proto", "Other");
+    let widget = {
+        let db = lab.ws.store.db.write().unwrap();
+        let (widget, _) = crate::widgets::store::create(&db, "user", &definition(PAGE)).unwrap();
+        crate::widgets::store::add_version(&db, &widget, "user", &definition(&other)).unwrap();
+        widget
+    };
+    let open = |version: i64| lab.ws.open_preview(Source::WidgetView { widget: widget.clone(), version }, Asker::Local(Some(CORE)));
+    let first = open(1).await.unwrap();
+    assert_eq!((first["place"].as_str(), first["version"].as_i64(), first["reused"].as_bool(), first["name"].as_str()),
+        (Some("card"), Some(1), Some(false), Some("widget.html")));
+    let sha = |page: &str| format!("{:x}", Sha256::digest(page.as_bytes()));
+    assert_eq!((first["sha256"].as_str(), first["size"].as_u64()), (Some(sha(PAGE).as_str()), Some(PAGE.len() as u64)));
+    let again = open(1).await.unwrap();
+    assert_eq!((again["url"].clone(), again["reused"].as_bool()), (first["url"].clone(), Some(true)));
+    let port = first["port"].as_u64().unwrap() as u16;
+    let (status, head, body) = ask_bytes(port, &path_of(&first["url"])).await;
+    assert_eq!((status, body.as_slice()), (200, PAGE.as_bytes()));
+    assert!(has(&head, "Content-Security-Policy", &page_policy(Some(CORE))) && has(&head, "Permissions-Policy", PERMISSIONS), "{head}");
+    let second = open(2).await.unwrap();
+    assert_ne!(second["url"], first["url"]);
+    let (status, _, body) = ask_bytes(port, &path_of(&second["url"])).await;
+    assert_eq!((status, body.as_slice(), second["version"].as_i64()), (200, other.as_bytes(), Some(2)));
+}

@@ -14,6 +14,15 @@
 //! digest are as they always were. A spec this Core does not read is a later
 //! Core's (`Unsupported`).
 //!
+//! Spec 3 (YN-310) is spec 2 with a `view`: a single HTML page of its own,
+//! which Home shows on the card in the previews' sandbox (previews.rs) in
+//! place of a `display` or a transform, and the values its data takes, each
+//! named one by one (`fields`). The page is part of the definition, so the
+//! version's digest covers every byte of it, and beside it the definition
+//! is at most what one without a page is (`MAX_BESIDE_PAGE`). The page is
+//! given those values alone (view.rs): never the answer whole, a URL, a
+//! header or a key; and a definition with one reads no source with a key.
+//!
 //! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
 //! reader (`quota`): a usage widget names the scopes it shows (`claude`,
 //! `codex`, `deepseek`) and nothing else, no address, header or key, and
@@ -28,7 +37,8 @@
 //! `spec_version`, `title`, `interval`, `size`, `source`, `url`, `scheme`,
 //! `destination`, `header`, `secret_slot`, `display`, `attribution`; and for
 //! spec 2 (design r2 §2.2) `inputs`, `steps`, `keep`, `cache`, `reference`,
-//! `flow`, `url_too_long`, `unused_step`, `transform`.
+//! `flow`, `url_too_long`, `unused_step`, `transform`; and for spec 3
+//! `view`.
 use super::{address, chain};
 use sha2::{Digest as _, Sha256};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
@@ -38,7 +48,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The specs this Core reads, oldest first.
-pub(crate) const SPECS: [u32; 2] = [1, 2];
+pub(crate) const SPECS: [u32; 3] = [1, 2, 3];
 /// The newest spec this Core reads.
 pub(crate) const LATEST: u32 = SPECS[SPECS.len() - 1];
 const MAX_TITLE: usize = 80;
@@ -69,6 +79,19 @@ const RESERVED_STEPS: [&str; 2] = [chain::SOURCE, "history"];
 const LANG: &str = "js";
 const MAX_CODE: usize = 32 << 10;
 const MAX_FIELDS: usize = 16;
+/// A page's most bytes (YN-310): what an Agent's `widget_draft` can carry
+/// whole within the MCP request's 128 KiB (collaboration_mcp.rs
+/// `MAX_BODY_BYTES`), beside the rest of the definition and the JSON that
+/// writes the page as a string.
+pub(crate) const MAX_HTML: usize = 96 << 10;
+/// The most bytes of a definition with a page, beside its page: what a
+/// definition without one is at most as the user's Home sends it (routes.rs
+/// `BODY_LIMIT`), so only the page itself is larger.
+pub(crate) const MAX_BESIDE_PAGE: usize = 64 << 10;
+/// The pointers a view names in all, its fields' and their items': at most
+/// 16 KiB of them (`MAX_POINTER` each), so the definition beside its page
+/// stays the size it always was.
+const MAX_VIEW_PATHS: usize = 64;
 /// What a usage widget may show, in the order it shows them.
 pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
 /// The shortest interval of a usage widget: the quota reader's own (quota.rs `EVERY`).
@@ -101,6 +124,69 @@ pub(crate) struct Spec {
     /// a `display`, which is then `{}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) transform: Option<Transform>,
+    /// Spec 3: the page Home shows the source's answer in, in place of a
+    /// `display`, which is then `{}`, and of a transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) view: Option<View>,
+}
+
+/// A widget's own page (YN-310, spec 3): one HTML file, `html`, given the
+/// values `fields` names and nothing else.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct View {
+    pub(crate) fields: BTreeMap<String, ViewField>,
+    pub(crate) html: String,
+}
+
+/// A value of a page's data, from the source's answer: what is at `path`, a
+/// value or a list of values; or, with `each`, the list at that pointer
+/// (the answer itself when it is empty; an object there is a list of one),
+/// each item as the values its `take` names in it. Every value a page is
+/// given is named by a pointer of its own that is not empty, so none takes
+/// an answer, or an item of one, whole.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ViewField {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) each: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) take: BTreeMap<String, String>,
+}
+
+/// What a view's field takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shown<'a> {
+    /// The value at a pointer.
+    Value(&'a str),
+    /// The list at a pointer, each item as the pointers named in it.
+    Each(&'a str, &'a BTreeMap<String, String>),
+}
+
+impl ViewField {
+    pub(crate) fn shown(&self) -> Option<Shown<'_>> {
+        match (&self.path, &self.each) {
+            (Some(path), None) if self.take.is_empty() => Some(Shown::Value(path)),
+            (None, Some(each)) if !self.take.is_empty() => Some(Shown::Each(each, &self.take)),
+            _ => None,
+        }
+    }
+}
+
+impl View {
+    /// The SHA-256 of its page's bytes.
+    pub(crate) fn sha256(&self) -> String {
+        format!("{:x}", Sha256::digest(self.html.as_bytes()))
+    }
+
+    /// What the user is shown of it before trying or enabling it: its
+    /// page's digest and size, and each value its data takes, by name, with
+    /// its pointers.
+    pub(crate) fn offered(&self) -> Value {
+        serde_json::json!({"sha256": self.sha256(), "bytes": self.html.len(), "fields": self.fields})
+    }
 }
 
 /// A transform (design r2 §2.2, §4): `code` defines `transform(input)`,
@@ -323,6 +409,9 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
                 "spec_invalid: a spec 1 definition has no {field}; reads chained on one host and transforms are spec 2");
         }
     }
+    if version < 3 {
+        ensure!(value.get("view").is_none(), "spec_invalid: a spec {version} definition has no view; a page of its own is spec 3");
+    }
     match value.pointer("/source/type").and_then(Value::as_str) {
         Some("http" | "quota") => {}
         Some(other) => bail!("source: this Core reads only \"http\" and \"quota\" sources, not {other:?}"),
@@ -334,6 +423,15 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
         Transform::deserialize(transform).map_err(|error| anyhow!(
             "transform: a transform is {{\"lang\": \"js\", \"fields\": {{name: {{\"path\"|\"keep\"|\"history\": …}}}}, \"code\": \
              \"…\"}} ({error})"))?;
+    }
+    if let Some(view) = value.get("view") {
+        View::deserialize(view).map_err(|error| anyhow!(
+            "view: a view is {{\"fields\": {{name: {{\"path\": pointer}} | {{\"each\": pointer, \"take\": {{name: pointer}}}}}}, \
+             \"html\": \"…\"}} ({error})"))?;
+        let mut beside = value.clone();
+        beside["view"]["html"] = Value::String(String::new());
+        ensure!(serde_json::to_vec(&beside).map_or(usize::MAX, |bytes| bytes.len()) <= MAX_BESIDE_PAGE,
+            "view: a definition with a page of its own is at most {} KiB beside its page", MAX_BESIDE_PAGE >> 10);
     }
     let spec = Spec::deserialize(value).map_err(|error| anyhow!("spec_invalid: {error}"))?;
     spec.check()?;
@@ -354,7 +452,12 @@ impl Spec {
             self.source.check()?;
         }
         self.check_chain()?;
-        self.display.check(self.is_quota(), self.transform.is_some())?;
+        if let Some(view) = &self.view {
+            ensure!(!self.is_quota(), "view: a usage widget shows the quota reader's readings, never a page");
+            ensure!(self.transform.is_none(), "view: a definition shows its page or a transform's output, never both");
+            view.check(&chain::reads(self)?)?;
+        }
+        self.display.check(self.is_quota(), self.transform.is_some(), self.view.is_some())?;
         if let Some(attribution) = &self.attribution {
             let length = attribution.text.chars().count();
             ensure!((1..=MAX_ATTRIBUTION).contains(&length) && !attribution.text.chars().any(char::is_control),
@@ -493,9 +596,74 @@ impl Transform {
     }
 }
 
+impl View {
+    /// Its own rules (YN-310): no read with a key, before steps' or the
+    /// source's (`secretHeaders`): a page is never shown what a key reads,
+    /// and a definition without a page keeps its keys as before; 1 to
+    /// `MAX_HTML` bytes of page, with no control character but tab, line
+    /// feed and carriage return; 1 to `MAX_FIELDS` fields, each a value at a
+    /// pointer or a list's items, each item 1 or more values at pointers of
+    /// their own, `MAX_VIEW_PATHS` pointers in all.
+    ///
+    /// And no pointer that ends in the name of a parameter the source sends
+    /// from an input or a step's value (`latitude` where the URL has
+    /// `latitude={lat}`): a guard against handing the page an answer's echo
+    /// of what was sent by that name, and nothing more. It does not tell a
+    /// public value from a private one: what the page may be given is what
+    /// the user is shown and confirms, each value by its pointer (the
+    /// offer's `view`), from a source that holds no key.
+    fn check(&self, reads: &[chain::Read]) -> Result<()> {
+        if let Some(read) = reads.iter().find(|read| !read.slots().is_empty()) {
+            bail!("view: a definition with a page of its own reads no source with a key (secretHeaders), and {} does; keep the \
+                   key in a definition without a page", read.named().map_or_else(|| "its source".to_owned(), |step| format!("step {step}")));
+        }
+        ensure!((1..=MAX_HTML).contains(&self.html.len()), "view: its html is 1 to {MAX_HTML} bytes");
+        ensure!(!self.html.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')),
+            "view: its html has no control characters but tab, line feed and carriage return");
+        ensure!((1..=MAX_FIELDS).contains(&self.fields.len()), "view: its data takes 1 to {MAX_FIELDS} fields");
+        let sent: BTreeSet<&str> = reads.last().map(|source| source.template.sent_params().collect()).unwrap_or_default();
+        let named = |path: &str, at: &str| -> Result<()> {
+            pointer(path, "view")?;
+            ensure!(!path.is_empty(), "view: {at} names a value by a pointer of its own, never the answer or an item whole (\"\")");
+            let last = path.rsplit('/').next().unwrap_or_default().replace("~1", "/").replace("~0", "~");
+            ensure!(!sent.contains(last.as_str()),
+                "view: {at} takes {path:?}, which ends in {last}, the name of a parameter the source sends: a page is not given an \
+                 answer's echo of what a read sends by that name");
+            Ok(())
+        };
+        let mut paths = 0;
+        for (name, field) in &self.fields {
+            ensure!(chain::value_name(name), "view: a field is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+            match field.shown() {
+                Some(Shown::Value(path)) => {
+                    named(path, name)?;
+                    paths += 1;
+                }
+                Some(Shown::Each(each, take)) => {
+                    pointer(each, "view")?;
+                    for (item, path) in take {
+                        ensure!(chain::value_name(item),
+                            "view: a value of {name}'s items is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+                        named(path, &format!("{name}.{item}"))?;
+                    }
+                    paths += 1 + take.len();
+                }
+                None => bail!("view: field {name} is {{\"path\": pointer}} or {{\"each\": pointer, \"take\": {{name: pointer, …}}}}"),
+            }
+        }
+        ensure!(paths <= MAX_VIEW_PATHS, "view: its fields name at most {MAX_VIEW_PATHS} pointers in all");
+        Ok(())
+    }
+}
+
 /// The specs this Core reads, as a refusal names them.
 fn specs() -> String {
-    SPECS.iter().map(u32::to_string).collect::<Vec<_>>().join(" and ")
+    let all: Vec<String> = SPECS.iter().map(u32::to_string).collect();
+    match all.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 impl Input {
@@ -622,10 +790,14 @@ pub(crate) fn slot_name(slot: &str) -> Result<()> {
 }
 
 impl Display {
-    fn check(&self, quota: bool, transform: bool) -> Result<()> {
+    fn check(&self, quota: bool, transform: bool, view: bool) -> Result<()> {
+        let empty = self.metrics.is_empty() && self.line.is_none() && self.history.is_none() && self.quota.is_none();
         if transform {
-            ensure!(self.metrics.is_empty() && self.line.is_none() && self.history.is_none() && self.quota.is_none(),
-                "transform: a definition with a transform shows what it returns, so its display is {{}}");
+            ensure!(empty, "transform: a definition with a transform shows what it returns, so its display is {{}}");
+            return Ok(());
+        }
+        if view {
+            ensure!(empty, "view: a definition with a view shows its page, so its display is {{}}");
             return Ok(());
         }
         if quota {

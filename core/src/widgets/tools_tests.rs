@@ -34,7 +34,7 @@ const PHONE: [(&str, &str); 4] = [("host", "core.example-tailnet.ts.net:8444"), 
 /// What the credential check answers (routing_keys/routes.rs `no_agent_credential`).
 const NO_AGENT: &str = "take no Agent credential";
 
-fn agent(ws: &Workspace, id: &str) {
+pub(super) fn agent(ws: &Workspace, id: &str) {
     let detail: AgentDetail = serde_json::from_value(json!({
         "agent": {"id": id, "name": id, "cwd": "/tmp", "model": "test", "color": "sage", "threadId": null, "status": "offline",
             "createdAt": "2026-12-23T00:00:00Z", "updatedAt": "2026-12-23T00:00:00Z", "unreadCount": 0, "pendingCount": 0,

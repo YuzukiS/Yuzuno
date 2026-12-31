@@ -233,6 +233,13 @@ impl RunLimits {
         self.transform_input_kib as usize * 1024
     }
 
+    /// A page's data, as Core writes it, at most (view.rs): what a
+    /// transform may return, the bound on what a snapshot shows however it
+    /// was made.
+    pub(crate) fn max_view_bytes(&self) -> usize {
+        self.transform_output_kib as usize * 1024
+    }
+
     /// What the runner is told a transform may use (runner.rs `Limits`), the
     /// stack as the design fixes it.
     pub(crate) fn transform(&self) -> super::runner::Limits {

@@ -42,6 +42,12 @@
 //!   Each step is planned again with the values the steps before it kept
 //!   (`Chain::plan`), and checked again right before it is sent (guard.rs).
 //!
+//! - **A page is offered as it is** (YN-310): a spec 3 version with a view
+//!   is offered with its page's SHA-256 and size and each value its data
+//!   takes, and its `flowDigest` digests them with the reads, so a byte of
+//!   the page or a pointer changed is another offer, tried again before it
+//!   is enabled. The page itself is read on Home as it would be shown
+//!   (previews.rs `Source::WidgetView`).
 //! - **A usage widget's account is its accounts** (quota_source.rs, PR2):
 //!   its offer names every account in the scopes it shows, and resuming
 //!   checks that each account granted is still that account; one added since
@@ -92,6 +98,11 @@ pub(crate) struct Offer {
     /// The code a version runs on what it read, shown whole:
     /// `{sha256, bytes, fields, code}`, or null.
     pub(crate) transform: Option<Value>,
+    /// A spec 3 version's page (spec.rs `View`): its digest and size, and
+    /// each value its data takes with its pointers, `{sha256, bytes,
+    /// fields}`; none without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) view: Option<Value>,
     /// The digest of `{targets, account, steps, transform}`, the transform as
     /// its language, code digest, size and fields: what a trial and an
     /// enable of a spec 2 version name.
@@ -117,12 +128,18 @@ impl Offer {
 }
 
 /// A version with no transform digests `"transform": null`, as every spec 2
-/// version did before PR 2-4, so their digests stay as they were.
-fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], transform: Option<&Transform>) -> String {
+/// version did before PR 2-4, so their digests stay as they were; one with
+/// a page digests it too (`view`, YN-310), and one without names none.
+fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], transform: Option<&Transform>, view: Option<&Value>)
+    -> String {
     let transform = transform.map(|transform| {
         json!({"lang": transform.lang, "sha256": transform.sha256(), "bytes": transform.code.len(), "fields": transform.fields})
     });
-    store::digest(&json!({"targets": targets, "account": account, "steps": steps, "transform": transform}))
+    let mut flow = json!({"targets": targets, "account": account, "steps": steps, "transform": transform});
+    if let Some(view) = view {
+        flow["view"] = view.clone();
+    }
+    store::digest(&flow)
 }
 
 /// A transform as it is offered: all of its code, to be read in full.
@@ -219,7 +236,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let (version, spec) = checked(db, widget_id, version)?;
     if spec.is_quota() {
         let offered = quota_source::offer(db, &keys.routing(), &spec)?;
-        let flow_digest = flow_digest(&offered.targets, &offered.account, &[], None);
+        let flow_digest = flow_digest(&offered.targets, &offered.account, &[], None, None);
         let offer = Offer {
             version: version.version,
             hash: version.hash,
@@ -231,6 +248,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
             steps: Vec::new(),
             requests: None,
             transform: None,
+            view: None,
             flow_digest,
         };
         return Ok((offer, spec));
@@ -238,10 +256,11 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let chain = planned(keys, &spec)?;
     let needs = spec.needs()?;
     let slots = keys.list()?.into_iter().filter(|slot| needs.slots.contains(&slot.slot)).collect();
+    let view = spec.view.as_ref().map(spec::View::offered);
     let offer = Offer {
         version: version.version,
         hash: version.hash,
-        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps, spec.transform.as_ref()),
+        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps, spec.transform.as_ref(), view.as_ref()),
         targets: chain.targets,
         account: chain.account,
         slots,
@@ -250,6 +269,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
         steps: needs.steps,
         requests: Some(needs.requests),
         transform: spec.transform.as_ref().map(offered_code),
+        view,
     };
     Ok((offer, spec))
 }

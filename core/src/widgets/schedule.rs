@@ -98,6 +98,7 @@ use super::{
     spec::{self, Spec, Transform},
     store::{self, Authorization, Grant, OnFailure, Outcome, Paused, Point, Run, State, Then, Trigger, Widget},
     transform::{self, Capability, Closed, Failed},
+    view,
 };
 use crate::workspace::Workspace;
 use anyhow::{bail, ensure, Context as _, Result};
@@ -991,6 +992,15 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
             return (outcome, then);
         }
     };
+    if let Some(view) = &spec.view {
+        return match view::snapshot(view, &reading.body, run_limits.max_view_bytes()) {
+            Err(failure) => {
+                let then = OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() };
+                (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
+            }
+            Ok(body) => (Outcome::Ok { observed_at: reading.observed_at, body, point: None }, Then { next_due: next_due(), failure: None }),
+        };
+    }
     let Some(code) = &spec.transform else {
         return match map::map(&spec.display, &reading.body, previous.as_ref()) {
             Err(failure) => {
@@ -1356,6 +1366,23 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
             return Ok(ended(steps, Fault::RunTooLarge.code(), None));
         }
         if i == last {
+            if let Some(view) = &spec.view {
+                let shown = view::snapshot(view, &reading.body, run_limits.max_view_bytes());
+                return Ok(Trial {
+                    ok: true,
+                    observed_at: Some(reading.observed_at),
+                    error: shown.as_ref().err().map(|failure| failure.code().to_owned()),
+                    snapshot: shown.ok(),
+                    output: None,
+                    detail: None,
+                    answer: Some(reading.body),
+                    retry_at: None,
+                    reading: false,
+                    steps,
+                    trial_id: None,
+                    stale: false,
+                });
+            }
             let Some(code) = &spec.transform else {
                 let mapped = map::map(&spec.display, &reading.body, None);
                 return Ok(Trial {

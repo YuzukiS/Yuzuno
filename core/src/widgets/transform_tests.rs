@@ -481,7 +481,7 @@ async fn x10_capabilities_say_why_no_transform_runs_in_the_order_the_design_give
         assert_eq!(status, StatusCode::OK);
         let read = lab.ws.collaboration_call(Some("agent-x10"), tools::GET, json!({})).await.unwrap();
         assert_eq!(read["capabilities"], listed["capabilities"]);
-        assert_eq!(listed["capabilities"]["specs"], json!([1, 2]));
+        assert_eq!(listed["capabilities"]["specs"], json!([1, 2, 3]));
         listed["capabilities"]["transforms"].as_str().unwrap().to_owned()
     };
     // Closed, the runner is not even checked; a switch off says nothing more.
@@ -695,7 +695,7 @@ async fn widgets_without_code_run_alike_whether_the_platform_is_open_or_closed_t
             Found::Untrusted => Err(Failure::Untrusted("other bytes".into())),
         };
         let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
-        assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": listed_as}), "{state}");
+        assert_eq!(listed["capabilities"], json!({"specs": [1, 2, 3], "transforms": listed_as}), "{state}");
         // Spec 2 with no code: tried, and enabled with its trial's ID.
         let two = lab.draft(plain()).await;
         let tried = lab.try_now(&two, 1).await.unwrap();

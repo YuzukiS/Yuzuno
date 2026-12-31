@@ -122,6 +122,15 @@ impl Template {
         })
     }
 
+    /// The query parameters whose value it takes from an input or a step,
+    /// by name, as written.
+    pub(crate) fn sent_params(&self) -> impl Iterator<Item = &str> {
+        self.query.iter().flatten().filter_map(|part| match part {
+            Part::Value { param, .. } => Some(param.as_str()),
+            Part::Literal(_) => None,
+        })
+    }
+
     /// Its URL with each placeholder written as `value` says.
     fn write(&self, mut value: impl FnMut(&Origin) -> String) -> String {
         let mut url = self.base.clone();

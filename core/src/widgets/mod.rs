@@ -72,6 +72,7 @@ mod spec;
 pub(crate) mod store;
 pub(crate) mod tools;
 mod transform;
+mod view;
 
 #[cfg(test)]
 mod authorize_tests;
@@ -93,7 +94,10 @@ mod tests;
 mod tools_tests;
 #[cfg(test)]
 mod transform_tests;
+#[cfg(test)]
+mod view_tests;
 
 pub(crate) use quota_source::standing;
 pub(crate) use schedule::Service;
 pub(crate) use store::{interrupt_unfinished, migrate, pause_for_backup, restored};
+pub(crate) use view::page;

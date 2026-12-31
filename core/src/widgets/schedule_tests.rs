@@ -845,10 +845,10 @@ async fn a_run_started_before_a_pause_never_takes_the_place_of_the_run_after_the
     assert_eq!(lab.requests(), 1, "the earlier start sent nothing");
 }
 
-/// A synthetic definition of spec 3, which this Core does not read: a step
+/// A synthetic definition of spec 4, which this Core does not read: a step
 /// before its source, whose value the source's query takes.
 fn later_spec() -> Value {
-    json!({"spec":3,"title":"Weather by city","intervalMinutes":30,"size":"small",
+    json!({"spec":4,"title":"Weather by city","intervalMinutes":30,"size":"small",
         "inputs":{"city":{"label":"City","value":"Zürich"}},
         "before":[{"id":"geo","url":"https://weather.example.test/v1/geocode?name={city}","keep":{"lat":"/results/0/lat"}}],
         "source":{"type":"http","url":"https://weather.example.test/v1/forecast?lat={geo.lat}","headers":{},"secretHeaders":{}},

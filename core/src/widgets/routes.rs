@@ -35,16 +35,23 @@ use std::sync::Arc;
 
 /// A definition is at most a few KiB; a key at most 4 KiB.
 const BODY_LIMIT: usize = 64 * 1024;
+/// A definition with a page of its own (spec 3 `view`, YN-310), at most:
+/// the rest of it as any definition (spec.rs `MAX_BESIDE_PAGE`), and its
+/// page as Home's `JSON.stringify` writes it, each byte as itself or, a
+/// quote, a backslash, a tab or a line end, in two (spec.rs refuses every
+/// other control character). Only a draft's routes take it, and a body
+/// over `BODY_LIMIT` only as a definition with a page that is checked whole.
+const VIEW_BODY_LIMIT: usize = BODY_LIMIT + 2 * spec::MAX_HTML;
 /// A widget's newest runs its view shows.
 const RUNS_SHOWN: usize = 5;
 
 pub(crate) fn router() -> Router<Arc<Workspace>> {
     Router::new()
-        .route("/api/widgets", get(list).post(draft))
+        .route("/api/widgets", get(list).post(draft).layer(DefaultBodyLimit::max(VIEW_BODY_LIMIT)))
         .route("/api/widgets/limits", get(get_limits).put(put_limits))
         .route("/api/widgets/run-limits", get(get_run_limits).put(put_run_limits))
         .route("/api/widgets/{id}", axum::routing::delete(remove))
-        .route("/api/widgets/{id}/versions", post(redraft))
+        .route("/api/widgets/{id}/versions", post(redraft).layer(DefaultBodyLimit::max(VIEW_BODY_LIMIT)))
         .route("/api/widgets/{id}/versions/{version}", get(version))
         .route("/api/widgets/{id}/versions/{version}/trial", post(trial))
         .route("/api/widgets/{id}/enable", post(enable))
@@ -146,10 +153,14 @@ fn view(db: &rusqlite::Connection, widget: &Widget, running: bool, now: DateTime
         _ => store::version(db, &widget.id, widget.latest_version)?
             .map(|version| json!({"version": version.version, "hash": version.hash, "author": version.author, "createdAt": version.created_at})),
     };
+    // The page it shows its snapshot in, of the version shown (previews.rs `Source::WidgetView`).
+    let page = spec::parse(&spec).ok().and_then(|parsed| parsed.view)
+        .map(|view| json!({"version": shown, "sha256": view.sha256(), "bytes": view.html.len()}));
     Ok(json!({
         "id": widget.id,
         "title": spec["title"],
         "size": spec["size"],
+        "page": page,
         "intervalMinutes": spec["intervalMinutes"],
         "state": widget.state.as_str(),
         "pausedReason": widget.paused.map(|why| why.as_str()),
@@ -197,15 +208,33 @@ struct Definition {
     spec: Value,
 }
 
+/// A draft's definition, at most BODY_LIMIT; or VIEW_BODY_LIMIT, only for
+/// a definition with a page of its own that passes every check, whose rest
+/// is at most what any definition is (spec.rs `MAX_BESIDE_PAGE`). A `view`
+/// named is not enough: one that does not check is refused with what it
+/// fails, and drafted no larger for naming one.
+fn definition(body: &Bytes) -> Result<Value, Refused> {
+    let Definition { spec } = parsed(body, "a widget definition: {spec}")?;
+    if body.len() > BODY_LIMIT {
+        match spec::parse(&spec) {
+            Ok(parsed) if parsed.view.is_some() => {}
+            Err(error) if spec.get("view").is_some() => return Err(error.into()),
+            _ => return Err(anyhow::anyhow!("invalid_input: a widget definition is at most {} KiB, or {} KiB with a page of its own \
+                (view)", BODY_LIMIT >> 10, VIEW_BODY_LIMIT >> 10).into()),
+        }
+    }
+    Ok(spec)
+}
+
 async fn draft(State(ws): State<Arc<Workspace>>, body: Bytes) -> Answer {
-    let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
+    let spec = definition(&body)?;
     let (id, version) = ws.stored(move |store| authorize::draft(&*store.db.write()?, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"id": id, "version": version.version, "hash": version.hash})))
 }
 
 async fn redraft(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, body: Bytes) -> Answer {
-    let Definition { spec } = parsed(&body, "a widget definition: {spec}")?;
+    let spec = definition(&body)?;
     let version = ws.stored(move |store| authorize::redraft(&*store.db.write()?, &id, store::USER, &spec)).await?;
     announce(&ws);
     Ok(Json(json!({"version": version.version, "hash": version.hash})))
