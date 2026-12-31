@@ -1,13 +1,16 @@
 //! YN-310 PR B: a list the user chooses on Home (choices.rs), against the
-//! lead's decisions in task comments 17130 §1–3 and 17139. Every refusal
+//! lead's decisions in task comments 17130 §1–3, 17139 and the review in
+//! 17196. Every refusal
 //! asserts the stand-in got no forecast request. The chain tests' lab: a
 //! Workspace in a temporary folder, every read to a stand-in on 127.0.0.1;
 //! synthetic hosts, places and values only.
 use super::{
     chain_tests::{call, lab, scope, Lab, Reply, FORECAST, GEO},
-    choices::{self, Add, Asked, Entry, Searched, Target, SEARCH_FOR},
+    choices::{self, Add, Asked, Chosen, Entry, Searched, Target, SEARCH_FOR},
+    limits::RunLimits,
     schedule, spec,
     store::{RunStatus, Snapshot, State},
+    view,
 };
 use crate::server::{self, RemoteEntry};
 use axum::{
@@ -618,4 +621,163 @@ async fn c11_a_read_out_while_the_list_changes_or_the_widget_pauses_keeps_nothin
     assert_eq!(late.list, removed, "the list as the other device left it");
     assert_eq!(lab.snapshot(&id).await.unwrap(), before);
     assert_eq!(lab.widget(&id).await.state, State::Paused);
+}
+
+/// A request not yet sent when the widget pauses, starts again under
+/// another epoch or loses a place sends nothing of the list before (lead
+/// comment 17196 §1): an add's, checked as a run's step is right before it
+/// is sent, and a scheduled run's of a list emptied meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn c12_a_read_waiting_for_its_turn_sends_nothing_once_the_widget_or_its_list_changed() {
+    let lab = lab().await;
+    let id = drafted(&lab, &[2, 0]).await;
+    lab.reply(FORECAST, Reply::Ok(many(&[(6.5, "Europe/Berlin"), (-3.0, "America/Denver")])));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    let before = lab.snapshot(&id).await.unwrap();
+    let items = list(&lab, &id).await.items;
+    let (berlin, riverton) = (items[0].id.clone(), items[1].id.clone());
+    lab.reply(FORECAST, Reply::Ok(many(&[(7.0, "Europe/Berlin"), (-3.0, "America/Denver"), (1.0, "America/Denver")])));
+    let held = |found: &Searched| {
+        let (there, go) = lab.hold_at("turn");
+        let (ws, id, asked) = (lab.ws.clone(), id.clone(), pick(found, 1, 1));
+        (there, go, tokio::spawn(async move { choices::add(&ws, &id, PLACE, asked, Entry::Local).await }))
+    };
+
+    // A place removed on another device while the add waits for its turn.
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    let sent = lab.count(FORECAST);
+    let (there, go, add) = held(&found);
+    there.await.unwrap();
+    let removed = choices::remove(&lab.ws, &id, PLACE, riverton).await.unwrap();
+    go.send(()).unwrap();
+    let late = add.await.unwrap().unwrap();
+    assert_eq!((late.added, late.error.as_deref(), lab.count(FORECAST)), (false, Some("choices_changed"), sent), "{late:?}");
+    assert_eq!(late.list, removed);
+    answered_as_kept(&lab, &id, &late.list).await;
+    assert_eq!(lab.snapshot(&id).await.unwrap(), before, "nothing written");
+
+    // Paused, and paused then started again (another epoch), while it waits: nothing sent either way.
+    for restart in [false, true] {
+        let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+        let (there, go, add) = held(&found);
+        there.await.unwrap();
+        assert!(schedule::pause(&lab.ws, &id).await.unwrap());
+        if restart {
+            assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+        }
+        go.send(()).unwrap();
+        let late = add.await.unwrap().unwrap();
+        assert_eq!((late.added, late.error.as_deref(), lab.count(FORECAST)), (false, Some("choices_changed"), sent), "{late:?}");
+        assert_eq!((late.list.clone(), lab.snapshot(&id).await.unwrap()), (removed.clone(), before.clone()));
+        assert_eq!(lab.widget(&id).await.state, if restart { State::Active } else { State::Paused });
+        if !restart {
+            assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+        }
+    }
+
+    // A scheduled run of the list waits for its turn while its last place is removed: nothing is sent.
+    let (there, go) = lab.hold_at("turn");
+    let started = lab.tick(Utc::now() + Span::minutes(31)).await;
+    assert_eq!(started.len(), 1);
+    there.await.unwrap();
+    choices::remove(&lab.ws, &id, PLACE, berlin).await.unwrap();
+    go.send(()).unwrap();
+    lab.settle(&id).await;
+    assert_eq!((lab.count(FORECAST), lab.snapshot(&id).await), (sent, None), "the old list is not sent, and the card shows nothing");
+    let late = lab.runs(&id).await.into_iter().find(|run| run.id == started[0].id).unwrap();
+    assert_eq!((late.status, late.reason.as_deref()), (RunStatus::Cancelled, Some("superseded")));
+}
+
+/// A place added to a draft while the version is enabled with the list it
+/// tried is not kept without a read (lead comment 17196 §2): the add is
+/// refused with the list as it is, and added again it is read first.
+#[tokio::test(flavor = "multi_thread")]
+async fn c13_a_drafts_add_that_meets_its_first_enable_keeps_nothing_and_is_read_when_added_again() {
+    let lab = lab().await;
+    let id = drafted(&lab, &[2]).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    let tried = lab.try_now(&id, 1).await.unwrap();
+    let kept = list(&lab, &id).await;
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    let sent = lab.count(FORECAST);
+    let (there, go) = lab.hold_at("choice");
+    let (ws, wid, asked) = (lab.ws.clone(), id.clone(), pick(&found, 0, 1));
+    let add = tokio::spawn(async move { choices::add(&ws, &wid, PLACE, asked, Entry::Local).await });
+    there.await.unwrap();
+    let offer = lab.offer(&id, 1).await.unwrap();
+    schedule::enable(&lab.ws, &id, 1, offer.hash, offer.targets, offer.account, Some(offer.flow_digest), tried.trial_id).await.unwrap();
+    go.send(()).unwrap();
+    let late = add.await.unwrap().unwrap();
+    assert_eq!((late.added, late.error.as_deref()), (false, Some("choices_changed")), "{late:?}");
+    assert_eq!(answered_as_kept(&lab, &id, &late.list).await, kept.revision, "the list enabled, as it was tried");
+    assert_eq!((list(&lab, &id).await, lab.widget(&id).await.state, lab.count(FORECAST)), (kept, State::Active, sent));
+
+    let again = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    lab.reply(FORECAST, Reply::Ok(many(&[(7.0, "Europe/Berlin"), (-3.0, "America/Denver")])));
+    let added = choices::add(&lab.ws, &id, PLACE, pick(&again, 0, 1), Entry::Local).await.unwrap();
+    assert!(added.added, "{added:?}");
+    assert_eq!(lab.count(FORECAST), sent + 1, "read first");
+    assert_eq!(lab.snapshot(&id).await.unwrap().body["view"]["places"][1], json!({"now": -3.0, "zone": "America/Denver"}));
+}
+
+/// A read of a list in which a place has no value in any field is no
+/// answer for it (lead comment 17196 §3): an add keeps nothing and a run
+/// keeps the card's data, while a place missing some values reads as it
+/// is, and a definition with no list takes its items as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn c14_a_place_answered_with_nothing_is_no_answer_for_it_and_one_missing_a_value_is() {
+    let lab = lab().await;
+    let id = drafted(&lab, &[2, 0]).await;
+    lab.reply(FORECAST, Reply::Ok(many(&[(6.5, "Europe/Berlin"), (-3.0, "America/Denver")])));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    let (before, kept) = (lab.snapshot(&id).await.unwrap(), list(&lab, &id).await);
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    for nothing in [json!({}), Value::Null, json!({"current": {"temperature_2m": null}, "timezone": null})] {
+        lab.reply(FORECAST, Reply::Ok(json!([one(7.0, "Europe/Berlin"), one(-3.0, "America/Denver"), nothing])));
+        let empty = choices::add(&lab.ws, &id, PLACE, pick(&found, 1, 1), Entry::Local).await.unwrap();
+        assert_eq!((empty.added, empty.error.as_deref()), (false, Some("view_items")), "{nothing}: {empty:?}");
+        unchanged(&lab, &id, &before, &kept).await;
+        assert_eq!(answered_as_kept(&lab, &id, &empty.list).await, kept.revision);
+    }
+    // A run of the list whose second place came back empty keeps the card's data, as a failed mapping does.
+    lab.reply(FORECAST, Reply::Ok(json!([one(7.0, "Europe/Berlin"), {}])));
+    lab.run(Utc::now() + Span::minutes(31)).await;
+    assert_eq!(lab.snapshot(&id).await.unwrap(), before);
+    assert_eq!(lab.widget(&id).await.last_error.as_deref(), Some("view_items"));
+
+    // A place missing a value (its temperature now, say) is still its answer.
+    let partial = with(one(1.0, "America/Denver"), "/current/temperature_2m", Value::Null);
+    lab.reply(FORECAST, Reply::Ok(json!([one(7.0, "Europe/Berlin"), one(-3.0, "America/Denver"), partial])));
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    let added = choices::add(&lab.ws, &id, PLACE, pick(&found, 1, 1), Entry::Local).await.unwrap();
+    assert!(added.added, "{added:?}");
+    assert_eq!(lab.snapshot(&id).await.unwrap().body["view"]["places"][2], json!({"now": null, "zone": "America/Denver"}));
+
+    // With no list, items come as they are: an empty one keeps its place.
+    let shown = spec::parse(&places()).unwrap().view.unwrap();
+    let answer = json!([one(6.5, "Europe/Berlin"), {}]);
+    assert_eq!(view::snapshot(&shown, &answer, 1 << 16, None).unwrap()["view"]["places"][1], json!({"now": null, "zone": null}));
+    let two = Chosen { name: PLACE.into(), ids: vec!["c-1".into(), "c-2".into()], revision: 1 };
+    assert_eq!(view::snapshot(&shown, &answer, 1 << 16, Some(&two)).unwrap_err(), view::ViewFailure::Items);
+}
+
+/// An add's read is bounded as a trial's is: one that outlasts the run
+/// timeout keeps nothing, and the card goes on as it was (17196 §1).
+#[tokio::test(flavor = "multi_thread")]
+async fn c15_an_adds_read_that_outlasts_the_run_timeout_keeps_nothing() {
+    let lab = lab().await;
+    let id = drafted(&lab, &[2]).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    let (before, kept) = (lab.snapshot(&id).await.unwrap(), list(&lab, &id).await);
+    lab.save_run_limits(RunLimits { run_timeout_seconds: 10, ..RunLimits::default() }).await;
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    lab.reply(FORECAST, Reply::Slow(many(&[(7.0, "Europe/Berlin"), (-3.0, "America/Denver")]), 11_000));
+    let slow = choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 1), Entry::Local).await.unwrap();
+    assert_eq!((slow.added, slow.error.as_deref()), (false, Some("run_timeout")), "{slow:?}");
+    unchanged(&lab, &id, &before, &kept).await;
+    assert_eq!(answered_as_kept(&lab, &id, &slow.list).await, kept.revision);
 }

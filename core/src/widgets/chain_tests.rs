@@ -285,7 +285,7 @@ impl Lab {
         started
     }
 
-    async fn save_run_limits(&self, limits: RunLimits) {
+    pub(super) async fn save_run_limits(&self, limits: RunLimits) {
         self.ws.stored(move |store| limits::save_run_limits(&*store.db.write()?, limits)).await.unwrap();
     }
 

@@ -36,11 +36,15 @@
 //!   list it read (the offer's `choices`, in its `flowDigest`), so a trial of
 //!   one list never enables another.
 //! - **Added once enabled: read first, then kept** (17139). The new list is
-//!   read once, as a trial reads (schedule.rs `read_trial`), with no
-//!   database lock held. Only an answer with one item for each of the
-//!   list's, written while the widget is still active under that grant and
-//!   epoch and the list is still the one read, keeps the new list and its
-//!   snapshot together. Otherwise nothing changes, the list, its default,
+//!   read once, as a trial reads (schedule.rs `read_added`), with no
+//!   database lock held, within the run timeout. Each step, right before it
+//!   is sent, checks what a run's does and that the list is still the
+//!   revision the new one was made from (17196 §1): a pause, another grant
+//!   or epoch, or a place removed meanwhile sends nothing. Only an answer
+//!   with one item for each of the list's, each with a value of its own
+//!   (view.rs), written while the widget is still active under that grant
+//!   and epoch and the list is still the one read, keeps the new list and
+//!   its snapshot together. Otherwise nothing changes, the list, its default,
 //!   the snapshot and its time, and Home is told why (`retryAt` when the
 //!   source asked to wait, which the read service keeps to); the widget is
 //!   not paused or backed off for it. A search ID being added is not added
@@ -291,6 +295,23 @@ pub(crate) fn confirm_for(db: &Connection, widget_id: &str, name: &str, used_for
         ensure!(write(db, widget_id, name, kept.revision, &next)?.is_some(), "choices_changed: widget {widget_id}'s list changed meanwhile");
     }
     Ok(())
+}
+
+/// Keeps `next` for a widget never enabled (`add`), which reads it first in
+/// its trial: only while the widget is still not enabled at `epoch` and the
+/// list still revision `seen`. One enabled meanwhile, with the list it
+/// tried, takes a place only with a read of the new list (lead comment
+/// 17196 §2). The list as kept then; none, writing nothing, otherwise.
+fn keep_unenabled(db: &Connection, widget_id: &str, name: &str, epoch: i64, seen: i64, next: &List) -> Result<Option<List>> {
+    let tx = db.unchecked_transaction()?;
+    let current: Option<(Option<String>, i64)> = tx.query_row("SELECT grant_id,epoch FROM widgets WHERE id=?1", [widget_id],
+        |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+    if !matches!(current, Some((None, at)) if at == epoch) {
+        return Ok(None);
+    }
+    let Some(kept) = write(&tx, widget_id, name, seen, next)? else { return Ok(None) };
+    tx.commit()?;
+    Ok(Some(kept))
 }
 
 /// Keeps the list and the snapshot of its first read together (`add`): only
@@ -577,9 +598,10 @@ pub(crate) struct Added {
 
 /// Adds the place the user picked (`Searches::claim`). To a widget never
 /// enabled it is kept for its trial, which reads it first (lead decision
-/// 17130 §3); to an active widget, under the version it reads, the new list
-/// is read once and kept with that read only as it held (17139). A paused
-/// widget takes none until it is resumed.
+/// 17130 §3), only while it is still not enabled (17196 §2); to an active
+/// widget, under the version it reads, the new list is read once and kept
+/// with that read only as it held (17139). A paused widget takes none until
+/// it is resumed.
 pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked: Add, entry: Entry) -> Result<Added> {
     let (id, list_name, version) = (widget_id.to_owned(), name.to_owned(), asked.version);
     let (widget, spec, kept, limits, run_limits) = ws.stored(move |store| {
@@ -611,8 +633,10 @@ pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked:
     next.items.push(item.clone());
 
     let Some(grant) = widget.grant.clone() else {
-        let (id, name_kept, seen, written) = (widget_id.to_owned(), name.to_owned(), kept.revision, next.clone());
-        let Some(now) = ws.stored(move |store| write(&*store.db.write()?, &id, &name_kept, seen, &written)).await? else {
+        let (id, name_kept, seen, written, epoch) = (widget_id.to_owned(), name.to_owned(), kept.revision, next.clone(), widget.epoch);
+        ws.widgets.gap("choice").await;
+        let kept = ws.stored(move |store| keep_unenabled(&*store.db.write()?, &id, &name_kept, epoch, seen, &written)).await?;
+        let Some(now) = kept else {
             return unchanged(ws, widget_id, name, choice.max, "choices_changed".into(), None).await;
         };
         claimed.keep();
@@ -624,8 +648,12 @@ pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked:
     }
     let (keys, reading, items) = (Keys::of(&ws.data_dir), widget.clone(), next.items.clone());
     let chain = ws.stored(move |store| authorize::refresh_with(&*store.db.read()?, &keys, &reading, Some(items.as_slice()))).await?;
+    // The new list is the one the pick was made to, at its revision: a list changed since is not read (lead comment 17196 §1).
+    if chain.chosen.as_ref().map(|chosen| chosen.revision) != Some(kept.revision) {
+        return unchanged(ws, widget_id, name, choice.max, "choices_changed".into(), None).await;
+    }
     // Not sent: its source asked to wait until then (schedule.rs `Gated`).
-    let tried = match schedule::read_trial(ws, widget_id, grant.version, &chain.account, &spec, &chain, &limits, &run_limits).await {
+    let tried = match schedule::read_added(ws, widget_id, &grant, widget.epoch, &spec, &chain, &limits, &run_limits).await {
         Ok(tried) => tried,
         Err(error) => match error.downcast_ref::<schedule::Gated>() {
             Some(gated) => return unchanged(ws, widget_id, name, choice.max, "rate_limited".into(), Some(gated.0.to_rfc3339())).await,
@@ -634,7 +662,9 @@ pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked:
     };
     let good = tried.ok && tried.error.is_none() && !tried.stale;
     let Some(body) = tried.snapshot.clone().filter(|_| good) else {
-        return unchanged(ws, widget_id, name, choice.max, tried.error.unwrap_or_else(|| "offer_changed".into()), tried.retry_at).await;
+        // Stopped before a step was sent: the widget, its grant or the list changed meanwhile.
+        let error = if tried.stale { "choices_changed".into() } else { tried.error.unwrap_or_else(|| "offer_changed".into()) };
+        return unchanged(ws, widget_id, name, choice.max, error, tried.retry_at).await;
     };
     let observed_at = tried.observed_at.unwrap_or_else(crate::model::now);
     let (id, name_kept, written) = (widget_id.to_owned(), name.to_owned(), next.clone());

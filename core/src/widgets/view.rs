@@ -15,8 +15,12 @@
 //!   a field's own value missing is.
 //! - **One item for each the user chose** (choices.rs): a definition with a
 //!   list the user chooses takes an answer with as many items in each field
-//!   as the list read holds (`view_items`), so each item's values are its
-//!   own, and the snapshot names the items read (`chosen`).
+//!   as the list read holds, and a value of its own for each of them in
+//!   some field (`view_items`, lead comment 17196 §3): so each item's values
+//!   are its own, a place answered with nothing at all is no answer for it,
+//!   though one missing some values (an hour, say) is, and the snapshot
+//!   names the items read (`chosen`). A definition with no list takes its
+//!   items as they come.
 //! - **Bounded as a transform's output is**: the data, as Core writes it, is
 //!   at most `transformOutputKiB` (limits.rs `RunLimits`), the bound on what
 //!   a snapshot shows however it was made (`view_too_large`).
@@ -52,7 +56,8 @@ pub(crate) enum ViewFailure {
     Type,
     /// More than the bound, as Core writes it.
     TooLarge,
-    /// Not one item for each of the list's.
+    /// Not one item for each of the list's, or one with no value in any
+    /// field.
     Items,
 }
 
@@ -82,6 +87,11 @@ pub(crate) fn snapshot(view: &View, answer: &Value, max_bytes: usize, chosen: Op
         }
         data.insert(name.clone(), value);
     }
+    if let Some(chosen) = chosen {
+        if (0..chosen.ids.len()).any(|at| !data.values().any(|values| values.get(at).is_some_and(usable))) {
+            return Err(ViewFailure::Items);
+        }
+    }
     let mut body = json!({"view": data});
     if let Some(chosen) = chosen {
         body["chosen"] = json!({chosen.name.clone(): chosen.ids});
@@ -90,6 +100,17 @@ pub(crate) fn snapshot(view: &View, answer: &Value, max_bytes: usize, chosen: Op
         return Err(ViewFailure::TooLarge);
     }
     Ok(body)
+}
+
+/// Whether an item's place holds a value: anything but null, or a list or
+/// an item holding one.
+fn usable(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(list) => list.iter().any(usable),
+        Value::Object(item) => item.values().any(usable),
+        _ => true,
+    }
 }
 
 fn scalar(value: &Value) -> bool {

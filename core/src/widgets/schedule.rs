@@ -88,7 +88,7 @@
 use super::{
     authorize::{self, Chain, Tried},
     chain::{self, Fault, Values},
-    choices,
+    choices::{self, Chosen},
     fetch,
     fetch::{Class, Failure, Plan, Reader, Reading},
     guard::{self, Stop, TrialBook},
@@ -890,27 +890,37 @@ fn checked(ws: &Arc<Workspace>, guard: Guard) -> Check {
     })
 }
 
-/// The run guard for the step `read` of `run` (guard.rs `run`).
-fn run_guard(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Guard {
-    let (data_dir, id, grant, epoch) = (ws.data_dir.clone(), run.widget_id.clone(), run.grant_id.clone(), run.epoch);
+/// The run guard for the step `read` of a read of widget `widget_id` under
+/// `grant_id` at `epoch` (guard.rs `run`), with the list it sends still the
+/// revision `chosen` read (guard.rs `listed`).
+fn run_guard(ws: &Arc<Workspace>, widget_id: &str, grant_id: &str, epoch: i64, chosen: Option<&Chosen>, read: &chain::Read) -> Guard {
+    let (data_dir, id, grant, chosen) = (ws.data_dir.clone(), widget_id.to_owned(), grant_id.to_owned(), chosen.cloned());
     let (slots, host) = (read.slots(), read.host().to_owned());
-    Arc::new(move |db| guard::run(db, &Keys::of(&data_dir), &id, &grant, epoch, &slots, &host))
+    Arc::new(move |db| {
+        guard::run(db, &Keys::of(&data_dir), &id, &grant, epoch, &slots, &host)?;
+        guard::listed(db, &id, chosen.as_ref())
+    })
 }
 
-/// The trial guard for the step `read` (guard.rs `trial`).
-fn trial_guard(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Guard {
-    let (data_dir, id, account, slots) = (ws.data_dir.clone(), widget_id.to_owned(), account.to_owned(), read.slots());
-    Arc::new(move |db| guard::trial(db, &Keys::of(&data_dir), &id, version, &account, &slots))
+/// The trial guard for the step `read` (guard.rs `trial`), with the list it
+/// sends still the revision `chosen` read (guard.rs `listed`).
+fn trial_guard(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, chosen: Option<&Chosen>, read: &chain::Read) -> Guard {
+    let (data_dir, id, account, slots, chosen) = (ws.data_dir.clone(), widget_id.to_owned(), account.to_owned(), read.slots(), chosen.cloned());
+    Arc::new(move |db| {
+        guard::trial(db, &Keys::of(&data_dir), &id, version, &account, &slots)?;
+        guard::listed(db, &id, chosen.as_ref())
+    })
 }
 
 /// The run guard for the step `read` of `run`, read each time it is called.
-fn run_check(ws: &Arc<Workspace>, run: &Run, read: &chain::Read) -> Check {
-    checked(ws, run_guard(ws, run, read))
+fn run_check(ws: &Arc<Workspace>, run: &Run, chosen: Option<&Chosen>, read: &chain::Read) -> Check {
+    checked(ws, run_guard(ws, &run.widget_id, &run.grant_id, run.epoch, chosen, read))
 }
 
-/// The trial guard for the step `read`, read each time it is called.
+/// The trial guard for the step `read` of a read of no list, read each time
+/// it is called.
 fn trial_check(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, read: &chain::Read) -> Check {
-    checked(ws, trial_guard(ws, widget_id, version, account, read))
+    checked(ws, trial_guard(ws, widget_id, version, account, None, read))
 }
 
 /// A run's reads, in order, under its grant (design r2 §3): each URL takes
@@ -931,7 +941,7 @@ async fn read_chain(ws: &Arc<Workspace>, run: &Run, chain: &Chain, limits: &Limi
         let step = read.named().map(str::to_owned);
         let failed = |fault: Fault, at: DateTime<Utc>| Ending::Failed { fault, step: read.named().map(str::to_owned), at, request: None };
         let plan = chain.plan(i, &kept).map_err(|fault| failed(fault, Utc::now()))?;
-        let check = run_check(ws, run, read);
+        let check = run_check(ws, run, chain.chosen.as_ref(), read);
         // A step before the source keeps its values for its `cacheMinutes`,
         // for this grant, epoch, mapping and request alone.
         let cache = read.cache_minutes.filter(|_| i < last).map(|minutes| (Kept {
@@ -1055,7 +1065,7 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
             }
         };
     };
-    let guard = run_guard(ws, run, &chain.reads[chain.reads.len() - 1]);
+    let guard = run_guard(ws, &run.widget_id, &run.grant_id, run.epoch, chain.chosen.as_ref(), &chain.reads[chain.reads.len() - 1]);
     let taken = Taken { answer: &reading.body, kept: &kept, history: &history, points: limits.history_points as usize };
     match transformed(ws, code, taken, previous.as_ref(), &run_limits, &chain.redactor(), guard).await {
         Transformed::Shown(_, mapped) => {
@@ -1331,7 +1341,7 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, as
         Some(chain) => {
             // As the trial found the keys before its first request: for spec 2, the offer the page named.
             let account = scope.as_ref().map_or_else(|| chain.account.clone(), |scope| scope.account.clone());
-            let read = read_trial(ws, widget_id, version, &account, &spec, &chain, &limits, &run_limits);
+            let read = read_trial(ws, widget_id, version, Against::Version(&account), &spec, &chain, &limits, &run_limits);
             if chain.chained {
                 match tokio::time::timeout(run_limits.timeout(), read).await {
                     Ok(tried) => tried?,
@@ -1355,12 +1365,45 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, as
     Ok(tried)
 }
 
-/// A trial's reads, in order, as a run's are (`read_chain`), each checked
-/// right before it is sent against the keys `account` names, but with no
-/// cached value read or kept.
+/// What each step of a trial's reads is checked against right before it is
+/// sent, and before its transform starts.
+#[derive(Clone, Copy)]
+enum Against<'a> {
+    /// The user's trial of a version: it is still there, with the keys
+    /// `account` names (guard.rs `trial`) and its list still the revision
+    /// it read.
+    Version(&'a str),
+    /// A place added to an active widget (choices.rs `add`): the run guard of
+    /// the grant and epoch it is added under, with the list still the
+    /// revision the new list was made from (lead comment 17196 §1).
+    Grant { grant: &'a str, epoch: i64 },
+}
+
+/// The new list of a place added to widget `widget_id`, active under
+/// `grant` at `epoch` (choices.rs `add`): read once as a trial reads it,
+/// each step checked as a run's is (`Against::Grant`), and bounded by the
+/// run timeout as a trial is; one that outlasts it is `run_timeout`.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, spec: &Spec, chain: &Chain,
+pub(super) async fn read_added(ws: &Arc<Workspace>, widget_id: &str, grant: &Grant, epoch: i64, spec: &Spec, chain: &Chain,
     limits: &Limits, run_limits: &RunLimits) -> Result<Trial> {
+    let against = Against::Grant { grant: &grant.id, epoch };
+    let read = read_trial(ws, widget_id, grant.version, against, spec, chain, limits, run_limits);
+    match tokio::time::timeout(run_limits.timeout(), read).await {
+        Ok(tried) => tried,
+        Err(_) => Ok(Trial::failed(Fault::RunTimeout.code(), None, Vec::new())),
+    }
+}
+
+/// A trial's reads, in order, as a run's are (`read_chain`), each checked
+/// right before it is sent as `against` says, but with no cached value read
+/// or kept.
+#[allow(clippy::too_many_arguments)]
+async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, against: Against<'_>, spec: &Spec, chain: &Chain,
+    limits: &Limits, run_limits: &RunLimits) -> Result<Trial> {
+    let guard_of = |read: &chain::Read| match against {
+        Against::Version(account) => trial_guard(ws, widget_id, version, account, chain.chosen.as_ref(), read),
+        Against::Grant { grant, epoch } => run_guard(ws, widget_id, grant, epoch, chain.chosen.as_ref(), read),
+    };
     if chain.chained && chain.reads.len() > run_limits.max_steps as usize {
         return Ok(Trial::failed(Fault::Steps.code(), None, Vec::new()));
     }
@@ -1380,7 +1423,7 @@ pub(super) async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i6
             Err(fault) => return Ok(ended(steps, fault.code(), None)),
         };
         let dedup = plan.dedup.clone();
-        let check = trial_check(ws, widget_id, version, account, read);
+        let check = checked(ws, guard_of(read));
         let (answer, at) = match ws.widgets.read(plan, limits, check).await {
             Ok(ended) => ended,
             Err(NotSent::Gated(until)) if i == 0 => return Err(Gated(until).into()),
@@ -1444,7 +1487,7 @@ pub(super) async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i6
                 });
             };
             // A trial reads under no grant: its transform has no history.
-            let (guard, redactor) = (trial_guard(ws, widget_id, version, account, read), chain.redactor());
+            let (guard, redactor) = (guard_of(read), chain.redactor());
             let taken = Taken { answer: &reading.body, kept: &kept, history: &[], points: 0 };
             let (snapshot, output, error, detail) = match transformed(ws, code, taken, None, run_limits, &redactor, guard).await {
                 Transformed::Shown(output, mapped) => (Some(mapped.body), Some(output), None, None),
