@@ -17,6 +17,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, LoaderCircle, Trash2 } from "lucide-react";
 import { Modal } from "../../components";
+import { Tip, TipText } from "../../Tip";
 import { useLanguage, useStrings } from "../../i18n";
 import { useTimeDisplay } from "../../time-preferences";
 import { absolute } from "../format";
@@ -295,18 +296,25 @@ function ChoiceRow({ t, item, first, disabled, up, down, showFirst, remove }: {
             {t.choiceShowFirst}
           </button>
         )}
-        <button type="button" className="icon-button" disabled={disabled || !up} aria-label={t.choiceUpLabel(shown.name)} title={t.choiceUp}
-          onClick={() => up?.()}>
-          <ArrowUp size={14} />
-        </button>
-        <button type="button" className="icon-button" disabled={disabled || !down} aria-label={t.choiceDownLabel(shown.name)} title={t.choiceDown}
-          onClick={() => down?.()}>
-          <ArrowDown size={14} />
-        </button>
-        <button type="button" className="icon-button" disabled={disabled} aria-label={t.choiceRemoveLabel(shown.name)} title={t.choiceRemove}
-          onClick={remove}>
-          <Trash2 size={14} />
-        </button>
+        {/* The app's tip (Tip.tsx, YN-44), not a native title; each button's own label names it with the place. */}
+        <Tip content={<TipText title={t.choiceUp} />} describe={false}>
+          <button type="button" className="icon-button" disabled={disabled || !up} aria-label={t.choiceUpLabel(shown.name)}
+            onClick={() => up?.()}>
+            <ArrowUp size={14} />
+          </button>
+        </Tip>
+        <Tip content={<TipText title={t.choiceDown} />} describe={false}>
+          <button type="button" className="icon-button" disabled={disabled || !down} aria-label={t.choiceDownLabel(shown.name)}
+            onClick={() => down?.()}>
+            <ArrowDown size={14} />
+          </button>
+        </Tip>
+        <Tip content={<TipText title={t.choiceRemove} />} describe={false}>
+          <button type="button" className="icon-button" disabled={disabled} aria-label={t.choiceRemoveLabel(shown.name)}
+            onClick={remove}>
+            <Trash2 size={14} />
+          </button>
+        </Tip>
       </span>
     </li>
   );

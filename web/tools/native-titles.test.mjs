@@ -4,9 +4,10 @@
 // delay, nothing on keyboard focus. So no element in web/src has one.
 //
 // Kept: an <iframe>'s title, which names the frame for assistive technology
-// and shows no tooltip of its own. Today three: a Home card's page
-// (home/CardPage.tsx) and the Portal's snapshot and service frames
-// (portal/Portal.tsx).
+// and shows no tooltip of its own. Today four: a Home card's page
+// (home/CardPage.tsx), a widget's page on its card
+// (home/widgets/WidgetPageFrame.tsx) and the Portal's snapshot and service
+// frames (portal/Portal.tsx).
 //
 // A component's own `title` prop (a card's heading, a dialog's name) is not
 // an element's attribute and is not looked at here.
