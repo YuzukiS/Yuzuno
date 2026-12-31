@@ -727,6 +727,8 @@ enum Load<'a> {
 pub struct Store {
     pub(crate) db: crate::db::Db,
     pub(crate) home_snapshots: crate::project_brief::HomeSnapshots,
+    /// Who read the brief chat reminder in which Turn (R-134).
+    pub(crate) chat_hints: crate::project_brief::ChatHints,
     memory: Mutex<Memory>,
     records: Mutex<HashMap<String, Arc<parking_lot::Mutex<()>>>>,
     // Keep the OS lock alive until SQLite is closed. A second Core must not mark
@@ -1476,6 +1478,7 @@ impl Store {
         let store = Self {
             db: crate::db::Db::new(path, db)?,
             home_snapshots: Default::default(),
+            chat_hints: Default::default(),
             memory: Mutex::new(Memory {
                 hot: HashMap::new(),
                 briefs: HashMap::new(),

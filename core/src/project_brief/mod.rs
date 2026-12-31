@@ -49,6 +49,9 @@ mod image_header;
 /// Issues of a report that comes out in issues (YN-289): the newest one and whether it was read.
 mod issues;
 mod presentation;
+pub(crate) use presentation::{add_chat_hint, ChatHints};
+#[cfg(test)]
+pub(crate) use presentation::BRIEF_CHAT;
 /// Home cards that refresh themselves (YN-113 R1): the timer that wakes their owners.
 pub(crate) mod refresh;
 /// What writes those refreshes (YN-113 R2): brief_update's `refresh`, the user's routes.

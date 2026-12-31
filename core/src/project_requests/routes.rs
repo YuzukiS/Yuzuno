@@ -941,6 +941,8 @@ pub(crate) async fn call(ws: Arc<Workspace>, actor: Option<String>, input: Value
         if !notices.is_empty() {
             answer["notices"] = json!(notices);
         }
+        // The front desk replying, answering or routing: brief chat replies' reminder, while the user keeps them on (R-134).
+        crate::project_brief::add_chat_hint(store, &db, &actor, &mut answer);
         Ok(answer)
     })
     .await
@@ -957,9 +959,15 @@ async fn split(ws: &Arc<Workspace>, actor: &str, call: Call, m: i64) -> Result<V
     let (who, n) = (actor.to_owned(), call.n);
     let (ctx, _) = ws.stored(move |store| record(store, &who, &call)).await?;
     super::announce(ws, &ctx.project);
-    Ok(json!({"request":format!("R-{n}"),"title":ctx.request.title,"splitFollowUp":m,
+    let mut answer = json!({"request":format!("R-{n}"),"title":ctx.request.title,"splitFollowUp":m,
         "opened":{"request":format!("R-{to}"),"delivery":receipt.status},
-        "next":format!("R-{to} is the Project's request now, in the user's words; route or answer it with project_route request R-{to}.")}))
+        "next":format!("R-{to} is the Project's request now, in the user's words; route or answer it with project_route request R-{to}.")});
+    let who = actor.to_owned();
+    ws.stored(move |store| {
+        crate::project_brief::add_chat_hint(store, &*store.db.read()?, &who, &mut answer);
+        Ok(answer)
+    })
+    .await
 }
 
 /// The front desk's own call of a task or mail tool, as collaboration_call
