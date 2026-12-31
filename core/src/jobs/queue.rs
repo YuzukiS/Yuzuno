@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 
 /// A job queued this long is tried before the project rotation.
 pub(crate) const AGING_SECS: i64 = 30 * 60;
+/// How long the first job short of host memory waits, continuously, before
+/// one other job at a time may start ahead of it (R-132: five minutes, as
+/// the user approved). Only host memory counts: the queue time does not.
+pub(crate) const HOST_MEMORY_PASS_SECS: i64 = 5 * 60;
 /// At most this many candidates are tried per admission.
 pub(crate) const WINDOW: usize = 32;
 
@@ -145,6 +149,43 @@ pub(super) fn served(db: &Connection, project: &str) -> Result<()> {
          ON CONFLICT(id) DO UPDATE SET data=json_set(data,'$.lastProject',?1)",
         [project],
     )?;
+    Ok(())
+}
+
+/// The job the admission scan found first short of host memory (R-132) and
+/// since when it has been, continuously: written by this Core. One an
+/// earlier Core wrote is none (a restart starts the wait again).
+pub(super) fn host_memory_wait(db: &Connection, instance: &str) -> Result<Option<(String, chrono::DateTime<chrono::Utc>)>> {
+    let raw: Option<String> = db
+        .query_row("SELECT json_extract(data,'$.hostMemoryWait') FROM local_job_queue_state WHERE id=1", [], |r| r.get(0))
+        .optional()?
+        .flatten();
+    let Some(value) = raw.and_then(|r| serde_json::from_str::<Value>(&r).ok()) else {
+        return Ok(None);
+    };
+    if value["coreInstance"].as_str() != Some(instance) {
+        return Ok(None);
+    }
+    let since = value["since"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
+    Ok(value["jobId"].as_str().zip(since).map(|(id, since)| (id.to_owned(), since.with_timezone(&chrono::Utc))))
+}
+
+/// Record (or, with None, clear) `host_memory_wait`. It sets only its own
+/// key, as `served` does.
+pub(super) fn record_host_memory_wait(db: &Connection, wait: Option<(&str, chrono::DateTime<chrono::Utc>)>, instance: &str) -> Result<()> {
+    match wait {
+        Some((id, since)) => {
+            let value = json!({"jobId": id, "since": since.to_rfc3339(), "coreInstance": instance});
+            db.execute(
+                "INSERT INTO local_job_queue_state(id,data) VALUES(1,json_object('hostMemoryWait',json(?1)))
+                 ON CONFLICT(id) DO UPDATE SET data=json_set(data,'$.hostMemoryWait',json(?1))",
+                [value.to_string()],
+            )?;
+        }
+        None => {
+            db.execute("UPDATE local_job_queue_state SET data=json_remove(data,'$.hostMemoryWait') WHERE id=1", [])?;
+        }
+    }
     Ok(())
 }
 

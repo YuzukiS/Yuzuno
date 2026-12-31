@@ -1,6 +1,7 @@
 //! T-38: a later job may start ahead of a queue head short of the configured
-//! budget, only within what the head's need leaves; nothing passes a head
-//! short of host memory; GPU and disk waits keep their own rules.
+//! budget, only within what the head's need leaves; a head short of host
+//! memory is passed by one job at a time, only once it has waited five
+//! minutes for host memory (R-132); GPU and disk waits keep their own rules.
 use super::*;
 use crate::{model::AgentDetail, store::Store};
 
@@ -81,9 +82,9 @@ fn nothing_passes_a_head_short_of_host_memory() {
     // The budget would take both; the host has 20,000 MiB free after headroom.
     let head = job(&s, "big", 24576);
     let small = job(&s, "small", 4096);
-    assert!(s.reserve_next_job(Some(20000), None, None).unwrap().is_none(), "host memory is not held for anyone");
+    assert!(s.reserve_next_job(Some(20000), None, None).unwrap().is_none(), "host memory is not held for anyone: nothing passes it at first");
     assert!(read(&s, &head)["reason"].as_str().unwrap().starts_with("Waiting for host memory while preserving Core/desktop headroom"));
-    assert_eq!(read(&s, &small)["reason"], "Waiting behind big, which waits for host memory first; jobs do not pass it");
+    assert_eq!(read(&s, &small)["reason"], "Waiting behind big, which waits for host memory first; nothing passes it before it has waited 5 minutes");
 }
 
 #[test]
@@ -337,7 +338,7 @@ fn with_three_projects_a_job_short_of_host_memory_is_still_no_backfill_head() {
     // Q's turn: nothing passes it.
     assert!(start_within(&s).is_none());
     assert!(read(&s, &short)["reason"].as_str().unwrap().starts_with("Waiting for host memory"), "{}", read(&s, &short)["reason"]);
-    assert_eq!(read(&s, &after)["reason"], "Waiting behind short of host memory, which waits for host memory first; jobs do not pass it");
+    assert_eq!(read(&s, &after)["reason"], "Waiting behind short of host memory, which waits for host memory first; nothing passes it before it has waited 5 minutes");
 }
 
 /// Two Jobs that were each the blocked head once (review fe5c0325): two Jobs
@@ -387,4 +388,309 @@ fn an_older_former_head_that_fits_starts_before_the_current_head() {
     let started = start(&s).unwrap();
     assert_eq!(started["id"], f["id"], "an older blocked head wins");
     assert!(started.get("admission").is_none(), "{}", started["admission"]);
+}
+
+// R-132: the first job short of host memory is passed by one job at a time,
+// only once it has waited five minutes for host memory. Each pass names its
+// own time on a clock of its own (`clock`) and the host memory free after
+// headroom, so the five minutes are exact and no test waits for them.
+
+/// `secs` after one fixed start.
+fn clock() -> impl Fn(i64) -> chrono::DateTime<chrono::Utc> {
+    let start = chrono::Utc::now();
+    move |secs| start + chrono::Duration::seconds(secs)
+}
+fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+/// One admission pass at `at`, with `available` MiB of host memory after headroom.
+fn pass_at(s: &Store, available: u64, at: chrono::DateTime<chrono::Utc>) -> Option<Value> {
+    s.reserve_next_at(Some(available), None, None, at).unwrap().0
+}
+/// A job of Agent a on T-1 asking `memory` MiB, with `extra` fields of its request.
+fn submit(s: &Store, name: &str, memory: u64, extra: Value) -> Value {
+    let mut request = json!({"requestId":name,"taskId":"T-1","name":name,"cwd":"/workspace",
+        "argv":["/usr/bin/true"],"resources":{"cpuMillis":1000,"memoryMiB":memory,"swapMiB":0}});
+    for (key, value) in extra.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    let request: Submit = serde_json::from_value(request).unwrap();
+    let machine = json!({"id":"local-test","name":"test","suggestedBudget":{"cpuMillis":16000,"memoryMiB":40960,"swapMiB":0}});
+    s.create_job(Some("a"), request, json!({"cwd":"/workspace"}), machine, json!({"bootId":"boot"})).unwrap()
+}
+/// The job the passes record as waiting for host memory, and since when.
+fn waiting_for_memory(s: &Store) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    super::queue::host_memory_wait(&s.db.read().unwrap(), &s.instance).unwrap()
+}
+fn id(job: &Value) -> String {
+    job["id"].as_str().unwrap().to_owned()
+}
+fn reason(s: &Store, job: &Value) -> String {
+    read(s, job)["reason"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn one_job_passes_a_head_short_of_host_memory_only_once_it_has_waited_five_minutes() {
+    let (_dir, s) = setup();
+    let at = clock();
+    // 20,000 MiB free after headroom: the 24,640 MiB head is short; each small job needs 4,160.
+    let head = job(&s, "big", 24576);
+    let first = job(&s, "small 1", 4096);
+    let second = job(&s, "small 2", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    assert_eq!(reason(&s, &head), format!("Waiting for host memory while preserving Core/desktop headroom: needs 24640 MiB including collector, 20000 MiB available after headroom; short 4640 MiB. Waiting for host memory since {}: from {}, one job at a time may start ahead of it", stamp(at(0)), stamp(at(300))));
+    assert_eq!(reason(&s, &first), "Waiting behind big, which waits for host memory first; nothing passes it before it has waited 5 minutes");
+    assert!(pass_at(&s, 20000, at(299)).is_none(), "4 minutes 59 seconds are not enough");
+    let started = pass_at(&s, 20000, at(300)).expect("after 5 minutes one job starts ahead of it");
+    assert_eq!(started["id"], first["id"], "the first behind it in the order");
+    let mark = &started["admission"]["hostMemory"];
+    assert_eq!((mark["jobId"].clone(), mark["availableMiB"].clone()), (head["id"].clone(), json!(20000)));
+    assert_eq!(mark["room"]["memoryMiB"], 40960 - 24640, "within what the head's need leaves of the budget");
+    assert!(started["admission"]["passed"].is_null(), "no budget head was passed: {}", started["admission"]);
+    assert_eq!(started["reason"], format!("Capacity reserved ahead of big, which has waited for host memory since {}: this job's 1100 mCPU / 4160 MiB RAM / 0 MiB swap fits in the 14900 mCPU / 16320 MiB RAM / 0 MiB swap left beside it and in the 20000 MiB of host memory available after headroom; verifying and launching one attempt", stamp(at(0))));
+    assert!(report_of(&read(&s, &started)).contains("- Started ahead of big (waiting for host memory since "), "{}", report_of(&read(&s, &started)));
+    // One at a time: while it holds its reservation no later pass starts
+    // another, though the second fits too.
+    for secs in [301, 600, 3000] {
+        assert!(pass_at(&s, 20000, at(secs)).is_none(), "nothing more at {secs} s");
+    }
+    assert_eq!(reason(&s, &second), "Waiting behind big, which waits for host memory first; small 1 started ahead of it, and only one job at a time may");
+    assert!(reason(&s, &head).ends_with("small 1 started ahead of it, and the next may once that one ends if this job still does not fit"), "{}", reason(&s, &head));
+    assert_eq!(read(&s, &head)["status"], "queued");
+    // It ends. The next pass reads host memory anew and tries the head first:
+    // still short, it waits, and the next job may start ahead of it.
+    done(&s, &started);
+    let next = pass_at(&s, 19000, at(3060)).expect("the next job starts once the first has ended");
+    assert_eq!(next["id"], second["id"]);
+    assert!(reason(&s, &head).starts_with("Waiting for host memory while preserving Core/desktop headroom: needs 24640 MiB including collector, 19000 MiB available after headroom"),
+        "the head was tried first, with host memory read anew: {}", reason(&s, &head));
+}
+
+#[test]
+fn the_head_starts_first_once_host_memory_fits_even_while_a_job_runs_ahead_of_it() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let head = job(&s, "big", 24576);
+    let small = job(&s, "small", 4096);
+    let later = job(&s, "later", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    assert_eq!(pass_at(&s, 20000, at(300)).unwrap()["id"], small["id"]);
+    // Host memory comes back while it runs: the head starts before the job
+    // behind it, in the budget share that was kept for it.
+    let started = pass_at(&s, 30000, at(360)).unwrap();
+    assert_eq!(started["id"], head["id"]);
+    assert!(started.get("admission").is_none(), "{}", started["admission"]);
+    assert!(waiting_for_memory(&s).is_none(), "its wait is over");
+    let next = pass_at(&s, 30000, at(361)).unwrap();
+    assert_eq!(next["id"], later["id"], "then the next job starts in its turn");
+    assert!(next.get("admission").is_none(), "{}", next["admission"]);
+}
+
+#[test]
+fn only_time_short_of_host_memory_counts_toward_the_five_minutes() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let head = job(&s, "big", 24576);
+    let small = job(&s, "small", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    assert_eq!(waiting_for_memory(&s), Some((id(&head), at(0))));
+    // At 200 s both wait for disk space: not host memory, so the head's wait
+    // for it is over.
+    let verdicts = [
+        DiskCheck { job_id: id(&head), verdict: disk::Verdict::Wait("Waiting for disk space: test reason".into()) },
+        DiskCheck { job_id: id(&small), verdict: disk::Verdict::Wait("Waiting for disk space: test reason".into()) },
+    ];
+    assert!(s.reserve_next_at(Some(20000), None, Some(&verdicts), at(200)).unwrap().0.is_none());
+    assert!(waiting_for_memory(&s).is_none(), "a disk wait ends the wait for host memory");
+    // Short of host memory again from 240 s: five minutes from then.
+    assert!(pass_at(&s, 20000, at(240)).is_none());
+    assert_eq!(waiting_for_memory(&s), Some((id(&head), at(240))));
+    assert!(pass_at(&s, 20000, at(300)).is_none(), "5 minutes since it was first queued, not since it waits for host memory again");
+    assert!(pass_at(&s, 20000, at(539)).is_none());
+    assert_eq!(pass_at(&s, 20000, at(540)).unwrap()["id"], small["id"]);
+}
+
+#[test]
+fn a_slot_wait_keeps_the_wait_for_host_memory_only_while_the_head_is_still_short_of_it() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let budget = Resources { cpu_millis: 16000, memory_mi_b: 40960, swap_mi_b: 0 };
+    let slots = |n: u32| { s.set_job_budget_with(budget.clone(), Some(Some(n))).unwrap(); };
+    slots(2);
+    let running = job(&s, "running", 1000);
+    assert_eq!(pass_at(&s, 20000, at(0)).unwrap()["id"], running["id"]);
+    let head = job(&s, "big", 24576);
+    let small = job(&s, "small", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    // One slot, held: every job waits for it. With host memory enough for
+    // the head, it waits only for the slot, and its wait for memory is over.
+    slots(1);
+    assert!(pass_at(&s, 30000, at(100)).is_none());
+    assert_eq!(reason(&s, &head), "Waiting for an execution/collector slot");
+    assert!(waiting_for_memory(&s).is_none());
+    slots(2);
+    assert!(pass_at(&s, 20000, at(150)).is_none());
+    assert_eq!(waiting_for_memory(&s), Some((id(&head), at(150))));
+    // Still short of host memory while it waits for the slot: its wait goes on.
+    slots(1);
+    assert!(pass_at(&s, 20000, at(200)).is_none());
+    assert_eq!(waiting_for_memory(&s), Some((id(&head), at(150))));
+    slots(2);
+    assert!(pass_at(&s, 20000, at(300)).is_none());
+    assert_eq!(pass_at(&s, 20000, at(450)).unwrap()["id"], small["id"], "5 minutes after 150 s");
+}
+
+#[test]
+fn a_new_head_short_of_host_memory_waits_its_own_five_minutes_and_a_cancelled_one_leaves_no_wait() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let head = job(&s, "big", 24576);
+    let next = job(&s, "big 2", 22528);
+    let small = job(&s, "small", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    // Cancelled at 200 s: big 2 is the first short of host memory now, and
+    // its wait starts then.
+    s.request_job_cancel(None, &id(&head)).unwrap();
+    assert!(pass_at(&s, 20000, at(200)).is_none());
+    assert_eq!(waiting_for_memory(&s), Some((id(&next), at(200))));
+    assert!(pass_at(&s, 20000, at(300)).is_none(), "the cancelled head's wait is not big 2's");
+    assert_eq!(reason(&s, &small), "Waiting behind big 2, which waits for host memory first; nothing passes it before it has waited 5 minutes");
+    let started = pass_at(&s, 20000, at(500)).unwrap();
+    assert_eq!((started["id"].clone(), started["admission"]["hostMemory"]["jobId"].clone()), (small["id"].clone(), next["id"].clone()));
+    // Cancelled too: no job is short of host memory, and no wait is left.
+    s.request_job_cancel(None, &id(&next)).unwrap();
+    let later = job(&s, "later", 1024);
+    let ordinary = pass_at(&s, 20000, at(501)).unwrap();
+    assert_eq!(ordinary["id"], later["id"]);
+    assert!(ordinary.get("admission").is_none(), "{}", ordinary["admission"]);
+    assert!(waiting_for_memory(&s).is_none());
+}
+
+#[test]
+fn with_three_projects_the_next_turn_still_tries_the_head_first_and_lets_no_second_job_in() {
+    // Nothing served yet: the turns go P, Q, R. A job started ahead of the
+    // head takes no turn, or R's job would come before P's head next and
+    // start beside the first.
+    let (_dir, s) = setup();
+    three_projects(&s);
+    let at = clock();
+    let head = job_in(&s, "T-1", "a", "big", 24576);
+    let q = job_in(&s, "T-2", "a", "q", 4096);
+    let r = job_in(&s, "T-3", "a", "r", 4096);
+    let p = job_in(&s, "T-1", "a", "p", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    let started = pass_at(&s, 20000, at(300)).unwrap();
+    assert_eq!(started["id"], q["id"]);
+    assert_eq!(super::queue::last_project(&s.db.read().unwrap()).unwrap(), None, "it took no turn");
+    for secs in [301, 302, 900] {
+        assert!(pass_at(&s, 20000, at(secs)).is_none(), "P's head is tried first and nothing more passes it at {secs} s");
+    }
+    assert_eq!(reason(&s, &r), "Waiting behind big, which waits for host memory first; q started ahead of it, and only one job at a time may");
+    // q ends: the head is tried first again; still short, the next behind
+    // it in the order, R's, may start.
+    done(&s, &started);
+    let next = pass_at(&s, 20000, at(960)).unwrap();
+    assert_eq!((next["id"].clone(), next["admission"]["hostMemory"]["jobId"].clone()), (r["id"].clone(), head["id"].clone()));
+    // Host memory comes back: the head starts before P's other job.
+    done(&s, &next);
+    assert_eq!(pass_at(&s, 30000, at(1000)).unwrap()["id"], head["id"]);
+    assert_eq!(read(&s, &p)["status"], "queued");
+}
+
+#[test]
+fn a_job_ahead_of_it_fits_the_heads_budget_share_and_host_memory_itself() {
+    let (_dir, s) = setup();
+    let at = clock();
+    // The head needs 34,880 of the 40,960 MiB budget: 6,080 are left beside it.
+    let head = job(&s, "big", 34816);
+    let large = job(&s, "large", 8192);
+    let short = job(&s, "short of host memory", 5120);
+    let small = job(&s, "small", 1024);
+    assert!(pass_at(&s, 5000, at(0)).is_none());
+    let started = pass_at(&s, 5000, at(300)).unwrap();
+    assert_eq!(started["id"], small["id"], "the first that passes every check");
+    assert_eq!(reason(&s, &large), "Waiting behind big, which waits for host memory: this job needs 1100 mCPU / 8256 MiB RAM / 0 MiB swap; 14900 mCPU / 6080 MiB RAM / 0 MiB swap may start ahead of it now");
+    assert_eq!(reason(&s, &short), "Waiting for host memory while preserving Core/desktop headroom: needs 5184 MiB including collector, 5000 MiB available after headroom; short 184 MiB",
+        "short of host memory itself, it is not started");
+    assert_eq!(read(&s, &head)["status"], "queued");
+}
+
+#[test]
+fn an_exclusive_job_never_starts_ahead_of_a_head_short_of_host_memory() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let head = job(&s, "big", 24576);
+    // Nothing submitted after it is a candidate (its FIFO barrier).
+    let exclusive = submit(&s, "exclusive", 1024, json!({"exclusive": true}));
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    assert!(pass_at(&s, 20000, at(300)).is_none());
+    assert_eq!(reason(&s, &exclusive), "Waiting behind big, which waits for host memory first; an exclusive job does not start ahead of it");
+    assert_eq!(read(&s, &head)["status"], "queued");
+}
+
+#[test]
+fn a_job_ahead_of_it_never_takes_the_gpu_the_head_would_use() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let gpu0 = "GPU-00000000-1111-2222-3333-444444444444";
+    s.record_gpu_sample(json!({"source":"test","devices":[{"index":0,"uuid":gpu0,"name":"Test GPU","memoryTotalMiB":32607,
+        "memoryFreeMiB":30000,"memoryUsedMiB":2607,"utilizationPercent":0}]})).unwrap();
+    let _head = submit(&s, "big", 24576, json!({"gpu":{"memoryMiB":8192}}));
+    let gpu = submit(&s, "gpu", 1024, json!({"gpu":{"memoryMiB":1024}}));
+    let cpu = job(&s, "cpu", 1024);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    let started = pass_at(&s, 20000, at(300)).unwrap();
+    assert_eq!(started["id"], cpu["id"], "the job that would take the head's GPU waits");
+    assert!(reason(&s, &gpu).contains("is held for an earlier job waiting for it"), "{}", reason(&s, &gpu));
+}
+
+#[test]
+fn a_job_ahead_of_a_head_short_of_host_memory_counts_against_a_later_budget_head() {
+    let (_dir, s) = setup();
+    let at = clock();
+    s.set_job_budget(Resources { cpu_millis: 32000, memory_mi_b: 10240, swap_mi_b: 0 }).unwrap();
+    // 6,064 of 10,240 MiB: 4,176 left beside it.
+    let head = job(&s, "big", 6000);
+    let small = job(&s, "small", 1000);
+    assert!(pass_at(&s, 5000, at(0)).is_none());
+    assert_eq!(pass_at(&s, 5000, at(300)).unwrap()["id"], small["id"]);
+    s.request_job_cancel(None, &id(&head)).unwrap();
+    // Short of the budget now: 9,564 of the 9,176 MiB free. Without the
+    // 1,064 that passed big, 676 MiB would be left beside it; with it, none.
+    let blocked = job(&s, "blocked", 9500);
+    let tiny = job(&s, "tiny", 500);
+    assert!(start(&s).is_none(), "the job that passed big holds part of the next head's share");
+    assert!(reason(&s, &blocked).ends_with("Up to 29800 mCPU / 0 MiB RAM / 0 MiB swap may start ahead of it meanwhile"), "{}", reason(&s, &blocked));
+    assert!(reason(&s, &tiny).starts_with("Waiting behind blocked"), "{}", reason(&s, &tiny));
+}
+
+#[test]
+fn a_wait_recorded_by_an_earlier_core_starts_again() {
+    let (_dir, s) = setup();
+    let at = clock();
+    let head = job(&s, "big", 24576);
+    let small = job(&s, "small", 4096);
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    s.db.write().unwrap().execute("UPDATE local_job_queue_state SET data=json_set(data,'$.hostMemoryWait.coreInstance','an earlier Core') WHERE id=1", []).unwrap();
+    assert!(pass_at(&s, 20000, at(300)).is_none(), "a restart starts the wait again");
+    assert_eq!(waiting_for_memory(&s), Some((id(&head), at(300))));
+    assert_eq!(pass_at(&s, 20000, at(600)).unwrap()["id"], small["id"]);
+}
+
+#[test]
+fn a_job_behind_a_head_it_may_pass_waits_for_cpu_when_only_cpu_keeps_it() {
+    // YN-6: which queued Jobs wait for CPU follows the scan, past a head
+    // short of host memory only once a job may pass it.
+    let (_dir, s) = setup();
+    let at = clock();
+    // 3,000 mCPU: the head's 1,100 leave 1,900 beside it, and the next job
+    // needs 2,100, which fit what is free but not what the head leaves.
+    s.set_job_budget(Resources { cpu_millis: 3000, memory_mi_b: 40960, swap_mi_b: 0 }).unwrap();
+    let _head = job(&s, "big", 24576);
+    let cpu = submit(&s, "cpu", 1024, json!({"resources":{"cpuMillis":2000,"memoryMiB":1024,"swapMiB":0}}));
+    let waiting = |s: &Store| super::queue::saved_cpu_waiting(&s.db.read().unwrap()).unwrap();
+    assert!(pass_at(&s, 20000, at(0)).is_none());
+    assert_eq!(waiting(&s)["count"], 0, "nothing passes the head yet: {}", waiting(&s));
+    assert!(pass_at(&s, 20000, at(300)).is_none());
+    assert_eq!((waiting(&s)["count"].clone(), waiting(&s)["firstJobId"].clone()), (json!(1), cpu["id"].clone()), "only CPU keeps it now");
 }

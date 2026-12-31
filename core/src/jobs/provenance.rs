@@ -411,15 +411,32 @@ fn logs(job: &Value, extent: &Result<Value, String>) -> Value {
 }
 
 /// How admission started the attempt, when it started ahead of a queue head
-/// short of the budget (T-38): that head and the sizes, field by field.
+/// short of the budget (T-38) or of host memory (R-132): that head and the
+/// sizes, field by field, and for host memory since when it had waited and
+/// the host memory available.
 fn admission(job: &Value) -> Value {
-    let passed = &job["admission"]["passed"];
-    if !passed.is_object() {
-        return Value::Null;
-    }
     let size = |r: &Value| json!({"cpuMillis": r["cpuMillis"], "memoryMiB": r["memoryMiB"], "swapMiB": r["swapMiB"]});
-    json!({"startedAheadOf": {"jobId": passed["jobId"], "name": passed["name"], "waits": passed["waits"],
-        "need": size(&passed["need"]), "room": size(&passed["room"]), "headNeed": size(&passed["headNeed"])}})
+    let ahead = |passed: &Value| json!({"jobId": passed["jobId"], "name": passed["name"],
+        "need": size(&passed["need"]), "room": size(&passed["room"]), "headNeed": size(&passed["headNeed"])});
+    let mut out = serde_json::Map::new();
+    let passed = &job["admission"]["passed"];
+    if passed.is_object() {
+        let mut value = ahead(passed);
+        value["waits"] = passed["waits"].clone();
+        out.insert("startedAheadOf".into(), value);
+    }
+    let memory = &job["admission"]["hostMemory"];
+    if memory.is_object() {
+        let mut value = ahead(memory);
+        value["since"] = memory["since"].clone();
+        value["availableMiB"] = memory["availableMiB"].clone();
+        out.insert("startedAheadOfHostMemoryWait".into(), value);
+    }
+    if out.is_empty() {
+        Value::Null
+    } else {
+        Value::Object(out)
+    }
 }
 fn amount(r: &Value) -> String {
     format!("{} mCPU / {} MiB RAM / {} MiB swap", md(&r["cpuMillis"]), md(&r["memoryMiB"]), md(&r["swapMiB"]))
@@ -645,6 +662,11 @@ fn report(m: &Value) -> String {
         if ahead.is_object() {
             let _ = writeln!(out, "- Started ahead of {} (waiting for {}): {} fitted in the {} left beside its {}", md(&ahead["name"]),
                 md(&ahead["waits"]), amount(&ahead["need"]), amount(&ahead["room"]), amount(&ahead["headNeed"]));
+        }
+        let memory = &a["admission"]["startedAheadOfHostMemoryWait"];
+        if memory.is_object() {
+            let _ = writeln!(out, "- Started ahead of {} (waiting for host memory since {}): {} fitted in the {} left beside its {}, with {} MiB of host memory available after headroom",
+                md(&memory["name"]), md(&memory["since"]), amount(&memory["need"]), amount(&memory["room"]), amount(&memory["headNeed"]), md(&memory["availableMiB"]));
         }
         for change in a["limitChanges"].as_array().into_iter().flatten() {
             let _ = writeln!(out, "- Memory limit lowered from {} MiB to {} MiB by {} at {}", md(&change["fromMiB"]),

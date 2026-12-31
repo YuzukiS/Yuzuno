@@ -188,11 +188,95 @@ impl BlockedHead {
         }
     }
 }
+/// The first job the scan finds short of host memory (free less headroom,
+/// R-132), as a head whose configured budget is kept like a `BlockedHead`'s,
+/// since when it has waited for host memory, and whether a job may start
+/// ahead of it in this pass.
+struct MemoryHead {
+    head: BlockedHead,
+    since: chrono::DateTime<chrono::Utc>,
+    pass: MemoryPass,
+}
+#[derive(PartialEq)]
+enum MemoryPass {
+    /// It has waited less than `HOST_MEMORY_PASS_SECS`.
+    Early,
+    /// A job that started ahead of a job short of host memory still holds
+    /// its reservation, by name: one at a time.
+    Held(String),
+    /// An exclusive job is never passed.
+    Exclusive,
+    /// One job may start ahead of it, within what its need leaves.
+    Open,
+}
+impl MemoryHead {
+    fn new(db: &Connection, job: &Value, need: &Resources, limit: &Resources, since: chrono::DateTime<chrono::Utc>, at: chrono::DateTime<chrono::Utc>) -> Result<Self> {
+        let id = job["id"].as_str().unwrap_or("");
+        let name = job["name"].as_str().unwrap_or("an earlier job").to_owned();
+        let pass = if job["exclusive"] == true {
+            MemoryPass::Exclusive
+        } else if (at - since).num_seconds() < super::queue::HOST_MEMORY_PASS_SECS {
+            MemoryPass::Early
+        } else if let Some(holder) = memory_passer(db)? {
+            MemoryPass::Held(holder)
+        } else {
+            MemoryPass::Open
+        };
+        Ok(Self { head: BlockedHead::new(db, id, name, "host memory", need, limit)?, since, pass })
+    }
+    fn minutes() -> i64 {
+        super::queue::HOST_MEMORY_PASS_SECS / 60
+    }
+    /// What its own waiting reason adds.
+    fn note(&self) -> String {
+        let since = self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        match &self.pass {
+            MemoryPass::Early => {
+                let opens = (self.since + chrono::Duration::seconds(super::queue::HOST_MEMORY_PASS_SECS)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+                format!("Waiting for host memory since {since}: from {opens}, one job at a time may start ahead of it")
+            }
+            MemoryPass::Held(holder) => format!("Waiting for host memory since {since}: {holder} started ahead of it, and the next may once that one ends if this job still does not fit"),
+            MemoryPass::Exclusive => "Nothing starts ahead of an exclusive job".to_owned(),
+            MemoryPass::Open => format!("Waiting for host memory since {since}: one job at a time, up to {}, may start ahead of it", triple(&self.head.allowance)),
+        }
+    }
+    /// The reason of a job behind it that may not pass it now.
+    fn behind(&self) -> String {
+        let name = &self.head.name;
+        match &self.pass {
+            MemoryPass::Early => format!("Waiting behind {name}, which waits for host memory first; nothing passes it before it has waited {} minutes", Self::minutes()),
+            MemoryPass::Held(holder) => format!("Waiting behind {name}, which waits for host memory first; {holder} started ahead of it, and only one job at a time may"),
+            MemoryPass::Exclusive => format!("Waiting behind {name}, which waits for host memory first; jobs do not pass an exclusive job"),
+            MemoryPass::Open => format!("Waiting behind {name}, which waits for host memory first"),
+        }
+    }
+}
+/// The job holding a reservation it got by starting ahead of a job short of
+/// host memory (R-132), by name: at most one does at a time.
+fn memory_passer(db: &Connection) -> Result<Option<String>> {
+    Ok(db
+        .query_row("SELECT COALESCE(json_extract(data,'$.name'),id) FROM local_jobs
+            WHERE reserved=1 AND json_type(data,'$.admission.hostMemory')='object' ORDER BY seq LIMIT 1", [], |r| r.get(0))
+        .optional()?)
+}
+/// Hold for a job the devices its GPU request would take now, or those it
+/// waits for, so that no job starting ahead of it takes them (R-132).
+fn hold_gpus(job: &Value, gpus: &super::gpu::View, held: &mut std::collections::HashSet<String>) -> Result<()> {
+    if let Some(request) = serde_json::from_value::<Option<super::gpu::GpuRequest>>(job["gpu"].clone())? {
+        match super::gpu::fit(&request, gpus, held) {
+            Ok(devices) => held.extend(devices.iter().filter_map(|d| d["uuid"].as_str().map(str::to_owned))),
+            Err((_, wanted)) => held.extend(wanted),
+        }
+    }
+    Ok(())
+}
 /// What the jobs that started ahead of a head, any head, still hold. Counting
 /// those of every head rather than only the current one's is conservative:
 /// it can delay a later pass, never take a head's share (review 1bbccc2a).
+/// A job that started ahead of a job short of host memory counts too (R-132).
 fn passed(db: &Connection) -> Result<Resources> {
-    let mut q = db.prepare_cached("SELECT data FROM local_jobs WHERE reserved=1 AND json_type(data,'$.admission.passed')='object'")?;
+    let mut q = db.prepare_cached("SELECT data FROM local_jobs WHERE reserved=1
+        AND (json_type(data,'$.admission.passed')='object' OR json_type(data,'$.admission.hostMemory')='object')")?;
     let mut total = Resources::default();
     for row in q.query_map([], |r| r.get::<_, String>(0))? {
         let value: Value = serde_json::from_str(&row?)?;
@@ -1003,11 +1087,23 @@ impl Store {
     /// submitted before the current head, and a younger one waits for the
     /// current head's room (review fe5c0325).
     /// So no head's share is taken, and the head starts once the jobs running
-    /// before it free enough. A job short of host memory
-    /// (free less headroom) is not a reservation that can be held open, so
-    /// nothing passes it. A job waiting for a GPU holds only that device, a
+    /// before it free enough. A job waiting for a GPU holds only that device, a
     /// disk wait is skipped, an exclusive job holds everything, and stages
     /// waiting on upstream are not queued at all.
+    ///
+    /// The first job short of host memory (free less headroom, R-132) is not
+    /// a reservation that can be held open: nothing behind it passes it until
+    /// it has waited `HOST_MEMORY_PASS_SECS` for host memory, as passes in a
+    /// row find it (`queue::host_memory_wait`: a pass that finds it waiting
+    /// for anything else, started, gone or behind another such job, or a
+    /// restart, starts the wait again). Then one job at a time may start ahead
+    /// of it, the first behind it that passes every check a job meets, within
+    /// what its need leaves of the budget (as a `BlockedHead`'s) and off the
+    /// GPUs it would take, never an exclusive job nor ahead of one: marked
+    /// `admission.hostMemory`, it does not move the projects' turns, so the
+    /// head keeps its place, and while it holds its reservation no other does
+    /// the same. Each pass reads host memory anew and tries the head before
+    /// the jobs behind it, so once that job ends the head goes first.
     ///
     /// The same transaction reads which queued Jobs wait for CPU (YN-6,
     /// `cpu_waiting`): after the job it reserves, for that job's grant, and
@@ -1020,6 +1116,17 @@ impl Store {
         host_memory_available: Option<u64>,
         host: Option<Value>,
         disk: Option<&[super::DiskCheck]>,
+    ) -> Result<(Option<Value>, bool, Vec<(Value, super::cpu::Raise, u64)>)> {
+        self.reserve_next_at(host_memory_available, host, disk, chrono::Utc::now())
+    }
+    /// `reserve_next` as of `at`, the clock the host memory wait is read by.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn reserve_next_at(
+        &self,
+        host_memory_available: Option<u64>,
+        host: Option<Value>,
+        disk: Option<&[super::DiskCheck]>,
+        at: chrono::DateTime<chrono::Utc>,
     ) -> Result<(Option<Value>, bool, Vec<(Value, super::cpu::Raise, u64)>)> {
         let mut db = self.db.write()?;
         let tx = db.transaction()?;
@@ -1045,8 +1152,12 @@ impl Store {
             None
         };
         let mut held: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // A job short of host memory: nothing passes it.
-        let mut behind: Option<String> = None;
+        // The first job short of host memory, which only one job at a time
+        // passes, once it has waited long enough (R-132); the job the last
+        // pass found so, and whether this pass found that one's wait over.
+        let mut behind: Option<MemoryHead> = None;
+        let recorded = super::queue::host_memory_wait(&tx, &self.instance)?;
+        let mut wait_over = false;
         let free = limit.available(&used);
         // Before anything is reserved, in the same order: the head, the first
         // job short of the configured budget, and `first`, a job that was a
@@ -1109,9 +1220,23 @@ impl Store {
             if state.exclusive_active {
                 break;
             }
-            if let Some(name) = &behind {
-                wait(&mut job, format!("Waiting behind {name}, which waits for host memory first; jobs do not pass it"), &mut changed)?;
-                continue;
+            // The job the last pass found first short of host memory: its wait
+            // is over unless this pass finds it so again, still short of it
+            // while every job waits for a slot or a lowered budget, or learns
+            // nothing of it (a free-space verdict not read yet).
+            let recorded_here = recorded.as_ref().is_some_and(|(id, _)| *id == candidate.id);
+            wait_over |= recorded_here;
+            if let Some(memory) = &behind {
+                if memory.pass != MemoryPass::Open {
+                    wait(&mut job, memory.behind(), &mut changed)?;
+                    continue;
+                }
+                // The first job behind it that passes every check below may
+                // start ahead of it: never an exclusive job, nor one after it.
+                if candidate.exclusive {
+                    wait(&mut job, format!("{}; an exclusive job does not start ahead of it", memory.behind()), &mut changed)?;
+                    break;
+                }
             }
             if let Some(host) = &host {
                 if host["id"] != job["machine"]["id"] {
@@ -1166,7 +1291,10 @@ impl Store {
             // round waits for the next.
             if let Some(disk) = disk {
                 match disk.iter().find(|d| d.job_id == candidate.id).map(|d| &d.verdict) {
-                    None => continue,
+                    None => {
+                        wait_over &= !recorded_here;
+                        continue;
+                    }
                     Some(super::disk::Verdict::Start) => {}
                     Some(super::disk::Verdict::Wait(reason)) => {
                         wait(&mut job, reason.clone(), &mut changed)?;
@@ -1188,6 +1316,12 @@ impl Store {
                 }
             }
             if let Some(reason) = &global {
+                // Waiting for a slot or a lowered budget, as every job does:
+                // its wait for host memory goes on while it is still short.
+                if recorded_here {
+                    let need: Resources = serde_json::from_value(job["reservation"].clone())?;
+                    wait_over = host_memory_available.is_none_or(|n| need.memory_mi_b <= n);
+                }
                 wait(&mut job, reason.clone(), &mut changed)?;
                 continue;
             }
@@ -1203,6 +1337,16 @@ impl Store {
                     continue;
                 }
             }
+            // Behind the first job short of host memory, which one job at a
+            // time may pass now: only within what its need leaves (R-132).
+            if let Some(memory) = &behind {
+                let room = memory.head.room(&free);
+                if !need.fits(&room) {
+                    wait(&mut job, format!("Waiting behind {}, which waits for host memory: this job needs {}; {} may start ahead of it now",
+                        memory.head.name, triple(&need), triple(&room)), &mut changed)?;
+                    continue;
+                }
+            }
             // What the job is short of: the configured budget (a dimension it
             // waits for), or host memory (None).
             let shortage = match budget_shortage(&need, &free) {
@@ -1213,18 +1357,30 @@ impl Store {
             if let Some((waits, reason)) = shortage {
                 let name = job["name"].as_str().unwrap_or("an earlier job").to_owned();
                 let reason = match waits {
-                    // Host memory is not held for anyone: nothing passes it.
-                    None => {
-                        behind = Some(name);
+                    // Host memory is not held for anyone: the first job short
+                    // of it is passed only as `MemoryHead` allows (R-132).
+                    None if behind.is_none() => {
+                        let since = recorded.as_ref().filter(|_| recorded_here).map_or(at, |(_, since)| *since);
+                        let memory = MemoryHead::new(&tx, &job, &need, &limit, since, at)?;
+                        if memory.pass == MemoryPass::Open {
+                            hold_gpus(&job, &gpus, &mut held)?;
+                        }
+                        wait_over &= !recorded_here;
+                        let reason = format!("{reason}. {}", memory.note());
+                        behind = Some(memory);
                         reason
                     }
+                    // Behind it, short of host memory too.
+                    None => reason,
                     Some(waits) => {
                         // The head decided above (or, should the scan meet a
-                        // job short of the budget it did not, this one).
-                        if head.is_none() {
+                        // job short of the budget it did not, this one). A job
+                        // behind one short of host memory is no head: that one
+                        // keeps its place (R-132).
+                        if head.is_none() && behind.is_none() {
                             head = Some(BlockedHead::new(&tx, &candidate.id, name, waits, &need, &limit)?);
                         }
-                        match head.as_ref().filter(|h| h.id == candidate.id) {
+                        match head.as_ref().filter(|h| h.id == candidate.id && behind.is_none()) {
                             Some(blocked) => {
                                 // It keeps its place: once it fits, it goes first.
                                 if !job["admission"]["head"].is_object() {
@@ -1271,35 +1427,84 @@ impl Store {
             // that pass it stay within what its need leaves (T-38). Each
             // reservation decides the mark afresh: one in its own turn keeps
             // none from an earlier reservation (review 8a776cd8).
+            let mut admission = serde_json::Map::new();
             if let Some(head) = head.as_ref().filter(|_| !own_turn) {
                 let room = head.room(&free);
-                job["admission"] = json!({"passed": {"jobId": head.id, "name": head.name, "waits": head.waits,
-                    "headNeed": head.need, "room": room, "need": need, "at": now()}});
+                admission.insert("passed".into(), json!({"jobId": head.id, "name": head.name, "waits": head.waits,
+                    "headNeed": head.need, "room": room, "need": need, "at": now()}));
                 job["reason"] = json!(format!("Capacity reserved ahead of {}, which waits for {}: this job's {} fits in the {} left beside it; verifying and launching one attempt",
                     head.name, head.waits, triple(&need), triple(&room)));
-            } else if let Some(fields) = job.as_object_mut() {
-                fields.remove("admission");
+            }
+            // Started ahead of the first job short of host memory (R-132):
+            // marked with it, so no other job does so while this one holds its
+            // reservation, and the jobs that pass any head count it.
+            if let Some(memory) = &behind {
+                let room = memory.head.room(&free);
+                admission.insert("hostMemory".into(), json!({"jobId": memory.head.id, "name": memory.head.name,
+                    "since": memory.since.to_rfc3339(), "headNeed": memory.head.need, "room": room, "need": need,
+                    "availableMiB": host_memory_available, "at": now()}));
+                job["reason"] = json!(format!("Capacity reserved ahead of {}, which has waited for host memory since {}: this job's {} fits in the {} left beside it and in the {} MiB of host memory available after headroom; verifying and launching one attempt",
+                    memory.head.name, memory.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), triple(&need), triple(&room),
+                    host_memory_available.unwrap_or_default()));
+            }
+            if admission.is_empty() {
+                if let Some(fields) = job.as_object_mut() {
+                    fields.remove("admission");
+                }
+            } else {
+                job["admission"] = Value::Object(admission);
             }
             save(&tx, &job)?;
+            self.settle_memory_wait(&tx, recorded.as_ref(), behind.as_ref(), wait_over, &queued)?;
             // Its CPU within what it asked for (T-64): its minimum while
             // another queued Job waits for CPU once this one holds its
             // reservation, slot and GPUs (YN-6), read in this transaction.
-            let waiting = self.cpu_waiting(&tx, &queued, &order, Some(&candidate.id), first.as_deref(), host_memory_available, host.as_ref(), disk)?;
+            let waiting = self.cpu_waiting(&tx, &queued, &order, Some(&candidate.id), first.as_deref(), host_memory_available, host.as_ref(), disk, at)?;
             super::cpu::record_grant(&mut job, limit.cpu_millis, held_cpu, queued.len().saturating_sub(1), &waiting, max_active(&tx)?)?;
             save(&tx, &job)?;
-            super::queue::served(&tx, &candidate.project)?;
+            // A job started ahead of one short of host memory takes no turn:
+            // that one stays where it is in the order (R-132).
+            if behind.is_none() {
+                super::queue::served(&tx, &candidate.project)?;
+            }
             super::queue::record_cpu_waiting(&tx, &waiting)?;
             tx.commit()?;
             return Ok((Some(job), true, Vec::new()));
         }
+        self.settle_memory_wait(&tx, recorded.as_ref(), behind.as_ref(), wait_over, &queued)?;
         // Nothing starts. With no queued Job waiting for CPU, running elastic
         // Jobs may take what is free (YN-6): planned here, in the transaction
         // that found none, so a Job queued after it is seen by the next pass.
-        let waiting = self.cpu_waiting(&tx, &queued, &order, None, first.as_deref(), host_memory_available, host.as_ref(), disk)?;
+        let waiting = self.cpu_waiting(&tx, &queued, &order, None, first.as_deref(), host_memory_available, host.as_ref(), disk, at)?;
         super::queue::record_cpu_waiting(&tx, &waiting)?;
         let raises = if waiting.is_empty() { super::cpu::planned(&tx)? } else { Vec::new() };
         tx.commit()?;
         Ok((None, changed, raises))
+    }
+
+    /// Keep, start or end the record of the job waiting for host memory
+    /// (R-132) after a pass: the one it found first short of host memory,
+    /// since its recorded start when it is the recorded one; else the
+    /// recorded one as it was when the pass learned nothing of it and it is
+    /// still queued; else none. Written only when it changes.
+    fn settle_memory_wait(
+        &self,
+        tx: &Connection,
+        recorded: Option<&(String, chrono::DateTime<chrono::Utc>)>,
+        found: Option<&MemoryHead>,
+        over: bool,
+        queued: &[super::queue::Queued],
+    ) -> Result<()> {
+        let next = match found {
+            Some(memory) => Some((memory.head.id.as_str(), memory.since)),
+            None => recorded
+                .filter(|(id, _)| !over && queued.iter().any(|q| q.id == *id))
+                .map(|(id, since)| (id.as_str(), *since)),
+        };
+        if next != recorded.map(|(id, since)| (id.as_str(), *since)) {
+            super::queue::record_host_memory_wait(tx, next, &self.instance)?;
+        }
+        Ok(())
     }
 
     /// Whether the scan tries `candidate` at all, with its record when it
@@ -1340,7 +1545,9 @@ impl Store {
     /// former head that goes first, outside any head's room), changing
     /// nothing; a Job queued after the round's free-space reads is read as if
     /// its disk let it start. Not one: a Job the scan does not try, one behind
-    /// an exclusive Job or behind a Job short of host memory, or one waiting for a slot or
+    /// an exclusive Job or behind a Job short of host memory that no job may
+    /// pass now (R-132; one that may be passed leaves the room its need leaves,
+    /// as a blocked head does), or one waiting for a slot or
     /// a lowered budget, for RAM or swap (of what is free, or of what a
     /// blocked head leaves), for host memory or for a GPU. In admission order.
     #[allow(clippy::too_many_arguments)]
@@ -1354,6 +1561,7 @@ impl Store {
         host_memory_available: Option<u64>,
         host: Option<&Value>,
         disk: Option<&[super::DiskCheck]>,
+        at: chrono::DateTime<chrono::Utc>,
     ) -> Result<Vec<String>> {
         let state = QueueState::read(tx)?;
         let limit = budget(tx, None)?;
@@ -1390,19 +1598,39 @@ impl Store {
         let gpus = super::gpu::view(tx)?;
         let mut held: std::collections::HashSet<String> = std::collections::HashSet::new();
         let short_of_host = |need: &Resources| host_memory_available.is_some_and(|n| need.memory_mi_b > n);
+        // The first of them short of host memory, when one job may start
+        // ahead of it now (R-132), as the scan finds it.
+        let recorded = super::queue::host_memory_wait(tx, &self.instance)?;
+        let mut memory: Option<BlockedHead> = None;
         let mut waiting = Vec::new();
         for (job, need) in &tried {
             let id = job["id"].as_str().unwrap_or("");
-            let room = match head.as_ref().filter(|h| h.id != id && own_turn != Some(id)) {
+            let mut room = match head.as_ref().filter(|h| h.id != id && own_turn != Some(id)) {
                 Some(head) => head.room(&free),
                 None => free.clone(),
             };
+            if let Some(memory) = &memory {
+                if job["exclusive"] == true {
+                    break;
+                }
+                room = memory.room(&room);
+            }
             let gpu: Option<super::gpu::GpuRequest> = serde_json::from_value(job["gpu"].clone())?;
             if need.fits(&room) {
                 // As the scan: host memory, then the GPUs.
                 if short_of_host(need) {
-                    // Nothing passes it.
-                    break;
+                    if memory.is_some() {
+                        continue;
+                    }
+                    let since = recorded.as_ref().filter(|(recorded, _)| recorded == id).map_or(at, |(_, since)| *since);
+                    let first = MemoryHead::new(tx, job, need, &limit, since, at)?;
+                    if first.pass != MemoryPass::Open {
+                        // Nothing passes it now.
+                        break;
+                    }
+                    hold_gpus(job, &gpus, &mut held)?;
+                    memory = Some(first.head);
+                    continue;
                 }
                 if let Some(request) = &gpu {
                     if let Err((_, wanted)) = super::gpu::fit(request, &gpus, &held) {
