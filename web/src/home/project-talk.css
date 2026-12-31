@@ -3,10 +3,11 @@
    newest last next to the composer in Home's dock (project-dock.css); and
    the lines of what a request's tasks delivered (YN-208), as its block lists
    them (RequestBlocks.tsx). Colours and type are Home's own (home.css). */
-/* The conversation as the page: Home's scroller holds it (YN-212 §3.1). */
+/* The conversation as the page: Home's scroller holds it (YN-212 §3.1), as wide as the Requests view's request column
+   (R-133, project-home.css), so the dock's field keeps its width when the view changes. */
 .project-talk-page {
   min-width: 0;
-  max-width: 920px;
+  max-width: var(--request-column, 920px);
   margin: 18px 0 0;
 }
 .project-talk-page[hidden] {
@@ -118,7 +119,8 @@ p.request-deliverable:hover {
   justify-self: end;
   gap: 2px;
   min-width: 0;
-  max-width: 88%;
+  /* At most as wide as in a 920 px column (R-133), so a wide page keeps a line to read. */
+  max-width: min(88%, 810px);
   border-radius: 12px;
 }
 .project-talk-mine:focus {
@@ -164,7 +166,7 @@ p.request-deliverable:hover {
   column-gap: 8px;
   justify-self: start;
   min-width: 0;
-  max-width: 88%;
+  max-width: min(88%, 810px);
 }
 .project-talk-who {
   padding: 0;

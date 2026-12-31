@@ -4,10 +4,10 @@
    The Project's own cards in a group of their own (project-home.css). Home's colours and
    type (home.css); the deliverables' lines are the request card's
    (project-talk.css .request-deliverable). */
+/* As wide as the page's request column (R-133, project-home.css). */
 .request-blocks {
   display: grid;
   gap: 18px;
-  max-width: 920px;
 }
 /* A column, not a grid, for what leaves or arrives in it (surface.ts leaveOut, arriveIn): its gap is taken back or
    given with a negative margin, which a grid track never goes below nothing for (M-05, R-126). */

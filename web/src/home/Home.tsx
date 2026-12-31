@@ -269,6 +269,17 @@ export function Home({
   // Home fades in as it opens, over medium (T-19 M6: SH:M10, R27); not on a
   // phone, where what is open comes in by its own motion (M8, later).
   const view = useRef<HTMLDivElement>(null);
+  // A Project's page width and whether its team stands beside its requests, as the page measures them (R-133): set
+  // on the stage, for the page's columns and for the dock under the scroller, which cannot measure the page itself
+  // (project-home.css). Written to the element, not kept as state, so a resize does not render Home again.
+  const stage = useRef<HTMLDivElement>(null);
+  const placeColumns = useCallback((width: number | null, beside: boolean) => {
+    const element = stage.current;
+    if (!element) return;
+    if (width === null) element.style.removeProperty("--home-width");
+    else element.style.setProperty("--home-width", `${width}px`);
+    element.toggleAttribute("data-team-beside", width !== null && beside);
+  }, []);
   const phone = usePhone();
   useSurfaceIn(view, "home", "medium", !phone);
   // A selecting drag's words stay under the pointer while Home lays out again (YN-299).
@@ -1158,7 +1169,7 @@ export function Home({
     <HomeReadContext.Provider value={readOnly ? null : homeRead}>
     <RefreshChangedContext.Provider value={readOnly ? null : changed}>
     <ReportOpen.Provider value={cardReport}>
-    <div className="home-stage" data-report={shownLive ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
+    <div ref={stage} className="home-stage" data-report={shownLive ? "" : undefined} data-dock-live={dockLive ? "" : undefined}>
     <div
       ref={view}
       className={`home-view${shownLive ? " is-under-report" : ""}`}
@@ -1239,6 +1250,7 @@ export function Home({
           reading={ownDock ? shownReading : null}
           followUp={ownDock && report && reportFollow?.entry === report.entry ? reportFollow : null}
           onDraftTarget={draftTargetOf(project)}
+          onColumns={placeColumns}
           historyEpoch={visibleHistoryEpoch}
           workspaceId={workspaceId}
           agents={projectAgents(project)}
