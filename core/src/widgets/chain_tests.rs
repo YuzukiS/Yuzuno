@@ -1281,11 +1281,11 @@ async fn run_limits_are_kept_apart_from_the_limits_and_keep_what_a_later_core_sa
     let (_, limits) = call(&app, "GET", "/api/widgets/limits", None).await;
     assert_eq!(limits["version"], json!(1), "the limits are their own: only this lab's save");
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
-    assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "unsupported"}));
+    assert_eq!(listed["capabilities"], json!({"specs": [1, 2, 3], "transforms": "unsupported"}));
     // Open, the switch kept off is what the list says (no runner is read).
     lab.ws.widgets.set_platform(true);
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
-    assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "off"}));
+    assert_eq!(listed["capabilities"], json!({"specs": [1, 2, 3], "transforms": "off"}));
 }
 
 /// Writes `text` as the run limits saved, as a damaged file or another
@@ -1409,7 +1409,7 @@ async fn an_agent_drafts_a_chain_and_reads_its_steps_but_not_another_authors_pat
     assert!(theirs["version"]["needs"]["steps"].as_array().unwrap().iter().all(|step| step.get("path").is_none()), "{theirs}");
     assert!(theirs["version"].get("spec").is_none());
     let listed = lab.ws.collaboration_call(Some("agent-b"), tools::GET, json!({})).await.unwrap();
-    assert_eq!(listed["capabilities"]["specs"], json!([1, 2]));
+    assert_eq!(listed["capabilities"]["specs"], json!([1, 2, 3]));
     let refused = lab.ws.collaboration_call(Some("agent-a"), tools::DRAFT,
         json!({"requestId": "r-2", "spec": with(chain(), "/source/url", json!("https://geocode.example.test/v1/f?lat={geo.lat}&lon={geo.lon}"))}))
         .await.unwrap_err();

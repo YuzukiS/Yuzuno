@@ -52,7 +52,7 @@ const VERSIONS_SHOWN: i64 = 20;
 const WIDGETS_SHOWN: usize = 100;
 
 const NEXT: &str = "Saved as a draft: nothing reads it. On Home the user previews it, tries it once and enables this exact \
-    version (a spec 2 version only after a trial of it that read every step); a widget's enabled version keeps running until \
+    version (a spec 2 or 3 version only after a trial of it that read every step); a widget's enabled version keeps running until \
     then. You cannot try, enable, pause, resume, refresh or delete a widget, or set its keys: ask the user. The user sets the key \
     of each slot in needs.secretSlots on Home.";
 const NOTE: &str = "Metadata only: no widget's data (snapshot, history or runs), accounts, keys or whether a key is set. A \
@@ -66,7 +66,9 @@ pub(crate) fn tool_definition(name: &str) -> Value {
         DRAFT => (
             "Draft a Home widget: a value Core keeps fresh on Home on its own schedule, with no model, read by a fixed HTTPS GET of \
              a public host with a field mapping (source type http), or the subscription usage the quota reader reads already \
-             (source type quota). Spec 2 may read up to four steps before its source on the same host, each keeping a few typed \
+             (source type quota), or the weather of up to eight places the definition names by coordinates, read from \
+             Open-Meteo with no key (source type weather, spec 3: Core writes that one read; Home shows it in °C). Spec 2 may \
+             read up to four steps before its source on the same host, each keeping a few typed \
              values that a later step's query takes as a whole parameter value; a value goes back only to the host it came from \
              (flow). Spec 2 may also carry a transform, JavaScript that turns the fields it names into the metrics and line Home \
              shows; it is drafted and shown, and runs only where widget_get's capabilities.transforms is ready and only once the \
@@ -80,7 +82,7 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              requestId. yuzuno_guide topic widgets has the definition format and examples.",
             json!({"requestId":{"type":"string","maxLength":128},
                 "widgetId":{"type":"string","description":"A widget's id, from widget_get, for its new version; omit it for a new widget."},
-                "spec":{"type":"object","description":"The widget's definition, spec 1 or 2 (yuzuno_guide topic widgets)."}}),
+                "spec":{"type":"object","description":"The widget's definition, spec 1, 2 or 3 (yuzuno_guide topic widgets)."}}),
             &["requestId", "spec"],
         ),
         GET => (
@@ -212,8 +214,16 @@ fn needs(spec: &Spec, own: bool) -> Result<Value> {
     if spec.is_quota() {
         return Ok(json!({"hosts": [], "secretSlots": [], "requestsPerDay": quota_source::READS_PER_DAY, "shows": spec.source.show}));
     }
+    // A weather draft that names no place yet reads nothing, and is not
+    // tried or enabled until a version of it names one.
+    if spec.is_weather() && spec.source.places.is_empty() {
+        return Ok(json!({"hosts": [], "secretSlots": [], "requestsPerDay": 0, "steps": [], "places": 0}));
+    }
     let needs = spec.needs()?;
     let mut shown = json!({"hosts": needs.hosts, "secretSlots": needs.slots, "requestsPerDay": needs.requests_per_day});
+    if spec.is_weather() {
+        shown["places"] = json!(spec.source.places.len());
+    }
     if spec.spec >= 2 {
         shown["steps"] = needs.steps.iter().map(|step| {
             let mut view = json!({"id": step.id, "host": step.host, "secretSlots": step.slots,

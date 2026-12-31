@@ -1,6 +1,6 @@
 # Home widgets
 
-A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host, or a few such GETs in a row on one host (spec 2), and shows the fields the definition maps, or shows what the quota reader already reads. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
+A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host, or a few such GETs in a row on one host (spec 2), and shows the fields the definition maps, or shows what the quota reader already reads. A weather widget (spec 3) names the user's places only, and Home draws their weather itself. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
 
 These tools come with the Core release that has them. A session without `widget_draft` cannot draft a widget.
 
@@ -50,6 +50,17 @@ Some values take arithmetic a mapping cannot do, such as the low and high of a w
 - **It runs only where it can.** Core runs the code in a runner process of its own, within the user's run limits for memory, time, input and output. `capabilities.transforms` is `ready` where it can run, or says why not: `unsupported` (not on this platform: only Linux x86_64 runs transforms), `off` (the user turned transforms off, or Core couldn't read the run limits saved: Settings says so until the user saves them), `missing` or `untrusted` (the runner is not there, or not the bytes its release names). Until it is `ready`, a version with code is drafted and shown but never tried, enabled or resumed, and an enabled one pauses with that reason.
 - **The user confirms the code.** Home shows the whole code, its size and its digest. A trial runs it once, only after the user confirms that code, and enabling takes that trial. Any changed byte is a new version, which the user tries and enables again. `needs.transform` gives the code's size and fields, and its `sha256` for your own version. You cannot try or enable it.
 - **Failures** are named by what failed: `transform_script`, `transform_deadline`, `transform_memory`, `transform_stack`, `transform_output`, `transform_input`, and `runner_*` for the runner. A trial shows the user a short detail, with keys hidden. A run keeps only the code.
+
+## The weather of the user's places (spec 3)
+
+Spec 3 is a weather widget and nothing else. Home draws it itself, always in °C: each place's current conditions, the next 24 hours and 7 days, with precipitation, wind, humidity, UV and sunrise and sunset.
+
+- **`source`** is `{"type": "weather", "places": [...]}`, up to 8 places. Each has its own `id` (1 to 16 of `a-z`, `0-9` and `-`, starting with a letter), a `name` (1 to 80 characters), an optional `region` the user tells it apart by, its `latitude` and `longitude` with at most two decimals (about a kilometre), and its IANA `timezone`, such as `Europe/Berlin`, which its hours are shown in.
+- **Only the places the user named.** A place is the user's: never guess one from the machine's time zone, an address or anything else. With none named, draft no place: a draft may have none yet, and the user adds them on Home.
+- **Nothing else to write.** No URL, headers, keys, `inputs`, `before` or `transform`; `display` is `{}`, `size` is `small` and `intervalMinutes` is 15 or more. A spec 3 definition of another source type, and a weather source of spec 1 or 2, are refused (`spec_version`).
+- **Core writes its one read**: Open-Meteo's forecast for every place at once, on `api.open-meteo.com`, with each place's coordinates and a fixed list of variables and units. It needs no key. `needs` gives that host, what the read sends, and `places`, how many places it shows; a version that names no place reads nothing and is not tried or enabled until one does.
+- **The user keeps the places on Home.** Adding, removing or reordering one is a new version, which the user tries and enables there. Which place the widget shows first is the user's setting on every device, no part of a version. Home's city search sends the name the user types to Open-Meteo's place search; you have no search.
+- **Credit.** Home credits Open-Meteo (CC BY 4.0) on the widget; `attribution` is optional.
 
 ## Examples
 
@@ -141,3 +152,22 @@ The low and high of a week of prices, worked out by code, every 15 minutes:
 ```
 
 Its `transform` says what the user confirms on Home: the code's size, the fields it is given and the digest of the code it shows them whole.
+
+The weather in two places the user named, every 30 minutes:
+
+```json
+{"spec": 3, "title": "Weather", "intervalMinutes": 30, "size": "small",
+ "source": {"type": "weather", "places": [
+   {"id": "berlin", "name": "Berlin", "region": "Germany", "latitude": 52.52, "longitude": 13.41, "timezone": "Europe/Berlin"},
+   {"id": "sydney", "name": "Sydney", "region": "New South Wales, Australia", "latitude": -33.87, "longitude": 151.21, "timezone": "Australia/Sydney"}]},
+ "display": {}}
+```
+
+```json
+{"hosts": ["api.open-meteo.com"], "secretSlots": [], "requestsPerDay": 48, "places": 2,
+ "steps": [{"id": "source", "host": "api.open-meteo.com", "path": "/v1/forecast", "secretSlots": [], "sends": ["latitude", "longitude", "current", "hourly", "daily", "timezone", "timeformat", "forecast_hours", "forecast_days", "temperature_unit", "wind_speed_unit", "precipitation_unit"]}],
+ "requests": {"scheduledExpected": 48, "scheduledMax": 48, "perTrial": 1, "perRefresh": 1},
+ "transform": null}
+```
+
+Home shows the user the coordinates it sends (`latitude=52.52,-33.87`) before they enable it.

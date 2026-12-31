@@ -502,7 +502,8 @@ async fn the_guides_examples_draft_as_the_guide_says() {
     let guide = include_str!("../../../.agents/skills/yuzuno/references/widgets.md");
     let blocks: Vec<Value> = guide.split("```json\n").skip(1).map(|rest| serde_json::from_str(rest.split("```").next().unwrap()).unwrap())
         .collect();
-    assert_eq!(blocks.len(), 10, "weather, price, usage, weather by city and a price range by code, each with its needs");
+    assert_eq!(blocks.len(), 12,
+        "weather, price, usage, weather by city, a price range by code and the weather of two places, each with its needs");
     let lab = agents_lab();
     for (n, pair) in blocks.chunks(2).enumerate() {
         let (definition, needs) = (&pair[0], &pair[1]);
