@@ -35,6 +35,14 @@ export type WidgetRun = {
 /** A version newer than the enabled one, or a draft never enabled: who wrote it, its digest. */
 export type WidgetDraftRef = { version: number; hash: string; author: string; createdAt: string };
 
+/** A spec 3 version's page of its own (YN-310, routes.rs `view`): the version shown, the SHA-256 and size of its HTML. */
+export type WidgetPage = { version: number; sha256: string; bytes: number };
+/** An item of a list the user chose, as Home is given it (choices.rs `List::view`): its texts, never what it sends. */
+export type ChoiceItem = { id: string; show: Record<string, string | null> };
+/** A widget's list the user chooses (choices.rs), as listed: its items in the user's order, the one shown first on
+ * every device (`default`), how many it holds, and whether the version shown sends them as they were confirmed. */
+export type WidgetChoices = { name: string; revision: number; items: ChoiceItem[]; default: string | null; max: number; confirmed: boolean };
+
 /** A widget as `GET /api/widgets` lists it. Its title, size and interval are its enabled version's, else its newest's. */
 export type BackgroundWidget = {
   id: string;
@@ -59,6 +67,10 @@ export type BackgroundWidget = {
   snapshot: WidgetSnapshot | null;
   history: { slot: string; observedAt: string; value: number }[];
   runs: WidgetRun[];
+  /** Spec 3 (YN-310): the page the version shown draws its data in; null or missing without one. */
+  page?: WidgetPage | null;
+  /** Spec 3 (YN-310): its list the user chooses; null or missing without one. */
+  choices?: WidgetChoices | null;
 };
 
 /** A key slot as Core lists it: never its key. */
@@ -81,6 +93,27 @@ export type OfferCode = { sha256: string; bytes: number; fields: string[]; code:
 /** What enabling one version authorizes now; the user enables it back exactly as shown. A Core that chains reads
  * (design r2 §5.1) also names each read (`steps`), its requests, the code it runs on them (`transform`: null, or all of
  * it, PR 2-4) and the digest of all that (`flowDigest`), which a trial and an enable of a spec 2 version name. */
+/** A spec 3 version's page as Core offers it (spec.rs `View::offered`): the SHA-256 and size of its HTML, and each value
+ * its data takes, by name, with its pointers. */
+export type OfferView = { sha256: string; bytes: number; fields: Record<string, unknown> };
+/** Where a list's numbers go (choices.rs `Target`): the source's host and path, and each query parameter with the number
+ * it takes, in the URL's order. Home sends it back as Core gave it when the user confirms a place. */
+export type ChoiceTarget = { host: string; path: string; params: [string, string][] };
+/** A number a list sends of each item (spec.rs `Sent`). */
+export type ChoiceSent = { path: string; min: number; max: number; decimals: number };
+/** A version's list the user chooses, as Core offers it (authorize.rs `offered_choices`): its search's host and what it
+ * sends, where its numbers go, each item with the numbers this version would send (null for one it lacks) and its
+ * texts, the use this version sends them for, whether they were confirmed for it, and whether each has every number. */
+export type OfferChoice = {
+  search: { host: string; path: string; sends: ChainSend[] };
+  target: ChoiceTarget;
+  send: Record<string, ChoiceSent>;
+  max: number;
+  items: { id: string; send: Record<string, number | null>; show: Record<string, string | null> }[];
+  use: string;
+  confirmed: boolean;
+  complete: boolean;
+};
 export type WidgetOffer = {
   version: number;
   hash: string;
@@ -92,6 +125,9 @@ export type WidgetOffer = {
   steps?: ChainStep[];
   requests?: ChainRequests;
   transform?: unknown;
+  /** Spec 3: its page (`OfferView`) and its list the user chooses, by name (`OfferChoice`). */
+  view?: unknown;
+  choices?: unknown;
   flowDigest?: string;
 };
 /** Whether this Core runs a version's code now (transform.rs `Capability`, design r2 §4.10), the first of these that
@@ -120,6 +156,10 @@ export type WidgetSpec = {
   before?: unknown[];
   /** Spec 2, PR 2-4: the code that makes what Home shows of the reads (spec.rs `Transform`). */
   transform?: unknown;
+  /** Spec 3 (YN-310): a page of its own and the values its data takes (spec.rs `View`), and a list the user chooses
+   * (spec.rs `Choice`). Shown as Core's offer names them. */
+  view?: unknown;
+  choices?: unknown;
 };
 /** A field a transform's input takes (spec.rs `Field`): the subtree of the source's answer at `path`, a value a step
  * kept (`keep`, as `step.field`), or the widget's own history. */
@@ -229,9 +269,9 @@ export function codeLimits(limits: RunLimits | null | undefined): (Record<CodeLi
 }
 
 /** Core refused: its code (`hash_mismatch`, `offer_changed`, `cooldown`…) and its message, which names a widget, a slot
- * or a host, never a key. */
+ * or a host, never a key; and when a read its source asked to wait for may be tried again (`retryAt`). */
 export class WidgetRefused extends Error {
-  constructor(message: string, readonly code: string, readonly status: number) {
+  constructor(message: string, readonly code: string, readonly status: number, readonly retryAt?: string) {
     super(message);
     this.name = "WidgetRefused";
   }
@@ -274,12 +314,12 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
     if (parsed === undefined) throw new WidgetsUnsupported();
     return parsed as T;
   }
-  const body = (parsed ?? {}) as { error?: unknown; message?: unknown };
+  const body = (parsed ?? {}) as { error?: unknown; message?: unknown; retryAt?: unknown };
   const code = typeof body.error === "string" ? body.error : "";
   // A route this Core doesn't have answers without a code of its own.
   if ((response.status === 404 || response.status === 405) && !code) throw new WidgetsUnsupported();
   const message = typeof body.message === "string" ? body.message : code || `HTTP ${response.status}`;
-  throw new WidgetRefused(message, code || "refused", response.status);
+  throw new WidgetRefused(message, code || "refused", response.status, typeof body.retryAt === "string" ? body.retryAt : undefined);
 }
 
 const SIZES = new Set<unknown>(["small", "wide", "large"]);
@@ -311,7 +351,7 @@ export async function readWidgetList(signal?: AbortSignal): Promise<{ widgets: B
 export const readWidgets = (signal?: AbortSignal) => readWidgetList(signal).then((list) => list.widgets);
 
 /** The widget definition formats this page reads (design r2 §2, spec 2: reads chained on one host). */
-export const PAGE_SPECS: readonly number[] = [1, 2];
+export const PAGE_SPECS: readonly number[] = [1, 2, 3];
 /** What a Core without capabilities reads (an older release, design r2 §6.6). */
 const ONLY_SPEC_1: WidgetCapabilities = { specs: [1], transforms: "unsupported" };
 /**
@@ -394,7 +434,8 @@ export function specFormat(spec: unknown): number | null {
 /** Refusals that say which side is behind for a version: as `specSupport` reads them. */
 export const SIDE_OF: Record<string, Exclude<SpecSupport, "ok">> = { needs_newer_page: "page", spec_version: "core", transform: "code" };
 
-const OFFER_FIELDS = new Set(["version", "hash", "targets", "account", "slots", "accounts", "requestsPerDay", "steps", "requests", "transform", "flowDigest"]);
+const OFFER_FIELDS = new Set(["version", "hash", "targets", "account", "slots", "accounts", "requestsPerDay", "steps", "requests", "transform",
+  "view", "choices", "flowDigest"]);
 const STEP_FIELDS = new Set(["id", "host", "path", "slots", "sends", "keeps", "cacheMinutes"]);
 const SEND_FIELDS = new Set(["param", "from", "value"]);
 const KEEP_FIELDS = new Set(["name", "type", "min", "max", "maxLength"]);
@@ -412,6 +453,9 @@ const named = (value: unknown): value is string => typeof value === "string" && 
 export function chainOffer(offer: WidgetOffer): (WidgetOffer & { steps: ChainStep[]; requests: ChainRequests; flowDigest: string }) | null {
   // Code it runs on what it reads (PR 2-4) only as all of it, checked against its digest (`offerCode`).
   if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || (offer.transform != null && !offerCode(offer.transform))) return null;
+  // Spec 3: a page and a list the user chooses, only of the shapes Core gives, each shown whole.
+  if ((offer.view !== undefined && !offerView(offer.view)) || (offer.choices !== undefined && !offerChoices(offer.choices))) return null;
+  if (offer.choices !== undefined && offer.view === undefined) return null;
   const requests: unknown = offer.requests;
   if (!only(requests, new Set(REQUEST_FIELDS)) || !REQUEST_FIELDS.every((field) => whole(requests[field]))) return null;
   if (!Array.isArray(offer.steps) || offer.steps.length === 0) return null;
@@ -428,9 +472,55 @@ export function chainOffer(offer: WidgetOffer): (WidgetOffer & { steps: ChainSte
 /** A spec 2 usage widget's offer, as this page shows all of it: its accounts and digest, and no steps, which it has none
  * of (it sends nothing), nor code. */
 export function usageOffer(offer: WidgetOffer): (WidgetOffer & { flowDigest: string }) | null {
-  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || offer.transform != null) return null;
+  if (!only(offer, OFFER_FIELDS) || !named(offer.flowDigest) || offer.transform != null || offer.view !== undefined || offer.choices !== undefined) return null;
   return offer.steps === undefined && offer.requests === undefined ? (offer as WidgetOffer & { flowDigest: string }) : null;
 }
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const textOrNull = (value: unknown) => value === null || typeof value === "string";
+const shownTexts = (value: unknown): value is Record<string, string | null> =>
+  !!value && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(textOrNull);
+/** A spec 3 page as Core offers it (`OfferView`), when of that shape; null otherwise. */
+export function offerView(value: unknown): OfferView | null {
+  if (!only(value, new Set(["sha256", "bytes", "fields"])) || typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(value.sha256)) return null;
+  if (!whole(value.bytes) || !value.fields || typeof value.fields !== "object" || Array.isArray(value.fields)) return null;
+  return value as unknown as OfferView;
+}
+/** A target as Core gives it (`ChoiceTarget`), when of that shape. */
+export function choiceTarget(value: unknown): value is ChoiceTarget {
+  return only(value, new Set(["host", "path", "params"])) && named(value.host) && typeof value.path === "string" && Array.isArray(value.params)
+    && value.params.every((pair) => Array.isArray(pair) && pair.length === 2 && named(pair[0]) && named(pair[1]));
+}
+/** A spec 3 offer's lists the user chooses (`OfferChoice`, by name), when each is of the shape Core gives; null otherwise:
+ * such an offer is never tried or enabled from here. */
+export function offerChoices(value: unknown): Record<string, OfferChoice> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1) return null;
+  for (const list of Object.values(value as Record<string, unknown>)) {
+    if (!only(list, new Set(["search", "target", "send", "max", "items", "use", "confirmed", "complete"]))) return null;
+    const search = list.search;
+    if (!only(search, new Set(["host", "path", "sends"])) || !named(search.host) || typeof search.path !== "string" || !Array.isArray(search.sends)) return null;
+    if (!search.sends.every((send) => only(send, SEND_FIELDS) && named(send.param))) return null;
+    if (!choiceTarget(list.target) || !whole(list.max) || !named(list.use) || typeof list.confirmed !== "boolean" || typeof list.complete !== "boolean") return null;
+    const send = list.send;
+    if (!send || typeof send !== "object" || Array.isArray(send)) return null;
+    for (const sent of Object.values(send)) {
+      if (!only(sent, new Set(["path", "min", "max", "decimals"])) || !finite(sent.min) || !finite(sent.max) || !whole(sent.decimals)) return null;
+    }
+    if (!Array.isArray(list.items)) return null;
+    for (const item of list.items) {
+      if (!only(item, new Set(["id", "send", "show"])) || !named(item.id) || !shownTexts(item.show)) return null;
+      const values = item.send;
+      if (!values || typeof values !== "object" || Array.isArray(values) || !Object.values(values).every((n) => n === null || finite(n))) return null;
+    }
+  }
+  return value as Record<string, OfferChoice>;
+}
+/** The one list an offer names, with its name, or null. */
+export function offerChoice(offer: Pick<WidgetOffer, "choices"> | null | undefined): { name: string; list: OfferChoice } | null {
+  const lists = offerChoices(offer?.choices);
+  const name = lists ? Object.keys(lists)[0] : undefined;
+  return lists && name ? { name, list: lists[name] } : null;
+}
+
 /** Whether a version is tried and enabled with the offer it names (design r2 §5.2–5.3): spec 2 and later. */
 export const chained = (spec: unknown) => (specFormat(spec) ?? 0) >= 2;
 
@@ -439,13 +529,20 @@ export const readVersion = (widgetId: string, version: number, signal?: AbortSig
   call<WidgetVersion>(`/widgets/${id(widgetId)}/versions/${version}`, { signal });
 /** What a trial of a spec 2 version names (design r2 §5.2): the offer the page shows, as Core gave it, and for a
  * version that runs code, the SHA-256 of the code drawn (`runCode`), which confirms running it in this one trial. */
-export type TrialScope = Pick<WidgetOffer, "hash" | "targets" | "account"> & { flowDigest: string; runCode?: { sha256: string } };
+export type TrialScope = Pick<WidgetOffer, "hash" | "targets" | "account"> & {
+  flowDigest: string;
+  runCode?: { sha256: string };
+  /** Spec 3: the use the user confirms sending the list's places for, in this one trial (choices.rs `use_of`), when the
+   * version sends them otherwise than they were confirmed for. */
+  sendChoices?: { use: string };
+};
 /** A trial of a version: a spec 1 version's body is `{}`, as it always was; a spec 2 version's names the offer shown. */
 export const tryVersion = (widgetId: string, version: number, scope?: TrialScope) =>
   call<WidgetTrial>(`/widgets/${id(widgetId)}/versions/${version}/trial`, {
     method: "POST",
     body: scope ? { hash: scope.hash, targets: scope.targets, account: scope.account, flowDigest: scope.flowDigest,
-      ...(scope.runCode ? { runCode: { sha256: scope.runCode.sha256 } } : {}) } : {},
+      ...(scope.runCode ? { runCode: { sha256: scope.runCode.sha256 } } : {}),
+      ...(scope.sendChoices ? { sendChoices: { use: scope.sendChoices.use } } : {}) } : {},
   });
 /** Enables the offer exactly as the user saw it; Core refuses one that no longer stands. A spec 2 version also names
  * its `flowDigest` and the ID of a trial of that very offer (`trial`), which Core takes once. */
@@ -456,6 +553,34 @@ export const enableOffer = (widgetId: string, offer: Pick<WidgetOffer, "version"
     body: { version: offer.version, hash: offer.hash, targets: offer.targets, account: offer.account,
       ...(trial ? { flowDigest: trial.flowDigest, trialId: trial.trialId } : {}) },
   });
+/** A candidate of a search (choices.rs `Candidate`): the numbers it would send and the texts it shows, as Core found them. */
+export type ChoiceCandidate = { send: Record<string, number>; show: Record<string, string | null> };
+/** A search the user made (choices.rs `Searched`): its ID, when it expires, its candidates, where a place added sends its
+ * numbers and how often. Its answer stays in Core. */
+export type ChoiceSearch = { search: string; expiresAt: string; candidates: ChoiceCandidate[]; target: ChoiceTarget; intervalMinutes: number };
+/** The list as kept after a change (choices.rs `List::view`). */
+export type ChoiceListView = { revision: number; items: ChoiceItem[]; default: string | null; max: number };
+/** A place added, or why not (choices.rs `Added`): nothing changed then, and `retryAt` says when it may be tried again. */
+export type ChoiceAdded = { added: boolean; item?: string; error?: string; retryAt?: string; list: ChoiceListView };
+const choiceRoute = (widgetId: string, name: string, what: string) => `/widgets/${id(widgetId)}/choices/${id(name)}/${what}`;
+/** The user's search: the text typed and Home's language go to the search host alone. */
+export const searchChoice = (widgetId: string, name: string, asked: { version: number; query: string; locale: string }) =>
+  call<ChoiceSearch>(choiceRoute(widgetId, name, "search"), { method: "POST", body: asked });
+/** Adds candidate `candidate` of `found` exactly as the user confirmed it: Core adds it only as it found it, for this
+ * version, sending to `found.target`. */
+export const addChoice = (widgetId: string, name: string, version: number, found: ChoiceSearch, candidate: number) =>
+  call<ChoiceAdded>(choiceRoute(widgetId, name, "items"), {
+    method: "POST",
+    body: { search: found.search, candidate, version, send: found.candidates[candidate].send, show: found.candidates[candidate].show,
+      target: found.target },
+  });
+export const removeChoice = (widgetId: string, name: string, item: string) =>
+  call<{ list: ChoiceListView }>(choiceRoute(widgetId, name, "remove"), { method: "POST", body: { item } });
+export const orderChoices = (widgetId: string, name: string, items: string[]) =>
+  call<{ list: ChoiceListView }>(choiceRoute(widgetId, name, "order"), { method: "POST", body: { items } });
+export const setDefaultChoice = (widgetId: string, name: string, item: string | null) =>
+  call<{ list: ChoiceListView }>(choiceRoute(widgetId, name, "default"), { method: "POST", body: { item } });
+
 export const pauseWidget = (widgetId: string) => call<{ paused: boolean }>(`/widgets/${id(widgetId)}/pause`, { method: "POST", body: {} });
 export const resumeWidget = (widgetId: string) => call<{ resumed: boolean }>(`/widgets/${id(widgetId)}/resume`, { method: "POST", body: {} });
 export type Refreshed = { runId: string; how: "joined" | "coalesced" | "started" };

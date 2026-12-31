@@ -31,6 +31,11 @@
  * - A refresh Core started (`started`) or joined is not an update: the card
  *   says it is reading, then what came of that run as the list shows it
  *   (`runs`), updated or why not, and keeps the last data when it failed.
+ * - A widget whose version has a page of its own (spec 3, YN-310) shows its
+ *   data in that page, in the card's sandboxed frame (WidgetPageFrame.tsx),
+ *   given by message. Its places are the user's, chosen in Home's own panel
+ *   (ChoicePanel.tsx), from More or as the page asks for it; an empty list is
+ *   read no more, and the card says so.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle, MoreHorizontal, RefreshCw } from "lucide-react";
@@ -60,6 +65,8 @@ import {
 } from "./widget-api";
 import { widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
+import { ChoicePanel } from "./ChoicePanel";
+import { WidgetPageFrame } from "./WidgetPageFrame";
 import { RemoveWidget, WidgetReview } from "./WidgetReview";
 import "./widgets.css";
 
@@ -166,6 +173,7 @@ export function BackgroundWidgetCard({
   const [watching, setWatching] = useState<string | null>(null);
   const [review, setReview] = useState<number | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [places, setPlaces] = useState(false);
   const title = widget.title || widget.id;
   const draftOnly = widget.state === "draft";
   const stale = snapshotStale(widget, now);
@@ -317,6 +325,7 @@ export function BackgroundWidgetCard({
               ...(widget.state === "active" ? [{ label: t.pause, run: () => void act("pause") }] : []),
               ...(widget.state === "paused" && widget.pausedReason !== "auth" && (!laterFormat || readsNow) && !codeClosed
                 ? [{ label: t.resume, run: () => void act("resume") }] : []),
+              ...(widget.choices && widget.enabled ? [{ label: t.manage, run: () => setPlaces(true) }] : []),
               { label: draftOnly ? t.review : t.viewDefinition, run: () => setReview(widget.enabled?.version ?? widget.latestVersion) },
               { label: draftOnly ? t.removeDraft : t.remove, run: () => setRemoving(true), danger: true },
             ]}
@@ -363,7 +372,19 @@ export function BackgroundWidgetCard({
             </p>
           )}
         </div>
-        {draftOnly ? null : widget.snapshot ? (
+        {draftOnly ? null : widget.page ? (
+          <div className="home-bg-data">
+            {widget.choices && widget.choices.items.length === 0 && (
+              <p className="home-bg-state is-attention" role="status">
+                <span>{t.choicesEmptied}</span>
+                <button type="button" className="quiet-button" onClick={() => setPlaces(true)}>
+                  {t.manage}
+                </button>
+              </p>
+            )}
+            <WidgetPageFrame widget={widget} page={widget.page} stale={stale} title={title} onManage={() => setPlaces(true)} />
+          </div>
+        ) : widget.snapshot ? (
           <div className="home-bg-data">
             <WidgetBody body={widget.snapshot.body} widgetId={widget.id} title={title} history={history} resets={resets} />
           </div>
@@ -405,6 +426,24 @@ export function BackgroundWidgetCard({
           onClose={() => setReview(null)}
           onChanged={onChanged}
           onEnabled={() => setNote({ text: t.enabled(title) })}
+        />
+      )}
+      {places && widget.choices && widget.enabled && (
+        <ChoicePanel
+          widgetId={widget.id}
+          title={title}
+          version={widget.enabled.version}
+          name={widget.choices.name}
+          list={widget.choices}
+          active={widget.state === "active"}
+          onClose={() => setPlaces(false)}
+          onChanged={(kept) => {
+            // A change of its places kept is an action on the card too: the note of its last action ends here, an
+            // error's included, as at a refresh, pause or resume. A failure Core still counts stays in its state line;
+            // a change refused (an add whose read failed) ends nothing.
+            if (kept) setNote(null);
+            onChanged();
+          }}
         />
       )}
       {removing && (

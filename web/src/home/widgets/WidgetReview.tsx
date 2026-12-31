@@ -54,8 +54,25 @@
  *   code drawn (`runCode.sha256`), and reading, scrolling or copying it
  *   confirms nothing. A trial Core refuses because code can't run now reads
  *   the list again (its capability); an enable refused so keeps its trial.
+ * - A version with a page of its own and a list the user chooses (spec 3,
+ *   YN-310) shows the page's size and digest, that the page sees the public
+ *   names of the places chosen and can't be promised no network, where each
+ *   place's numbers go and what they are. A draft's first place is picked and
+ *   confirmed here (ChoicePanel.tsx) before its trial: an empty or incomplete
+ *   list is not tried. So is a new version's beside an enabled one whose list
+ *   is none of it (none, or one named otherwise: lead comment 17230), for its
+ *   trial alone, the card going on as it is until it is enabled; beside one
+ *   that reads the list too, places are the enabled one's, read first. Until
+ *   the version running is read, none is searched or added, and a Core that
+ *   refuses such a place is said so, with no Retry. A version that sends the
+ *   places otherwise than they were confirmed for (another path or
+ *   parameters, other numbers) is tried only as its trial confirms that use,
+ *   drawn (`sendChoices`), as code is.
+ *   Each trial is of the list it read (the offer's `flowDigest`): once the
+ *   list changes, the trial enables nothing, and the page asks for another.
+ *   A good trial is shown in the version's own page, given its data alone.
  */
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useAllowancesSeen } from "../../account-allowances";
 import { Modal } from "../../components";
@@ -71,6 +88,8 @@ import {
   codeGate,
   codeLimits,
   enableOffer,
+  offerChoice,
+  offerView,
   isUsage,
   lineDiff,
   offerCode,
@@ -94,6 +113,7 @@ import {
   usageOffer,
   WidgetRefused,
   type BackgroundWidget,
+  type OfferChoice,
   type ChainSend,
   type ChainStep,
   type CodeGate,
@@ -111,6 +131,9 @@ import {
 import type { Part, WidgetText } from "./widget-text";
 import { partsText, widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
+import { ChoiceManager } from "./ChoicePanel";
+import { placeName, sentValues } from "./widget-page";
+import { WidgetPageFrame } from "./WidgetPageFrame";
 import { sha256Hex, utf8 } from "./sha256";
 
 /** Refusals after which the version and its offer are read again: what the user saw no longer stands. */
@@ -172,6 +195,11 @@ function under(tried: Tried | null, widgetId: string, version: number, offer: Wi
   if (!tried || !offer || tried.widgetId !== widgetId || tried.version !== version || offer.version !== version || tried.hash !== offer.hash) return false;
   if (tried.scope !== null) return tried.scope === scopeOf(widgetId, version, offer);
   return !!tried.accounts && tried.accounts === offerAccounts(offer);
+}
+/** Whether a version's definition has a list the user chooses by this name (spec.rs `choices`, choices.rs `reads`). */
+function hasList(spec: unknown, name: string): boolean {
+  const choices = spec && typeof spec === "object" ? (spec as { choices?: unknown }).choices : undefined;
+  return !!choices && typeof choices === "object" && Object.prototype.hasOwnProperty.call(choices, name);
 }
 /** The accounts a usage widget's trial showed, by Core's names, sorted. */
 function trialAccounts(result: WidgetTrial): string {
@@ -290,6 +318,20 @@ export function WidgetReview({
   const chain = readable && chained(spec);
   const flow = chain && offer && !usage ? chainOffer(offer) : null;
   const flowDigest = chain && offer ? (usage ? usageOffer(offer) : flow)?.flowDigest ?? null : null;
+  // Spec 3 (YN-310): its own page and the list the user chooses, as the offer names them. An empty list, or one whose
+  // places lack a number this version sends, is not tried; one confirmed for another use is tried as the trial confirms
+  // this one, drawn.
+  const pageOffer = flow ? offerView(flow.view) : null;
+  const listOffer = flow ? offerChoice(flow) : null;
+  const listItems = listOffer?.list.items ?? NO_ITEMS;
+  // Whom its places are added for (choices.rs `add`, lead comment 17230): the version the widget reads, read first, when
+  // that version reads this list too; else this one, for its trial alone, as a draft's, beside an enabled version whose
+  // list is none of it. Not known until the version running is read (undefined): nothing is searched before.
+  const runningRead = running === null ? null : ready?.running?.version === running ? ready.running : undefined;
+  const besideRunning = !!listOffer && !!runningRead && !hasList(runningRead.spec, listOffer.name);
+  const listVersion = widget.enabled && !besideRunning ? widget.enabled.version : version;
+  const listReady = !listOffer || (listItems.length > 0 && listOffer.list.complete);
+  const sendChoices = listOffer && listItems.length > 0 && !listOffer.list.confirmed ? { use: listOffer.list.use } : null;
   // Code it runs (design r2 §5.4 3): as its definition writes it, and, to be tried, as Core offers it, the same code by
   // its digest and bytes (specSupport, offerCode). It runs only while Core says code runs here (`codeGate`).
   const runsCode = !!spec && typeof spec === "object" && "transform" in spec;
@@ -298,7 +340,8 @@ export function WidgetReview({
   const gate: CodeGate | null = runsCode ? codeGate(capabilities) : null;
   const codeOk = !runsCode || (!!code && !!offered && offered.sha256 === code.sha256 && gate === null);
   const trialScope: TrialScope | undefined = chain && offer && flowDigest && codeOk
-    ? { hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest, ...(offered ? { runCode: { sha256: offered.sha256 } } : {}) }
+    ? { hash: offer.hash, targets: offer.targets, account: offer.account, flowDigest, ...(offered ? { runCode: { sha256: offered.sha256 } } : {}),
+      ...(sendChoices ? { sendChoices } : {}) }
     : undefined;
   const host = readable ? specHost(spec) : null;
   const title = (typeof spec?.title === "string" && spec.title) || widget.title || widget.id;
@@ -317,8 +360,9 @@ export function WidgetReview({
     && (!chain || (!!tried?.trialId && !tried.result.stale && !expired));
   const accounts = offer?.accounts ?? [];
   const canEnable = readable && !!offer && settled && !trying && !enabling && trialOk && groupOk && !belowMin && codeOk
-    && (!chain || !!trialScope);
-  const canTry = readable && settled && !trying && !enabling && wait === 0 && codeOk && (chain ? !!trialScope : !!offer || usage);
+    && (!chain || !!trialScope) && listReady;
+  const canTry = readable && settled && !trying && !enabling && wait === 0 && codeOk && (chain ? !!trialScope : !!offer || usage)
+    && listReady;
   const gateId = useId();
   const tooManySteps = !!flow && !!ready?.runLimits && flow.steps.length > ready.runLimits.maxSteps;
 
@@ -512,6 +556,24 @@ export function WidgetReview({
   const slots = specSlots(spec);
   const keyOf = (slot: string) => offer?.slots.find((s) => s.slot === slot) ?? ready?.keys.find((s) => s.slot === slot) ?? null;
   const trialBody = tried?.result.snapshot;
+  // A good trial of a version with its own page, as that page is given it: the trial's data and the places it read,
+  // and nothing of the widget's state. Kept as one value while the trial is, so the page is not given it again each draw.
+  const listName = listOffer?.name ?? null;
+  const listMax = listOffer?.list.max ?? 0;
+  const pageSha = pageOffer?.sha256 ?? null;
+  const pageBytes = pageOffer?.bytes ?? 0;
+  const interval = typeof spec?.intervalMinutes === "number" ? spec.intervalMinutes : null;
+  const trialPage = useMemo(() => {
+    if (!pageSha || !tried || trialBody === undefined) return null;
+    const trialWidget: BackgroundWidget = {
+      ...widget,
+      snapshot: { observedAt: tried.result.observedAt ?? new Date(tried.at).toISOString(), stale: false, body: trialBody, runId: "" },
+      running: false, lastError: null, lastErrorAt: null, nextDue: null, intervalMinutes: interval,
+      choices: listName ? { name: listName, revision: 0, items: listItems.map(({ id, show }) => ({ id, show })), default: null, max: listMax,
+        confirmed: true } : null,
+    };
+    return { widget: trialWidget, page: { version, sha256: pageSha, bytes: pageBytes } };
+  }, [widget, tried, trialBody, interval, listName, listItems, listMax, pageSha, pageBytes, version]);
 
   return (
     <Modal
@@ -670,6 +732,57 @@ export function WidgetReview({
                 </>
               )}
             </dl>
+            {(pageOffer || listOffer) && (
+              <section className="home-bg-page-offer" data-choices={listOffer?.name}>
+                {pageOffer && <p className="home-note">{t.pageOffered(pageOffer.bytes, shortHash(pageOffer.sha256))}</p>}
+                {pageOffer && <p className="home-note">{t.choicesTrialNote}</p>}
+                {listOffer && (
+                  <>
+                    <h4>{t.choicesRead(listOffer.name)}</h4>
+                    <p>{t.choicesSends(listOffer.list.target.host, listOffer.list.target.path)}</p>
+                    {listItems.length > 0 && (
+                      <ul className="home-bg-choice-sends">
+                        {listItems.map((item) => (
+                          <li key={item.id}>
+                            {t.choiceItemSends(placeName(item.show, item.id).name,
+                              sentValues(listOffer.list.target, item.send).map(([param, value]) => `${param}=${value}`).join(", "))}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {besideRunning && running !== null && <p className="home-note" role="status">{t.choicesBeside(running, version)}</p>}
+                    {listItems.length === 0 && <p className="home-bg-warn" role="status">{t.choicesPickFirst}</p>}
+                    {listItems.length > 0 && !listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesIncomplete}</p>}
+                    {sendChoices && listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesUseChanged}</p>}
+                    {/* Searched and added for `listVersion`, and showing where that version searches: this offer's
+                        host only when it is this version (lead comment 17196 §4). */}
+                    {runningRead === undefined ? (
+                      settled && running !== null && (
+                        <p className="inline-error" role="alert">
+                          {t.choicesRunningUnread(running)}{" "}
+                          <button type="button" className="quiet-button" onClick={reread}>{t.choiceRetry}</button>
+                        </p>
+                      )
+                    ) : (
+                      <ChoiceManager
+                        widgetId={widget.id}
+                        name={listOffer.name}
+                        version={listVersion}
+                        list={{ items: listItems.map(({ id, show }) => ({ id, show })), default: null, max: listOffer.list.max }}
+                        active={!!widget.enabled && !besideRunning}
+                        beside={besideRunning && running !== null ? running : undefined}
+                        offeredHost={listVersion === version ? listOffer.list.search.host : undefined}
+                        onList={() => {
+                          // The list is part of the offer: read the version again, and a trial of the list before counts no more.
+                          reread();
+                          onChanged();
+                        }}
+                      />
+                    )}
+                  </>
+                )}
+              </section>
+            )}
             {unread ? (
               <div className="home-bg-unread">
                 <p className="home-bg-warn" role="status">
@@ -749,7 +862,11 @@ export function WidgetReview({
                         : expired ? <p className="home-bg-warn">{t.trialExpired}</p> : null}
                     <TrialSteps t={t} steps={tried.result.steps} />
                     <div className="home-bg-trial-view">
-                      <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
+                      {trialPage ? (
+                        <WidgetPageFrame trial widget={trialPage.widget} page={trialPage.page} stale={false} title={title} onManage={noop} />
+                      ) : (
+                        <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
+                      )}
                     </div>
                     <p className="home-note">
                       {tried.result.observedAt && (usage ? t.trialUsageAt(absolute(tried.result.observedAt, time)) : t.trialAt(host ?? "", absolute(tried.result.observedAt, time)))}{" "}
@@ -853,6 +970,8 @@ export function WidgetReview({
   );
 }
 
+const noop = () => undefined;
+const NO_ITEMS: OfferChoice["items"] = [];
 /** A value a query parameter sends, as text: what the definition wrote, never a key (a key goes only in a header). */
 const valueText = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value) ?? "");
 /** Where a query parameter's value comes from (design r2 §5.4 1): as written, an input with its value, or a field an

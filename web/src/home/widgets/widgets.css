@@ -529,3 +529,116 @@
   position: absolute;
   inset: -10px;
 }
+/* A widget's page of its own (YN-310, WidgetPageFrame.tsx): the card's page frame (summary-card.css), at the height
+   the page gives, and where it can't be shown, its places by name. */
+.home-bg-page {
+  min-height: 160px;
+}
+.home-bg-page-places {
+  margin: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+/* The places the user chooses (ChoicePanel.tsx): a long name keeps to one line, cut with an ellipsis, so a row's
+   height never changes with it; the whole name stays in its accessible label. */
+.home-bg-choices {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.home-bg-choice-list,
+.home-bg-choice-found,
+.home-bg-choice-sends {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-bg-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--line);
+}
+.home-bg-choice-text {
+  display: grid;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.home-bg-choice-name,
+.home-bg-choice-more {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.home-bg-choice-name {
+  margin: 0;
+  color: var(--ink);
+}
+.home-bg-choice-more {
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: 0.9em;
+}
+.home-bg-choice-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.home-bg-choice-search {
+  display: grid;
+  gap: 6px;
+}
+.home-bg-choice-search-row {
+  display: flex;
+  gap: 6px;
+}
+.home-bg-choice-search-row > input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.home-bg-choice-found > li > button {
+  display: grid;
+  width: 100%;
+  min-height: 40px;
+  text-align: start;
+}
+.home-bg-choice-confirm {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.home-bg-choice-confirm > p {
+  margin: 0;
+}
+.home-bg-choice-sends code {
+  overflow-wrap: anywhere;
+}
+.home-bg-choice-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.home-bg-page-offer {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.home-bg-page-offer > h4,
+.home-bg-page-offer > p {
+  margin: 0;
+}
+@media (max-width: 560px) {
+  .home-bg-choice-actions .icon-button,
+  .home-bg-choice-actions .quiet-button,
+  .home-bg-choice-confirm-actions > button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
