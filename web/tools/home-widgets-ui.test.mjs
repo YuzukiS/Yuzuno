@@ -2541,7 +2541,9 @@ async function pickPlace(page, within, query, name) {
   const input = await until(() => within.querySelector(".home-bg-choice-search input"), "the search field", page);
   typeInto(page, input, query);
   await tick(20);
-  page.button("Search", within).click();
+  // Search is on once the panel has read where the version searches.
+  const search = await until(() => { const b = page.button("Search", within); return b && !b.disabled && b; }, "Search", page);
+  search.click();
   const pick = await until(() => page.button(`Choose ${name}`, within), `the candidate ${name}`, page);
   pick.click();
   return until(() => within.querySelector(".home-bg-choice-confirm"), "the confirmation", page);
@@ -2702,6 +2704,108 @@ test("YN-310 · a place added to an enabled card is read first; a failure change
   assert.equal(core.state.reads.length, reads, "nothing was read");
   assert.deepEqual(page.sent("POST", "/api/widgets/multi/choices/places/order").map((r) => r.body.items.length), [2]);
   assert.equal(core.state.lists.get("multi").default, core.state.lists.get("multi").items[0].id);
+  assert.deepEqual(page.errors, []);
+});
+
+// Lead comment 17196 §4: the panel says where it searches as the very version it searches with offers it, and searches
+// nothing before it has read that, after a failed read, or across a version switched to.
+const ELSEWHERE = "elsewhere.example.test";
+const elsewhereSpec = () => {
+  const spec = pageSpec();
+  spec.choices.places.search.url = `https://${ELSEWHERE}/v1/search?name={query}&language={locale}&count=8`;
+  return spec;
+};
+const searchesOf = (page) => page.sent("POST", "/api/widgets/multi/choices/places/search");
+
+test("YN-310 · reviewing a newer draft of an enabled card searches as the version it reads, says where that searches, and searches nothing before it has read it", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  core.draft("multi", elsewhereSpec());
+  core.state.sources.set(`${ELSEWHERE}/v1/search`, { json: { results: [{ name: "Faraway", country: "Elsewhere", latitude: 10, longitude: 10 }] } });
+  const page = await openHome(core);
+  t.after(page.close);
+  // The review reads version 1 to compare with; its places read version 1 again for where it searches: that, held.
+  const compared = page.hold("GET", "/api/widgets/multi/versions/1");
+  const where = page.hold("GET", "/api/widgets/multi/versions/1");
+  page.button("Review version 2", await until(() => page.card("multi"), "the card", page)).click();
+  await until(() => compared.taken, "the review's read of version 1", page);
+  compared.release();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-page-offer .home-bg-choice-search") && page.dialog(), "the review's places", page);
+  const offered = dialog.querySelector(".home-bg-page-offer");
+  await until(() => where.taken, "where version 1 searches, asked", page);
+  const form = offered.querySelector(".home-bg-choice-search");
+  assert.match(words(form), /Reading where this version searches\. Search waits for it\./);
+  assert.doesNotMatch(words(form), /elsewhere\.example\.test|places\.example\.test/);
+  typeInto(page, form.querySelector("input"), "Far");
+  await tick(20);
+  assert.ok(page.button("Search", form).disabled, "Search is off until then");
+  form.dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
+  await tick(40);
+  assert.deepEqual(searchesOf(page), [], "Enter sends nothing either");
+  where.release();
+  await until(() => /What you type goes to places\.example\.test only, with no key\./.test(words(form)), "where version 1 searches", page);
+  assert.doesNotMatch(words(form), /elsewhere/);
+  const search = await until(() => { const b = page.button("Search", form); return b && !b.disabled && b; }, "Search", page);
+  search.click();
+  await until(() => searchesOf(page).length === 1, "searched", page);
+  assert.deepEqual(searchesOf(page)[0].body, { version: 1, query: "Far", locale: "en" });
+  assert.deepEqual(core.state.reads.filter((r) => r.host === ELSEWHERE), [], "nothing sent where version 2 would search");
+  assert.equal(core.state.reads.filter((r) => r.host === PLACES).at(-1).query, "name=Far&language=en");
+  assert.equal(core.state.widgets.get("multi").enabled.version, 1, "the card goes on reading version 1");
+  assert.deepEqual(page.errors, []);
+});
+
+test("YN-310 · the card's places search nothing after a failed read of where they search until Retry reads it, and a version switched to is read anew", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  core.state.sources.set(`${ELSEWHERE}/v1/search`, { json: { results: [{ name: "Faraway", country: "Elsewhere", latitude: 10, longitude: 10 }] } });
+  const handle = core.handle;
+  let failing = true;
+  core.handle = (method, api, body) => (failing && method === "GET" && api === "/widgets/multi/versions/1"
+    ? { status: 500, body: { error: "core_error", message: "core_error: synthetic" } } : handle(method, api, body));
+  const page = await openHome(core);
+  t.after(page.close);
+  await menu(page, await until(() => page.card("multi"), "the card", page), "Places");
+  const panel = await until(() => page.document.querySelector(".home-bg-choice-panel"), "its places", page);
+  const failed = await until(() => panel.querySelector(".home-bg-choice-search .inline-error"), "the failed read", page);
+  assert.match(words(failed), /^Couldn't read where this version searches, so Search is off\. Retry$/);
+  typeInto(page, panel.querySelector(".home-bg-choice-search input"), "Sample");
+  await tick(20);
+  assert.ok(page.button("Search", panel).disabled);
+  panel.querySelector(".home-bg-choice-search").dispatchEvent(new page.window.Event("submit", { bubbles: true, cancelable: true }));
+  await tick(40);
+  assert.deepEqual(searchesOf(page), []);
+  failing = false;
+  page.button("Retry", failed).click();
+  await until(() => /What you type goes to places\.example\.test only/.test(words(panel)), "read on Retry", page);
+  const search = await until(() => { const b = page.button("Search", panel); return b && !b.disabled && b; }, "Search", page);
+  search.click();
+  await until(() => page.button("Choose Sampleville", panel), "its candidates", page);
+
+  // Another device enables version 2, which searches elsewhere: what was found for version 1 goes, and Search waits.
+  core.draft("multi", elsewhereSpec());
+  const offer = core.handle("GET", "/widgets/multi/versions/2").body.offer;
+  const trial = core.handle("POST", "/widgets/multi/versions/2/trial", { hash: offer.hash, targets: offer.targets, account: offer.account,
+    flowDigest: offer.flowDigest }).body;
+  assert.ok(trial.trialId, JSON.stringify(trial));
+  assert.equal(core.handle("POST", "/widgets/multi/enable", { version: 2, hash: offer.hash, targets: offer.targets, account: offer.account,
+    flowDigest: offer.flowDigest, trialId: trial.trialId }).status, 200);
+  const late = page.hold("GET", "/api/widgets/multi/versions/2");
+  page.window.renderHome({ widgetsRevision: 1 });
+  await until(() => late.taken, "version 2 read", page);
+  const form = page.document.querySelector(".home-bg-choice-panel .home-bg-choice-search");
+  assert.equal(page.button("Choose Sampleville", form), undefined, "version 1's candidates are not offered for version 2");
+  assert.match(words(form), /Reading where this version searches/);
+  assert.ok(page.button("Search", form).disabled);
+  late.release();
+  await until(() => /What you type goes to elsewhere\.example\.test only/.test(words(form)), "where version 2 searches", page);
+  const again = await until(() => { const b = page.button("Search", form); return b && !b.disabled && b; }, "Search", page);
+  again.click();
+  await until(() => searchesOf(page).length === 2, "searched", page);
+  assert.equal(searchesOf(page)[1].body.version, 2);
+  assert.equal(core.state.reads.at(-1).host, ELSEWHERE);
   assert.deepEqual(page.errors, []);
 });
 

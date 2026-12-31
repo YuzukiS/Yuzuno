@@ -3,7 +3,9 @@
  * the user alone, here: a page's `yuzuno:manage` only opens this panel, and an Agent reaches none of its routes.
  *
  * - A search sends the text typed, and Home's language, to the search host the version names, with no key; its answer
- *   stays in Core (choices.rs `search`). Home shows each candidate's texts and the numbers it would send.
+ *   stays in Core (choices.rs `search`). Home shows each candidate's texts and the numbers it would send. The host it
+ *   names is the one of the very version searched (lead comment 17196 §4): until that version's offer is read, or once
+ *   reading it failed, Search is off, Enter included, and a version switched to is read anew.
  * - Choosing one shows what adding it sends: those numbers, to which host and path, as which query parameter, and how
  *   often; and that the page sees its public name, never the numbers. Only Confirm adds it, exactly as shown: Core
  *   checks each of these against what it found and what the version sends (`add`).
@@ -44,7 +46,7 @@ type Outcome =
  * The list and its search, inline: in its own dialog on the card (`ChoicePanel`), and in a version's review, where a
  * draft's first place is picked before its trial.
  */
-export function ChoiceManager({ widgetId, name, version, list, active, searchHost, onList }: {
+export function ChoiceManager({ widgetId, name, version, list, active, offeredHost, onList }: {
   widgetId: string;
   name: string;
   /** The version searched and added for: the one the widget reads, else the one under review. */
@@ -52,8 +54,8 @@ export function ChoiceManager({ widgetId, name, version, list, active, searchHos
   list: Pick<ChoiceListView, "items" | "default" | "max">;
   /** The widget reads now: an added place is read once before it is kept. */
   active: boolean;
-  /** The search's host, as the version's offer names it; null until read. */
-  searchHost: string | null;
+  /** Where `version` searches, when the caller read that version's offer; else it is read here. */
+  offeredHost?: string;
   /** The list as Core kept it after a change here. */
   onList: (list: ChoiceListView) => void;
 }) {
@@ -70,6 +72,19 @@ export function ChoiceManager({ widgetId, name, version, list, active, searchHos
   const [changing, setChanging] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [, setTick] = useState(0);
+  const searchHost = useSearchHost(widgetId, version, name, offeredHost);
+  // What was found, picked or said for one version is not offered for another: a search ID is the version's.
+  const searchedFor = `${version}\u0000${searchHost.host ?? ""}`;
+  const [shownFor, setShownFor] = useState(searchedFor);
+  if (shownFor !== searchedFor) {
+    setShownFor(searchedFor);
+    setFound(null);
+    setPicked(null);
+    setSearchError("");
+    setOutcome(null);
+  }
+  const current = useRef(searchedFor);
+  current.current = searchedFor;
   // One search, add or change at a time, also for clicks made before the page has drawn the first one under way.
   const busy = useRef(false);
   const mounted = useRef(true);
@@ -95,7 +110,8 @@ export function ChoiceManager({ widgetId, name, version, list, active, searchHos
   async function search(event: FormEvent) {
     event.preventDefault();
     const text = query.trim();
-    if (busy.current || !text || full) return;
+    if (busy.current || !text || full || !searchHost.host) return;
+    const asked = current.current;
     busy.current = true;
     setSearching(true);
     setSearchError("");
@@ -104,9 +120,9 @@ export function ChoiceManager({ widgetId, name, version, list, active, searchHos
     setOutcome(null);
     try {
       const answer = await searchChoice(widgetId, name, { version, query: text, locale: language === "en" ? "en" : "zh" });
-      if (mounted.current) setFound(answer);
+      if (mounted.current && current.current === asked) setFound(answer);
     } catch (failure) {
-      if (!mounted.current) return;
+      if (!mounted.current || current.current !== asked) return;
       const until = failure instanceof WidgetRefused && failure.retryAt ? absolute(failure.retryAt, time) : "";
       setSearchError(`${t.errorPrefix}${why(failure)}${until ? ` · ${t.choiceRetryAt(until)}` : ""}`);
     } finally {
@@ -200,11 +216,20 @@ export function ChoiceManager({ widgetId, name, version, list, active, searchHos
           <span className="home-bg-choice-search-row">
             <input id={`${domId}-q`} type="search" value={query} maxLength={64} autoComplete="off"
               placeholder={t.choiceSearchPlaceholder} onChange={(event) => setQuery(event.target.value)} />
-            <button type="submit" className="secondary-button" disabled={lock || !query.trim()} aria-busy={searching}>
+            <button type="submit" className="secondary-button" disabled={lock || !query.trim() || !searchHost.host} aria-busy={searching}>
               {searching && <LoaderCircle size={13} className="spin" />} {searching ? t.choiceSearching : t.choiceSearch}
             </button>
           </span>
-          {searchHost && <span className="home-note">{t.choiceSearchNote(searchHost)}</span>}
+          {searchHost.host ? (
+            <span className="home-note">{t.choiceSearchNote(searchHost.host)}</span>
+          ) : searchHost.failed ? (
+            <span className="inline-error" role="alert">
+              {t.choiceSearchHostFailed}{" "}
+              <button type="button" className="quiet-button" onClick={searchHost.retry}>{t.choiceRetry}</button>
+            </span>
+          ) : (
+            <span className="home-note" role="status">{t.choiceSearchHostReading}</span>
+          )}
           {searchError && <span className="inline-error" role="alert">{searchError}</span>}
           {found && (found.candidates.length === 0 ? (
             <p className="home-note" role="status">{t.choiceNone}</p>
@@ -323,6 +348,43 @@ function ChoiceConfirm({ t, found, candidate, active, adding, onConfirm, onBack 
   );
 }
 
+/**
+ * Where version `version`'s list `name` searches, as its offer names it: `offered` when the caller read that offer,
+ * else read here. Null until it is read for this very version, a late answer for another one taken for none, and after
+ * a read that failed (`failed`), which `retry` reads again.
+ */
+function useSearchHost(widgetId: string, version: number, name: string, offered: string | undefined) {
+  const key = JSON.stringify([widgetId, version, name]);
+  const [read, setRead] = useState<{ key: string; host: string | null; failed: boolean } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (offered !== undefined) return;
+    const controller = new AbortController();
+    readVersion(widgetId, version, controller.signal).then(
+      (answer) => {
+        if (controller.signal.aborted) return;
+        const listed = offerChoice(answer.offer);
+        const host = listed?.name === name ? listed.list.search.host : null;
+        setRead({ key, host, failed: !host });
+      },
+      () => {
+        if (!controller.signal.aborted) setRead({ key, host: null, failed: true });
+      },
+    );
+    return () => controller.abort();
+  }, [widgetId, version, name, offered, key, attempt]);
+  if (offered !== undefined) return { host: offered, failed: false, retry: () => undefined };
+  const mine = read?.key === key ? read : null;
+  return {
+    host: mine?.host ?? null,
+    failed: !!mine?.failed,
+    retry: () => {
+      setRead(null);
+      setAttempt((n) => n + 1);
+    },
+  };
+}
+
 /** The card's panel of its places: the list as Core listed it, the search host as the version it reads offers it. */
 export function ChoicePanel({ widgetId, title, version, list, name, active, onClose, onChanged }: {
   widgetId: string;
@@ -339,21 +401,9 @@ export function ChoicePanel({ widgetId, title, version, list, name, active, onCl
   // The newer of the list as listed (another device may change it) and as a change here kept it.
   const [kept, setKept] = useState(list);
   const shown = list.revision > kept.revision ? list : kept;
-  const [searchHost, setSearchHost] = useState<string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    readVersion(widgetId, version, controller.signal).then(
-      (read) => {
-        const offered = offerChoice(read.offer);
-        if (!controller.signal.aborted && offered?.name === name) setSearchHost(offered.list.search.host);
-      },
-      () => undefined,
-    );
-    return () => controller.abort();
-  }, [widgetId, version, name]);
   return (
     <Modal open onOpenChange={(open) => !open && onClose()} title={t.choicesTitle(title)} className="home-bg-choice-panel" closeLabel={t.close}>
-      <ChoiceManager widgetId={widgetId} name={name} version={version} list={shown} active={active} searchHost={searchHost}
+      <ChoiceManager widgetId={widgetId} name={name} version={version} list={shown} active={active}
         onList={(next) => {
           setKept(next);
           onChanged();

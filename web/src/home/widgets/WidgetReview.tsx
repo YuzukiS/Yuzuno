@@ -736,13 +736,15 @@ export function WidgetReview({
                     {listItems.length === 0 && <p className="home-bg-warn" role="status">{t.choicesPickFirst}</p>}
                     {listItems.length > 0 && !listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesIncomplete}</p>}
                     {sendChoices && listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesUseChanged}</p>}
+                    {/* Searched and added for the version the widget reads, else this one, and showing where that
+                        version searches: this offer's host only when it is that version (lead comment 17196 §4). */}
                     <ChoiceManager
                       widgetId={widget.id}
                       name={listOffer.name}
                       version={widget.enabled?.version ?? version}
                       list={{ items: listItems.map(({ id, show }) => ({ id, show })), default: null, max: listOffer.list.max }}
                       active={!!widget.enabled}
-                      searchHost={listOffer.list.search.host}
+                      offeredHost={(widget.enabled?.version ?? version) === version ? listOffer.list.search.host : undefined}
                       onList={() => {
                         // The list is part of the offer: read the version again, and a trial of the list before counts no more.
                         reread();
