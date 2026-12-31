@@ -398,7 +398,8 @@ fn pick(from: &Value, keys: &[&str]) -> Value {
 /// and version (what a next write needs), the activity it recorded, and for a
 /// result, a dispatch or a mail the identities made; what it did to each
 /// request routed to its card (`requests`) and whom it mailed (`notified`),
-/// R-86 ②. The whole task is one task_get away.
+/// R-86 ②, and brief chat replies' reminder (`chatHint`, R-134). The whole
+/// task is one task_get away.
 fn receipt(value: &Value) -> Value {
     let task = &value["task"];
     let mut short = pick(task, &["id", "title", "status", "version", "updatedAt"]);
@@ -448,6 +449,10 @@ fn receipt(value: &Value) -> Value {
         if let Some(advice) = value.get(key) {
             out[key] = advice.clone();
         }
+    }
+    // Brief chat replies' reminder, for an Agent delivering for a request (R-134).
+    if let Some(hint) = value.get("chatHint") {
+        out["chatHint"] = hint.clone();
     }
     out["more"] = json!(TASK_MORE);
     out

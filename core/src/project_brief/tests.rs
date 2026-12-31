@@ -3104,7 +3104,7 @@ async fn the_users_presentation_preference_reaches_editors_until_the_default_rem
     assert_eq!(brief(&ws, "a")["you"]["homePreference"], json!(text));
 
     // The user's words alone, without the visual sentence.
-    let note_only = presentation::save(&ws.store, Presentation { style: Style::Default, note: "Short answers.".into() }).unwrap();
+    let note_only = presentation::save(&ws.store, Presentation { style: Style::Default, note: "Short answers.".into(), brief_chat: None }).unwrap();
     let words = note_only["agentText"].as_str().unwrap();
     assert!(!words.contains("visual summary") && words.contains("\"Short answers.\""), "{words}");
 
@@ -3114,6 +3114,72 @@ async fn the_users_presentation_preference_reaches_editors_until_the_default_rem
     let count: i64 = ws.store.db.read().unwrap()
         .query_row("SELECT COUNT(*) FROM workspace_meta WHERE key='home.presentation'", [], |r| r.get(0)).unwrap();
     assert_eq!(count, 0, "the default is no row at all");
+}
+
+/// R-134: brief chat replies for requests, the user's switch in Settings →
+/// Home. Off unless they turn it on, also for a preference saved before it;
+/// a page that sends no `briefChat` (an older one) keeps what was saved;
+/// apart from the presentation preference, whose text and homePreference it
+/// never changes; kept in the Workspace's database. While on, an Agent
+/// reads its reminder once a Turn (once every call where Core knows no Turn).
+#[tokio::test]
+async fn brief_chat_replies_are_the_user_s_switch_apart_from_the_preference() {
+    use tower::ServiceExt;
+    let (dir, ws, _project) = lab();
+    let app = router().with_state(ws.clone());
+    let send = |method: &str, body: Option<Value>| {
+        let request = axum::http::Request::builder().method(method).uri("/api/home/presentation")
+            .header("content-type", "application/json")
+            .body(body.map_or_else(axum::body::Body::empty, |b| axum::body::Body::from(b.to_string()))).unwrap();
+        let app = app.clone();
+        async move {
+            let response = app.oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    let hint = |turn: Option<&str>| presentation::chat_hint(&ws.store, &ws.store.db.read().unwrap(), "a", turn);
+    let (_, unset) = send("GET", None).await;
+    assert_eq!((unset["briefChat"].clone(), unset["briefChatText"].clone()), (json!(false), Value::Null));
+    assert_eq!(hint(Some("t1")), None, "off unless the user turns it on");
+
+    // Saved before R-134: off, the preference as it was.
+    ws.store.db.write().unwrap().execute("INSERT INTO workspace_meta(key,value) VALUES('home.presentation',?1)",
+        [json!({"style":"visual","note":"Charts first.","updatedAt":"2026-12-01T08:00:00Z"}).to_string()]).unwrap();
+    let (_, old) = send("GET", None).await;
+    assert_eq!((old["style"].clone(), old["note"].clone(), old["briefChat"].clone()), (json!("visual"), json!("Charts first."), json!(false)));
+    let preference = old["agentText"].clone();
+
+    let (status, on) = send("PUT", Some(json!({"style":"visual","note":"Charts first.","briefChat":true}))).await;
+    assert_eq!((status.as_u16(), on["briefChat"].clone(), on["briefChatText"].clone()), (200, json!(true), json!(presentation::BRIEF_CHAT)));
+    assert_eq!(on["agentText"], preference, "the preference's text is the same");
+    assert_eq!(brief(&ws, "a")["you"]["homePreference"], preference, "and so is homePreference");
+    let text = presentation::BRIEF_CHAT;
+    assert!(text.contains("short receipt") && text.contains("Not for direct chat") && text.contains("cuts nothing")
+        && text.chars().count() < 520, "{text}");
+
+    // An older page sends no briefChat: what was saved stays, also with the default style and no note.
+    let (_, kept) = send("PUT", Some(json!({"style":"default","note":""}))).await;
+    assert_eq!((kept["style"].clone(), kept["agentText"].clone(), kept["briefChat"].clone()), (json!("default"), Value::Null, json!(true)));
+    assert!(brief(&ws, "a")["you"].get("homePreference").is_none(), "no preference, though brief chat replies are on");
+    assert!(!send("PUT", Some(json!({"briefChat":"yes"}))).await.0.is_success(), "a switch, nothing else");
+    let file = rusqlite::Connection::open(dir.path().join("data").join("workspace.sqlite")).unwrap();
+    assert_eq!(presentation::view(&file).unwrap(), kept, "kept in the database, as after a restart");
+    drop(file);
+
+    assert_eq!(hint(Some("t1")), Some(text));
+    assert_eq!(hint(Some("t1")), None, "once in a Turn");
+    assert_eq!(presentation::chat_hint(&ws.store, &ws.store.db.read().unwrap(), "b", Some("t1")), Some(text), "each Agent its own");
+    assert_eq!(hint(Some("t2")), Some(text), "again in its next Turn");
+    assert_eq!((hint(None), hint(None)), (Some(text), Some(text)), "no Turn known: every time");
+
+    let (_, off) = send("PUT", Some(json!({"style":"default","note":"","briefChat":false}))).await;
+    assert_eq!((off["briefChat"].clone(), off["updatedAt"].clone()), (json!(false), Value::Null));
+    assert_eq!(hint(Some("t3")), None);
+    let count: i64 = ws.store.db.read().unwrap()
+        .query_row("SELECT COUNT(*) FROM workspace_meta WHERE key='home.presentation'", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 0, "all off is no row at all");
 }
 
 /// A desk whose definition is a Task method record (T-17): no attachment,

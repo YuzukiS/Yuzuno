@@ -1092,6 +1092,7 @@ fn task_update(store: &Store, db: &Connection, actor: &TaskActor, source: &Value
     // What it waited for the user with (R-86 ①): set done from it, it accepts that result, which delivered already.
     let awaited = task.result.clone().filter(|result| unreviewed(&task.status, result));
     let requests = requests_before(db, &task.id);
+    let was = task.status.clone();
     let patch = &input["patch"];
     allowed(
         patch,
@@ -1182,6 +1183,10 @@ fn task_update(store: &Store, db: &Connection, actor: &TaskActor, source: &Value
     let mut output = json!({"task":task,"activity":event});
     receipt_sha_check(&mut output, &changes["materials"]);
     requests_after(db, &task.id, requests, &mut output);
+    // An Agent that ends a request's task: brief chat replies' reminder, while the user keeps them on (R-134).
+    if actor.kind == "agent" && output.get("requests").is_some() && was != task.status && matches!(task.status.as_str(), "done" | "cancelled") {
+        crate::project_brief::add_chat_hint(store, db, &actor.id, &mut output);
+    }
     output["notified"] = json!({"state":"none","text":"A task update mails no one."});
     Ok(output)
 }
@@ -1449,6 +1454,10 @@ fn task_submit_result(
     if let Some(message) = message { output["message"] = message; }
     // What it did to the requests routed to its card, and whom it mailed, said apart (R-86 ②).
     requests_after(db, &task.id, requests, &mut output);
+    // The result of a request's task: brief chat replies' reminder, while the user keeps them on (R-134).
+    if actor.kind == "agent" && output.get("requests").is_some() {
+        crate::project_brief::add_chat_hint(store, db, &actor.id, &mut output);
+    }
     if let Some(setting) = &setting {
         output["setting"] = setting.receipt();
     }

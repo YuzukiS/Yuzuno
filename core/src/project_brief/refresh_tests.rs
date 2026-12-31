@@ -560,7 +560,7 @@ mod length_tests {
         let note = "Charts before prose.";
         let lines = [
             ("refreshLead", refresh::message("Daily", "Digest", "digest/news", "11-14 08:00 UTC", 0, None, user), user, 250),
-            ("presentation", agent_text(&Presentation { style: Style::Visual, note: note.into() }).unwrap(), note, 380),
+            ("presentation", agent_text(&Presentation { style: Style::Visual, note: note.into(), brief_chat: None }).unwrap(), note, 380),
         ];
         // Printed whole first, so one over its budget hides none of the others.
         for (id, text, user, _) in &lines {

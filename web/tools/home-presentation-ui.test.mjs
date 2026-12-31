@@ -1,8 +1,8 @@
 import "./jsdom-guard.mjs";
 // T-175: Settings → Home. The user's presentation preference for this
 // Workspace: what Core keeps is shown with exactly what Agents receive; a
-// change is sent only when saved; Restore default clears it. Core is a fetch
-// stub here.
+// change is sent only when saved; Restore default clears it. R-134: beside
+// it, the user's brief chat replies switch. Core is a fetch stub here.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -41,7 +41,7 @@ window.renderSettings = props => root.render(<HomePresentationSettings {...props
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 25));
 
-function mount(handler) {
+function mount(handler, lang = "en") {
   const calls = [];
   const errors = [];
   const vc = new VirtualConsole();
@@ -58,6 +58,7 @@ function mount(handler) {
     const result = await handler(url, body);
     return { ok: true, status: 200, json: async () => structuredClone(result), text: async () => JSON.stringify(result) };
   };
+  dom.window.localStorage.setItem("yuzuno.language", JSON.stringify({ language: lang === "zh" ? "zh-Hans" : "en" }));
   dom.window.eval(bundle);
   return { window: dom.window, doc: dom.window.document, calls, errors, close: () => dom.window.close() };
 }
@@ -190,5 +191,111 @@ test("Restore default with unsaved changes asks first; Keep editing keeps them, 
     assert.deepEqual(p.errors, []);
   } finally {
     p.close();
+  }
+});
+
+/** A Core with brief chat replies (R-134): the preference, the switch and the reminder it gives while on. */
+const REMINDER = "The user turned on brief chat replies for requests: keep your reply in the conversation to a short receipt.";
+function coreBrief(style, note, briefChat) {
+  const kept = core(style, note);
+  return { ...kept, updatedAt: briefChat && !kept.updatedAt ? "2026-12-30T08:00:00Z" : kept.updatedAt, briefChat,
+    briefChatText: briefChat ? REMINDER : null };
+}
+const brief = (p) => p.doc.querySelector('[role="switch"]');
+
+test("R-134 brief chat replies: off unless turned on, saved with Save, kept by Restore default, shown as Agents read it", async () => {
+  let kept = coreBrief("default", "", false);
+  const handler = (url, body) => {
+    assert.equal(url, "/api/home/presentation");
+    if (body) kept = coreBrief(body.style, body.note.trim().split(/\s+/).filter(Boolean).join(" "), body.briefChat ?? kept.briefChat);
+    return kept;
+  };
+  const p = mount(handler);
+  const puts = () => p.calls.filter((c) => c.method === "PUT").map((c) => c.body);
+  try {
+    p.window.renderSettings({ active: true });
+    await waitFor(() => brief(p));
+    const text = () => p.doc.body.textContent;
+    assert.equal(brief(p).getAttribute("aria-label"), "Brief chat replies for requests");
+    assert.equal(brief(p).checked, false, "off");
+    assert.ok(text().includes("Off unless you turn it on.") && text().includes("A reminder only: nothing is cut or hidden"));
+    assert.ok(text().includes("Covers the front desk's replies and direct answers to requests, and a request's task when it delivers or ends."));
+    assert.ok(!text().includes("While handling a request, Agents receive") && !text().includes(REMINDER));
+    assert.deepEqual(puts(), [], "reading the page sets nothing");
+
+    brief(p).click();
+    await waitFor(() => button(p, "Save Home preference"));
+    assert.deepEqual(puts(), [], "not sent before Save");
+    button(p, "Save Home preference").click();
+    await waitFor(() => text().includes(REMINDER));
+    assert.deepEqual(puts(), [{ style: "default", note: "", briefChat: true }]);
+    assert.ok(text().includes("While handling a request, Agents receive"));
+    assert.equal(p.doc.querySelector(".settings-current").textContent, "Default · brief chat replies");
+    assert.ok(text().includes("Nothing: Agents follow the general rule."), "the presentation preference is as it was");
+    assert.equal(button(p, "Restore default"), undefined, "the switch is no presentation to restore");
+
+    // Kept by Core: another device reads it on.
+    const other = mount(handler);
+    try {
+      other.window.renderSettings({ active: true });
+      await waitFor(() => brief(other));
+      assert.equal(brief(other).checked, true);
+    } finally {
+      other.close();
+    }
+
+    type(p, p.doc.querySelector('[aria-label="Home presentation"]'), "visual");
+    await waitFor(() => button(p, "Save Home preference"));
+    button(p, "Save Home preference").click();
+    await waitFor(() => button(p, "Restore default") && !button(p, "Save Home preference"));
+    assert.deepEqual(puts().at(-1), { style: "visual", note: "", briefChat: true });
+    button(p, "Restore default").click();
+    await waitFor(() => puts().length === 3);
+    assert.deepEqual(puts().at(-1), { style: "default", note: "" }, "Restore default sends the presentation only");
+    await waitFor(() => p.doc.querySelector('[aria-label="Home presentation"]').value === "default");
+    assert.equal(brief(p).checked, true, "and the switch stays as saved");
+    assert.ok(text().includes(REMINDER));
+
+    brief(p).click();
+    await waitFor(() => button(p, "Save Home preference"));
+    button(p, "Save Home preference").click();
+    await waitFor(() => !text().includes(REMINDER));
+    assert.deepEqual(puts().at(-1), { style: "default", note: "", briefChat: false });
+    assert.equal(brief(p).checked, false);
+    assert.equal(p.doc.querySelector(".settings-current").textContent, "Default");
+    assert.deepEqual(p.errors, []);
+  } finally {
+    p.close();
+  }
+});
+
+test("R-134 brief chat replies in Chinese, and not offered by a Core without them", async () => {
+  const zh = mount(() => coreBrief("visual", "图表在前", true), "zh");
+  try {
+    zh.window.renderSettings({ active: true });
+    await waitFor(() => brief(zh));
+    const text = zh.doc.body.textContent;
+    assert.equal(brief(zh).getAttribute("aria-label"), "精简请求会话回复");
+    assert.equal(brief(zh).checked, true);
+    assert.ok(text.includes("默认关闭，只有你能开启。") && text.includes("这只是提醒：不截断或隐藏任何内容"), text);
+    assert.ok(text.includes("覆盖：前台对请求的回复和直接回答，以及请求的任务交付结果或结束时。"));
+    assert.ok(text.includes("处理请求时 Agent 收到的内容（按原文显示）") && text.includes(REMINDER), "the reminder as Agents read it");
+    assert.equal(zh.doc.querySelector(".settings-current").textContent, "视觉优先 · 附你的备注 · 精简请求会话回复");
+    assert.deepEqual(zh.errors, []);
+  } finally {
+    zh.close();
+  }
+  const older = mount(() => core("visual", "Charts first"));
+  try {
+    older.window.renderSettings({ active: true });
+    await waitFor(() => older.doc.querySelector('[aria-label="Home presentation"]'));
+    assert.equal(brief(older), null, "no switch a Core can't keep");
+    type(older, older.doc.querySelector('[aria-label="Home presentation"]'), "default");
+    await waitFor(() => button(older, "Save Home preference"));
+    button(older, "Save Home preference").click();
+    await waitFor(() => older.calls.some((c) => c.method === "PUT"));
+    assert.deepEqual(older.calls.find((c) => c.method === "PUT").body, { style: "default", note: "Charts first" }, "nothing new sent");
+  } finally {
+    older.close();
   }
 });
