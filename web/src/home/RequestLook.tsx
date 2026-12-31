@@ -11,14 +11,14 @@ import { CardFileChip } from "./SummaryCard";
 import type { Section } from "./types";
 import { cardContent, type CardFile } from "./card-preview";
 import { NoteText } from "./NoteText";
-import type { Deliverable } from "./project-talk-api";
+import type { Deliverable, ProjectRequest } from "./project-talk-api";
 import {
   reportOpens, sameWords, withoutTask, type BlockFollowUp, type DeliveryItem, type FollowUpItem, type FollowUpNote, type LookDelivery, type RequestBlock,
   type StaleFact,
 } from "./request-blocks";
 import { ProjectWord, progressText, useFollowUpName } from "./RequestProgress";
 import { hasDetail } from "./request-blocks";
-import { ReplyDetail, replyDetailText } from "./ReplyDetail";
+import { DeliveredDetail, ReplyDetail, replyDetailText } from "./ReplyDetail";
 
 /**
  * A request's first look (YN-237 ②; R-55, design A "正文直出"; R-87 §3.2), in English and Simplified Chinese: its newest
@@ -437,7 +437,7 @@ export function LookLines({
           )}
           <RequestOutputs key={JSON.stringify([delivery?.task, delivery?.at, preview?.id, preview?.version, follow?.latest.n])}
             delivery={delivery} projectId={projectId} onResult={onResult} agents={agents} preview={preview} files={files}
-            inputs={inputs} onShowFollowUp={onShowFollowUp} follow={follow} />
+            inputs={inputs} onShowFollowUp={onShowFollowUp} follow={follow} request={block.request} />
           {acceptActions}
         </div>
       ) : acceptActions}
@@ -493,7 +493,8 @@ function previewFiles(section: Section): CardFile[] {
 }
 
 /** One independent panel per request. A working preview never replaces a delivery or counts as one. */
-function RequestOutputs({ projectId, agents, preview, files, delivery, onResult, inputs, onShowFollowUp, follow }: {
+function RequestOutputs({ projectId, agents, preview, files, delivery, onResult, inputs, onShowFollowUp, follow, request }: {
+  request: ProjectRequest;
   projectId: string;
   agents: Agent[];
   preview: Section | null;
@@ -534,7 +535,7 @@ function RequestOutputs({ projectId, agents, preview, files, delivery, onResult,
       {delivery && (!previewFirst || all) && (
         <>
           {previewFirst && <strong>{deliveryLabel}</strong>}
-          <DeliveryItems delivery={delivery} projectId={projectId} onResult={onResult} all={all} />
+          <DeliveryItems delivery={delivery} projectId={projectId} onResult={onResult} all={all} request={request} />
           <span className="request-look-meta request-look-by">
             <span>{delivery.by ? t.deliveredBy(delivery.by.name) : delivery.task}</span>
             <span aria-hidden="true"> · </span>
@@ -557,8 +558,8 @@ function RequestOutputs({ projectId, agents, preview, files, delivery, onResult,
 }
 
 /** Keep each title, version, delivery round and its own action together, including older report versions. */
-function DeliveryItems({ delivery, projectId, onResult, all }: {
-  delivery: LookDelivery; projectId: string; onResult: (item: Deliverable, from: HTMLElement) => void; all: boolean;
+function DeliveryItems({ delivery, projectId, onResult, all, request }: {
+  delivery: LookDelivery; projectId: string; onResult: (item: Deliverable, from: HTMLElement) => void; all: boolean; request: ProjectRequest;
 }) {
   const t = lookText(useLanguage());
   const openReport = useReportOpen();
@@ -589,6 +590,9 @@ function DeliveryItems({ delivery, projectId, onResult, all }: {
             )}
             {fresh && answer.same && <span className="request-look-tag" data-state="same">{t.sameAsReply}</span>}
           </div>
+          {/* Its whole answer, in place, in every round it is shown (R-134); one the reply above shows is not said again. */}
+          <DeliveredDetail key={delivery.id} request={request} detail={answer.detail} id={delivery.id} place="look"
+            by={delivery.by?.name ?? delivery.task} at={delivery.at} />
         </li>
       )}
       {delivery.items.map((one, index) => {

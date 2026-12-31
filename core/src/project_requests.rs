@@ -14,6 +14,8 @@ mod acceptance;
 mod closing;
 pub(crate) mod conversation;
 mod detail;
+/// A whole answer's most characters, a note's or a delivered answer's (R-134).
+pub(crate) use detail::MAX_CHARS as DETAIL_CHARS;
 mod front_desk;
 mod owed;
 pub(crate) mod pending;

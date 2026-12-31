@@ -1,4 +1,4 @@
-import type { NamedDeliverable, ProjectRequest, RecordedActor, RequestUpdate, RequestUpdates } from "./project-talk-api";
+import type { AnswerDetail, NamedDeliverable, ProjectRequest, RecordedActor, RequestUpdate, RequestUpdates, ReplyDetail } from "./project-talk-api";
 import type { LookNow } from "./request-blocks";
 
 /**
@@ -32,7 +32,8 @@ export type ThreadUpdate =
       listed: Exclude<NamedDeliverable, { kind: "answer" }>[];
       /** What an earlier result here delivered already, said as delivered again. */
       reused: Exclude<NamedDeliverable, { kind: "answer" }>[];
-      answer: { title: string | null; text: string } | null;
+      /** Its short answer, with its whole answer (R-134) unless the note in its words (R4) shows the same one. */
+      answer: { title: string | null; text: string; detail: AnswerDetail | null } | null;
       /** Its answer in the words of a note (R4): the follow-ups that note replies to, none when it names none. */
       same: { replyTo: number[] | null } | null;
       /** It named nothing (R3). */
@@ -64,6 +65,17 @@ const byOf = (recorded: RecordedActor | undefined): UpdateBy =>
   recorded && recorded.agentId && recorded.name ? { agentId: recorded.agentId, name: recorded.name } : null;
 
 const words = (text: string) => text.replace(/\s+/g, "");
+
+/**
+ * A short answer's whole answer as a request shows it (R-134): its text, unless `reply` (the note in the answer's words)
+ * already shows the same whole answer, spaces aside, which is then said once, under that note. None without text.
+ */
+export function answerDetail(detail: AnswerDetail | null | undefined, reply: { detail?: ReplyDetail | null } | null | undefined): AnswerDetail | null {
+  const text = detail && typeof detail.text === "string" && detail.text.trim() ? detail.text : null;
+  if (!text) return null;
+  const shown = reply?.detail?.text;
+  return typeof shown === "string" && words(shown) === words(text) ? null : { text };
+}
 
 /** The same thing delivered (deliverables.rs `same_as`): a report by its identity and version, a PR or release by its link. */
 const sameKey = (item: NamedDeliverable) =>
@@ -131,10 +143,10 @@ export function updateEntries(updates: RequestUpdates | null, request: ProjectRe
       case "result": {
         const listed: Extract<ThreadUpdate, { kind: "result" }>["listed"] = [];
         const reused: Extract<ThreadUpdate, { kind: "result" }>["reused"] = [];
-        let answer: { title: string | null; text: string } | null = null;
+        let said: Extract<NamedDeliverable, { kind: "answer" }> | null = null;
         for (const d of item.deliverables ?? []) {
           if (d.kind === "answer") {
-            answer ??= { title: d.title, text: d.text };
+            said ??= d;
             continue;
           }
           const key = sameKey(d);
@@ -143,7 +155,8 @@ export function updateEntries(updates: RequestUpdates | null, request: ProjectRe
           delivered.add(key);
         }
         // R4: only the same words, spaces aside; the newest such note.
-        const note = answer ? [...request.notes].reverse().find((one) => words(one.note) === words(answer!.text)) : undefined;
+        const note = said ? [...request.notes].reverse().find((one) => words(one.note) === words(said!.text)) : undefined;
+        const answer = said ? { title: said.title, text: said.text, detail: answerDetail(said.detail, note) } : null;
         // R3: written with its task's done, it says so, with the words written with it (R2); a cancel is its own entry.
         const done = ending(item)?.to === "done";
         entries.push({

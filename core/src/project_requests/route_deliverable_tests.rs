@@ -238,6 +238,52 @@ async fn a_result_s_list_replaces_the_earlier_one_and_an_old_result_names_nothin
     assert_eq!(lab.delivered(n, &review), json!([]), "cleared");
 }
 
+// R-134: an answer may carry its whole answer, Markdown the user opens in
+// place under it on the request. Core keeps only the words its author gave
+// (never the result's summary), within a note's detail's limit; refuses a
+// detail that is no text, has other parts, is blank, too long or the
+// answer again; and counts the same answer with another whole answer as
+// delivered anew (`since`). An answer without one, as before, has none.
+#[tokio::test]
+async fn an_answer_s_whole_answer_is_its_author_s_words_within_a_note_s_limit() {
+    let lab = lab();
+    let n = lab.say("为什么导出慢？", "m1").await;
+    let (review, _) = review_and_release(&lab, n).await;
+    let whole = "**原因**：每页都重新读取模板。\n\n- 已核对：100 页从 9 秒降到 2 秒\n- 未验证：超过 1000 页";
+    lab.submit("lead", &review, "r1", json!({"summary":"内部：日志见 Job 记录，勿外传",
+        "deliverables":[{"kind":"answer","text":"模板重复读取，已改为缓存。","detail":{"text":whole}}]})).unwrap();
+    let items = lab.delivered(n, &review);
+    assert_eq!(items, json!([{"kind":"answer","title":null,"text":"模板重复读取，已改为缓存。","detail":{"text":whole}}]));
+    assert!(!lab.request(n).to_string().contains("勿外传"), "the result's summary is never shown with it");
+    let since = |lab: &Lab| lab.card(n, &review)["deliverables"]["items"][0]["since"].clone();
+    let first = since(&lab);
+
+    let long = "长".repeat(3001);
+    for (detail, what) in [
+        (json!("全文"), "not an object"),
+        (json!({"text":"全文","points":[]}), "a part other than text"),
+        (json!({"text":"  "}), "blank"),
+        (json!({"text":long}), "over 3000 characters"),
+        (json!({"text":"模板重复读取，已改为 缓存。"}), "the answer's own words"),
+    ] {
+        let refused = lab.submit("lead", &review, what, json!({"deliverables":[{"kind":"answer","text":"模板重复读取，已改为缓存。","detail":detail}]}))
+            .unwrap_err();
+        assert!(refused.to_string().starts_with("deliverable_invalid"), "{what}: {refused}");
+    }
+    let refused = lab.submit("lead", &review, "pr", json!({"deliverables":[{"kind":"release","url":"https://github.com/o/r/releases/tag/v1",
+        "detail":{"text":"全文"}}]})).unwrap_err();
+    assert!(refused.to_string().contains("not detail"), "only an answer takes detail: {refused}");
+    let exact = "长".repeat(3000);
+    lab.submit("lead", &review, "r2", json!({"deliverables":[{"kind":"answer","text":"模板重复读取，已改为缓存。","detail":{"text":whole}}]})).unwrap();
+    assert_eq!(since(&lab), first, "the same answer and whole answer again: delivered when first named");
+    lab.submit("lead", &review, "r3", json!({"deliverables":[{"kind":"answer","text":"模板重复读取，已改为缓存。","detail":{"text":exact}}]})).unwrap();
+    assert_ne!(since(&lab), first, "another whole answer: delivered anew");
+    assert_eq!(lab.delivered(n, &review)[0]["detail"]["text"].as_str().unwrap().chars().count(), 3000, "at the limit, kept whole");
+    lab.submit("lead", &review, "r4", json!({"deliverables":[{"kind":"answer","text":"模板重复读取，已改为缓存。"}]})).unwrap();
+    assert_eq!(lab.delivered(n, &review), json!([{"kind":"answer","title":null,"text":"模板重复读取，已改为缓存。"}]),
+        "without one, none, and never the earlier one's");
+}
+
 // A task in no Project has no Home and no repositories: a report or a
 // release it names is refused; an answer is not.
 #[test]

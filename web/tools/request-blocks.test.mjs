@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import {
   askTitle, autoClosedOf,
   askUnits, askUpFront, authorOf, deckUnits, openAsk, BAR_ROW, barCells, barColumns, blockCounts, blockOfSection, commonTasks, followMarks, followUpsOf, isPlaceholder, pageBlocks,
-  projectLine, replyOf, reportOpens, sameWords, splitLead,
+  answerDetail, projectLine, replyOf, reportOpens, sameWords, splitLead,
 } from "../src/home/request-blocks.ts";
 import { summaryOf } from "../src/home/report/report-model.ts";
 
@@ -1122,7 +1122,7 @@ test("R-87 the six arrivals of a follow-up: the reply only by replyTo, the deliv
   const three = r79(3);
   assert.deepEqual([three.follow.latest.state, three.look.reply, three.state, three.look.now.kind], ["waiting", null, "accept", "fact"]);
   assert.deepEqual([three.look.delivery.round, three.look.delivery.by, three.look.delivery.answer],
-    ["this", DESK, { title: "可以开始独立宿主的详细设计", text: "先设计本机 Claude，同时用 dsh 验证共用接口。", same: false }]);
+    ["this", DESK, { title: "可以开始独立宿主的详细设计", text: "先设计本机 Claude，同时用 dsh 验证共用接口。", same: false, detail: null }]);
   assert.deepEqual([items(three), three.look.delivery.lead], [[[8, true, "report"]], null], "a report delivered before: no lead again");
   // ④ Both: the reply and the answer in other words, both said.
   const four = r79(4);
@@ -1144,6 +1144,29 @@ test("R-87 a short answer in the reply's words is said once; only the same words
   const req = { ...b.request, notes: [...b.request.notes.slice(0, -1), { ...b.request.notes.at(-1), note: "先设计本机 Claude， 同时用 dsh 验证共用接口。" }] };
   const same = block(pageBlocks([req], []).blocks, 79);
   assert.equal(same.look.delivery.answer.same, true);
+});
+
+test("R-134 a short answer's whole answer: delivered with it, said once beside a reply showing the same", () => {
+  const whole = "**依据**：dsh 在等待审批时接管失败。\n\n- 未验证：远程机器";
+  const b = r79(4);
+  const withDetail = (req, detail, note = req.notes.at(-1)) => ({
+    ...req, notes: [...req.notes.slice(0, -1), note],
+    cards: req.cards.map((card) => ({ ...card, deliverables: { ...card.deliverables,
+      items: card.deliverables.items.map((item) => (item.kind === "answer" ? { ...item, detail } : item)) } })),
+  });
+  const look = (req) => block(pageBlocks([req], []).blocks, 79).look.delivery;
+  const own = look(withDetail(b.request, { text: whole }));
+  assert.deepEqual([own.id, own.answer.same, own.answer.detail], ["result:res-2", false, { text: whole }], "delivered with its answer");
+  assert.equal(look(withDetail(b.request, { text: "  " })).answer.detail, null, "blank: none");
+  assert.equal(look(b.request).answer.detail, null, "an answer alone, as from an older Core: none");
+  const sameNote = { ...b.request.notes.at(-1), note: "先设计本机 Claude，同时用 dsh 验证共用接口。", detail: { text: ` ${whole}` } };
+  const both = look(withDetail(b.request, { text: whole }, sameNote));
+  assert.deepEqual([both.answer.same, both.answer.detail], [true, null], "the reply above, in the same words, shows the same whole answer");
+  const other = look(withDetail(b.request, { text: whole }, { ...sameNote, detail: { text: "另一段。" } }));
+  assert.deepEqual([other.answer.same, other.answer.detail], [true, { text: whole }], "the same words, another whole answer: both");
+  assert.deepEqual(answerDetail({ text: whole }, null), { text: whole });
+  assert.equal(answerDetail({ text: whole }, { detail: { text: whole.replace(/\s+/g, "") } }), null, "spaces aside");
+  assert.equal(answerDetail(undefined, null), null);
 });
 
 test("R-87 who wrote what goes on now: the version's author Core recorded, the progress's writer; none recorded, none", () => {
@@ -1247,7 +1270,7 @@ test("R-124 done with no card keeps its answer; autoClosed is Core's word only w
   assert.deepEqual([of(46).group, of(46).fact.kind, of(46).action], ["needs", "answered", "confirm"], "an older Core's answered one waits for the user");
   assert.deepEqual([of(42).group, of(42).fact.kind, of(42).action], ["done", "result", null]);
   assert.deepEqual([of(43).group, of(43).fact.kind, of(43).action], ["needs", "result", "confirm"], "the same answer Core did not close");
-  assert.deepEqual(of(42).look.delivery.answer, { title: "已设置", text: items[0].text, same: false });
+  assert.deepEqual(of(42).look.delivery.answer, { title: "已设置", text: items[0].text, same: false, detail: null });
   assert.deepEqual(autoClosedOf(closed), { at: at(30), kind: "answer" });
   assert.equal(autoClosedOf(confirmed), null);
   assert.equal(autoClosedOf(older), null, "absent from an older Core");

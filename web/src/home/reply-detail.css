@@ -11,6 +11,10 @@
 .request-thread > li > .reply-detail {
   grid-column: 2 / -1;
 }
+/* A delivered answer's whole answer (R-134): under the answer, across its row. */
+.request-look-item > .reply-detail {
+  grid-column: 1 / -1;
+}
 @media (max-width: 640px) {
   .request-thread > li > .reply-detail {
     grid-column: 1 / -1;

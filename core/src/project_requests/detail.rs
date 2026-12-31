@@ -24,7 +24,7 @@ use std::sync::Arc;
 /// titles and texts together: the Markdown a Brief section holds before
 /// Home advises it is too long (web/src/intelligent-ui/brief-contract.ts
 /// `sectionMarkdownChars`). More is a report.
-pub(super) const MAX_CHARS: usize = 3000;
+pub(crate) const MAX_CHARS: usize = 3000;
 /// The most points: as many as one Ask field has options (clarification.ts,
 /// 2 to 12), so an Ask can offer each point.
 pub(super) const MAX_POINTS: usize = 12;

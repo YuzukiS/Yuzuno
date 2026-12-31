@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { strings, useLanguage, type Language } from "../i18n";
 import { ResultUnavailable, ShownResult } from "../intelligent-ui/AgentReply";
@@ -10,7 +10,7 @@ import { absolute } from "./format";
 import { requestDomId } from "./brief-layout";
 import { withoutFormIds } from "./AskReply";
 import { answeredByChoice } from "./DesignationProposal";
-import type { ProjectRequest, ReplyPoint } from "./project-talk-api";
+import type { ProjectRequest, ReplyDetail as Detail, ReplyPoint } from "./project-talk-api";
 import { detailAsk, detailIndex, detailKinds, hasDetail, type DetailAsk, type DetailKind, type FollowUpNote } from "./request-blocks";
 import { useFollowUpName } from "./RequestProgress";
 import type { Section } from "./types";
@@ -201,19 +201,61 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
   /** Lands on the Ask under `key` in this request's block. */
   onDecide?: (key: string) => void;
 }) {
+  const nameOf = useFollowUpName();
+  if (!hasDetail(note.detail)) return null;
+  const ask = detailAsk(request, note.detail.ask, asks);
+  return (
+    <WholeAnswer detail={note.detail} base={`${requestDomId(request.id)}-reply-${note.n}-${place}`} data={{ "data-reply-detail": note.n, "data-place": place }}
+      by={nameOf(note.by)} at={note.at} replyTo={(note.replyTo ?? []).filter((m) => Number.isInteger(m))}
+      aside={<AskEntry ask={ask} onDecide={onDecide} />} />
+  );
+}
+
+/**
+ * The whole answer a task delivered with its short answer (R-134), drawn as a note's is (`ReplyDetail`): the same
+ * toggle, opened in place and folded again. It says nothing of deciding: a decision is the request's own Ask, and
+ * Confirm done is said beside the delivery. `id` tells this delivery's from another's, and `place` the first look's from
+ * the conversation's. A delivery with no whole answer draws nothing.
+ */
+export function DeliveredDetail({ request, detail, id, place, by, at }: {
+  request: ProjectRequest;
+  detail: Pick<Detail, "text"> | null | undefined;
+  id: string;
+  place: "look" | "thread";
+  /** Who delivered it, as its record names them; the task's key where none. */
+  by: string;
+  at: string;
+}) {
+  const text = typeof detail?.text === "string" && detail.text.trim() ? detail.text : null;
+  if (!text) return null;
+  const safe = id.replace(/[^A-Za-z0-9_-]/g, "-");
+  return (
+    <WholeAnswer detail={{ text }} base={`${requestDomId(request.id)}-answer-${safe}-${place}`}
+      data={{ "data-answer-detail": id, "data-place": place }} by={by} at={at} replyTo={[]} aside={null} />
+  );
+}
+
+/** A whole answer's index, toggle and body (`ReplyDetail`, `DeliveredDetail`); `aside` beside its toggle. */
+function WholeAnswer({ detail, base, data, by, at, replyTo, aside }: {
+  detail: Detail;
+  base: string;
+  data: Record<string, string | number>;
+  by: string;
+  at: string;
+  replyTo: number[];
+  aside: ReactNode;
+}) {
   const language = useLanguage();
   const t = replyDetailText(language);
-  const nameOf = useFollowUpName();
   const timeDisplay = useTimeDisplay();
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const openedAt = useRef<number | null>(null);
   const restore = useRef<{ scroller: HTMLElement | null; top: number } | null>(null);
   const uid = useId();
-  const detail = hasDetail(note.detail) ? note.detail : null;
   // Read once for each text, so that drawing it again with the same words keeps it, and a selection in it (YN-299).
   let rawUi: string | null = null;
-  if (detail?.ui && typeof detail.ui === "object") {
+  if (detail.ui && typeof detail.ui === "object") {
     try {
       rawUi = JSON.stringify(detail.ui);
     } catch {
@@ -230,12 +272,9 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
     if (was.scroller && Math.abs(moved) > 0.5) was.scroller.scrollTop += moved;
     button.focus({ preventScroll: true });
   }, [open]);
-  if (!detail) return null;
   const points = (Array.isArray(detail.points) ? detail.points : []).filter((point) => Number.isInteger(point?.n) && typeof point.title === "string")
     .sort((a, b) => a.n - b.n);
   const kinds = detailKinds(ui && "spec" in ui ? ui.spec : null);
-  const ask = detailAsk(request, detail.ask, asks);
-  const base = `${requestDomId(request.id)}-reply-${note.n}-${place}`;
   const bodyId = `${base}-body${uid.replace(/:/g, "")}`;
   const label = [t.whole, points.length ? t.points(points.length) : "", kinds.length ? t.holds(kinds.map((kind) => t.kinds[kind])) : ""]
     .filter(Boolean).join(" · ");
@@ -255,9 +294,8 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
     event.stopPropagation();
     hide(true);
   };
-  const others = (note.replyTo ?? []).filter((m) => Number.isInteger(m));
   return (
-    <div className="reply-detail" data-reply-detail={note.n} data-place={place} data-open={open ? "" : undefined}>
+    <div className="reply-detail" {...data} data-open={open ? "" : undefined}>
       <ReplyIndex points={points} />
       <div className="reply-tools">
         <button ref={toggle} type="button" className="talk-link reply-toggle" aria-expanded={open} aria-controls={open ? bodyId : undefined}
@@ -265,7 +303,7 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
           <ChevronRight size={12} className="chev" aria-hidden="true" />
           {open ? t.hide : label}
         </button>
-        <AskEntry ask={ask} onDecide={onDecide} />
+        {aside}
       </div>
       {open && (
         <section id={bodyId} className="reply-body" role="region" aria-label={t.region} tabIndex={-1} onKeyDown={escape}>
@@ -300,8 +338,8 @@ export function ReplyDetail({ request, note, place, asks, onDecide }: {
           )}
           <footer className="reply-foot">
             <span>
-              {others.length ? `${t.repliesTo(others)} · ` : ""}
-              {nameOf(note.by)} · <time dateTime={note.at}>{absolute(note.at, timeDisplay)}</time>
+              {replyTo.length ? `${t.repliesTo(replyTo)} · ` : ""}
+              {by} · <time dateTime={at}>{absolute(at, timeDisplay)}</time>
             </span>
             <button type="button" className="talk-link reply-hide" onClick={() => hide(true)}>
               {t.hide}
