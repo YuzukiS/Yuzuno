@@ -2707,6 +2707,44 @@ test("YN-310 · a place added to an enabled card is read first; a failure change
   assert.deepEqual(page.errors, []);
 });
 
+// Found in the isolated lab (lead comment 17203): after a refresh failed, a place added with a read that answered ended
+// the failure in Core, but the card went on saying "This refresh didn't update it … Showing the last data".
+test("YN-310 · after a failed refresh, a place added with its read ends what the card said of the failure; one not added keeps it", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  // Read two minutes ago, past the refresh cooldown: the refresh below reads again rather than joining that read.
+  core.state.widgets.get("multi").snapshot.observedAt = new Date(Date.now() - 120_000).toISOString();
+  const answers = core.state.sources.get(`${WEATHER}/v1/forecast`);
+  core.state.sources.set(`${WEATHER}/v1/forecast`, { fail: "connect" });
+  const page = await openHome(core);
+  t.after(page.close);
+  const card = () => page.card("multi");
+  (await until(() => card()?.querySelector(".home-bg-refresh"), "its refresh", page)).click();
+  await until(() => /This refresh didn't update it: the source couldn't be reached\. Showing the last data\./.test(words(card())), "the failed refresh", page);
+  assert.match(words(card()), /1 failed read in a row: the source couldn't be reached\. Showing the last data\./);
+  assert.equal(core.state.widgets.get("multi").failures, 1);
+  // Not added while its source can't be reached: the card says what it said.
+  core.state.addRead = { error: "connect" };
+  await menu(page, card(), "Places");
+  const panel = await until(() => page.document.querySelector(".home-bg-choice-panel"), "its places", page);
+  page.button("Confirm and add", await pickPlace(page, panel, "Sample", "Sampleville")).click();
+  const failed = await until(() => panel.querySelector(".home-bg-note.is-error"), "not added", page);
+  assert.equal(words(failed.querySelector("span")), "Not added: the source couldn't be reached. The list and its data stay as they were.");
+  await tick(60);
+  assert.match(words(card()), /This refresh didn't update it: the source couldn't be reached\. Showing the last data\./);
+  // Added with its read once it answers: Core ends the failure, and the card no longer says it shows the last data.
+  core.state.addRead = null;
+  core.state.sources.set(`${WEATHER}/v1/forecast`, answers);
+  const retry = await until(() => { const b = [...failed.querySelectorAll("button")][0]; return b && !b.disabled && b; }, "Retry", page);
+  retry.click();
+  await until(() => /Added Sampleville\./.test(words(panel)), "added on retry", page);
+  assert.deepEqual([core.state.widgets.get("multi").failures, core.state.widgets.get("multi").lastError], [0, null]);
+  await until(() => !/Showing the last data/.test(words(card())), "the card no longer says it shows the last data", page);
+  assert.doesNotMatch(words(card()), /didn't update|failed read/);
+  assert.deepEqual(page.errors, []);
+});
+
 // Lead comment 17196 §4: the panel says where it searches as the very version it searches with offers it, and searches
 // nothing before it has read that, after a failed read, or across a version switched to.
 const ELSEWHERE = "elsewhere.example.test";

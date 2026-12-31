@@ -56,8 +56,8 @@ export function ChoiceManager({ widgetId, name, version, list, active, offeredHo
   active: boolean;
   /** Where `version` searches, when the caller read that version's offer; else it is read here. */
   offeredHost?: string;
-  /** The list as Core kept it after a change here. */
-  onList: (list: ChoiceListView) => void;
+  /** The list as Core has it after a change asked here; `kept` when Core kept that change (a refused add is not). */
+  onList: (list: ChoiceListView, kept: boolean) => void;
 }) {
   const t = useStrings(widgetText);
   const language = useLanguage();
@@ -140,7 +140,7 @@ export function ChoiceManager({ widgetId, name, version, list, active, offeredHo
     try {
       const answer = await addChoice(widgetId, name, version, found, candidate);
       if (!mounted.current) return;
-      onList(answer.list);
+      onList(answer.list, answer.added);
       if (answer.added) {
         setOutcome({ kind: "added", name: shown.name });
         setFound(null);
@@ -168,7 +168,7 @@ export function ChoiceManager({ widgetId, name, version, list, active, offeredHo
     try {
       const answer = await run();
       if (!mounted.current) return;
-      onList(answer.list);
+      onList(answer.list, true);
       if (after) setOutcome(after);
     } catch (failure) {
       if (mounted.current) setOutcome({ kind: "error", text: `${t.errorPrefix}${why(failure)}` });
@@ -394,8 +394,8 @@ export function ChoicePanel({ widgetId, title, version, list, name, active, onCl
   list: ChoiceListView;
   active: boolean;
   onClose: () => void;
-  /** Read the widgets again: the list, and its data, changed. */
-  onChanged: () => void;
+  /** Read the widgets again: the list, and its data, may have changed; `kept` when a change asked here was kept. */
+  onChanged: (kept: boolean) => void;
 }) {
   const t = useStrings(widgetText);
   // The newer of the list as listed (another device may change it) and as a change here kept it.
@@ -404,9 +404,9 @@ export function ChoicePanel({ widgetId, title, version, list, name, active, onCl
   return (
     <Modal open onOpenChange={(open) => !open && onClose()} title={t.choicesTitle(title)} className="home-bg-choice-panel" closeLabel={t.close}>
       <ChoiceManager widgetId={widgetId} name={name} version={version} list={shown} active={active}
-        onList={(next) => {
+        onList={(next, kept) => {
           setKept(next);
-          onChanged();
+          onChanged(kept);
         }} />
     </Modal>
   );

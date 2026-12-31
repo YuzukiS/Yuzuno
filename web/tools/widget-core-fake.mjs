@@ -1090,7 +1090,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const observedAt = at(now());
       const forecast = outcome?.answer ?? next.items.map((_, i) => ({ current: { temperature_2m: 10 + i } }));
       const view = viewOf(stored.spec, forecast.length === 1 ? forecast[0] : forecast, id);
-      if (view.body) widget.snapshot = { observedAt, body: view.body, runId: `add-${state.searched}` };
+      // Kept with its read, it ends the widget's failures as a run that answered does; the schedule stays (keep_read).
+      if (view.body) {
+        widget.snapshot = { observedAt, body: view.body, runId: `add-${state.searched}` };
+        Object.assign(widget, { failures: 0, lastError: null, lastErrorAt: null, retryAt: null });
+      }
       state.announced++;
       return { body: { added: true, item: item.id, list: listView(next, choice.max) } };
     }],

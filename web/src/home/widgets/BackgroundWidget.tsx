@@ -437,7 +437,13 @@ export function BackgroundWidgetCard({
           list={widget.choices}
           active={widget.state === "active"}
           onClose={() => setPlaces(false)}
-          onChanged={onChanged}
+          onChanged={(kept) => {
+            // A change of its places kept is an action on the card too: the note of its last action ends here, an
+            // error's included, as at a refresh, pause or resume. A failure Core still counts stays in its state line;
+            // a change refused (an add whose read failed) ends nothing.
+            if (kept) setNote(null);
+            onChanged();
+          }}
         />
       )}
       {removing && (
