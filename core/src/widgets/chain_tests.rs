@@ -39,17 +39,17 @@ use std::{
 use tower::ServiceExt;
 
 const CANARY: &str = "sk-test-CANARY-8d2e61b4a7c9f305";
-const WEATHER: &str = "weather.example.test";
+pub(super) const WEATHER: &str = "weather.example.test";
 /// Another public host, for values that would cross to it.
 const OTHER: &str = "geocode.example.test";
 /// A host that resolves to a private address.
 const INNER: &str = "inner.example.test";
 const GEO: &str = "/v1/geocode";
-const FORECAST: &str = "/v1/forecast";
+pub(super) const FORECAST: &str = "/v1/forecast";
 
 /// What the stand-in answers on a path, switched by a test.
 #[derive(Clone)]
-enum Reply {
+pub(super) enum Reply {
     Ok(Value),
     Status(u16),
     /// 429 with a Retry-After of so many seconds.
@@ -58,10 +58,10 @@ enum Reply {
     Redirect,
 }
 
-struct Lab {
+pub(super) struct Lab {
     dir: tempfile::TempDir,
-    ws: Arc<Workspace>,
-    server: stand_in::Server,
+    pub(super) ws: Arc<Workspace>,
+    pub(super) server: stand_in::Server,
     replies: Arc<Mutex<BTreeMap<String, Reply>>>,
 }
 
@@ -89,7 +89,7 @@ fn forecast(temp: f64) -> Value {
     json!({"current": {"temperature_2m": temp}})
 }
 
-async fn lab() -> Lab {
+pub(super) async fn lab() -> Lab {
     let dir = tempfile::tempdir().unwrap();
     let replies = Arc::new(Mutex::new(BTreeMap::from([(GEO.to_owned(), Reply::Ok(geo())), (FORECAST.to_owned(), Reply::Ok(forecast(6.5))),
         ("/v1/forecast2".to_owned(), Reply::Ok(forecast(7.5)))])));
@@ -161,22 +161,22 @@ fn refusal(value: &Value) -> String {
 }
 
 /// What a newer page's trial names: the offer it shows.
-fn scope(offer: &Offer) -> Value {
+pub(super) fn scope(offer: &Offer) -> Value {
     json!({"hash": offer.hash, "targets": offer.targets, "account": offer.account, "flowDigest": offer.flow_digest, "runCode": null})
 }
 
 impl Lab {
-    fn reply(&self, route: &str, reply: Reply) {
+    pub(super) fn reply(&self, route: &str, reply: Reply) {
         self.replies.lock().unwrap().insert(route.to_owned(), reply);
     }
 
     /// The request targets the stand-in got on `route`, in order.
-    fn sent(&self, route: &str) -> Vec<String> {
+    pub(super) fn sent(&self, route: &str) -> Vec<String> {
         self.server.requests().iter().filter_map(|head| head.split_whitespace().nth(1).map(str::to_owned))
             .filter(|target| target.split('?').next() == Some(route)).collect()
     }
 
-    fn count(&self, route: &str) -> usize {
+    pub(super) fn count(&self, route: &str) -> usize {
         self.sent(route).len()
     }
 
@@ -188,50 +188,50 @@ impl Lab {
         self.keys().put("weather-key", WEATHER, Secret::new(value.into())).unwrap();
     }
 
-    async fn draft(&self, spec: Value) -> String {
+    pub(super) async fn draft(&self, spec: Value) -> String {
         self.ws.stored(move |store| Ok(authorize::draft(&*store.db.write()?, "user", &spec)?.0)).await.unwrap()
     }
 
-    async fn redraft(&self, id: &str, spec: Value) -> i64 {
+    pub(super) async fn redraft(&self, id: &str, spec: Value) -> i64 {
         let id = id.to_owned();
         self.ws.stored(move |store| Ok(authorize::redraft(&*store.db.write()?, &id, "user", &spec)?.version)).await.unwrap()
     }
 
-    async fn offer(&self, id: &str, version: i64) -> anyhow::Result<Offer> {
+    pub(super) async fn offer(&self, id: &str, version: i64) -> anyhow::Result<Offer> {
         let (keys, id) = (self.keys(), id.to_owned());
         self.ws.stored(move |store| authorize::offer(&*store.db.read()?, &keys, &id, version)).await
     }
 
     /// The user's trial of `version` from a page showing its offer now.
-    async fn try_now(&self, id: &str, version: i64) -> anyhow::Result<Trial> {
+    pub(super) async fn try_now(&self, id: &str, version: i64) -> anyhow::Result<Trial> {
         let offer = self.offer(id, version).await?;
         schedule::trial(&self.ws, id, version, Some(scope(&offer))).await
     }
 
     /// The user tries `version` and enables it with its trial's ID.
-    async fn enable(&self, id: &str, version: i64) -> anyhow::Result<store::Grant> {
+    pub(super) async fn enable(&self, id: &str, version: i64) -> anyhow::Result<store::Grant> {
         let tried = self.try_now(id, version).await?;
         let trial_id = tried.trial_id.clone().unwrap_or_else(|| panic!("a trial that enables: {tried:?}"));
         let offer = self.offer(id, version).await?;
         schedule::enable(&self.ws, id, version, offer.hash, offer.targets, offer.account, Some(offer.flow_digest), Some(trial_id)).await
     }
 
-    async fn widget(&self, id: &str) -> store::Widget {
+    pub(super) async fn widget(&self, id: &str) -> store::Widget {
         let id = id.to_owned();
         self.ws.stored(move |store| Ok(store::widget(&*store.db.read()?, &id)?.unwrap())).await.unwrap()
     }
 
-    async fn snapshot(&self, id: &str) -> Option<store::Snapshot> {
+    pub(super) async fn snapshot(&self, id: &str) -> Option<store::Snapshot> {
         let id = id.to_owned();
         self.ws.stored(move |store| store::snapshot(&*store.db.read()?, &id)).await.unwrap()
     }
 
-    async fn history(&self, id: &str) -> Vec<f64> {
+    pub(super) async fn history(&self, id: &str) -> Vec<f64> {
         let id = id.to_owned();
         self.ws.stored(move |store| store::history(&*store.db.read()?, &id)).await.unwrap().iter().map(|point| point.value).collect()
     }
 
-    async fn runs(&self, id: &str) -> Vec<store::Run> {
+    pub(super) async fn runs(&self, id: &str) -> Vec<store::Run> {
         let id = id.to_owned();
         self.ws.stored(move |store| store::runs(&*store.db.read()?, &id)).await.unwrap()
     }
@@ -251,11 +251,11 @@ impl Lab {
         (there, go)
     }
 
-    async fn tick(&self, now: DateTime<Utc>) -> Vec<store::Run> {
+    pub(super) async fn tick(&self, now: DateTime<Utc>) -> Vec<store::Run> {
         schedule::tick(&self.ws, now, false).await.unwrap().started
     }
 
-    async fn settle(&self, id: &str) {
+    pub(super) async fn settle(&self, id: &str) {
         for _ in 0..1000 {
             if self.ws.widgets.going(id).is_none() {
                 return;
@@ -277,7 +277,7 @@ impl Lab {
     }
 
     /// A run of each due widget at `now`, to its end.
-    async fn run(&self, now: DateTime<Utc>) -> Vec<store::Run> {
+    pub(super) async fn run(&self, now: DateTime<Utc>) -> Vec<store::Run> {
         let started = self.tick(now).await;
         for run in &started {
             self.settle(&run.widget_id).await;
@@ -305,7 +305,7 @@ impl Lab {
 }
 
 /// A request as the user's browser on Core's port sends it.
-async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+pub(super) async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     let request = Request::builder().method(method).uri(uri).header("host", "127.0.0.1:4317").header("x-yuzuno-client", "desktop")
         .header("content-type", "application/json").body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -944,7 +944,7 @@ impl Lab {
     /// `definition` kept as widget `id`'s next version and enabled as a
     /// later Core would have, before a rollback to this one: never checked
     /// by this Core, granted the host it names, and due at once. Its version.
-    async fn kept_and_enabled(&self, id: &str, definition: Value) -> i64 {
+    pub(super) async fn kept_and_enabled(&self, id: &str, definition: Value) -> i64 {
         let id = id.to_owned();
         self.ws.stored(move |store| {
             let db = store.db.write()?;
@@ -1281,11 +1281,11 @@ async fn run_limits_are_kept_apart_from_the_limits_and_keep_what_a_later_core_sa
     let (_, limits) = call(&app, "GET", "/api/widgets/limits", None).await;
     assert_eq!(limits["version"], json!(1), "the limits are their own: only this lab's save");
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
-    assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "unsupported"}));
+    assert_eq!(listed["capabilities"], json!({"specs": [1, 2, 3], "transforms": "unsupported"}));
     // Open, the switch kept off is what the list says (no runner is read).
     lab.ws.widgets.set_platform(true);
     let (_, listed) = call(&app, "GET", "/api/widgets", None).await;
-    assert_eq!(listed["capabilities"], json!({"specs": [1, 2], "transforms": "off"}));
+    assert_eq!(listed["capabilities"], json!({"specs": [1, 2, 3], "transforms": "off"}));
 }
 
 /// Writes `text` as the run limits saved, as a damaged file or another
@@ -1409,7 +1409,7 @@ async fn an_agent_drafts_a_chain_and_reads_its_steps_but_not_another_authors_pat
     assert!(theirs["version"]["needs"]["steps"].as_array().unwrap().iter().all(|step| step.get("path").is_none()), "{theirs}");
     assert!(theirs["version"].get("spec").is_none());
     let listed = lab.ws.collaboration_call(Some("agent-b"), tools::GET, json!({})).await.unwrap();
-    assert_eq!(listed["capabilities"]["specs"], json!([1, 2]));
+    assert_eq!(listed["capabilities"]["specs"], json!([1, 2, 3]));
     let refused = lab.ws.collaboration_call(Some("agent-a"), tools::DRAFT,
         json!({"requestId": "r-2", "spec": with(chain(), "/source/url", json!("https://geocode.example.test/v1/f?lat={geo.lat}&lon={geo.lon}"))}))
         .await.unwrap_err();

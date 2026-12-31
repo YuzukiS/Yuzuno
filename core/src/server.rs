@@ -1151,6 +1151,10 @@ async fn open_service(State(ws): State<Arc<Workspace>>, Path(id): Path<String>, 
 /// previews' own origin (previews.rs). The page's origin frames it.
 async fn open_preview(State(ws): State<Arc<Workspace>>, phone: Option<Extension<Arc<RemoteEntry>>>,
     headers: axum::http::HeaderMap, Json(source): Json<crate::previews::Source>) -> ApiResult<Json<Value>> {
+    // A widget's page is the user's, as every widget route is (widgets/routes.rs): no Agent credential opens it.
+    if matches!(source, crate::previews::Source::WidgetView { .. }) && headers.contains_key(header::AUTHORIZATION) {
+        return Err(anyhow::anyhow!("forbidden: a widget's page opens on the user's Home, never with an Agent credential").into());
+    }
     // Which entry asks is the route the request was admitted on: the phone
     // entry's boundary adds itself; nothing the request says chooses it.
     let asker = match &phone {

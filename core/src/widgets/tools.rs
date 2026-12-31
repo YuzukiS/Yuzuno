@@ -18,11 +18,14 @@
 //!   codes, the versions with who wrote each, and what each would reach (its
 //!   hosts, key slots and reads a day; for spec 2, each step's host, the
 //!   query parameters it sends and its cache, design r2 §5.5; for a
-//!   transform, its code's size and the fields it takes), and which specs
+//!   transform, its code's size and the fields it takes; for a page, its
+//!   size and the values it takes), and which specs
 //!   this Core reads and whether it runs transforms now (`capabilities`). A
 //!   definition, its digest, a step's path and a transform's code digest are
 //!   shown only to the Agent that wrote it, since the user's URL can hold a
 //!   location or a key, and a digest would confirm a guess of it.
+//!   A page's html is left out of a definition read back (`without_page`):
+//!   a whole page would not fit one answer (mcp_views.rs `BUDGET`).
 //!   No answer holds a widget's data (snapshot, history or runs), its
 //!   grant's accounts, a key, or whether a key is set.
 //!
@@ -70,7 +73,10 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              values that a later step's query takes as a whole parameter value; a value goes back only to the host it came from \
              (flow). Spec 2 may also carry a transform, JavaScript that turns the fields it names into the metrics and line Home \
              shows; it is drafted and shown, and runs only where widget_get's capabilities.transforms is ready and only once the \
-             user confirms that code. A draft reads nothing, sends nothing and runs nothing: on Home the user previews it, tries it \
+             user confirms that code. Spec 3 may instead carry a view: one HTML page of its own, at most 96 KiB, that Home shows \
+             in the card's sandbox, given only the values its fields name, each by a JSON Pointer of its own \
+             into the source's answer (each and take for a list's items), never a value a read sends. A draft reads nothing, \
+             sends nothing and runs nothing: on Home the user previews it, tries it \
              once and enables this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
              shows. With widgetId, the definition is that widget's new version, and its enabled version keeps running until the \
              user enables the new one; it is your own latest version of it when equal to that, and otherwise always a new \
@@ -80,7 +86,7 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              requestId. yuzuno_guide topic widgets has the definition format and examples.",
             json!({"requestId":{"type":"string","maxLength":128},
                 "widgetId":{"type":"string","description":"A widget's id, from widget_get, for its new version; omit it for a new widget."},
-                "spec":{"type":"object","description":"The widget's definition, spec 1 or 2 (yuzuno_guide topic widgets)."}}),
+                "spec":{"type":"object","description":"The widget's definition, spec 1, 2 or 3 (yuzuno_guide topic widgets)."}}),
             &["requestId", "spec"],
         ),
         GET => (
@@ -236,6 +242,14 @@ fn needs(spec: &Spec, own: bool) -> Result<Value> {
             view
         });
     }
+    // A page's size and the values it takes by name; its digest, as the definition's, only to its author.
+    if let Some(page) = &spec.view {
+        let mut view = json!({"bytes": page.html.len(), "fields": page.fields.keys().collect::<Vec<_>>()});
+        if own {
+            view["sha256"] = json!(page.sha256());
+        }
+        shown["view"] = view;
+    }
     Ok(shown)
 }
 
@@ -260,7 +274,7 @@ fn get(db: &Connection, actor: &str, input: &Value, capabilities: Value) -> Resu
             let version = store::version(db, id, number)?.with_context(|| format!("not_found: widget {id} has no version {number}"))?;
             let mut view = version_view(actor, &widget, &version);
             if version.author == actor {
-                view["spec"] = version.spec;
+                view["spec"] = without_page(version.spec);
             } else {
                 view["specHidden"] = json!(HIDDEN);
             }
@@ -273,6 +287,20 @@ fn get(db: &Connection, actor: &str, input: &Value, capabilities: Value) -> Resu
         }
     }
     Ok(answer)
+}
+
+/// Said in place of a page's html: a whole page would not fit one answer.
+const PAGE_LEFT_OUT: &str = "The page's html is left out of this answer, which holds at most 48 KiB; needs.view has its sha256 \
+    and bytes. A new version is drafted with the whole definition, its html included.";
+
+/// A definition as an Agent reads it back: a page's html left out, said so.
+fn without_page(mut spec: Value) -> Value {
+    if let Some(view) = spec.get_mut("view").and_then(Value::as_object_mut) {
+        if view.remove("html").is_some() {
+            view.insert("htmlLeftOut".into(), json!(PAGE_LEFT_OUT));
+        }
+    }
+    spec
 }
 
 /// Who wrote it, as an Agent is told: the user or an Agent, and whether it

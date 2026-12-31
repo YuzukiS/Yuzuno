@@ -52,6 +52,13 @@
 //! same page through the same entry, is given the snapshot it has while at
 //! least REUSE_LEFT of it remains, with a proof of its own each time. No
 //! snapshot is ever given more time than its hour.
+//!
+//! A Home widget's page (YN-310, `Source::WidgetView`) is shown on its card
+//! the same way: the page a version of its definition holds (widgets
+//! spec.rs `View`), copied once as a conversation file is, a card's snapshot
+//! given again for the same version while its page is the same. Only the
+//! user's page asks for it (server.rs `open_preview`). The page holds no
+//! data: Home gives it the widget's snapshot by message, never in the file.
 use crate::{server::{artifact_path, RemoteEntry}, workspace::Workspace};
 use anyhow::{bail, ensure, Context, Result};
 use axum::{
@@ -145,6 +152,9 @@ pub enum Source {
     },
     /// A file an Agent's conversation names, in its working directory.
     Artifact { agent_id: String, path: String },
+    /// A Home widget's page (YN-310): the one a version of its definition
+    /// holds, for its card.
+    WidgetView { widget: String, version: i64 },
 }
 
 impl Source {
@@ -152,9 +162,13 @@ impl Source {
         match self {
             Source::BriefAttachment { place, .. } => *place,
             Source::Artifact { .. } => Place::Portal,
+            Source::WidgetView { .. } => Place::Card,
         }
     }
 }
+
+/// The name a widget's page is shown by.
+const WIDGET_PAGE: &str = "widget.html";
 
 /// Where a preview is shown, each place with snapshots of its own.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -222,15 +236,12 @@ struct Snapshot {
     _keep: Keep,
 }
 
-/// A card's snapshot is of one attachment in one section version, by its
-/// content.
+/// A card's snapshot is of one attachment in one section version, or of
+/// one widget version's page, by its content.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct CardKey {
-    project: String,
-    section: String,
-    name: String,
-    version: i64,
-    sha256: String,
+enum CardKey {
+    Attachment { project: String, section: String, name: String, version: i64, sha256: String },
+    Widget { widget: String, version: i64, sha256: String },
 }
 
 /// What keeps a snapshot's file as it was: a Home attachment's snapshot held
@@ -820,6 +831,18 @@ enum Found {
     Local { file: PathBuf, name: String },
     /// One on the Agent's own machine, as its helper read it.
     Remote { bytes: Vec<u8>, name: String },
+    /// A widget version's page, as its definition holds it.
+    Widget { bytes: Vec<u8>, version: i64, key: CardKey },
+}
+
+impl Found {
+    /// What a card's snapshot of it is given again for.
+    fn card(&self) -> Option<&CardKey> {
+        match self {
+            Found::Attachment { key, .. } | Found::Widget { key, .. } => Some(key),
+            Found::Local { .. } | Found::Remote { .. } => None,
+        }
+    }
 }
 
 /// A page as Core keeps it: its file, what keeps that as it was, and what the reply says of it.
@@ -961,7 +984,9 @@ impl Previews {
                 })
                 .await??;
                 ensure!(sha == sha256, "preview_unavailable: the kept snapshot of this attachment no longer matches its SHA-256");
-                let version = Some(key.version);
+                let version = match &key {
+                    CardKey::Attachment { version, .. } | CardKey::Widget { version, .. } => Some(*version),
+                };
                 Ok(Taken { file, size, sha256: sha, name, version, card: Some(key), keep: Keep { _hold: Some(hold), _copy: None } })
             }
             Found::Local { file, name } => self.copy(data_dir, name, move |copy| {
@@ -969,6 +994,10 @@ impl Previews {
                 scan(&mut page, Some(copy), MAX_BYTES)
             }).await,
             Found::Remote { bytes, name } => self.copy(data_dir, name, move |copy| scan(&mut bytes.as_slice(), Some(copy), MAX_BYTES)).await,
+            Found::Widget { bytes, version, key } => {
+                let taken = self.copy(data_dir, WIDGET_PAGE.into(), move |copy| scan(&mut bytes.as_slice(), Some(copy), MAX_BYTES)).await?;
+                Ok(Taken { version: Some(version), card: Some(key), ..taken })
+            }
         }
     }
 
@@ -990,8 +1019,17 @@ impl Workspace {
                 ensure!(html_name(name), "preview_unsupported: only a single .html or .htm file can be previewed");
                 ensure!(*place == Place::Portal || version.is_some(), "invalid_input: a card's preview names the section version it shows");
                 let kept = crate::project_brief::attachment_file(self, project_id, section, name, *version).await?;
-                let key = CardKey { project: project_id.clone(), section: section.clone(), name: name.clone(), version: kept.version, sha256: kept.sha256.clone() };
+                let key = CardKey::Attachment { project: project_id.clone(), section: section.clone(), name: name.clone(),
+                    version: kept.version, sha256: kept.sha256.clone() };
                 Ok(Found::Attachment { file: kept.path, sha256: kept.sha256, name: name.clone(), key })
+            }
+            Source::WidgetView { widget, version } => {
+                let (id, number) = (widget.clone(), *version);
+                let page = self.stored(move |store| crate::widgets::page(&*store.db.read()?, &id, number)).await?
+                    .with_context(|| format!("preview_unsupported: version {version} of widget {widget} has no page of its own"))?;
+                let sha256 = format!("{:x}", Sha256::digest(page.as_bytes()));
+                let key = CardKey::Widget { widget: widget.clone(), version: *version, sha256 };
+                Ok(Found::Widget { bytes: page.into_bytes(), version: *version, key })
             }
             Source::Artifact { agent_id, path } => {
                 ensure!(html_name(path), "preview_unsupported: only a single .html or .htm file can be previewed");
@@ -1035,7 +1073,7 @@ impl Workspace {
                     proof_url: format!("{origin}{PHONE_PROOF}"), method: Some("POST"), port, place }
             }
         };
-        if let (Place::Card, Found::Attachment { key, .. }) = (place, &found) {
+        if let (Place::Card, Some(key)) = (place, found.card()) {
             let given = {
                 let mut kept = self.previews.kept.lock().unwrap();
                 let open = !matches!(asked.via, Via::Phone(run) if crate::remote_access::phone_previews(self) != Some(run));

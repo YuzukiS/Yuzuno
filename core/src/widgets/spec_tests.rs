@@ -107,7 +107,7 @@ fn a_definition_is_checked_whole_and_each_refusal_has_its_code() {
 
     let cases: Vec<(Value, &str)> = vec![
         (json!([1]), "spec_invalid"),
-        (with(weather(), "/spec", json!(3)), "spec_version"),
+        (with(weather(), "/spec", json!(4)), "spec_version"),
         (with(weather(), "/spec", json!("1")), "spec_version"),
         (with(weather(), "/source/type", json!("quota")), "source"),
         (with(weather(), "/source/type", json!("script")), "source"),
@@ -217,8 +217,8 @@ fn a_usage_widget_names_only_its_scopes_and_reads_no_more_often_than_the_quota_r
 #[test]
 fn only_a_whole_spec_number_above_this_cores_is_a_later_definition() {
     let later = |value: &Value| spec::parse(value).unwrap_err().is::<spec::Unsupported>();
-    for value in [with(weather(), "/spec", json!(3)), with(with(weather(), "/spec", json!(7)), "/source/type", json!("chain")),
-        json!({"spec": 3})] {
+    for value in [with(weather(), "/spec", json!(4)), with(with(weather(), "/spec", json!(7)), "/source/type", json!("chain")),
+        json!({"spec": 4})] {
         assert!(later(&value), "{value}");
         assert_eq!(code(&value), "spec_version");
     }
