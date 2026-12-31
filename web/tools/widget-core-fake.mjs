@@ -7,6 +7,22 @@ import { createHash } from "node:crypto";
 
 export const WEATHER = "weather.example.test";
 export const PRICES = "prices.example.test";
+/** The search a list the user chooses names (YN-310 PR B), on a host of its own. */
+export const PLACES = "places.example.test";
+/** A spec 3 page's HTML (spec.rs `View`): a stand-in page, never loaded here. */
+export const PAGE_HTML = '<!doctype html><html><head><meta charset="utf-8"></head><body><script>parent.postMessage({type:"yuzuno:ready"},"*")</script></body></html>';
+/** A spec 3 definition (YN-310): the places the user chooses, searched on PLACES, every place's forecast read at once on
+ * WEATHER, its page given one value of each. */
+export const pageSpec = (extra = {}) => ({
+  spec: 3, title: "Weather by place", intervalMinutes: 30, size: "large",
+  choices: { places: { search: { url: `https://${PLACES}/v1/search?name={query}&language={locale}&count=8`, each: "/results" },
+    send: { lat: { path: "/latitude", min: -90, max: 90, decimals: 2 }, lon: { path: "/longitude", min: -180, max: 180, decimals: 2 } },
+    show: { name: "/name", country: "/country" }, max: 8 } },
+  source: { type: "http", url: `https://${WEATHER}/v1/forecast?latitude={places.lat}&longitude={places.lon}&current=temperature_2m` },
+  view: { fields: { now: { each: "", take: { temp: "/current/temperature_2m" } } }, html: PAGE_HTML },
+  display: {},
+  ...extra,
+});
 
 export const weatherSpec = (extra = {}) => ({
   spec: 1, title: "Weather", intervalMinutes: 30, size: "small",
@@ -259,6 +275,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     runner: "ok",
     outputs: new Map(),
     runLimitsUnreadable: null,
+    // YN-310 PR B's: each widget's list (choices.rs `List`), its searches, and what an add's read of the new list gives.
+    lists: new Map(),
+    searches: new Map(),
+    searched: 0,
+    addRead: null,
   };
   const now = () => clock();
   const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec && !state.code);
@@ -287,6 +308,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   }
   // Whether this is the Core that reads chains (5a189c17), with all it added for them.
   const chains = () => state.specs.includes(2);
+  // A version read as a chain is: spec 2, and spec 3 on a Core that reads it (YN-310).
+  const chained = (spec) => spec?.spec === 2 || (spec?.spec === 3 && state.specs.includes(3));
   const later = (spec) => Number.isSafeInteger(spec?.spec) && spec.spec > 1;
   const specRefused = (spec) => (spec?.spec === 2 && spec && "transform" in spec && state.specs.includes(2)
     ? refused(400, "transform", "this Core runs no code on what a widget reads; this definition's transform is a later Core's")
@@ -315,7 +338,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const stored = widget.versions.find((v) => v.version === version);
     const spec = stored.spec;
     if (!reads(spec)) return { error: specRefused(spec).body.error, message: specRefused(spec).body.message };
-    if (chains() && (spec.spec === 1 || spec.spec === 2)) return chainOffer(stored);
+    if (chains() && (spec.spec === 1 || chained(spec))) return chainOffer(stored, widget.id);
     // A later format this Core reads without a source of spec 1's shape: what it reaches, as it would say.
     if (typeof spec.source?.url !== "string" && spec.source?.type !== "quota") {
       return { version, hash: stored.hash, targets: [PRICES], account: "", slots: [], requestsPerDay: 0 };
@@ -342,13 +365,17 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   const view = ({ slot, host, keyVersion, setAt }) => ({ slot, host, keyVersion, setAt });
 
   /** authorize.rs `offered`, as 5a189c17 has it. */
-  function chainOffer(stored) {
+  function chainOffer(stored, widgetId) {
     const spec = stored.spec;
+    // YN-310: a page (spec.rs `View::offered`) and the list the user chooses (authorize.rs `offered_choices`), in its digest.
+    const page = spec.view ? { sha256: codeDigest(spec.view.html), bytes: codeBytes(spec.view.html), fields: spec.view.fields } : null;
+    const listed = spec.choices ? offeredChoices(spec, widgetId) : null;
     // PR 2-4: the code's language, digest, bytes and fields, digested with the reads, so a byte of code is another offer.
     const code = state.code && runsCode(spec) ? spec.transform : null;
     const transform = code ? { sha256: codeDigest(code.code), bytes: codeBytes(code.code), fields: Object.keys(code.fields).sort(), code: code.code } : null;
     const flowDigest = (targets, account, steps) => digest({ targets, account, steps,
-      transform: code ? { lang: code.lang, sha256: transform.sha256, bytes: transform.bytes, fields: code.fields } : null });
+      transform: code ? { lang: code.lang, sha256: transform.sha256, bytes: transform.bytes, fields: code.fields } : null,
+      ...(page ? { view: page } : {}), ...(listed ? { choices: listed } : {}) });
     if (spec.source.type === "quota") {
       if (!state.usage.read) return { error: "quota_unread", message: "quota_unread: claude-swap's accounts have not been read yet; try the widget first" };
       const accounts = state.usage.accounts.filter((a) => spec.source.show.includes(a.scope));
@@ -376,7 +403,68 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const steps = planned.map((read) => stepView(read, spec.inputs));
     const requests = requestsOf(spec.intervalMinutes, planned);
     return { version: stored.version, hash: stored.hash, targets, account, slots: views, requestsPerDay: requests.scheduledMax, steps, requests,
-      transform, flowDigest: flowDigest(targets, account, steps) };
+      transform, ...(page ? { view: page } : {}), ...(listed ? { choices: listed } : {}), flowDigest: flowDigest(targets, account, steps) };
+  }
+  /** choices.rs `target`: where the list's numbers go, each query parameter with the number it takes. */
+  function targetOf(spec, name) {
+    const source = readsOf(spec).at(-1).template;
+    return { host: source.host, path: source.path, params: source.parts.filter((part) => part.step === name).map((part) => [part.param, part.field]) };
+  }
+  /** choices.rs `use_of`. */
+  const useOf = (spec, name) => digest({ target: targetOf(spec, name), send: spec.choices[name].send });
+  const listOf = (widgetId) => state.lists.get(widgetId) ?? { revision: 0, usedFor: "", items: [], default: null };
+  const listView = (list, max) => ({ revision: list.revision, items: list.items.map(({ id, show }) => ({ id, show })), default: list.default, max });
+  const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
+  /** authorize.rs `offered_choices`. */
+  function offeredChoices(spec, widgetId) {
+    const [name, choice] = Object.entries(spec.choices)[0];
+    const list = listOf(widgetId);
+    const search = template(choice.search.url, true);
+    const use = useOf(spec, name);
+    return { [name]: {
+      search: { host: search.host, path: search.path, sends: stepView({ template: search, keep: {}, slots: [] }, {}).sends },
+      target: targetOf(spec, name), send: choice.send, max: choice.max,
+      items: list.items.map((item) => ({ id: item.id, show: item.show,
+        send: Object.fromEntries(Object.entries(choice.send).map(([field, sent]) => [field, field in item.send ? round(item.send[field], sent.decimals) : null])) })),
+      use, confirmed: list.items.length === 0 || list.usedFor === use,
+      complete: list.items.every((item) => Object.keys(choice.send).every((field) => field in item.send)) } };
+  }
+  /** chain.rs `Origin::Choice`: each item's number, in order, joined by commas, with its decimals. */
+  function chosenValues(spec, widgetId) {
+    if (!spec.choices) return {};
+    const [name, choice] = Object.entries(spec.choices)[0];
+    const items = listOf(widgetId).items;
+    return Object.fromEntries(Object.entries(choice.send).map(([field, sent]) =>
+      [`${name}.${field}`, items.map((item) => round(item.send[field], sent.decimals).toFixed(sent.decimals)).join(",")]));
+  }
+  /** view.rs `snapshot`: each field's values, one item of each for each place read, and the places it read. */
+  function viewOf(spec, answer, widgetId) {
+    const name = spec.choices ? Object.keys(spec.choices)[0] : null;
+    const ids = name ? listOf(widgetId).items.map((item) => item.id) : null;
+    const data = {};
+    for (const [field, shown] of Object.entries(spec.view.fields)) {
+      if (shown.path !== undefined) {
+        const value = pointer(answer, shown.path);
+        if (value === undefined) return { error: "view_missing" };
+        data[field] = value;
+        continue;
+      }
+      const at = shown.each === "" ? answer : pointer(answer, shown.each);
+      if (at === undefined) return { error: "view_missing" };
+      const list = Array.isArray(at) ? at : [at];
+      data[field] = list.map((item) => Object.fromEntries(Object.entries(shown.take).map(([key, path]) => [key, pointer(item, path) ?? null])));
+      if (ids && data[field].length !== ids.length) return { error: "view_items" };
+    }
+    return { body: { view: data, ...(name ? { chosen: { [name]: ids } } : {}) } };
+  }
+  /** choices.rs `shown`: `body`'s values of the places `list` still holds, in the list's order, or null for none. */
+  function shownOf(body, name, list) {
+    const read = body?.chosen?.[name];
+    if (!Array.isArray(read)) return null;
+    const at = list.items.map((item) => read.indexOf(item.id)).filter((i) => i >= 0);
+    if (!at.length) return null;
+    const view = Object.fromEntries(Object.entries(body.view ?? {}).map(([field, values]) => [field, at.map((i) => values[i]).filter((v) => v !== undefined)]));
+    return { view, chosen: { [name]: at.map((i) => read[i]) } };
   }
   const scopeOf = (made) => JSON.stringify([made.hash, made.targets, made.account, made.flowDigest]);
   const offerChanged = (made, id, v, what) => ({ status: 409, body: { error: "offer_changed",
@@ -412,7 +500,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const last = planned[planned.length - 1];
     const limits = runLimits();
     if (planned.length > limits.maxSteps) return { ok: false, error: "steps" };
-    const kept = {};
+    const kept = chosenValues(spec, widget.id);
     const steps = [];
     const asked = scopeOf(made);
     for (const [i, read] of planned.entries()) {
@@ -451,7 +539,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         return { ...base, snapshot: fromOutput(out.output ?? out).body, output: out.output ?? out };
       }
       if (read === last) {
-        const out = mapped(spec, answer.json);
+        const out = spec.view ? viewOf(spec, answer.json, widget.id) : mapped(spec, answer.json);
         return { ok: true, observedAt: at(now()), answer: answer.json, ...(out.body ? { snapshot: out.body } : { error: out.error }),
           ...(steps.length ? { steps } : {}) };
       }
@@ -467,7 +555,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const planned = readsOf(spec);
     const last = planned[planned.length - 1];
     if (planned.length > runLimits().maxSteps) return { fail: "steps" };
-    const kept = {};
+    const kept = chosenValues(spec, widget.id);
     for (const read of planned) {
       const cacheKey = `${widget.id}#${widget.enabled.version}#${read.id}`;
       const cached = state.kept.get(cacheKey);
@@ -514,9 +602,17 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const running = widget.enabled ? widget.versions.find((v) => v.version === widget.enabled.version) : latest;
       const pending = !widget.enabled || latest.version > widget.enabled.version ? latest : null;
       const { versions: _versions, ...rest } = widget;
-      return { ...rest, title: running.spec.title, size: running.spec.size, intervalMinutes: running.spec.intervalMinutes,
+      // routes.rs `view` (YN-310): the version shown's page, and its list, never what an item sends.
+      const page = running.spec.view && state.specs.includes(3)
+        ? { version: running.version, sha256: codeDigest(running.spec.view.html), bytes: codeBytes(running.spec.view.html) } : null;
+      const entry = running.spec.choices && state.specs.includes(3) ? Object.entries(running.spec.choices)[0] : null;
+      const choices = entry ? { ...listView(listOf(widget.id), entry[1].max), name: entry[0],
+        confirmed: listOf(widget.id).items.length === 0 || listOf(widget.id).usedFor === useOf(running.spec, entry[0]) } : null;
+      // choices.rs `shown`: only the data of places the list still holds, in its order; none of them, no snapshot.
+      const body = widget.snapshot && entry ? shownOf(widget.snapshot.body, entry[0], listOf(widget.id)) : widget.snapshot?.body;
+      return { ...rest, page, choices, title: running.spec.title, size: running.spec.size, intervalMinutes: running.spec.intervalMinutes,
         latestVersion: latest.version, draft: pending && { version: pending.version, hash: pending.hash, author: pending.author, createdAt: pending.createdAt },
-        snapshot: widget.snapshot && { ...widget.snapshot, stale: stale(running.spec, widget.snapshot.observedAt) } };
+        snapshot: widget.snapshot && body ? { ...widget.snapshot, body, stale: stale(running.spec, widget.snapshot.observedAt) } : null };
     });
   }
 
@@ -566,7 +662,12 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       state.announced++;
       return runId;
     }
-    const answer = chains() && spec.spec === 2 && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
+    if (spec.choices && listOf(widget.id).items.length === 0) {
+      // schedule.rs `tick`: an empty list is read no more until a place is added; nothing was sent.
+      widget.nextDue = at(now() + spec.intervalMinutes * 60_000);
+      return null;
+    }
+    const answer = chains() && chained(spec) && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
     const observedAt = at(now());
     let body = answer.usage;
     let error = answer.fail ?? null;
@@ -585,6 +686,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
           widget.history = [...widget.history, { slot: runId, observedAt, value: shown.point }].slice(-state.limits.historyPoints);
         }
       }
+    } else if (answer.json && spec.view) {
+      const out = viewOf(spec, answer.json, widget.id);
+      body = out.body;
+      error = out.error ?? null;
     } else if (answer.json) {
       const out = mapped(spec, answer.json, widget.snapshot?.body);
       body = out.body;
@@ -722,9 +827,9 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       // schedule.rs `trial`: the definition is read before the cooldown; a later one asks for its scope (§5.2).
       if (!reads(stored.spec)) return specRefused(stored.spec);
       let made = null;
-      if (chains() && stored.spec.spec === 2) {
+      if (chains() && chained(stored.spec)) {
         // authorize.rs `asked`: the offer the page shows, every field but `runCode`, none unknown; the offer now.
-        const fields = ["hash", "targets", "account", "flowDigest", "runCode"];
+        const fields = ["hash", "targets", "account", "flowDigest", "runCode", ...(stored.spec.spec === 3 ? ["sendChoices"] : [])];
         const badCode = state.code && body?.runCode != null
           && (typeof body.runCode !== "object" || Object.keys(body.runCode).join(",") !== "sha256" || typeof body.runCode.sha256 !== "string");
         if (body && typeof body === "object" && (!Object.keys(body).every((name) => fields.includes(name)) || badCode)) {
@@ -736,6 +841,13 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         made = offer(widget, stored.version);
         if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
         if (!state.code && (scopeOf(made) !== scopeOf(body) || body.runCode !== undefined)) return offerChanged(made, id, v, "the page showed");
+        // YN-310: the list the user chooses, one item at least, sent only for the use it was, or is now, confirmed for.
+        const list = made.choices ? Object.values(made.choices)[0] : null;
+        if (!list && body.sendChoices !== undefined) return offerChanged(made, id, v, "the page showed");
+        if (list && body.sendChoices !== undefined && body.sendChoices?.use !== list.use) return offerChanged(made, id, v, "the page showed");
+        if (list && !list.items.length) return refused(409, "choices_empty", `version ${v} of widget ${id} reads the list the user chooses, which is empty: pick a first place in its trial; nothing was sent`);
+        if (list && !list.complete) return refused(409, "choices_incomplete", `version ${v} of widget ${id} sends a number of each place that its places were not picked with`);
+        if (list && !list.confirmed && body.sendChoices === undefined) return refused(409, "choices_not_confirmed", `version ${v} of widget ${id} sends the list's places otherwise than they were confirmed for`);
         if (state.code) {
           // authorize.rs `asked`, then schedule.rs `trial` steps 4–5: the offer, the capability, the code confirmed.
           if (scopeOf(made) !== scopeOf(body) || (!runsCode(stored.spec) && body.runCode != null)) return offerChanged(made, id, v, "the page showed");
@@ -768,7 +880,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         if (after.error || scopeOf(after) !== scopeOf(made)) out.stale = true;
         if (out.ok && !out.error && !out.stale) {
           const trialId = `t-${digest({ n: ++state.issued, key }).slice(0, 32)}`;
-          state.trialIds.set(trialId, { scope: JSON.stringify([id, scopeOf(made)]), at: now(), used: false });
+          state.trialIds.set(trialId, { scope: JSON.stringify([id, scopeOf(made)]), at: now(), used: false,
+            use: made.choices ? Object.values(made.choices)[0].use : null });
           out.trialId = trialId;
         }
         return { body: out };
@@ -822,7 +935,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const stored = widget?.versions.find((x) => x.version === body.version);
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${body.version}`);
       if (!reads(stored.spec)) return specRefused(stored.spec);
-      if (later(stored.spec) && !(chains() && stored.spec.spec === 2)) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
+      if (later(stored.spec) && !(chains() && chained(stored.spec))) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
       const forced = refusal("enable");
       if (forced) return forced;
       if (stored.spec.intervalMinutes < state.limits.minIntervalMinutes) {
@@ -837,10 +950,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         return refused(409, "offer_changed", `what version ${body.version} of widget ${id} would read with changed; read its offer again`);
       }
       let claimed = null;
-      if (chains() && stored.spec.spec !== 2 && body.flowDigest !== undefined && body.flowDigest !== made.flowDigest) {
+      if (chains() && !chained(stored.spec) && body.flowDigest !== undefined && body.flowDigest !== made.flowDigest) {
         return offerChanged(made, id, body.version, "the page showed");
       }
-      if (chains() && stored.spec.spec === 2) {
+      if (chains() && chained(stored.spec)) {
         // authorize.rs `enable`: the digest drawn, and the ID of a trial of this very offer, taken once.
         if (!body.flowDigest || !body.trialId) {
           return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot enable it. Reload Home`);
@@ -857,6 +970,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         claimed = tried;
       }
       if (claimed) claimed.used = true;
+      if (claimed?.use && state.lists.has(id)) state.lists.get(id).usedFor = claimed.use;
       widget.enabled = { version: body.version, hash: body.hash, targets: body.targets, account: body.account, grantedAt: at(now()) };
       Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, lastError: null, retryAt: null,
         nextDue: at(now() + stored.spec.intervalMinutes * 60_000) });
@@ -905,6 +1019,106 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         return refused(429, "rate_limited", `widget ${id} is not read again before ${widget.retryAt}; a refresh does not go before it`);
       }
       return { body: { runId: run(widget, "manual"), how: "started" } };
+    }],
+    // choices.rs (YN-310 PR B): the user's search, an add as confirmed, and removing, ordering and the default.
+    ["POST", /^\/widgets\/([^/]+)\/choices\/([^/]+)\/search$/, ([id, name], body) => {
+      const widget = state.widgets.get(id);
+      const stored = widget?.versions.find((x) => x.version === body?.version);
+      if (!stored) return refused(404, "not_found", `widget ${id} has no version ${body?.version}`);
+      const choice = stored.spec.choices?.[name];
+      if (!choice) return refused(404, "not_found", `version ${body.version} of widget ${id} has no list ${name}`);
+      const query = String(body.query ?? "").trim();
+      if (!query || query.length > 64) return refused(400, "invalid_input", "a search is 1 to 64 characters, with no control characters");
+      const search = template(choice.search.url, true);
+      state.reads.push({ host: search.host, path: search.path, query: `name=${encodeURIComponent(query)}&language=${body.locale ?? "en"}`, headers: [] });
+      const answer = state.sources.get(`${search.host}${search.path}`) ?? { fail: "connect" };
+      if (answer.fail) return refused(502, answer.fail, "the search could not be read");
+      const found = pointer(answer.json, choice.search.each) ?? [];
+      const candidates = [];
+      for (const item of Array.isArray(found) ? found : []) {
+        const send = {};
+        let fits = true;
+        for (const [field, sent] of Object.entries(choice.send)) {
+          const value = pointer(item, sent.path);
+          if (typeof value !== "number" || value < sent.min || value > sent.max) fits = false;
+          else send[field] = round(value, sent.decimals);
+        }
+        if (!fits) continue;
+        candidates.push({ send, show: Object.fromEntries(Object.entries(choice.show).map(([field, path]) => [field, typeof pointer(item, path) === "string" ? pointer(item, path) : null])) });
+      }
+      const searchId = `s-${++state.searched}`;
+      const target = targetOf(stored.spec, name);
+      state.searches.set(searchId, { widget: id, version: stored.version, name, candidates, target, used: false, busy: false });
+      return { body: { search: searchId, expiresAt: at(now() + 600_000), candidates, target, intervalMinutes: stored.spec.intervalMinutes } };
+    }],
+    ["POST", /^\/widgets\/([^/]+)\/choices\/([^/]+)\/items$/, ([id, name], body) => {
+      const widget = state.widgets.get(id);
+      const stored = widget?.versions.find((x) => x.version === body?.version);
+      if (!stored?.spec.choices?.[name]) return refused(404, "not_found", `version ${body?.version} of widget ${id} has no list ${name}`);
+      const choice = stored.spec.choices[name];
+      if (widget.enabled && widget.enabled.version !== stored.version) return refused(409, "version_conflict", `widget ${id} reads version ${widget.enabled.version}`);
+      if (widget.enabled && widget.state !== "active") return refused(409, "not_active", `widget ${id} is paused`);
+      const kept = listOf(id);
+      const use = useOf(stored.spec, name);
+      if (kept.items.length && kept.usedFor !== use) return refused(409, "choices_unconfirmed", `widget ${id}'s list was confirmed for another version's use`);
+      if (kept.items.length >= choice.max) return refused(409, "limit", `list ${name} holds ${choice.max} places at most`);
+      const found = state.searches.get(body.search);
+      if (!found) return refused(409, "search_missing", `no search ${body.search}`);
+      if (found.widget !== id || found.version !== stored.version || found.name !== name) return refused(409, "search_other", "another widget, version or list");
+      if (found.used) return refused(409, "search_used", "added already");
+      if (found.busy) return refused(409, "search_busy", "being added now");
+      const candidate = found.candidates[body.candidate];
+      if (!candidate) return refused(409, "candidate_missing", `search ${body.search} found ${found.candidates.length} places`);
+      if (JSON.stringify(candidate.send) !== JSON.stringify(body.send) || JSON.stringify(candidate.show) !== JSON.stringify(body.show)) {
+        return refused(409, "candidate_changed", "not what the search found: nothing was added or read");
+      }
+      if (JSON.stringify(found.target) !== JSON.stringify(body.target)) return refused(409, "target_changed", "not as the page showed");
+      const item = { id: `c-${digest({ n: state.searched, s: body.search, c: body.candidate }).slice(0, 12)}`, send: candidate.send, show: candidate.show };
+      const next = { ...kept, revision: kept.revision + 1, usedFor: use, items: [...kept.items, item] };
+      const unchanged = (error, retryAt) => ({ body: { added: false, error, ...(retryAt ? { retryAt } : {}), list: listView(kept, choice.max) } });
+      if (!widget.enabled) {
+        state.lists.set(id, next);
+        found.used = true;
+        state.announced++;
+        return { body: { added: true, item: item.id, list: listView(next, choice.max) } };
+      }
+      // Once enabled: the new list read once, kept only with that read (choices.rs `add`); a failure changes nothing.
+      const outcome = typeof state.addRead === "function" ? state.addRead(next) : state.addRead;
+      if (outcome?.error) return unchanged(outcome.error, outcome.retryAt);
+      state.lists.set(id, next);
+      found.used = true;
+      const observedAt = at(now());
+      const forecast = outcome?.answer ?? next.items.map((_, i) => ({ current: { temperature_2m: 10 + i } }));
+      const view = viewOf(stored.spec, forecast.length === 1 ? forecast[0] : forecast, id);
+      if (view.body) widget.snapshot = { observedAt, body: view.body, runId: `add-${state.searched}` };
+      state.announced++;
+      return { body: { added: true, item: item.id, list: listView(next, choice.max) } };
+    }],
+    ["POST", /^\/widgets\/([^/]+)\/choices\/([^/]+)\/(remove|order|default)$/, ([id, name, what], body) => {
+      const widget = state.widgets.get(id);
+      const kept = state.lists.get(id);
+      if (!widget || !kept) return refused(404, "not_found", `widget ${id} has no list ${name} kept`);
+      const shown = widget.enabled?.version ?? widget.versions.length;
+      const max = widget.versions.find((x) => x.version === shown)?.spec.choices?.[name]?.max ?? 8;
+      let next;
+      if (what === "remove") {
+        if (!kept.items.some((item) => item.id === body.item)) return refused(404, "not_found", `the list has no item ${body.item}`);
+        next = { ...kept, items: kept.items.filter((item) => item.id !== body.item), default: kept.default === body.item ? null : kept.default };
+      } else if (what === "order") {
+        const items = body.items.map((itemId) => kept.items.find((item) => item.id === itemId));
+        if (items.some((item) => !item) || new Set(body.items).size !== kept.items.length || items.length !== kept.items.length) {
+          return refused(409, "choices_changed", "an order names each item of the list once");
+        }
+        next = { ...kept, items };
+      } else {
+        if (body.item !== null && !kept.items.some((item) => item.id === body.item)) return refused(404, "not_found", `the list has no item ${body.item}`);
+        next = { ...kept, default: body.item };
+      }
+      next.revision = kept.revision + 1;
+      state.lists.set(id, next);
+      if (!next.items.length) widget.snapshot = null;
+      state.announced++;
+      return { body: { list: listView(next, max) } };
     }],
     ["DELETE", /^\/widgets\/([^/]+)$/, ([id]) => {
       const deleted = state.widgets.delete(id);

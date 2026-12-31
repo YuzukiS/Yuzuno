@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { JSDOM, VirtualConsole } from "jsdom";
-import { CODE_TEXT, PRICES, WEATHER, chainSpec, codeBytes, codeDigest, codeSpec, priceSpec, unknownSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
+import { CODE_TEXT, PLACES, PRICES, WEATHER, chainSpec, codeBytes, codeDigest, codeSpec, pageSpec, priceSpec, unknownSpec, usageSpec, weatherSpec, widgetCore } from "./widget-core-fake.mjs";
 
 // Home's background widgets (YN-296, design §9, 10, 12–15): the real Home and
 // Settings → Home widgets, with a stand-in Core answering the widget routes as
@@ -76,8 +76,10 @@ const panel = () => ({
   brief: { version: 1, history: [], sections: [] },
 });
 
-/** A page of the bundle over `core` (widgetCore), or over an old Core with no widget routes. */
-function mount(core, { old = false, language } = {}) {
+/** A page of the bundle over `core` (widgetCore), or over an old Core with no widget routes. With `previews` (an
+ * array, kept with each body asked), Core keeps a widget's page for cards and this browser proves it reaches it, as
+ * previews.rs and the Portal answer them; without, Home's previews are of no use here and a page isn't shown. */
+function mount(core, { old = false, language, previews } = {}) {
   const errors = [];
   const requests = [];
   const holds = [];
@@ -123,6 +125,16 @@ function mount(core, { old = false, language } = {}) {
     if (where === "/api/brief-refreshes") return reply(200, { limits: { version: 1, minHours: 1, maxActive: 10, pauseAfterFailures: 3, ranges: {} },
       total: { cards: 0, active: 0, weeklyRuns: 0 }, items: [] });
     if (where === "/api/machine-load") return reply(404, { error: "not_found", message: "not_found: none" });
+    if (previews && where === "/api/previews" && method === "POST") {
+      previews.push(body);
+      const token = `${body.widget}-${body.version}`;
+      return reply(200, { name: "page.html", size: 2048, sha256: "a".repeat(64), takenAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 3_600_000).toISOString(), version: body.version, port: 47390,
+        url: `http://127.0.0.1:47390/v/tok-${token}`, place: "card", reused: false,
+        proof: { challenge: `c-${token}`, answer: `a-${token}`, url: `http://127.0.0.1:47390/.well-known/yuzuno-preview/c-${token}` } });
+    }
+    const proof = previews && /^http:\/\/127\.0\.0\.1:47390\/\.well-known\/yuzuno-preview\/c-([\w-]+)$/.exec(where);
+    if (proof) return reply(200, `a-${proof[1]}`);
     return reply(200, { repositories: [], links: [] });
   };
   window.eval(bundle);
@@ -863,7 +875,7 @@ async function pressEveryWay(page, button) {
   await tick(40);
 }
 const CORE_BEHIND = /This Core can't read this version's definition \(format 2\)\. Update Core, or ask the Agent for a version this Core reads\./;
-const PAGE_BEHIND = /This version's definition is in format 3, which this page doesn't know yet\. Refresh the page\./;
+const PAGE_BEHIND = /This version's definition is in format 4, which this page doesn't know yet\. Refresh the page\./;
 // The line under the review's title: what can be done with the version here.
 const INTRO = /^Check what it reads, where it sends it and how often\. Try it once; then enable this exact version\.$/;
 const INTRO_CORE = /^This version can't be tried or enabled with this Core; only its definition can be read here\.$/;
@@ -915,17 +927,18 @@ test("W0 · a later format on this Core: the review says Core can't read it, and
 });
 
 test("W0 · a later format a newer Core reads: the review asks to refresh the page, its card keeps working as Core runs it", async (t) => {
-  // Since 2-1w this page reads spec 2: a later format is one past it, here a spec 3 a newer Core would read.
-  const core = widgetCore({ specs: [1, 2, 3, 7] });
+  // Since 2-1w this page reads spec 2, and since YN-310 spec 3: a later format is one past it, here a spec 4 a newer
+  // Core would read.
+  const core = widgetCore({ specs: [1, 2, 3, 4, 7] });
   sources(core);
   // Enabled from a newer page, as this Core asks of a later format.
-  core.draft("city", chainSpec({ spec: 3 }));
+  core.draft("city", chainSpec({ spec: 4 }));
   core.run(core.enabledByNewer("city", 1));
   // Two Core runs with snapshots of its own: a later definition without `display`, its credit where spec 1 has it;
   // and one of a format no Core has yet, without source or display, with parts this page never saw.
   const snapshot = (value) => ({ observedAt: new Date().toISOString(), runId: "run-x",
     body: { root: "r", elements: { r: { type: "Group", props: {}, children: ["m"] }, m: { type: "Metrics", props: { items: [{ label: "Now", value, unit: "°C" }] } } } } });
-  core.draft("credit", chainSpec({ spec: 3, title: "Credited", display: undefined }));
+  core.draft("credit", chainSpec({ spec: 4, title: "Credited", display: undefined }));
   core.enabledByNewer("credit", 1).snapshot = snapshot(3.2);
   core.draft("odd", unknownSpec());
   core.enabledByNewer("odd", 1).snapshot = snapshot(4.4);
@@ -1172,7 +1185,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   const core = widgetCore();
   sources(core);
   core.draft("city", chainSpec({ title: "按城市查天气" }));
-  core.draft("newer", chainSpec({ spec: 3, title: "更新的" }));
+  core.draft("newer", chainSpec({ spec: 4, title: "更新的" }));
   core.draft("plain", weatherSpec({ title: "普通" }));
   core.draft("later", weatherSpec({ title: "稍后" }));
   core.run(enableNow(core, "later"));
@@ -1196,8 +1209,8 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   assert.ok(page.button("试读一次", dialog).disabled && page.button("启用版本 1", dialog).disabled);
   page.button("关闭", dialog.querySelector(".modal-actions")).click();
   await until(() => !page.dialog(), "closed", page);
-  // A newer Core: spec 2 this page reads (2-1w), spec 3 it doesn't.
-  core.state.specs = [1, 2, 3];
+  // A newer Core: spec 2 this page reads (2-1w), spec 4 it doesn't.
+  core.state.specs = [1, 2, 3, 4];
   page.window.renderHome({ widgetsRevision: 1 });
   await tick(80);
   page.button("审阅", page.card("city")).click();
@@ -1208,7 +1221,7 @@ test("W0 · in Chinese, which side is behind is said the same", async (t) => {
   await until(() => !page.dialog(), "closed", page);
   page.button("审阅", page.card("newer")).click();
   const newer = await until(() => page.dialog()?.querySelector('.home-bg-format[data-side="page"]') && page.dialog(), "the review on a newer Core", page);
-  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 3，这个页面还不认识。请刷新页面。/);
+  assert.match(words(newer.querySelector(".home-bg-format")), /这个版本的定义是格式 4，这个页面还不认识。请刷新页面。/);
   assert.match(described(page, newer), /^这个页面还不能审阅这个版本，所以这里不能试读或启用它。$/);
   assert.doesNotMatch(words(newer), /先试读一次|升级 Core|Agent 生成/);
   assert.deepEqual(triesAndEnables(page), []);
@@ -2504,5 +2517,289 @@ test("R-114 · W7 · in Chinese: the code, why it can't run, both buttons, a fai
   const shut = await until(() => page.dialog()?.querySelector(".home-bg-gate") && page.dialog(), "the gate", page);
   assert.match(words(shut.querySelector(".home-bg-gate")), /^这个平台还不能运行代码。可以在这里查看；在 Core 版本开放之前，不能试读、启用或恢复。$/);
   assert.match(described(page, shut), /^这个版本要对读到的数据运行代码。/);
+  assert.deepEqual(page.errors, []);
+});
+
+// YN-310: a widget with a page of its own and the places the user chooses (spec 3). The user alone searches, confirms
+// what a place sends, where and how often, and adds it; a draft's first place is picked in its review before its trial;
+// a version that sends the places otherwise is tried only as its trial confirms that use; a place added to an enabled
+// widget is read first, and a failure keeps the list and says when to retry. The page's frame is never loaded here.
+const placeSources = (core) => {
+  core.state.sources.set(`${PLACES}/v1/search`, { json: { results: [
+    { name: "Exampletown", country: "Exampleland", latitude: 52.5213, longitude: 13.4089 },
+    { name: "Sampleville", country: null, latitude: 48.857, longitude: 2.352 },
+    { name: "Nowhere", country: "Out of range", latitude: 123, longitude: 0 },
+  ] } });
+  core.state.sources.set(`${WEATHER}/v1/forecast`, { json: { latitude: 52.52, longitude: 13.41, current: { temperature_2m: 6.5 } } });
+};
+function typeInto(page, input, value) {
+  Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, "value").set.call(input, value);
+  input.dispatchEvent(new page.window.Event("input", { bubbles: true }));
+}
+/** Searches `query` in the list's panel inside `within`, and opens the confirmation of the candidate named `name`. */
+async function pickPlace(page, within, query, name) {
+  const input = await until(() => within.querySelector(".home-bg-choice-search input"), "the search field", page);
+  typeInto(page, input, query);
+  await tick(20);
+  page.button("Search", within).click();
+  const pick = await until(() => page.button(`Choose ${name}`, within), `the candidate ${name}`, page);
+  pick.click();
+  return until(() => within.querySelector(".home-bg-choice-confirm"), "the confirmation", page);
+}
+/** A widget of `pageSpec()` enabled with one place, through Core's routes as the user's page would. */
+function enabledPlaces(core, id = "multi") {
+  core.draft(id, pageSpec());
+  const found = core.handle("POST", `/widgets/${id}/choices/places/search`, { version: 1, query: "Example", locale: "en" }).body;
+  const added = core.handle("POST", `/widgets/${id}/choices/places/items`, { search: found.search, candidate: 0, version: 1,
+    send: found.candidates[0].send, show: found.candidates[0].show, target: found.target });
+  assert.equal(added.body.added, true, JSON.stringify(added.body));
+  const offer = core.handle("GET", `/widgets/${id}/versions/1`).body.offer;
+  const trial = core.handle("POST", `/widgets/${id}/versions/1/trial`, { hash: offer.hash, targets: offer.targets, account: offer.account,
+    flowDigest: offer.flowDigest }).body;
+  assert.ok(trial.trialId, JSON.stringify(trial));
+  const enabled = core.handle("POST", `/widgets/${id}/enable`, { version: 1, hash: offer.hash, targets: offer.targets, account: offer.account,
+    flowDigest: offer.flowDigest, trialId: trial.trialId });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  core.state.trials.clear();
+  return core.state.widgets.get(id);
+}
+
+test("YN-310 · a draft's first place is searched, confirmed as sent and added in its review; only then is it tried and enabled", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.draft("multi", pageSpec());
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("multi"), "the draft", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-page-offer") && page.dialog(), "the review", page);
+  const offered = dialog.querySelector(".home-bg-page-offer");
+  assert.match(words(offered), /Its own page · \d[\d,]* bytes · sha256 [0-9a-f]{8}/);
+  assert.match(words(offered), /Its page of its own sees the public names of the places you choose and the values it shows\. Home keeps it in a sandbox, but can't promise it has no network at all\./);
+  assert.match(words(offered), /Places it reads \(places\)/);
+  assert.match(words(offered), /Each read sends your places' numbers to weather\.example\.test\/v1\/forecast only:/);
+  assert.match(words(offered), /Pick a first place before trying it: only places you confirm here are sent\./);
+  assert.match(words(offered), /What you type goes to places\.example\.test only, with no key\./);
+  // An empty list is not tried, however Try is pressed.
+  const tryButton = () => dialog.querySelector(".modal-actions .secondary-button");
+  assert.ok(tryButton().disabled);
+  await pressEveryWay(page, tryButton());
+  assert.deepEqual(triesAndEnables(page), []);
+
+  const confirm = await pickPlace(page, offered, "Example", "Exampletown");
+  const searched = page.sent("POST", "/api/widgets/multi/choices/places/search");
+  assert.deepEqual(searched.map((r) => r.body), [{ version: 1, query: "Example", locale: "en" }]);
+  assert.equal(page.button("Choose Nowhere", offered), undefined, "a candidate out of range is not offered");
+  // What adding it sends, and how often, before anything is added; the page sees its name, never these numbers.
+  const lines = [...confirm.querySelectorAll(":scope > p")].map(words);
+  assert.deepEqual(lines, [
+    "Add Exampletown?",
+    "Exampleland",
+    "Core sends these numbers of it to weather.example.test/v1/forecast, and nothing else of it:",
+    "Every 30 min, once enabled. It goes into the draft's list now; nothing is read until you try it.",
+    "Its page sees the place's public name and the data it shows, never the numbers above. Home keeps it in a sandbox, but can't promise it has no network at all.",
+  ]);
+  assert.deepEqual([...confirm.querySelectorAll("code")].map(words), ["latitude=52.52", "longitude=13.41"]);
+  assert.deepEqual(core.state.reads.filter((r) => r.host === WEATHER), [], "nothing read from the source yet");
+  // Two presses before the page draws the first: one add.
+  const add = page.button("Confirm and add", confirm);
+  add.click();
+  add.click();
+  await until(() => /Added Exampletown\./.test(words(page.dialog())), "added", page);
+  const adds = page.sent("POST", "/api/widgets/multi/choices/places/items");
+  assert.equal(adds.length, 1);
+  assert.deepEqual(Object.keys(adds[0].body).sort(), ["candidate", "search", "send", "show", "target", "version"]);
+  assert.deepEqual(adds[0].body.send, { lat: 52.52, lon: 13.41 });
+  assert.deepEqual(adds[0].body.target, { host: WEATHER, path: "/v1/forecast", params: [["latitude", "lat"], ["longitude", "lon"]] });
+  assert.deepEqual(core.state.reads.filter((r) => r.host === WEATHER), [], "a draft's place is kept for its trial and reads nothing");
+
+  // Read again with its place: what each read sends, and Try.
+  const ready = await until(() => page.dialog()?.querySelector(".home-bg-choice-sends li") && !tryButton()?.disabled && page.dialog(), "the version with its place", page);
+  assert.match(words(ready.querySelector(".home-bg-page-offer .home-bg-choice-sends")), /^Exampletown: latitude=52\.52, longitude=13\.41$/);
+  assert.doesNotMatch(words(ready), /otherwise than you confirmed/);
+  tryButton().click();
+  await until(() => page.dialog()?.querySelector(".home-bg-trial-view .home-bg-page"), "the trial in its page", page);
+  const trials = triesAndEnables(page);
+  assert.equal(trials.length, 1);
+  assert.equal(trials[0].body.sendChoices, undefined, "a list confirmed for this use is tried as it is");
+  assert.deepEqual(core.state.reads.filter((r) => r.host === WEATHER).map((r) => r.query), ["latitude=52.52&longitude=13.41&current=temperature_2m"]);
+  // The trial's page, where it can't be shown here, names its places.
+  await until(() => /Places: Exampletown/.test(words(page.dialog().querySelector(".home-bg-trial-view"))), "the trial's places", page);
+  const enable = await until(() => { const b = page.dialog().querySelector(".modal-actions .primary-button"); return b && !b.disabled && b; }, "Enable", page);
+  enable.click();
+  await until(() => !page.dialog(), "enabled and closed", page);
+  const enabled = triesAndEnables(page).at(-1);
+  assert.deepEqual(Object.keys(enabled.body).sort(), ["account", "flowDigest", "hash", "targets", "trialId", "version"]);
+  assert.equal(core.state.widgets.get("multi").state, "active");
+  // On the card: its page, here shown as its places' names, and Places in More.
+  await until(() => /Places: Exampletown/.test(words(page.card("multi"))), "the card's places", page);
+  assert.equal(page.card("multi").querySelector(".home-bg-data .brief-chart, .home-bg-data [data-metrics]"), null);
+  assert.deepEqual(page.errors, []);
+});
+
+test("YN-310 · places confirmed for another use are tried only as the trial confirms this one, and enabling keeps them for it", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.draft("multi", pageSpec());
+  core.state.lists.set("multi", { revision: 1, usedFor: "an-older-use", default: null,
+    items: [{ id: "c-a", send: { lat: 52.52, lon: 13.41 }, show: { name: "Exampletown", country: "Exampleland" } }] });
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review", await until(() => page.card("multi"), "the draft", page)).click();
+  const dialog = await until(() => page.dialog()?.querySelector(".home-bg-page-offer .home-bg-choice-sends li") && page.dialog(), "the review", page);
+  assert.match(words(dialog.querySelector(".home-bg-page-offer")), /This version sends your places otherwise than you confirmed them for \(where to, or which numbers\)\./);
+  const use = core.handle("GET", "/widgets/multi/versions/1").body.offer.choices.places.use;
+  dialog.querySelector(".modal-actions .secondary-button").click();
+  await until(() => triesAndEnables(page).length === 1, "the trial", page);
+  assert.deepEqual(triesAndEnables(page)[0].body.sendChoices, { use }, "the use drawn, confirmed by this trial");
+  const enable = await until(() => { const b = page.dialog()?.querySelector(".modal-actions .primary-button"); return b && !b.disabled && b; }, "Enable", page);
+  enable.click();
+  await until(() => !page.dialog(), "enabled", page);
+  assert.equal(core.state.lists.get("multi").usedFor, use, "kept for the use its trial confirmed");
+  assert.deepEqual(page.errors, []);
+});
+
+test("YN-310 · a place added to an enabled card is read first; a failure changes nothing and says when to retry; removing reads nothing", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  const before = core.state.widgets.get("multi").snapshot;
+  assert.ok(before?.body?.view, "a snapshot of one place");
+  core.state.addRead = { error: "rate_limited_429", retryAt: new Date(Date.now() + 1500).toISOString() };
+  const page = await openHome(core);
+  t.after(page.close);
+  await menu(page, await until(() => page.card("multi"), "the card", page), "Places");
+  const panel = await until(() => page.document.querySelector(".home-bg-choice-panel"), "its places", page);
+  assert.match(words(panel), /Places for “Weather by place”/);
+  assert.match(words(panel), /Only you choose its places, here\. Its page can't choose, confirm or change them\./);
+  assert.match(words(panel.querySelector(".home-bg-choice-list")), /Exampletown/);
+  const confirm = await pickPlace(page, panel, "Sample", "Sampleville");
+  assert.ok([...confirm.querySelectorAll("p")].map(words).includes("Every 30 min. Core reads it once now with this place; it is added only if that read works."));
+  page.button("Confirm and add", confirm).click();
+  const failed = await until(() => panel.querySelector(".home-bg-note.is-error"), "not added", page);
+  assert.equal(words(failed.querySelector("span")), "Not added: the source is limiting reads (HTTP 429). The list and its data stay as they were.");
+  const retry = () => [...failed.querySelectorAll("button")][0];
+  assert.match(words(retry()), /^Retry after /);
+  assert.ok(retry().disabled, "not before the time its source asked for");
+  assert.equal(core.state.lists.get("multi").items.length, 1);
+  assert.deepEqual(core.state.widgets.get("multi").snapshot, before, "its data and time kept");
+  assert.equal(core.state.widgets.get("multi").state, "active", "not paused for it");
+  core.state.addRead = null;
+  await until(() => !retry()?.disabled, "Retry once the time has come", page, 3000);
+  assert.equal(words(retry()), "Retry");
+  retry().click();
+  await until(() => /Added Sampleville\./.test(words(panel)), "added on retry", page);
+  assert.equal(page.sent("POST", "/api/widgets/multi/choices/places/items").length, 2);
+  assert.deepEqual(core.state.lists.get("multi").items.map((item) => item.show.name), ["Exampletown", "Sampleville"]);
+  await until(() => panel.querySelectorAll(".home-bg-choice").length === 2, "both listed", page);
+  // Order, the default and removing read nothing.
+  const reads = core.state.reads.length;
+  page.button("Move Sampleville up", panel).click();
+  await until(() => words(panel.querySelector(".home-bg-choice-name")) === "Sampleville", "moved up", page);
+  page.button("Show Exampletown first", panel).click();
+  await until(() => /Shown first/.test(words(panel.querySelector('[data-choice-item]:last-child'))), "shown first", page);
+  page.button("Remove Sampleville", panel).click();
+  await until(() => /Removed Sampleville\. Nothing was read\./.test(words(panel)), "removed", page);
+  assert.equal(core.state.reads.length, reads, "nothing was read");
+  assert.deepEqual(page.sent("POST", "/api/widgets/multi/choices/places/order").map((r) => r.body.items.length), [2]);
+  assert.equal(core.state.lists.get("multi").default, core.state.lists.get("multi").items[0].id);
+  assert.deepEqual(page.errors, []);
+});
+
+// The card's page once Core keeps it for cards and this browser reaches it: a message event as the browser delivers
+// one, from the frame's own window with an opaque origin; what Home posts to the frame, kept instead of delivered.
+const fromFrame = (page, data, source, origin = "null") => page.window.dispatchEvent(new page.window.MessageEvent("message", { data, source, origin }));
+function postedTo(frame) {
+  const given = [];
+  Object.defineProperty(frame.contentWindow, "postMessage", { configurable: true, value: (message, origin) => given.push([message, origin]) });
+  return given;
+}
+// Made in the page's own realm: compared as the JSON a frame receives.
+const widgetMessages = (given) => given.map(([message]) => JSON.parse(JSON.stringify(message))).filter((message) => message.type === "yuzuno:widget");
+
+test("YN-310 · a card's page is given its data once it says it is ready and again in place as its places change; it keeps its state here and opens Home's panel, nothing more", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  const found = core.handle("POST", "/widgets/multi/choices/places/search", { version: 1, query: "Sample", locale: "en" }).body;
+  const second = core.handle("POST", "/widgets/multi/choices/places/items", { search: found.search, candidate: 1, version: 1,
+    send: found.candidates[1].send, show: found.candidates[1].show, target: found.target });
+  assert.equal(second.body.added, true, JSON.stringify(second.body));
+  const [first, next] = core.state.lists.get("multi").items.map((item) => item.id);
+  const previews = [];
+  const page = await openHome(core, { previews });
+  t.after(page.close);
+  const frame = await until(() => page.card("multi")?.querySelector("iframe.home-card-page-frame"), "the card's page", page);
+  assert.deepEqual(previews, [{ kind: "widgetView", widget: "multi", version: 1 }], "one card preview of the version it runs");
+  assert.deepEqual([frame.getAttribute("src"), frame.getAttribute("sandbox"), frame.getAttribute("referrerpolicy"), frame.getAttribute("allow")],
+    ["http://127.0.0.1:47390/v/tok-multi-1", "allow-scripts", "no-referrer", ""]);
+  const given = postedTo(frame);
+  const own = frame.contentWindow;
+  await tick(40);
+  // Not from its frame, or not with an opaque origin: nothing is given or kept.
+  fromFrame(page, { type: "yuzuno:ready" }, page.window);
+  fromFrame(page, { type: "yuzuno:ready" }, own, "http://127.0.0.1:47390");
+  fromFrame(page, { type: "yuzuno:state", value: { tab: "elsewhere" } }, page.window);
+  fromFrame(page, { type: "yuzuno:manage", choice: "places" }, own, "https://widgets.test");
+  await tick(40);
+  assert.deepEqual(given, []);
+  assert.equal(page.window.localStorage.getItem("yuzuno.widget-page-state.multi"), null);
+  assert.equal(page.document.querySelector(".home-bg-choice-panel"), null);
+
+  fromFrame(page, { type: "yuzuno:ready" }, own);
+  await until(() => widgetMessages(given).length === 1, "its data, once ready", page);
+  assert.equal(given[0][0].type, "yuzuno:theme", "the theme first");
+  assert.ok(given.every(([, origin]) => origin === "*"), "an opaque origin is named *");
+  const [data] = widgetMessages(given);
+  assert.deepEqual(Object.keys(data).sort(), ["choices", "data", "locale", "state", "status", "type", "v"]);
+  assert.deepEqual([data.v, data.locale, data.state], [1, "en", null]);
+  assert.deepEqual(data.data.fields, { now: [{ temp: 10 }, { temp: 11 }] });
+  assert.deepEqual(data.data.choiceIds, [first, next]);
+  assert.deepEqual(data.choices, { places: { items: [
+    { id: first, show: { name: "Exampletown", country: "Exampleland" } },
+    { id: next, show: { name: "Sampleville", country: null } },
+  ], default: null, max: 8 } });
+  // What a place sends, where to, Core's run or any address: none of it.
+  assert.doesNotMatch(JSON.stringify(data), /52\.52|13\.41|48\.857|2\.352|"send"|"lat"|"lon"|runId|https?:|example\.test/);
+
+  // Its height, the newest once per frame, within 120–1600 px.
+  fromFrame(page, { type: "yuzuno:height", px: 5000 }, own);
+  await until(() => frame.style.height === "1600px", "at most 1600 px", page);
+  fromFrame(page, { type: "yuzuno:height", px: 40 }, own);
+  fromFrame(page, { type: "yuzuno:height", px: 420.4 }, own);
+  await until(() => frame.style.height === "420px", "the newest", page);
+  // Its state: a small JSON value kept on this device only; a larger one is not kept.
+  fromFrame(page, { type: "yuzuno:state", value: { tab: "week", place: next } }, own);
+  await until(() => page.window.localStorage.getItem("yuzuno.widget-page-state.multi"), "kept here", page);
+  fromFrame(page, { type: "yuzuno:state", value: { tab: "x".repeat(3000) } }, own);
+  await tick(40);
+  assert.deepEqual(JSON.parse(page.window.localStorage.getItem("yuzuno.widget-page-state.multi")), { tab: "week", place: next });
+  assert.ok(!page.requests.some((r) => r.raw.includes("week")), "never sent anywhere");
+
+  // Manage opens Home's own panel for its list, and only for that list.
+  fromFrame(page, { type: "yuzuno:manage", choice: "elsewhere" }, own);
+  await tick(40);
+  assert.equal(page.document.querySelector(".home-bg-choice-panel"), null);
+  fromFrame(page, { type: "yuzuno:manage", choice: "places" }, own);
+  const panel = await until(() => page.document.querySelector(".home-bg-choice-panel"), "Home's panel", page);
+  const reads = core.state.reads.length;
+  // A place removed: the page is given the place left and its data in place, its state as kept; nothing is read.
+  page.button("Remove Sampleville", panel).click();
+  await until(() => widgetMessages(given).at(-1).choices.places.items.length === 1, "the list as it is now", page);
+  const left = widgetMessages(given).at(-1);
+  assert.deepEqual(left.choices.places.items.map((item) => item.id), [first]);
+  assert.deepEqual(left.data.choiceIds, [first]);
+  assert.deepEqual(left.data.fields, { now: [{ temp: 10 }] }, "only the data of the place it still has");
+  assert.deepEqual(left.state, { tab: "week", place: next }, "its own state, as it kept it");
+  // The last removed: no data at all, and the card says why and offers the panel.
+  page.button("Remove Exampletown", panel).click();
+  await until(() => widgetMessages(given).at(-1).choices.places.items.length === 0, "an empty list", page);
+  assert.equal(widgetMessages(given).at(-1).data, null, "nothing shown of places it no longer has");
+  assert.equal(core.state.reads.length, reads, "removing read nothing");
+  const note = await until(() => page.card("multi").querySelector(".home-bg-data .home-bg-state"), "the empty list's note", page);
+  assert.equal(words(note.querySelector("span")), "No places: Core reads nothing until you add one.");
+  assert.ok(page.button("Places", note));
+  // The page was never loaded again: the same frame, one preview, one load counted by none.
+  assert.equal(page.card("multi").querySelector("iframe.home-card-page-frame"), frame);
+  assert.equal(previews.length, 1);
   assert.deepEqual(page.errors, []);
 });
