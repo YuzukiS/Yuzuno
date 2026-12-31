@@ -44,7 +44,7 @@ pub(super) const WEATHER: &str = "weather.example.test";
 const OTHER: &str = "geocode.example.test";
 /// A host that resolves to a private address.
 const INNER: &str = "inner.example.test";
-const GEO: &str = "/v1/geocode";
+pub(super) const GEO: &str = "/v1/geocode";
 pub(super) const FORECAST: &str = "/v1/forecast";
 
 /// What the stand-in answers on a path, switched by a test.
@@ -244,7 +244,7 @@ impl Lab {
     }
 
     /// Holds Core at `at` (schedule.rs `Service::gap`).
-    fn hold_at(&self, at: &'static str) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+    pub(super) fn hold_at(&self, at: &'static str) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
         let (reached, there) = tokio::sync::oneshot::channel();
         let (go, wait) = tokio::sync::oneshot::channel();
         self.ws.widgets.gaps.lock().unwrap().insert(at, schedule::Gap { reached, go: wait });
@@ -285,7 +285,7 @@ impl Lab {
         started
     }
 
-    async fn save_run_limits(&self, limits: RunLimits) {
+    pub(super) async fn save_run_limits(&self, limits: RunLimits) {
         self.ws.stored(move |store| limits::save_run_limits(&*store.db.write()?, limits)).await.unwrap();
     }
 

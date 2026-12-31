@@ -48,6 +48,16 @@
 //!   the page or a pointer changed is another offer, tried again before it
 //!   is enabled. The page itself is read on Home as it would be shown
 //!   (previews.rs `Source::WidgetView`).
+//! - **A list the user chooses is offered item by item** (YN-310 PR B,
+//!   choices.rs): a version with one is offered with its search's host and
+//!   what it sends, where the list's numbers go and as what, and each item
+//!   with the numbers it sends and the texts it shows; its `flowDigest`
+//!   digests them, so a trial names the very list it read and enables no
+//!   other. A trial of an empty list is refused before anything is sent
+//!   (`choices_empty`); one of a version that sends the list otherwise than
+//!   it was confirmed for runs only as the page confirms that use
+//!   (`sendChoices.use`; none is `choices_not_confirmed`), and enabling it
+//!   keeps the list for that use.
 //! - **A usage widget's account is its accounts** (quota_source.rs, PR2):
 //!   its offer names every account in the scopes it shows, and resuming
 //!   checks that each account granted is still that account; one added since
@@ -58,6 +68,7 @@
 //! scheduler is Core's (schedule.rs), and no MCP tool calls them.
 use super::{
     chain::{self, Fault, Inputs, Values},
+    choices::{self, Chosen, Item, List},
     fetch::{self, Failure, Plan},
     guard::{Refusal, Scope, TrialBook},
     quota_source::{self, AccountView},
@@ -103,6 +114,10 @@ pub(crate) struct Offer {
     /// fields}`; none without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) view: Option<Value>,
+    /// A spec 3 version's list the user chooses, by name (`offered_choices`);
+    /// none without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) choices: Option<Value>,
     /// The digest of `{targets, account, steps, transform}`, the transform as
     /// its language, code digest, size and fields: what a trial and an
     /// enable of a spec 2 version name.
@@ -130,8 +145,8 @@ impl Offer {
 /// A version with no transform digests `"transform": null`, as every spec 2
 /// version did before PR 2-4, so their digests stay as they were; one with
 /// a page digests it too (`view`, YN-310), and one without names none.
-fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], transform: Option<&Transform>, view: Option<&Value>)
-    -> String {
+fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], transform: Option<&Transform>, view: Option<&Value>,
+    choices: Option<&Value>) -> String {
     let transform = transform.map(|transform| {
         json!({"lang": transform.lang, "sha256": transform.sha256(), "bytes": transform.code.len(), "fields": transform.fields})
     });
@@ -139,7 +154,34 @@ fn flow_digest(targets: &[String], account: &str, steps: &[chain::StepView], tra
     if let Some(view) = view {
         flow["view"] = view.clone();
     }
+    if let Some(choices) = choices {
+        flow["choices"] = choices.clone();
+    }
     store::digest(&flow)
+}
+
+/// A version's list as it is offered (choices.rs): its search's host, path
+/// and what it sends; where the list's numbers go and as what; each item
+/// with what it sends and shows; the use this version sends it for, and
+/// whether the list was confirmed for it (an empty list is).
+fn offered_choices(db: &rusqlite::Connection, widget_id: &str, spec: &Spec) -> Result<Option<Value>> {
+    let Some((name, list)) = choices::of(db, widget_id, spec)? else { return Ok(None) };
+    let choice = &spec.choices[&name];
+    let search = chain::view(&chain::search(choice)?, &BTreeMap::new());
+    let used_for = choices::use_of(spec, &name)?;
+    let target = choices::target(spec, &name)?;
+    let items: Vec<Value> = list.items.iter()
+        .map(|item| json!({"id": item.id, "send": choices::written(choice, item), "show": item.show})).collect();
+    Ok(Some(json!({name: {
+        "search": {"host": search.host, "path": search.path, "sends": search.sends},
+        "target": target,
+        "send": choice.send,
+        "max": choice.max,
+        "items": items,
+        "use": used_for,
+        "confirmed": list.items.is_empty() || list.used_for == used_for,
+        "complete": choices::complete(choice, &list.items),
+    }})))
 }
 
 /// A transform as it is offered: all of its code, to be read in full.
@@ -182,6 +224,17 @@ struct Asked {
     flow_digest: Option<String>,
     #[serde(default)]
     run_code: Option<RunCode>,
+    /// A version that sends the list the user chooses otherwise than it was
+    /// confirmed for: the use the page confirms sending it for, this trial.
+    #[serde(default)]
+    send_choices: Option<SendChoices>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SendChoices {
+    #[serde(rename = "use")]
+    used_for: String,
 }
 
 /// The code a trial confirms running, by its SHA-256.
@@ -236,7 +289,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let (version, spec) = checked(db, widget_id, version)?;
     if spec.is_quota() {
         let offered = quota_source::offer(db, &keys.routing(), &spec)?;
-        let flow_digest = flow_digest(&offered.targets, &offered.account, &[], None, None);
+        let flow_digest = flow_digest(&offered.targets, &offered.account, &[], None, None, None);
         let offer = Offer {
             version: version.version,
             hash: version.hash,
@@ -249,6 +302,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
             requests: None,
             transform: None,
             view: None,
+            choices: None,
             flow_digest,
         };
         return Ok((offer, spec));
@@ -257,10 +311,11 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
     let needs = spec.needs()?;
     let slots = keys.list()?.into_iter().filter(|slot| needs.slots.contains(&slot.slot)).collect();
     let view = spec.view.as_ref().map(spec::View::offered);
+    let chosen = offered_choices(db, widget_id, &spec)?;
     let offer = Offer {
         version: version.version,
         hash: version.hash,
-        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps, spec.transform.as_ref(), view.as_ref()),
+        flow_digest: flow_digest(&chain.targets, &chain.account, &needs.steps, spec.transform.as_ref(), view.as_ref(), chosen.as_ref()),
         targets: chain.targets,
         account: chain.account,
         slots,
@@ -270,6 +325,7 @@ fn offered(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64
         requests: Some(needs.requests),
         transform: spec.transform.as_ref().map(offered_code),
         view,
+        choices: chosen,
     };
     Ok((offer, spec))
 }
@@ -311,7 +367,12 @@ pub(crate) fn enable(db: &rusqlite::Connection, keys: &Keys, trials: &TrialBook,
                 _ => "trial_used",
             }, approved.version),
     }
-    store::enable(db, widget_id, approved).inspect_err(|_| trials.release(trial_id))
+    let grant = store::enable(db, widget_id, approved).inspect_err(|_| trials.release(trial_id))?;
+    // Its trial read the list as offered, confirmed for this version's use.
+    if let Some(name) = spec.choices.keys().next() {
+        choices::confirm_for(db, widget_id, name, &choices::use_of(&spec, name)?)?;
+    }
+    Ok(grant)
 }
 
 /// The user resumes a paused widget under its grant, when its read checks
@@ -359,7 +420,8 @@ pub(crate) struct Tried {
 /// to the user alone and are kept nowhere.
 pub(crate) fn trial(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, version: i64, asked: Option<&Value>) -> Result<Tried> {
     let (spec, scope, confirm) = self::asked(db, keys, widget_id, version, asked)?;
-    Ok(Tried { chain: planned(keys, &spec)?, spec, scope, confirm })
+    let list = choices::of(db, widget_id, &spec)?;
+    Ok(Tried { chain: planned_with(keys, &spec, list.as_ref())?, spec, scope, confirm })
 }
 
 /// The version a trial reads and, for spec 2, the offer it may read under:
@@ -389,6 +451,22 @@ pub(crate) fn asked(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, ver
     if !named || (spec.transform.is_none() && asked.run_code.is_some()) {
         return Err(offer_changed(offer, widget_id, "the page showed"));
     }
+    // The list the user chooses: one item at least, sent only for the use it was, or is now, confirmed for.
+    let list = offer.choices.as_ref().and_then(Value::as_object).and_then(|all| all.values().next()).map(|list| {
+        (list["items"].as_array().is_some_and(|items| !items.is_empty()), list["confirmed"] == json!(true),
+            list["complete"] == json!(true), list["use"].as_str().unwrap_or_default().to_owned())
+    });
+    match (list, asked.send_choices.as_ref()) {
+        (None, Some(_)) => return Err(offer_changed(offer, widget_id, "the page showed")),
+        (Some((.., used_for)), Some(send)) if send.used_for != used_for => return Err(offer_changed(offer, widget_id, "the page showed")),
+        (Some((false, ..)), _) => bail!("{}: version {version} of widget {widget_id} reads the list the user chooses, which is empty: \
+            pick a first place in its trial; nothing was sent", choices::EMPTY),
+        (Some((true, _, false, _)), _) => bail!("choices_incomplete: version {version} of widget {widget_id} sends a number of each place \
+            that its places were not picked with; remove them and add them again; nothing was sent"),
+        (Some((true, false, true, _)), None) => bail!("choices_not_confirmed: version {version} of widget {widget_id} sends the list's \
+            places otherwise than they were confirmed for; its trial sends them only as the user confirms that use (sendChoices.use)"),
+        _ => {}
+    }
     let scope = offer.scope(widget_id);
     let confirm = spec.transform.is_some()
         .then(|| Confirm { offer: Box::new(offer), sha256: asked.run_code.map(|code| code.sha256) });
@@ -398,10 +476,29 @@ pub(crate) fn asked(db: &rusqlite::Connection, keys: &Keys, widget_id: &str, ver
 /// A run's reads of an active widget, under its grant: refused when a key is
 /// missing, bound elsewhere, or not the one the widget was enabled with.
 pub(crate) fn refresh(db: &rusqlite::Connection, keys: &Keys, widget: &Widget) -> Result<Chain> {
+    refresh_with(db, keys, widget, None)
+}
+
+/// A run's reads under its grant (`refresh`), with the list the user chose
+/// as kept, or, for a place being added, as `items` would make it
+/// (choices.rs `add`). Refused when the list was confirmed for another use.
+pub(crate) fn refresh_with(db: &rusqlite::Connection, keys: &Keys, widget: &Widget, items: Option<&[Item]>) -> Result<Chain> {
     ensure!(widget.state == State::Active, "not_active: widget {} is not running", widget.id);
     let grant = widget.grant.as_ref().with_context(|| format!("not_enabled: widget {} has no grant", widget.id))?;
     let (_, spec) = checked(db, &widget.id, grant.version)?;
-    let chain = planned(keys, &spec)?;
+    let mut list = choices::of(db, &widget.id, &spec)?;
+    if let Some((name, kept)) = &mut list {
+        if !kept.items.is_empty() && kept.used_for != choices::use_of(&spec, name)? {
+            return Err(refusal(Failure::SourceRefused, format!("widget {}'s list was confirmed for another version's use", widget.id)));
+        }
+        if let Some(items) = items {
+            kept.items = items.to_vec();
+        }
+        if !choices::complete(&spec.choices[name.as_str()], &kept.items) {
+            return Err(refusal(Failure::SourceRefused, format!("widget {}'s places lack a number its version sends", widget.id)));
+        }
+    }
+    let chain = planned_with(keys, &spec, list.as_ref())?;
     if chain.account != grant.account {
         return Err(changed(&widget.id, grant, &chain.account));
     }
@@ -423,6 +520,8 @@ pub(crate) struct Chain {
     keys: BTreeMap<String, Key>,
     /// Spec 2: bounded by the user's run limits (limits.rs `RunLimits`).
     pub(crate) chained: bool,
+    /// The list the user chose that it reads with, as it was read (choices.rs).
+    pub(crate) chosen: Option<Chosen>,
 }
 
 impl Chain {
@@ -474,6 +573,12 @@ fn checked(db: &rusqlite::Connection, widget_id: &str, version: i64) -> Result<(
 /// it will be sent, with `0` for each value a URL takes; a refusal names the
 /// slots, never a key.
 fn planned(keys: &Keys, spec: &Spec) -> Result<Chain> {
+    planned_with(keys, spec, None)
+}
+
+/// `planned`, the source taking the numbers of `list`, the list the user
+/// chose, as named (choices.rs `values`).
+fn planned_with(keys: &Keys, spec: &Spec, list: Option<&(String, List)>) -> Result<Chain> {
     if spec.is_quota() {
         return Err(refusal(Failure::SourceRefused, "a usage widget sends no request: it shows the quota reader's readings"));
     }
@@ -497,7 +602,12 @@ fn planned(keys: &Keys, spec: &Spec) -> Result<Chain> {
     let mut account: Vec<String> = found.iter().map(|(slot, key)| format!("{slot}@{}", key.key_version)).collect();
     account.sort();
     let account = account.join(",");
-    Ok(Chain { reads, inputs: chain::inputs(spec), account, targets: needs.hosts, keys: found, chained: spec.spec >= 2 })
+    let mut inputs = chain::inputs(spec);
+    let chosen = list.map(|(name, kept)| {
+        inputs.extend(choices::values(name, &spec.choices[name], &kept.items));
+        Chosen { name: name.clone(), ids: kept.items.iter().map(|item| item.id.clone()).collect(), revision: kept.revision }
+    });
+    Ok(Chain { reads, inputs, account, targets: needs.hosts, keys: found, chained: spec.spec >= 2, chosen })
 }
 
 fn changed(widget_id: &str, grant: &Grant, now: &str) -> anyhow::Error {

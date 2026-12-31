@@ -1,13 +1,13 @@
 # Home widgets
 
-A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host, or a few such GETs in a row on one host (spec 2), and shows the fields the definition maps, or shows what the quota reader already reads. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
+A Home widget is a value that Core keeps fresh on Home on its own schedule, with no model and no Turn: the weather, a price, the user's subscription usage. Core reads it with a fixed HTTPS GET of a public host, or a few such GETs in a row on one host (spec 2), and shows the fields the definition maps, gives them to a page of the widget's own (spec 3), or shows what the quota reader already reads. For something a model has to write, such as a digest or a summary, use a card that refreshes itself (yuzuno_guide topic "brief") instead.
 
 These tools come with the Core release that has them. A session without `widget_draft` cannot draft a widget.
 
 ## What you do and what the user does
 
 - **You draft.** `widget_draft` keeps a definition as a draft, or with `widgetId` as a widget's new version. A definition equal to your own latest version of that widget is that version. After a version the user or another Agent wrote, each draft is a new version of yours, whatever it holds. A draft reads nothing: Core sends no request and does not ask the quota reader. A widget's enabled version keeps running until the user enables the new one.
-- **The user enables.** On Home the user previews the draft, tries it once and enables that exact version. Enabling authorizes that version's digest, its hosts, the key in each slot as it is then and, for spec 2, each step's flow. A spec 2 version is enabled only after a trial of it that read every step, from a page that showed every step. A new version, or a key set again, waits until the user enables the widget again.
+- **The user enables.** On Home the user previews the draft, tries it once and enables that exact version. Enabling authorizes that version's digest, its hosts, the key in each slot as it is then and, for spec 2 and 3, each step's flow. A spec 2 or 3 version is enabled only after a trial of it that read every step, from a page that showed every step. A new version, or a key set again, waits until the user enables the widget again.
 - **You cannot** try, enable, pause, resume, refresh or delete a widget, or set its keys, and you never read what a widget shows. Ask the user for any of these. The widget routes refuse an Agent's credential.
 - **Read-only Agents** have neither tool.
 
@@ -50,6 +50,60 @@ Some values take arithmetic a mapping cannot do, such as the low and high of a w
 - **It runs only where it can.** Core runs the code in a runner process of its own, within the user's run limits for memory, time, input and output. `capabilities.transforms` is `ready` where it can run, or says why not: `unsupported` (not on this platform: only Linux x86_64 runs transforms), `off` (the user turned transforms off, or Core couldn't read the run limits saved: Settings says so until the user saves them), `missing` or `untrusted` (the runner is not there, or not the bytes its release names). Until it is `ready`, a version with code is drafted and shown but never tried, enabled or resumed, and an enabled one pauses with that reason.
 - **The user confirms the code.** Home shows the whole code, its size and its digest. A trial runs it once, only after the user confirms that code, and enabling takes that trial. Any changed byte is a new version, which the user tries and enables again. `needs.transform` gives the code's size and fields, and its `sha256` for your own version. You cannot try or enable it.
 - **Failures** are named by what failed: `transform_script`, `transform_deadline`, `transform_memory`, `transform_stack`, `transform_output`, `transform_input`, and `runner_*` for the runner. A trial shows the user a short detail, with keys hidden. A run keeps only the code.
+
+## A page of its own (spec 3 `view`)
+
+Some widgets need more than metrics and a line: several places side by side, a tab per day, an icon per state. Spec 3 is spec 2 with a `view` instead of a `display` or a `transform`:
+
+- **`view`.** `html` is one self-contained HTML file, 1 byte to 96 KiB, with inline `<style>` and `<script>` and images only as `data:` URIs. `fields` names the 1 to 16 values it is given, each by a name (`a-z`, `0-9`, `_`): `{"path": "/current/temperature_2m"}`, the value at that JSON Pointer of the source's answer, or `{"each": "", "take": {"temp": "/current/temperature_2m"}}`, the list at `each` (the answer itself for `""`; an object there is a list of one), each item as the values `take` names in it. Each value is a number, a text, a boolean, null, or a list of those: an object, a list of lists, or the answer whole is refused (`view_type`), and every pointer names one value of its own (64 pointers in all). A pointer ending in the name of a parameter the source sends from a value, such as `latitude` where the URL has `latitude={places.lat}`, is refused: a page is never given what a read sends. `display` is `{}`. Beside its page, a definition is at most 64 KiB. An Agent sends the whole draft as one MCP request of at most 128 KiB of JSON, where each quote, backslash, tab or line end counts twice; a request over that is refused whole and drafts nothing.
+- **No key.** A definition with a page reads no source with a key: no `secretHeaders` in any step or in the source (`view`). Keep a keyed source in a definition without a page.
+- **The user sees all of it.** Home shows the page's size and digest, each value it takes by its pointer, and tells the user the page sees the public names of the places chosen and the values it shows. The user tries it once and enables that exact version, as any spec 2 version. `needs.view` gives the page's bytes and the names of its fields, and its `sha256` for your own version. Reading a version back with `widget_get` leaves its `html` out (`htmlLeftOut`): draft a new version with the whole definition.
+
+### How the page runs
+
+Home shows the page in the card's sandboxed frame: scripts only, an opaque origin, with Core's preview policy (no `fetch`, XHR, WebSocket, workers, storage, forms, popups, navigation, or outside fonts, images or scripts). Home can't promise a page has no network at all, so never write a page that tries. Home stops showing a page that loads anything else. The card draws the title, how old the data is, the next read, the host and the attribution around it: the page draws only its own content.
+
+It talks with Home by `postMessage`, and Home reads only these, only from its frame:
+
+- From Home, `{type: "yuzuno:theme", vars, scheme}`: Home's colours (`--paper`, `--ink`, `--line`, `--accent-ink`, `--green`) and font (`--font`), and `light` or `dark`, on load and when they change. Use them, with light defaults until the first.
+- From Home, `{type: "yuzuno:widget", v: 1, locale, data, status, choices, state}`, once the page says it is ready and again whenever anything changes. Each replaces the last, and the page is not loaded again: keep what the user selected (a tab, a place) while it still applies.
+  - `locale` is `zh` or `en`: write every text in both.
+  - `data` is null before a first read, and after the user removes the last place. Otherwise `{observedAt, stale, fields, choiceIds}`: `fields` holds each value the view names, by its name; `stale` is true when the read is past its time (show the last data, never zeros); `choiceIds` names the places read, in order, one item of each field for each.
+  - `status` is `{reading, error, nextDue, intervalMinutes}`; `error` is null or `{code, at}` for the newest failed read.
+  - `choices` is `{<name>: {items, default, max}}` (`{}` without a list): each item `{id, show}`, its texts as the definition names them, in the user's order; `default` is the item shown first on every device, or null for the first. An item not in `choiceIds` yet is being read.
+  - `state` is what the page last kept on this device, or null.
+- To Home, `{type: "yuzuno:ready"}` once its listener is set; `{type: "yuzuno:height", px}` whenever its content's height changes (kept within 120–1600 px); `{type: "yuzuno:state", value}`, a JSON value of at most 2 KiB kept on this device alone; `{type: "yuzuno:manage", choice}`, which opens Home's own panel for that list.
+
+Keep the page steady and plain:
+
+- **A height that doesn't jump.** At the card's narrowest, 300 px wide (361 px on a phone), every line stays one line: cut a long place name or region with an ellipsis, never wrap it, so switching places, tabs or days never changes the height.
+- **At most four font sizes**, each at least 1.2 times the one below, with weight for the rest of the hierarchy.
+- **Every state drawn**: no data yet, reading, stale, a failed read with the last data, and an empty list, which asks the user to add a place (`yuzuno:manage`).
+
+### Places the user chooses (spec 3 `choices`)
+
+A page may read a list the user chooses on Home, such as the cities of a weather card. `choices` names one list:
+
+- **`search`.** `url` is an `https://` GET with no header or key, as a step's, whose query takes the text the user types as `{query}`, once, and may take Home's language as `{locale}`; `each` is the pointer to the list of candidates in its answer.
+- **`send`.** 1 to 4 numbers of each candidate, by name, each `{"path", "min", "max", "decimals"}`: a pointer of its own, a range, and 0 to 2 decimals, a city's point and never an exact place. `show`: 1 to 6 texts of each candidate shown to the user and the page, by name, each a pointer (a `name` text is the one shown first). `max`: 1 to 8 places.
+- **The source takes them** as a query parameter's whole value, `latitude={places.lat}`, each place's number in the list's order, joined by commas. No other step takes them, and no answer's value goes to another host (`flow`).
+- **The page takes one value of each place**: every field of its `view` is `each`, with one item for each place read (`view_items` otherwise).
+- **Only the user chooses.** On Home the user searches, picks a candidate and confirms the numbers it sends, where they go and how often; then removes, orders and sets the default. You and the page can only ask Home to open that panel. A draft may have no place yet: the user picks the first one in its review, before trying it. A version that sends the places otherwise (another path, parameter or number) is tried again with them, as the user confirms that use. A place added to an enabled widget is read once with the list, and kept only if that read works.
+
+Several cities' weather, each in its own tab, every 30 minutes (the page's `html` is shortened here: write the whole page):
+
+```text
+{"spec": 3, "title": "Weather", "intervalMinutes": 30, "size": "large",
+ "choices": {"places": {"search": {"url": "https://geocoding.weather.example.com/v1/search?name={query}&language={locale}&count=8", "each": "/results"},
+                        "send": {"lat": {"path": "/latitude", "min": -90, "max": 90, "decimals": 2},
+                                 "lon": {"path": "/longitude", "min": -180, "max": 180, "decimals": 2}},
+                        "show": {"name": "/name", "region": "/admin1", "country": "/country"}, "max": 8}},
+ "source": {"type": "http", "url": "https://api.weather.example.com/v1/forecast?latitude={places.lat}&longitude={places.lon}&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto"},
+ "view": {"fields": {"now": {"each": "", "take": {"temp": "/current/temperature_2m", "code": "/current/weather_code"}},
+                     "days": {"each": "", "take": {"high": "/daily/temperature_2m_max", "low": "/daily/temperature_2m_min"}}},
+          "html": "<!doctype html><html><head><meta charset=\"utf-8\"><style>…</style></head><body><script>…</script></body></html>"},
+ "display": {}}
+```
 
 ## Examples
 

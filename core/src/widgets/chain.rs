@@ -34,7 +34,7 @@ use super::{
     address,
     fetch::{Class, Failure},
     secrets::REDACTED,
-    spec::{Input, Keep, Source, Spec},
+    spec::{Choice, Input, Keep, Source, Spec},
     store,
 };
 use anyhow::{bail, ensure, Result};
@@ -48,6 +48,8 @@ pub(crate) const MAX_STEPS: usize = 5;
 /// A chain's last read, the one Home shows: a step's failure is named after
 /// it (`http_500@geo`) except this one's.
 pub(crate) const SOURCE: &str = "source";
+/// A list's search (choices.rs), as its read is named.
+pub(crate) const SEARCH: &str = "search";
 /// The longest a number or an integer is written in a URL (design r2 §3.2).
 const MAX_NUMBER: usize = 32;
 const MAX_INTEGER: usize = 20;
@@ -61,6 +63,10 @@ const PLACEHOLDER: &str = "url: a placeholder is a query parameter's whole value
 pub(crate) enum Origin {
     Input(String),
     Kept { step: String, field: String },
+    /// A number of the list the user chose on Home (choices.rs): each
+    /// item's, in the list's order, joined by commas. Only a source takes
+    /// one (spec.rs).
+    Choice { choice: String, field: String },
 }
 
 impl Origin {
@@ -69,6 +75,7 @@ impl Origin {
         match self {
             Origin::Input(name) => format!("inputs.{name}"),
             Origin::Kept { step, field } => format!("{step}.{field}"),
+            Origin::Choice { choice, field } => format!("{choice}.{field}"),
         }
     }
 }
@@ -112,6 +119,36 @@ impl Template {
     /// The host it reads, as a grant and a key's binding name it.
     pub(crate) fn host(&self) -> &str {
         &self.host
+    }
+
+    /// The path it reads.
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Each query parameter that takes a number of list `name`, with the
+    /// number it takes, in order.
+    pub(crate) fn chosen(&self, name: &str) -> Vec<(String, String)> {
+        self.query.iter().flatten().filter_map(|part| match part {
+            Part::Value { param, from: Origin::Choice { choice, field } } if choice == name => Some((param.clone(), field.clone())),
+            _ => None,
+        }).collect()
+    }
+
+    /// A placeholder that names a list the user chooses (`place.lat`, as a
+    /// step's value is named: no step has a list's name, spec.rs) takes that
+    /// list's numbers.
+    fn choose(&mut self, names: &BTreeSet<&str>) {
+        for part in self.query.iter_mut().flatten() {
+            if let Part::Value { from, .. } = part {
+                if let Origin::Kept { step, field } = from {
+                    if names.contains(step.as_str()) {
+                        let (choice, field) = (std::mem::take(step), std::mem::take(field));
+                        *from = Origin::Choice { choice, field };
+                    }
+                }
+            }
+        }
     }
 
     /// Every value its URL takes, in order.
@@ -175,6 +212,8 @@ impl Template {
                     Some(value) if value.host != self.host => Err(Fault::Flow),
                     Some(value) => value.value.text(),
                 },
+                // The user's input to this card, which its chain holds as `place.lat` (authorize.rs `Chain`).
+                Origin::Choice { choice, field } => inputs.get(&format!("{choice}.{field}")).ok_or(Fault::Reference).and_then(Typed::text),
             };
             written.map(|text| encode(&text)).unwrap_or_else(|error| {
                 fault.get_or_insert(error);
@@ -206,7 +245,7 @@ impl Template {
                 from: Some(from.name()),
                 value: match from {
                     Origin::Input(name) => inputs.get(name).map(|input| input.value.clone()),
-                    Origin::Kept { .. } => None,
+                    Origin::Kept { .. } | Origin::Choice { .. } => None,
                 },
             },
         }).collect()
@@ -399,7 +438,19 @@ pub(crate) fn reads(spec: &Spec) -> Result<Vec<Read>> {
         reads.push(read(&step.id, &step.source, step.keep.clone(), step.cache_minutes, true)?);
     }
     reads.push(read(SOURCE, &spec.source, BTreeMap::new(), None, chained)?);
+    let lists: BTreeSet<&str> = spec.choices.keys().map(String::as_str).collect();
+    for read in &mut reads {
+        read.template.choose(&lists);
+    }
     Ok(reads)
+}
+
+/// What list `choice`'s search reads (choices.rs): an HTTPS GET with no
+/// header or key, its URL checked as a step's is.
+pub(crate) fn search(choice: &Choice) -> Result<Read> {
+    let source = Source { kind: "http".into(), url: choice.search.url.clone(), headers: BTreeMap::new(), secret_headers: BTreeMap::new(),
+        show: Vec::new() };
+    read(SEARCH, &source, BTreeMap::new(), None, true)
 }
 
 fn read(id: &str, source: &Source, keep: BTreeMap<String, Keep>, cache_minutes: Option<u32>, placeholders: bool) -> Result<Read> {

@@ -104,7 +104,7 @@ fn sha(text: &str) -> String {
 }
 
 fn shown(answer: &Value) -> Result<Value, ViewFailure> {
-    view::snapshot(spec::parse(&page_spec()).unwrap().view.as_ref().unwrap(), answer, 1 << 20)
+    view::snapshot(spec::parse(&page_spec()).unwrap().view.as_ref().unwrap(), answer, 1 << 20, None)
 }
 
 /// A page of exactly `bytes`: PAGE, then a comment.
@@ -247,17 +247,17 @@ fn p3_a_page_is_given_the_values_named_and_nothing_else() {
     // A field's own value: a value or a list of values, there.
     let one = spec::parse(&with(page_spec(), "/view/fields", json!({"zone": {"path": "/0/timezone"}, "times": {"path": "/0/hourly/time"},
         "hourly": {"path": "/0/hourly"}}))).unwrap();
-    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &forecasts([6.5, 9.0]), 1 << 20), Err(ViewFailure::Type));
+    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &forecasts([6.5, 9.0]), 1 << 20, None), Err(ViewFailure::Type));
     let one = spec::parse(&with(page_spec(), "/view/fields", json!({"zone": {"path": "/0/timezone"}, "times": {"path": "/0/hourly/time"}})))
         .unwrap();
-    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &forecasts([6.5, 9.0]), 1 << 20).unwrap(),
+    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &forecasts([6.5, 9.0]), 1 << 20, None).unwrap(),
         json!({"view": {"times": [1767150000, 1767153600], "zone": "Europe/Berlin"}}));
-    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &json!([{"timezone": "UTC"}]), 1 << 20), Err(ViewFailure::Missing));
+    assert_eq!(view::snapshot(one.view.as_ref().unwrap(), &json!([{"timezone": "UTC"}]), 1 << 20, None), Err(ViewFailure::Missing));
     // At most the bound, as Core writes it.
     let bytes = store::canonical(&body).len();
     let view = spec::parse(&page_spec()).unwrap().view.unwrap();
-    assert_eq!(view::snapshot(&view, &forecasts([6.5, 9.0]), bytes).as_ref(), Ok(&body));
-    assert_eq!(view::snapshot(&view, &forecasts([6.5, 9.0]), bytes - 1), Err(ViewFailure::TooLarge));
+    assert_eq!(view::snapshot(&view, &forecasts([6.5, 9.0]), bytes, None).as_ref(), Ok(&body));
+    assert_eq!(view::snapshot(&view, &forecasts([6.5, 9.0]), bytes - 1, None), Err(ViewFailure::TooLarge));
 }
 
 /// A trial gives the page's data, and an ID that enables the version only

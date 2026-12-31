@@ -11,7 +11,10 @@
 //!   is still the version the grant names: a step goes on only under the
 //!   whole scope the user enabled (design r2 §5.2), though it sends only its
 //!   own keys. A key an earlier step sent, set again while that step was
-//!   under way, so stops a later step that sends another key or none.
+//!   under way, so stops a later step that sends another key or none. A
+//!   read of a list the user chooses also checks that the list is still
+//!   the revision it was read at (`listed`, lead comment 17196 §1): a place
+//!   added, removed or moved since sends nothing more of the list before.
 //!   Otherwise the run stops there: no later request is sent and nothing is
 //!   written. A request a run shares sends nothing for it; its next step,
 //!   or its write (store.rs `commit`), checks again.
@@ -32,6 +35,7 @@
 //!   `TRIAL_FOR`. They are kept in memory only: a Core that restarts has
 //!   none, and the user tries the version again.
 use super::{
+    choices::{self, Chosen},
     fetch::Failure,
     secrets::Keys,
     store::{self, State},
@@ -74,6 +78,16 @@ pub(crate) fn run(db: &Connection, keys: &Keys, widget_id: &str, grant_id: &str,
         return Err(Stop::Key(Failure::DestinationRefused));
     }
     keys_as(keys, slots, &grant.account)
+}
+
+/// The list guard: the list a read sends (choices.rs `Chosen`) is still the
+/// revision it was read at, as the database has it now; nothing to check
+/// for a read of no list.
+pub(crate) fn listed(db: &Connection, widget_id: &str, chosen: Option<&Chosen>) -> Result<(), Stop> {
+    match chosen {
+        Some(chosen) if choices::revision(db, widget_id, &chosen.name).map_err(|_| Stop::Core)? != chosen.revision => Err(Stop::Superseded),
+        _ => Ok(()),
+    }
 }
 
 /// The write guard: while widget `widget_id` is still active under

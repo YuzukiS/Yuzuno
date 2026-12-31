@@ -59,6 +59,7 @@
 mod address;
 mod authorize;
 mod chain;
+mod choices;
 mod fetch;
 mod guard;
 mod limits;
@@ -78,6 +79,8 @@ mod view;
 mod authorize_tests;
 #[cfg(test)]
 mod chain_tests;
+#[cfg(test)]
+mod choices_tests;
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
