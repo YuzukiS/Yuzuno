@@ -8,13 +8,17 @@
 //    link stays on GitHub and its whole line is still reachable from the row
 //    (the tip), as before;
 //  - the same on a desktop narrow enough that the sidebar takes its room, and
-//    on a phone with the Team area expanded.
+//    on a phone with the Team area expanded;
+//  - R-133: beside the cards the column is clamp(300px, 23.5%, 480px) of the
+//    page, and at 480 px (a 2600 px window) a Job line still keeps its name on
+//    the state's line and its Agent on a line of its own.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/home-team-overflow-check.mjs
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+import { teamWidth } from "./wide-layout-geometry.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -117,6 +121,7 @@ const browser = await chromium.launch({ headless: true, executablePath: process.
 // 1920: the Team area stands beside the cards; 1440: it folds under them, with the sidebar taking its room;
 // 390: a phone, where the user expands it by hand.
 const runs = [
+  { name: "2600", viewport: { width: 2600, height: 1100 }, phone: false },
   { name: "1920", viewport: { width: 1920, height: 1100 }, phone: false },
   { name: "1440", viewport: { width: 1440, height: 1000 }, phone: false },
   { name: "phone-390", viewport: { width: 390, height: 844 }, phone: true },
@@ -270,11 +275,15 @@ async function check(run) {
           });
       }
       const wide = getComputedStyle(panel).display === "grid" && panel.tagName === "ASIDE";
-      return { left: Math.round(left), right: Math.round(right), panel: Math.round(rect.width), content: Math.round(right - left), wide, offenders };
+      return { left: Math.round(left), right: Math.round(right), panel: rect.width, content: Math.round(right - left), wide, offenders,
+        page: document.querySelector(".project-home").clientWidth };
     });
-    if (run.name === "1920") {
-      assert.equal(boxes.panel, 300, "GitHub gets more vertical space without taking width from requests");
+    if (boxes.wide) {
+      // R-133: the column grows with the page, clamp(300px, 23.5%, 480px).
+      assert.ok(Math.abs(boxes.panel - teamWidth(boxes.page)) <= 1, `the column is clamp(300px, 23.5%, 480px): ${JSON.stringify(boxes)}`);
     }
+    if (run.name === "1920" || run.name === "2600") assert.ok(boxes.wide, `beside the cards at ${run.name}: ${JSON.stringify(boxes)}`);
+    if (run.name === "2600") assert.ok(Math.abs(boxes.panel - 480) <= 1, `480 px at most: ${JSON.stringify(boxes)}`);
     assert.deepEqual(boxes.offenders, [], `${run.name}: nothing inside the Team card runs past its border: ${JSON.stringify(boxes)}`);
     const widths = await page.evaluate(() => ({
       page: document.scrollingElement.scrollWidth,
@@ -294,8 +303,11 @@ async function check(run) {
       return buttons.map((button) => {
         const strong = button.querySelector("strong");
         const status = button.querySelector(".home-job-status");
+        const agent = button.querySelector(":scope > span:last-child");
         const box = button.getBoundingClientRect();
         return {
+          // R-133: up to 480 px, the Job's Agent on a line of its own under its name and state.
+          twoLines: !!strong && !!agent && agent.getBoundingClientRect().top >= strong.getBoundingClientRect().bottom - 1,
           name: strong?.textContent ?? "",
           status: status?.textContent ?? "",
           statusShown: !!status && status.getBoundingClientRect().width > 0,
@@ -317,6 +329,7 @@ async function check(run) {
     }
     assert.ok(jobs.some((job) => job.cut && job.name.includes("R-25")) || !boxes.wide, `${run.name}: the long Job name is cut rather than widening the card: ${JSON.stringify(jobs)}`);
     assert.ok(jobs.every((job, i) => jobs.findIndex((other) => other.name === job.name) === i), "each Job once");
+    if (boxes.wide) assert.ok(jobs.every((job) => job.twoLines), `${run.name}: beside the cards each Job line keeps two lines: ${JSON.stringify(jobs)}`);
     pass("each Job line keeps its state, stays whole and clickable, its long name cut with an ellipsis", { jobs });
 
     // 3. The repository: the row's link stays on GitHub, and its whole line is reachable from the row (the tip),

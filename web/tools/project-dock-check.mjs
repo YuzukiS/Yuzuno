@@ -12,6 +12,8 @@
 //    and data-keyboard on the root): the dock's bottom is the visible
 //    height's, and the request followed up stays in view above it;
 //  - the conversation (the page's Conversation view) opens at its newest;
+//  - R-133: in both views the dock's field is in line with the request column, as wide as it, and the page's columns
+//    are the design's (wide-layout-geometry.mjs; request-conversation-check --wide covers a classic scrollbar);
 //  - nothing is sent but the reads.
 // With YUZUNO_WEBKIT_WS it runs in Playwright's Linux WebKit instead (browser-engine.mjs), which is not iOS Safari.
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/project-dock-check.mjs
@@ -20,6 +22,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { engine, launchBrowser } from "./browser-engine.mjs";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+import { checkLayout, measureLayout } from "./wide-layout-geometry.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -215,6 +218,9 @@ async function check(run) {
     assert.ok(m.pageWidth <= m.innerWidth + 1 && m.viewWidth <= m.viewClient + 1, `nothing wider than the window: ${JSON.stringify(m)}`);
     await shot(page, "page");
     pass("the composer is in the dock, under Home's scroller with no overlap", { overlap, dock: m.dock, view: m.view, main: m.main, below: m.below });
+    // R-133: the field in line with the request column, as wide as it.
+    const columns = checkLayout(await page.evaluate(measureLayout), `${run.name} Requests`);
+    pass("the dock's field in line with the request column, the page's columns the design's", columns);
 
     // Scrolled to its end, the page's last part is wholly above the dock.
     const end = await page.evaluate(() => {
@@ -313,6 +319,9 @@ async function check(run) {
     });
     assert.ok(chat.height - chat.top - chat.client <= 2, `the conversation is at its newest: ${JSON.stringify(chat)}`);
     pass("the conversation opens at its newest", chat);
+    const talk = checkLayout(await page.evaluate(measureLayout), `${run.name} Conversation`);
+    assert.deepEqual(talk.form, columns.form, "the field keeps its place when the view changes");
+    pass("the Conversation as wide as the request column, the dock's field where it was", talk);
   } finally {
     await page.close();
   }

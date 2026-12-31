@@ -251,6 +251,17 @@ export function ProgressBar({ now, dim, features = false, onHistory }: {
             )}
           </span>
         )}
+        {/* Every step at a glance, in place of the line above, where a wide card's side has the room (R-133,
+            request-blocks.css); the button's label says them, and its popup lists them to read. */}
+        <span className="request-bar-steps" aria-hidden="true">
+          {now.segments.map((s) => (
+            <span key={s.id} className="request-bar-step" data-state={s.state} data-now={current?.segment === s ? "" : undefined}>
+              <span className="request-bar-seg" data-state={s.state} data-asking={s.asking ? "" : undefined} />
+              <span className="request-bar-step-name">{s.name}</span>
+              <span className="request-bar-step-state">{stateWord(s.state, s.plan, t)}{s.asking && ` · ${t.asking}`}</span>
+            </span>
+          ))}
+        </span>
       </button>
       {popup.drawn && (
         <RequestProgressMenu anchor={anchor} id={id} label={label} leaving={popup.leaving} onClose={close} onHistory={() => {

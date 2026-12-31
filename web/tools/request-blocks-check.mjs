@@ -16,6 +16,8 @@
 //    keeps what it delivered and still waits for the confirmation;
 //    a joined task's line shows the request its card is under (R-14 → R-12);
 //  - nothing is wider than the window, and the composer is in the dock;
+//  - R-133: at each moment the page's columns, the dock's field and each card as the design measures them, a card of
+//    1100 px or more in two parts where it has progress or outputs (wide-layout-geometry.mjs);
 //  - W4: R-7's card names who wrote it (Core's author, else its owner); its
 //    earlier version, from the card's versions fold, opens on the report
 //    page read only, as Core's history keeps it, the current one offered;
@@ -30,6 +32,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { engine, launchBrowser } from "./browser-engine.mjs";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+import { checkLayout, measureLayout } from "./wide-layout-geometry.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -353,6 +356,8 @@ async function check(run) {
       assert.ok(got.dock, "the composer is in the dock");
       await shot(stage);
       pass(`R-7 ${stage}: one block, ${want.group}, its fact and action`, got);
+      const columns = checkLayout(await page.evaluate(measureLayout), `${run.name} ${stage}`);
+      pass(`R-7 ${stage}: the page's columns and its cards as R-133's design measures them`, columns);
     }
 
     // W5: R-7's Ask in its first look, answerable there; nothing opened, the focus not taken.

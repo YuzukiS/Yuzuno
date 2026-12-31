@@ -492,6 +492,9 @@ function previewFiles(section: Section): CardFile[] {
   return [{ kind: figure.kind, name: figure.name, kept: figure.kind === "page" || figure.kept }, ...files];
 }
 
+/** What a panel shows before All items: four at most, of which CSS shows two but on a card with room (R-133). */
+const SHOWN_ITEMS = 4;
+
 /** One independent panel per request. A working preview never replaces a delivery or counts as one. */
 function RequestOutputs({ projectId, agents, preview, files, delivery, onResult, inputs, onShowFollowUp, follow, request }: {
   request: ProjectRequest;
@@ -526,7 +529,9 @@ function RequestOutputs({ projectId, agents, preview, files, delivery, onResult,
       {preview && files.length > 0 && (previewFirst || all) && (
         <div className="request-preview-files">
           {!previewFirst && <strong>{previewLabel}</strong>}
-          {files.slice(0, all ? files.length : 2).map((file) => (
+          {/* Up to four, of which a card's side shows four only where it has the room (R-133, request-blocks.css), two
+              otherwise, as before. */}
+          {files.slice(0, all ? files.length : SHOWN_ITEMS).map((file) => (
             <CardFileChip thumbnail key={file.name} projectId={projectId} section={preview} file={file} agents={agents}
               onReport={openReport ? (from) => openReport(projectId, preview, from) : null} />
           ))}
@@ -600,7 +605,7 @@ function DeliveryItems({ delivery, projectId, onResult, all, request }: {
         const lead = fresh && one.section && one.before !== true && index === delivery.items.findIndex((other) => other.section && other.before !== true)
           ? delivery.lead : null;
         return (
-          <li key={index} className="request-look-item" data-item={kind} hidden={!all && index + Number(!!answer) >= 2}>
+          <li key={index} className="request-look-item" data-item={kind} hidden={!all && index + Number(!!answer) >= SHOWN_ITEMS}>
             <span className="request-look-kind">{t.kind[kind]}</span>
             <div className="request-look-item-body">
               {/* A PR's number before its title, never cut with it (R-126 P-03); the title whole in its tip while it is cut. */}

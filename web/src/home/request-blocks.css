@@ -1879,3 +1879,123 @@ button.request-thread-about:hover {
     display: none;
   }
 }
+
+/* R-133: a wide card's first look. From 1100 px of card, one with progress or outputs is one grid of two columns:
+   its words up to 56em (896 px at the 16 px reading size, today's words in a 920 px card), 16 px from a side of at
+   least 300 px that takes the rest and holds the progress and the outputs from the card's top, so no band beside the
+   words is left empty. The now line, the Asks, the newest follow-up, the project's reply and the related requests go
+   down the first column in their order; the progress stands beside the now line, and the outputs under it (from the
+   top without progress) through the last row, whose 1fr takes what a tall panel adds, so the lines keep their places.
+   There are more rows than a look has lines, and margins space them: an empty row takes no room (row-gap 0). A card
+   with neither keeps one column; a narrower card is as it was. */
+@container request (min-width: 1100px) {
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) {
+    grid-template-columns: minmax(0, 56em) minmax(300px, 1fr);
+    grid-template-rows: repeat(11, auto) 1fr;
+    column-gap: 16px;
+    row-gap: 0;
+    align-items: start;
+  }
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > :is(.request-block-now, .request-exchange) {
+    display: contents;
+  }
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > *,
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > :is(.request-block-now, .request-exchange) > * {
+    grid-column: 1;
+  }
+  /* The look's gap (10 px) between its lines, the exchange's (9 px) between its own, and the rule above the exchange
+     where it follows the now line, as on a narrower card. */
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > :not(:first-child),
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-exchange:not(:first-child) > :first-child {
+    margin-top: 10px;
+  }
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-exchange > * + * {
+    margin-top: 9px;
+  }
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > :is(.request-block-now, [data-look="now"], [data-look="fact"]) + .request-exchange > :is([data-look="follow"], [data-look="project"], [data-look="reply"]):first-child {
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-block-now > .request-progress {
+    grid-column: 2;
+    grid-row: 1;
+    margin-left: 0;
+    max-width: none;
+  }
+  /* Level with the rule above the exchange, or with the now line where there is no progress. */
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-exchange > .request-output {
+    grid-column: 2;
+    grid-row: 2 / -1;
+    justify-self: stretch;
+    width: auto;
+    margin-top: 10px;
+  }
+  .request-look:has(> .request-exchange > .request-output):not(:has(> .request-block-now > .request-progress)) > .request-exchange > .request-output {
+    grid-row: 1 / -1;
+    margin-top: 0;
+  }
+  /* Confirm done and its like keep their own row at the end, across both columns. */
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-block-act,
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) > .request-exchange > .request-block-act {
+    grid-column: 1 / -1;
+  }
+  /* The now line's words up to four lines, with More as before. */
+  .request-look:has(> .request-block-now > .request-progress, > .request-exchange > .request-output) .request-look-line[data-look="now"] .request-look-said {
+    -webkit-line-clamp: 4;
+    line-clamp: 4;
+  }
+}
+/* Every step under the bar, and up to four files or outputs, where the side has 520 px or more (a card of 1462 px,
+   1460 inside its border): below that the bar's line names the step it is on, and a panel shows two, as before. */
+.request-bar-steps {
+  display: none;
+}
+@container request not (min-width: 1460px) {
+  .request-output:not([data-expanded]) .request-look-items > .request-look-item:nth-child(n + 3),
+  .request-output:not([data-expanded]) .request-preview-files > .home-card-file:nth-child(n + 3 of .home-card-file) {
+    display: none;
+  }
+}
+@container request (min-width: 1460px) {
+  .request-look > .request-block-now > .request-progress:has(> .request-bar-steps > *) > .request-bar-now {
+    display: none;
+  }
+  .request-look > .request-block-now > .request-progress > .request-bar-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 6px 12px;
+    padding: 2px 8px 0;
+    font-size: .88em;
+    line-height: 1.4;
+  }
+  .request-bar-step {
+    display: grid;
+    grid-template-columns: 12px minmax(0, 1fr);
+    align-items: center;
+    gap: 2px 6px;
+    min-width: 0;
+  }
+  .request-bar-step-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+  .request-bar-step[data-now] .request-bar-step-name {
+    font-weight: 600;
+  }
+  .request-bar-step-state {
+    grid-column: 2;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--home-ink-2);
+    font-size: .92em;
+  }
+  .request-look .request-output .request-preview-files {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  }
+  .request-look .request-output .request-preview-files > strong {
+    grid-column: 1 / -1;
+  }
+}

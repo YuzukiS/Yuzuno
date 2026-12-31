@@ -994,7 +994,10 @@ test("R-113 the line under the bar: the first step in progress in plan order, th
     b = await render([card("yn-294", "YN-294", "只读调查", [{ id: "a", text: "Read", state: "todo" }, { id: "b", text: "Report", state: "todo" }])]);
     assert.ok(b.querySelector(".request-progress"));
     assert.equal(b.querySelector(".request-bar-now"), null);
-    assert.equal(b.querySelector(".request-progress").children.length, 1, "the bar alone");
+    // The bar alone, and its steps for a wide card's side, shown by the style only there (R-133).
+    assert.deepEqual([...b.querySelector(".request-progress").children].map((el) => el.className), ["request-bar", "request-bar-steps"]);
+    assert.equal(b.querySelector(".request-bar-steps").getAttribute("aria-hidden"), "true", "its label says the steps");
+    assert.deepEqual([...b.querySelectorAll(".request-bar-step-name")].map((el) => page.text(el)), ["Read", "Report"]);
     assert.deepEqual(page.errors, []);
   }
 });

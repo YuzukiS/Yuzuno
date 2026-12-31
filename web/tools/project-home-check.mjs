@@ -27,6 +27,8 @@
 //  - Other's cards in columns by their own deck's width (three from 932 px)
 //    and the team's facts beside the requests only from 1250 px of page,
 //    under them below that (YN-157);
+//  - R-133: the team's column clamp(300px, 23.5%, 480px) 18 px from the requests, which take the rest, and each
+//    card as the design draws it (wide-layout-geometry.mjs);
 //  - nothing is wider than the window, and nothing is sent but the reads and
 //    the opened receipt;
 //  - opening a page, by the rail's name, a glance tapped, Enter or from
@@ -39,6 +41,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 import { idleJobsBudget, noCiRuns, noJobs, noLiveJobs, noReviews, unmanagedUpdates } from "./browser-fixtures.mjs";
+import { checkLayout, measureLayout } from "./wide-layout-geometry.mjs";
 
 assert.ok(process.env.YUZUNO_UI_DIST, "Use an isolated build");
 const dist = resolve(process.env.YUZUNO_UI_DIST);
@@ -505,6 +508,8 @@ async function check(run) {
     if (run.name === "1920") assert.equal(shape.team, "aside", `the team beside at 1920: ${JSON.stringify(shape)}`);
     if (run.phone) assert.equal(shape.columns, 1, `one column on a phone: ${JSON.stringify(shape)}`);
     pass("Other's cards in columns by their own deck's width, and the team beside the requests only from 1250 px", shape);
+    const columns = checkLayout(await page.evaluate(measureLayout), run.name);
+    pass("the page's two columns and its cards as R-133's design measures them", columns);
     // The unread report: New, open it, read it, come back with New gone and the card in the same place.
     const unread = card("design");
     await unread.scrollIntoViewIfNeeded();
