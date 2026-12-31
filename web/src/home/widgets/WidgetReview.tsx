@@ -59,9 +59,15 @@
  *   names of the places chosen and can't be promised no network, where each
  *   place's numbers go and what they are. A draft's first place is picked and
  *   confirmed here (ChoicePanel.tsx) before its trial: an empty or incomplete
- *   list is not tried. A version that sends the places otherwise than they
- *   were confirmed for (another path or parameters, other numbers) is tried
- *   only as its trial confirms that use, drawn (`sendChoices`), as code is.
+ *   list is not tried. So is a new version's beside an enabled one whose list
+ *   is none of it (none, or one named otherwise: lead comment 17230), for its
+ *   trial alone, the card going on as it is until it is enabled; beside one
+ *   that reads the list too, places are the enabled one's, read first. Until
+ *   the version running is read, none is searched or added, and a Core that
+ *   refuses such a place is said so, with no Retry. A version that sends the
+ *   places otherwise than they were confirmed for (another path or
+ *   parameters, other numbers) is tried only as its trial confirms that use,
+ *   drawn (`sendChoices`), as code is.
  *   Each trial is of the list it read (the offer's `flowDigest`): once the
  *   list changes, the trial enables nothing, and the page asks for another.
  *   A good trial is shown in the version's own page, given its data alone.
@@ -190,6 +196,11 @@ function under(tried: Tried | null, widgetId: string, version: number, offer: Wi
   if (tried.scope !== null) return tried.scope === scopeOf(widgetId, version, offer);
   return !!tried.accounts && tried.accounts === offerAccounts(offer);
 }
+/** Whether a version's definition has a list the user chooses by this name (spec.rs `choices`, choices.rs `reads`). */
+function hasList(spec: unknown, name: string): boolean {
+  const choices = spec && typeof spec === "object" ? (spec as { choices?: unknown }).choices : undefined;
+  return !!choices && typeof choices === "object" && Object.prototype.hasOwnProperty.call(choices, name);
+}
 /** The accounts a usage widget's trial showed, by Core's names, sorted. */
 function trialAccounts(result: WidgetTrial): string {
   const listed = (result.answer as { accounts?: { account?: unknown }[] } | undefined)?.accounts;
@@ -313,6 +324,12 @@ export function WidgetReview({
   const pageOffer = flow ? offerView(flow.view) : null;
   const listOffer = flow ? offerChoice(flow) : null;
   const listItems = listOffer?.list.items ?? NO_ITEMS;
+  // Whom its places are added for (choices.rs `add`, lead comment 17230): the version the widget reads, read first, when
+  // that version reads this list too; else this one, for its trial alone, as a draft's, beside an enabled version whose
+  // list is none of it. Not known until the version running is read (undefined): nothing is searched before.
+  const runningRead = running === null ? null : ready?.running?.version === running ? ready.running : undefined;
+  const besideRunning = !!listOffer && !!runningRead && !hasList(runningRead.spec, listOffer.name);
+  const listVersion = widget.enabled && !besideRunning ? widget.enabled.version : version;
   const listReady = !listOffer || (listItems.length > 0 && listOffer.list.complete);
   const sendChoices = listOffer && listItems.length > 0 && !listOffer.list.confirmed ? { use: listOffer.list.use } : null;
   // Code it runs (design r2 §5.4 3): as its definition writes it, and, to be tried, as Core offers it, the same code by
@@ -733,24 +750,35 @@ export function WidgetReview({
                         ))}
                       </ul>
                     )}
+                    {besideRunning && running !== null && <p className="home-note" role="status">{t.choicesBeside(running, version)}</p>}
                     {listItems.length === 0 && <p className="home-bg-warn" role="status">{t.choicesPickFirst}</p>}
                     {listItems.length > 0 && !listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesIncomplete}</p>}
                     {sendChoices && listOffer.list.complete && <p className="home-bg-warn" role="status">{t.choicesUseChanged}</p>}
-                    {/* Searched and added for the version the widget reads, else this one, and showing where that
-                        version searches: this offer's host only when it is that version (lead comment 17196 §4). */}
-                    <ChoiceManager
-                      widgetId={widget.id}
-                      name={listOffer.name}
-                      version={widget.enabled?.version ?? version}
-                      list={{ items: listItems.map(({ id, show }) => ({ id, show })), default: null, max: listOffer.list.max }}
-                      active={!!widget.enabled}
-                      offeredHost={(widget.enabled?.version ?? version) === version ? listOffer.list.search.host : undefined}
-                      onList={() => {
-                        // The list is part of the offer: read the version again, and a trial of the list before counts no more.
-                        reread();
-                        onChanged();
-                      }}
-                    />
+                    {/* Searched and added for `listVersion`, and showing where that version searches: this offer's
+                        host only when it is this version (lead comment 17196 §4). */}
+                    {runningRead === undefined ? (
+                      settled && running !== null && (
+                        <p className="inline-error" role="alert">
+                          {t.choicesRunningUnread(running)}{" "}
+                          <button type="button" className="quiet-button" onClick={reread}>{t.choiceRetry}</button>
+                        </p>
+                      )
+                    ) : (
+                      <ChoiceManager
+                        widgetId={widget.id}
+                        name={listOffer.name}
+                        version={listVersion}
+                        list={{ items: listItems.map(({ id, show }) => ({ id, show })), default: null, max: listOffer.list.max }}
+                        active={!!widget.enabled && !besideRunning}
+                        beside={besideRunning && running !== null ? running : undefined}
+                        offeredHost={listVersion === version ? listOffer.list.search.host : undefined}
+                        onList={() => {
+                          // The list is part of the offer: read the version again, and a trial of the list before counts no more.
+                          reread();
+                          onChanged();
+                        }}
+                      />
+                    )}
                   </>
                 )}
               </section>

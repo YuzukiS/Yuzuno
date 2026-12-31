@@ -468,6 +468,13 @@ export const widgetText = strings(
     // A spec 3 version's review (WidgetReview.tsx).
     choicesRead: (name: string) => `Places it reads (${name})`,
     choicesPickFirst: "Pick a first place before trying it: only places you confirm here are sent.",
+    // Beside an enabled version whose list is none of this one's (choices.rs `add`, lead comment 17230).
+    choicesBeside: (running: number, version: number) =>
+      `Version ${running}, which runs now, reads no list of these places. Places you add here are for version ${version}'s trial alone: nothing is read until you try it, and the card goes on as it is until you enable version ${version}.`,
+    choicesRunningUnread: (running: number) =>
+      `Couldn't read version ${running}, which runs now, so it isn't known which version places are added for. Search waits for it.`,
+    choicesBesideRefused: (running: number, version: number) =>
+      `Not added: this Core adds places only for version ${running}, which runs now, not for version ${version}'s trial. It may be older than this page, or another version was enabled meanwhile: open this review again. Nothing was kept.`,
     choicesUseChanged: "This version sends your places otherwise than you confirmed them for (where to, or which numbers). Check it below: trying it sends them so, this once, and enabling it keeps the list for it.",
     choicesIncomplete: "A place lacks a number this version sends. Remove it and add it again.",
     choicesTrialNote: "Its page of its own sees the public names of the places you choose and the values it shows. Home keeps it in a sandbox, but can't promise it has no network at all.",
@@ -732,6 +739,11 @@ export const widgetText = strings(
     choiceFull: (max) => `列表最多 ${max} 个地点，先删除一个再添加。`,
     choicesRead: (name) => `读取的地点（${name}）`,
     choicesPickFirst: "试读前先选择第一个地点：只发送你在这里确认的地点。",
+    choicesBeside: (running, version) =>
+      `正在运行的版本 ${running} 不读取这份地点列表。在这里添加的地点只供版本 ${version} 试读：试读之前不读取，启用版本 ${version} 之前卡片照常运行。`,
+    choicesRunningUnread: (running) => `未能读取正在运行的版本 ${running}，无法确定地点加给哪个版本。搜索会等它读到。`,
+    choicesBesideRefused: (running, version) =>
+      `没有添加：这个 Core 只给正在运行的版本 ${running} 添加地点，不给版本 ${version} 的试读添加。它可能比本页面旧，或期间启用了另一个版本：请重新打开审阅。没有保存任何内容。`,
     choicesUseChanged: "这个版本发送地点的方式与你确认的不同（目的地或数值）。请核对下方内容：试读会按此发送一次，启用后列表改按此用途保留。",
     choicesIncomplete: "有地点缺少这个版本要发送的数值。请删除后重新添加。",
     choicesTrialNote: "自定义页面能看到你所选地点的公开名称和它展示的数值。Home 把它放在隔离框里，但不能保证它完全断网。",

@@ -2646,7 +2646,7 @@ test("YN-310 · places confirmed for another use are tried only as the trial con
   const core = widgetCore({ specs: [1, 2, 3] });
   placeSources(core);
   core.draft("multi", pageSpec());
-  core.state.lists.set("multi", { revision: 1, usedFor: "an-older-use", default: null,
+  core.state.lists.set("multi/places", { revision: 1, usedFor: "an-older-use", default: null,
     items: [{ id: "c-a", send: { lat: 52.52, lon: 13.41 }, show: { name: "Exampletown", country: "Exampleland" } }] });
   const page = await openHome(core);
   t.after(page.close);
@@ -2660,7 +2660,7 @@ test("YN-310 · places confirmed for another use are tried only as the trial con
   const enable = await until(() => { const b = page.dialog()?.querySelector(".modal-actions .primary-button"); return b && !b.disabled && b; }, "Enable", page);
   enable.click();
   await until(() => !page.dialog(), "enabled", page);
-  assert.equal(core.state.lists.get("multi").usedFor, use, "kept for the use its trial confirmed");
+  assert.equal(core.state.lists.get("multi/places").usedFor, use, "kept for the use its trial confirmed");
   assert.deepEqual(page.errors, []);
 });
 
@@ -2686,7 +2686,7 @@ test("YN-310 · a place added to an enabled card is read first; a failure change
   const retry = () => [...failed.querySelectorAll("button")][0];
   assert.match(words(retry()), /^Retry after /);
   assert.ok(retry().disabled, "not before the time its source asked for");
-  assert.equal(core.state.lists.get("multi").items.length, 1);
+  assert.equal(core.state.lists.get("multi/places").items.length, 1);
   assert.deepEqual(core.state.widgets.get("multi").snapshot, before, "its data and time kept");
   assert.equal(core.state.widgets.get("multi").state, "active", "not paused for it");
   core.state.addRead = null;
@@ -2695,7 +2695,7 @@ test("YN-310 · a place added to an enabled card is read first; a failure change
   retry().click();
   await until(() => /Added Sampleville\./.test(words(panel)), "added on retry", page);
   assert.equal(page.sent("POST", "/api/widgets/multi/choices/places/items").length, 2);
-  assert.deepEqual(core.state.lists.get("multi").items.map((item) => item.show.name), ["Exampletown", "Sampleville"]);
+  assert.deepEqual(core.state.lists.get("multi/places").items.map((item) => item.show.name), ["Exampletown", "Sampleville"]);
   await until(() => panel.querySelectorAll(".home-bg-choice").length === 2, "both listed", page);
   // Order, the default and removing read nothing.
   const reads = core.state.reads.length;
@@ -2707,7 +2707,7 @@ test("YN-310 · a place added to an enabled card is read first; a failure change
   await until(() => /Removed Sampleville\. Nothing was read\./.test(words(panel)), "removed", page);
   assert.equal(core.state.reads.length, reads, "nothing was read");
   assert.deepEqual(page.sent("POST", "/api/widgets/multi/choices/places/order").map((r) => r.body.items.length), [2]);
-  assert.equal(core.state.lists.get("multi").default, core.state.lists.get("multi").items[0].id);
+  assert.equal(core.state.lists.get("multi/places").default, core.state.lists.get("multi/places").items[0].id);
   assert.deepEqual(page.errors, []);
 });
 
@@ -2862,6 +2862,146 @@ function postedTo(frame) {
 // Made in the page's own realm: compared as the JSON a frame receives.
 const widgetMessages = (given) => given.map(([message]) => JSON.parse(JSON.stringify(message))).filter((message) => message.type === "yuzuno:widget");
 
+// Review ee7cc20e (PR #1247), lead comment 17230: beside an enabled version whose list is none of it (none, or one named
+// otherwise), a new version's places are searched and added as that version sends them, for its trial alone, as a draft's;
+// the card goes on as it is until it is enabled, and is the same card after (choices.rs `add`, `keep_aside`). Beside one
+// whose list is named alike, places stay the running version's, read first ("reviewing a newer draft of an enabled card").
+/** What the card reads with now: its grant, state, failures, schedule and data. */
+const cardAsIs = (core, id = "multi") => {
+  const { enabled, state, failures, lastError, nextDue, retryAt, snapshot } = core.state.widgets.get(id);
+  return JSON.stringify({ enabled, state, failures, lastError, nextDue, retryAt, snapshot });
+};
+const reviewSearch = (page) => until(() => page.dialog()?.querySelector(".home-bg-page-offer .home-bg-choice-search") && page.dialog(), "the review's places", page);
+
+test("YN-310 · a version with places beside a running one without a list takes them for its own trial, reads nothing until tried, and is enabled on the same card", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  sources(core);
+  placeSources(core);
+  core.draft("multi", chainSpec());
+  core.run(enableChainNow(core, "multi"));
+  core.draft("multi", pageSpec(), { author: "agent-2" });
+  const before = cardAsIs(core);
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review version 2", await until(() => page.card("multi"), "the card", page)).click();
+  const dialog = await reviewSearch(page);
+  const offered = dialog.querySelector(".home-bg-page-offer");
+  assert.match(words(offered), /Version 1, which runs now, reads no list of these places\. Places you add here are for version 2's trial alone: nothing is read until you try it, and the card goes on as it is until you enable version 2\./);
+  assert.match(words(offered), /Pick a first place before trying it/);
+  assert.match(words(offered), /What you type goes to places\.example\.test only, with no key\./);
+  const tryButton = () => page.dialog().querySelector(".modal-actions .secondary-button");
+  assert.ok(tryButton().disabled, "not tried with no place");
+
+  const confirm = await pickPlace(page, offered, "Example", "Exampletown");
+  assert.deepEqual(searchesOf(page).map((r) => r.body), [{ version: 2, query: "Example", locale: "en" }], "searched as version 2");
+  assert.match(words(confirm), /It goes into the draft's list now; nothing is read until you try it\./);
+  page.button("Confirm and add", confirm).click();
+  await until(() => /Added Exampletown\./.test(words(page.dialog())), "added", page);
+  const adds = page.sent("POST", "/api/widgets/multi/choices/places/items");
+  assert.deepEqual(adds.map((r) => r.body.version), [2], "added as version 2");
+  assert.deepEqual(core.state.reads.filter((r) => r.path === "/v1/forecast"), [], "nothing read when it was added");
+  assert.equal(cardAsIs(core), before, "the card as it was: version 1, its data, failures and schedule");
+  assert.equal(core.state.lists.get("multi/places").items.length, 1);
+
+  // Tried with its place, then enabled: the same card reads version 2 and its place.
+  await until(() => !tryButton()?.disabled && page.dialog().querySelector(".home-bg-choice-sends li"), "the version with its place", page);
+  tryButton().click();
+  await until(() => page.dialog()?.querySelector(".home-bg-trial-view .home-bg-page"), "the trial in its page", page);
+  assert.deepEqual(core.state.reads.filter((r) => r.path === "/v1/forecast").map((r) => r.query), ["latitude=52.52&longitude=13.41&current=temperature_2m"]);
+  assert.equal(cardAsIs(core), before, "a trial changes nothing of the card");
+  const enable = await until(() => { const b = page.dialog().querySelector(".modal-actions .primary-button"); return b && !b.disabled && b; }, "Enable", page);
+  enable.click();
+  await until(() => !page.dialog(), "enabled and closed", page);
+  const widget = core.state.widgets.get("multi");
+  assert.deepEqual([widget.enabled.version, widget.state, [...core.state.widgets.keys()]], [2, "active", ["multi"]], "one card, now version 2");
+  await until(() => /Places: Exampletown/.test(words(page.card("multi"))), "the card's places", page);
+  assert.deepEqual(page.errors, []);
+});
+
+test("YN-310 · beside a running version whose list is named otherwise, places are the new version's alone, and emptied leave the card as it was", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  // Version 1 reads its own list, `cities`, with one place; version 2 reads `places`.
+  const cities = pageSpec({ title: "Weather by city" });
+  cities.choices = { cities: cities.choices.places };
+  cities.source = { ...cities.source, url: cities.source.url.replaceAll("{places.", "{cities.") };
+  core.draft("multi", cities);
+  const found = core.handle("POST", "/widgets/multi/choices/cities/search", { version: 1, query: "Sample", locale: "en" }).body;
+  assert.equal(core.handle("POST", "/widgets/multi/choices/cities/items", { search: found.search, candidate: 1, version: 1,
+    send: found.candidates[1].send, show: found.candidates[1].show, target: found.target }).body.added, true);
+  const offer = offerOf(core, "multi");
+  const trial = core.handle("POST", "/widgets/multi/versions/1/trial", scopeOf(offer)).body;
+  assert.equal(core.handle("POST", "/widgets/multi/enable", { version: 1, ...scopeOf(offer), trialId: trial.trialId }).status, 200);
+  core.state.trials.clear();
+  core.run(core.state.widgets.get("multi"));
+  core.draft("multi", pageSpec(), { author: "agent-2" });
+  const [before, kept] = [cardAsIs(core), JSON.stringify(core.state.lists.get("multi/cities"))];
+  const forecasts = () => core.state.reads.filter((r) => r.path === "/v1/forecast").length;
+  const read = forecasts();
+  assert.ok(core.state.widgets.get("multi").snapshot, "version 1 shows its data");
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review version 2", await until(() => page.card("multi"), "the card", page)).click();
+  const dialog = await reviewSearch(page);
+  const offered = dialog.querySelector(".home-bg-page-offer");
+  assert.match(words(offered), /Version 1, which runs now, reads no list of these places\./);
+  page.button("Confirm and add", await pickPlace(page, offered, "Example", "Exampletown")).click();
+  await until(() => page.dialog().querySelector(".home-bg-choice-list"), "its place listed", page);
+  assert.deepEqual(page.sent("POST", "/api/widgets/multi/choices/places/items").map((r) => r.body.version), [2]);
+  assert.deepEqual([cardAsIs(core), JSON.stringify(core.state.lists.get("multi/cities"))], [before, kept], "version 1's list and card stay");
+  // Emptied: version 2's list alone; version 1's card keeps its data.
+  page.button("Remove Exampletown", page.dialog().querySelector(".home-bg-choice-list")).click();
+  await until(() => core.state.lists.get("multi/places").items.length === 0 && !page.dialog().querySelector(".home-bg-choice-list"), "removed", page);
+  assert.deepEqual([cardAsIs(core), JSON.stringify(core.state.lists.get("multi/cities"))], [before, kept], "emptied, the card stays");
+  assert.equal(forecasts(), read, "nothing read for version 2's places");
+  assert.deepEqual(page.errors, []);
+
+  // In Chinese, the same.
+  const zh = await openHome(core, { language: "zh-Hans" });
+  t.after(zh.close);
+  zh.button("审阅版本 2", await until(() => zh.card("multi"), "the card", zh)).click();
+  const shown = await reviewSearch(zh);
+  assert.match(words(shown.querySelector(".home-bg-page-offer")), /正在运行的版本 1 不读取这份地点列表。在这里添加的地点只供版本 2 试读：试读之前不读取，启用版本 2 之前卡片照常运行。/);
+  assert.deepEqual(zh.errors, []);
+});
+
+test("YN-310 · beside a running version without the list, a Core older than this page says why with no Retry, and a running version not read searches nothing until read", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  sources(core);
+  placeSources(core);
+  core.draft("multi", chainSpec());
+  core.run(enableChainNow(core, "multi"));
+  core.draft("multi", pageSpec(), { author: "agent-2" });
+  core.state.asideAdds = false;
+  const before = cardAsIs(core);
+  const handle = core.handle;
+  let failing = true;
+  core.handle = (method, api, body) => (failing && method === "GET" && api === "/widgets/multi/versions/1"
+    ? { status: 500, body: { error: "core_error", message: "core_error: synthetic" } } : handle(method, api, body));
+  const page = await openHome(core);
+  t.after(page.close);
+  page.button("Review version 2", await until(() => page.card("multi"), "the card", page)).click();
+  const unread = await until(() => page.dialog()?.querySelector(".home-bg-page-offer .inline-error"), "the running version unread", page);
+  assert.match(words(unread), /^Couldn't read version 1, which runs now, so it isn't known which version places are added for\. Search waits for it\. Retry$/);
+  assert.equal(page.dialog().querySelector(".home-bg-choice-search"), null, "no search before it is read");
+  await tick(40);
+  assert.deepEqual(searchesOf(page), []);
+  failing = false;
+  page.button("Retry", unread).click();
+  const dialog = await reviewSearch(page);
+  const offered = dialog.querySelector(".home-bg-page-offer");
+  page.button("Confirm and add", await pickPlace(page, offered, "Example", "Exampletown")).click();
+  const said = await until(() => page.dialog().querySelector(".home-bg-note.is-error"), "the refusal", page);
+  assert.match(words(said), /^Not added: this Core adds places only for version 1, which runs now, not for version 2's trial\. It may be older than this page, or another version was enabled meanwhile: open this review again\. Nothing was kept\.$/);
+  assert.equal(page.button("Retry", said), undefined, "no Retry that could only fail again");
+  assert.deepEqual(searchesOf(page).map((r) => r.body.version), [2], "searched where version 2 searches, once");
+  assert.equal(page.sent("POST", "/api/widgets/multi/choices/places/items").length, 1);
+  assert.equal(core.state.lists.has("multi/places"), false);
+  assert.equal(cardAsIs(core), before);
+  assert.ok(page.dialog().querySelector(".modal-actions .secondary-button").disabled, "nothing to try");
+  assert.deepEqual(page.errors, []);
+});
+
 test("YN-310 · a card's page is given its data once it says it is ready and again in place as its places change; it keeps its state here and opens Home's panel, nothing more", async (t) => {
   const core = widgetCore({ specs: [1, 2, 3] });
   placeSources(core);
@@ -2870,7 +3010,7 @@ test("YN-310 · a card's page is given its data once it says it is ready and aga
   const second = core.handle("POST", "/widgets/multi/choices/places/items", { search: found.search, candidate: 1, version: 1,
     send: found.candidates[1].send, show: found.candidates[1].show, target: found.target });
   assert.equal(second.body.added, true, JSON.stringify(second.body));
-  const [first, next] = core.state.lists.get("multi").items.map((item) => item.id);
+  const [first, next] = core.state.lists.get("multi/places").items.map((item) => item.id);
   const previews = [];
   const page = await openHome(core, { previews });
   t.after(page.close);

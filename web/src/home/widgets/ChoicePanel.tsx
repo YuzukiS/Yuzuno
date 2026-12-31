@@ -13,6 +13,9 @@
  *   nothing, the list, its default and its data, and says why: Retry tries the same place again, after the time its
  *   source asked for. One add at a time, also for a second click before the page has drawn the first.
  * - Remove, order and Show first read nothing (`remove`, `order`, `default`).
+ * - Beside an enabled version whose list is none of it (lead comment 17230), a new version's places are added for its
+ *   trial alone, as a draft's; a Core that adds places only for the version enabled (older than this page, or another
+ *   version enabled meanwhile) refuses each such add alike: said so, with no Retry.
  */
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, LoaderCircle, Trash2 } from "lucide-react";
@@ -47,7 +50,7 @@ type Outcome =
  * The list and its search, inline: in its own dialog on the card (`ChoicePanel`), and in a version's review, where a
  * draft's first place is picked before its trial.
  */
-export function ChoiceManager({ widgetId, name, version, list, active, offeredHost, onList }: {
+export function ChoiceManager({ widgetId, name, version, list, active, beside, offeredHost, onList }: {
   widgetId: string;
   name: string;
   /** The version searched and added for: the one the widget reads, else the one under review. */
@@ -55,6 +58,8 @@ export function ChoiceManager({ widgetId, name, version, list, active, offeredHo
   list: Pick<ChoiceListView, "items" | "default" | "max">;
   /** The widget reads now: an added place is read once before it is kept. */
   active: boolean;
+  /** The version the widget reads, when `version` is another one whose places are for its trial alone beside it. */
+  beside?: number;
   /** Where `version` searches, when the caller read that version's offer; else it is read here. */
   offeredHost?: string;
   /** The list as Core has it after a change asked here; `kept` when Core kept that change (a refused add is not). */
@@ -153,6 +158,10 @@ export function ChoiceManager({ widgetId, name, version, list, active, offeredHo
       }
     } catch (failure) {
       if (!mounted.current) return;
+      if (beside !== undefined && failure instanceof WidgetRefused && failure.code === "version_conflict") {
+        setOutcome({ kind: "error", text: t.choicesBesideRefused(beside, version) });
+        return;
+      }
       const at = failure instanceof WidgetRefused && failure.retryAt ? Date.parse(failure.retryAt) : 0;
       setOutcome({ kind: "notAdded", why: why(failure), retryAt: Number.isFinite(at) ? at : 0, candidate });
     } finally {

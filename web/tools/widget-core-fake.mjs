@@ -275,8 +275,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     runner: "ok",
     outputs: new Map(),
     runLimitsUnreadable: null,
-    // YN-310 PR B's: each widget's list (choices.rs `List`), its searches, and what an add's read of the new list gives.
+    // YN-310 PR B's: each widget's lists (choices.rs `List`) by `widget/name`, its searches, and what an add's read of the new
+    // list gives. `asideAdds` false: a Core before lead comment 17230, which adds a place only for the version enabled.
     lists: new Map(),
+    asideAdds: true,
     searches: new Map(),
     searched: 0,
     addRead: null,
@@ -412,13 +414,16 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   }
   /** choices.rs `use_of`. */
   const useOf = (spec, name) => digest({ target: targetOf(spec, name), send: spec.choices[name].send });
-  const listOf = (widgetId) => state.lists.get(widgetId) ?? { revision: 0, usedFor: "", items: [], default: null };
+  const listKey = (widgetId, name) => `${widgetId}/${name}`;
+  const listOf = (widgetId, name) => state.lists.get(listKey(widgetId, name)) ?? { revision: 0, usedFor: "", items: [], default: null };
+  /** choices.rs `reads`: whether a version reads list `name`. */
+  const readsList = (widget, version, name) => !!widget.versions.find((x) => x.version === version)?.spec.choices?.[name];
   const listView = (list, max) => ({ revision: list.revision, items: list.items.map(({ id, show }) => ({ id, show })), default: list.default, max });
   const round = (value, decimals) => Math.round(value * 10 ** decimals) / 10 ** decimals;
   /** authorize.rs `offered_choices`. */
   function offeredChoices(spec, widgetId) {
     const [name, choice] = Object.entries(spec.choices)[0];
-    const list = listOf(widgetId);
+    const list = listOf(widgetId, name);
     const search = template(choice.search.url, true);
     const use = useOf(spec, name);
     return { [name]: {
@@ -433,14 +438,14 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   function chosenValues(spec, widgetId) {
     if (!spec.choices) return {};
     const [name, choice] = Object.entries(spec.choices)[0];
-    const items = listOf(widgetId).items;
+    const items = listOf(widgetId, name).items;
     return Object.fromEntries(Object.entries(choice.send).map(([field, sent]) =>
       [`${name}.${field}`, items.map((item) => round(item.send[field], sent.decimals).toFixed(sent.decimals)).join(",")]));
   }
   /** view.rs `snapshot`: each field's values, one item of each for each place read, and the places it read. */
   function viewOf(spec, answer, widgetId) {
     const name = spec.choices ? Object.keys(spec.choices)[0] : null;
-    const ids = name ? listOf(widgetId).items.map((item) => item.id) : null;
+    const ids = name ? listOf(widgetId, name).items.map((item) => item.id) : null;
     const data = {};
     for (const [field, shown] of Object.entries(spec.view.fields)) {
       if (shown.path !== undefined) {
@@ -606,10 +611,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const page = running.spec.view && state.specs.includes(3)
         ? { version: running.version, sha256: codeDigest(running.spec.view.html), bytes: codeBytes(running.spec.view.html) } : null;
       const entry = running.spec.choices && state.specs.includes(3) ? Object.entries(running.spec.choices)[0] : null;
-      const choices = entry ? { ...listView(listOf(widget.id), entry[1].max), name: entry[0],
-        confirmed: listOf(widget.id).items.length === 0 || listOf(widget.id).usedFor === useOf(running.spec, entry[0]) } : null;
+      const chosen = entry ? listOf(widget.id, entry[0]) : null;
+      const choices = entry ? { ...listView(chosen, entry[1].max), name: entry[0],
+        confirmed: chosen.items.length === 0 || chosen.usedFor === useOf(running.spec, entry[0]) } : null;
       // choices.rs `shown`: only the data of places the list still holds, in its order; none of them, no snapshot.
-      const body = widget.snapshot && entry ? shownOf(widget.snapshot.body, entry[0], listOf(widget.id)) : widget.snapshot?.body;
+      const body = widget.snapshot && entry ? shownOf(widget.snapshot.body, entry[0], chosen) : widget.snapshot?.body;
       return { ...rest, page, choices, title: running.spec.title, size: running.spec.size, intervalMinutes: running.spec.intervalMinutes,
         latestVersion: latest.version, draft: pending && { version: pending.version, hash: pending.hash, author: pending.author, createdAt: pending.createdAt },
         snapshot: widget.snapshot && body ? { ...widget.snapshot, body, stale: stale(running.spec, widget.snapshot.observedAt) } : null };
@@ -662,7 +668,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       state.announced++;
       return runId;
     }
-    if (spec.choices && listOf(widget.id).items.length === 0) {
+    if (spec.choices && listOf(widget.id, Object.keys(spec.choices)[0]).items.length === 0) {
       // schedule.rs `tick`: an empty list is read no more until a place is added; nothing was sent.
       widget.nextDue = at(now() + spec.intervalMinutes * 60_000);
       return null;
@@ -970,7 +976,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         claimed = tried;
       }
       if (claimed) claimed.used = true;
-      if (claimed?.use && state.lists.has(id)) state.lists.get(id).usedFor = claimed.use;
+      const named = stored.spec.choices ? listKey(id, Object.keys(stored.spec.choices)[0]) : null;
+      if (claimed?.use && named && state.lists.has(named)) state.lists.get(named).usedFor = claimed.use;
       widget.enabled = { version: body.version, hash: body.hash, targets: body.targets, account: body.account, grantedAt: at(now()) };
       Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, lastError: null, retryAt: null,
         nextDue: at(now() + stored.spec.intervalMinutes * 60_000) });
@@ -1056,9 +1063,14 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const stored = widget?.versions.find((x) => x.version === body?.version);
       if (!stored?.spec.choices?.[name]) return refused(404, "not_found", `version ${body?.version} of widget ${id} has no list ${name}`);
       const choice = stored.spec.choices[name];
-      if (widget.enabled && widget.enabled.version !== stored.version) return refused(409, "version_conflict", `widget ${id} reads version ${widget.enabled.version}`);
+      // Lead comment 17230: beside an enabled version that reads no list of this name, kept for this version's trial alone.
+      const aside = !!widget.enabled && widget.enabled.version !== stored.version && state.asideAdds
+        && !readsList(widget, widget.enabled.version, name);
+      if (widget.enabled && widget.enabled.version !== stored.version && !aside) {
+        return refused(409, "version_conflict", `widget ${id} reads version ${widget.enabled.version}`);
+      }
       if (widget.enabled && widget.state !== "active") return refused(409, "not_active", `widget ${id} is paused`);
-      const kept = listOf(id);
+      const kept = listOf(id, name);
       const use = useOf(stored.spec, name);
       if (kept.items.length && kept.usedFor !== use) return refused(409, "choices_unconfirmed", `widget ${id}'s list was confirmed for another version's use`);
       if (kept.items.length >= choice.max) return refused(409, "limit", `list ${name} holds ${choice.max} places at most`);
@@ -1076,8 +1088,8 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const item = { id: `c-${digest({ n: state.searched, s: body.search, c: body.candidate }).slice(0, 12)}`, send: candidate.send, show: candidate.show };
       const next = { ...kept, revision: kept.revision + 1, usedFor: use, items: [...kept.items, item] };
       const unchanged = (error, retryAt) => ({ body: { added: false, error, ...(retryAt ? { retryAt } : {}), list: listView(kept, choice.max) } });
-      if (!widget.enabled) {
-        state.lists.set(id, next);
+      if (!widget.enabled || aside) {
+        state.lists.set(listKey(id, name), next);
         found.used = true;
         state.announced++;
         return { body: { added: true, item: item.id, list: listView(next, choice.max) } };
@@ -1085,7 +1097,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       // Once enabled: the new list read once, kept only with that read (choices.rs `add`); a failure changes nothing.
       const outcome = typeof state.addRead === "function" ? state.addRead(next) : state.addRead;
       if (outcome?.error) return unchanged(outcome.error, outcome.retryAt);
-      state.lists.set(id, next);
+      state.lists.set(listKey(id, name), next);
       found.used = true;
       const observedAt = at(now());
       const forecast = outcome?.answer ?? next.items.map((_, i) => ({ current: { temperature_2m: 10 + i } }));
@@ -1100,10 +1112,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     }],
     ["POST", /^\/widgets\/([^/]+)\/choices\/([^/]+)\/(remove|order|default)$/, ([id, name, what], body) => {
       const widget = state.widgets.get(id);
-      const kept = state.lists.get(id);
+      const kept = state.lists.get(listKey(id, name));
       if (!widget || !kept) return refused(404, "not_found", `widget ${id} has no list ${name} kept`);
-      const shown = widget.enabled?.version ?? widget.versions.length;
-      const max = widget.versions.find((x) => x.version === shown)?.spec.choices?.[name]?.max ?? 8;
+      // The enabled version's, when it reads this list; else the newest's (choices.rs `change`).
+      const read = widget.enabled ? widget.versions.find((x) => x.version === widget.enabled.version)?.spec.choices?.[name] : null;
+      const max = (read ?? widget.versions[widget.versions.length - 1]?.spec.choices?.[name])?.max ?? 8;
       let next;
       if (what === "remove") {
         if (!kept.items.some((item) => item.id === body.item)) return refused(404, "not_found", `the list has no item ${body.item}`);
@@ -1119,8 +1132,9 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         next = { ...kept, default: body.item };
       }
       next.revision = kept.revision + 1;
-      state.lists.set(id, next);
-      if (!next.items.length) widget.snapshot = null;
+      state.lists.set(listKey(id, name), next);
+      // Only the list the enabled version reads, emptied, clears its card (lead comment 17230).
+      if (!next.items.length && read) widget.snapshot = null;
       state.announced++;
       return { body: { list: listView(next, max) } };
     }],
