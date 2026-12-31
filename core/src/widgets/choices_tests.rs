@@ -809,3 +809,222 @@ async fn c16_an_add_read_and_kept_ends_the_cards_failures_as_a_run_that_answered
     assert_eq!(now.next_due, failed.next_due);
     assert!(schedule::refresh_now(&lab.ws, &id).await.is_ok());
 }
+
+// ---- A new version with a list beside an enabled one without it (lead comment 17230).
+
+/// One place's weather, as a card drafted before lists: a version with none.
+fn one_place() -> Value {
+    json!({"spec":2,"title":"Berlin","intervalMinutes":30,"size":"small",
+        "source":{"type":"http","url":"https://weather.example.test/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m",
+            "headers":{},"secretHeaders":{}},
+        "display":{"metrics":[{"label":"Now","path":"/current/temperature_2m","unit":"°C"}]}})
+}
+
+/// `places()` with its list named `city`: a version whose list is another.
+fn by_city() -> Value {
+    let mut spec = with(places(), "/source/url",
+        json!("https://weather.example.test/v1/forecast?latitude={city.lat}&longitude={city.lon}&current=temperature_2m"));
+    let list = spec["choices"]["place"].clone();
+    spec["choices"] = json!({"city": list});
+    spec
+}
+
+/// The card as it reads now: its widget (grant, epoch, state, failures,
+/// schedule) and its snapshot.
+async fn card(lab: &Lab, id: &str) -> (super::store::Widget, Option<Snapshot>) {
+    (lab.widget(id).await, lab.snapshot(id).await)
+}
+
+async fn list_of(lab: &Lab, id: &str, name: &str) -> choices::List {
+    let (id, name) = (id.to_owned(), name.to_owned());
+    lab.ws.stored(move |store| choices::list(&*store.db.read()?, &id, &name)).await.unwrap()
+}
+
+fn adding(lab: &Lab, id: &str, name: &str, asked: Add) -> tokio::task::JoinHandle<anyhow::Result<choices::Added>> {
+    let (ws, id, name) = (lab.ws.clone(), id.to_owned(), name.to_owned());
+    tokio::spawn(async move { choices::add(&ws, &id, &name, asked, Entry::Local).await })
+}
+
+/// Waits until an add started by `adding` reaches the step held at; an add that ends before (refused at once, as a Core
+/// that adds only for the enabled version refuses a new version's place) fails the test rather than waits for ever.
+async fn reached(there: tokio::sync::oneshot::Receiver<()>, add: &mut tokio::task::JoinHandle<anyhow::Result<choices::Added>>) {
+    tokio::select! {
+        held = there => held.unwrap(),
+        ended = add => panic!("the add ended before the step held: {ended:?}"),
+    }
+}
+
+/// A card enabled with a version that has no list takes places for a new
+/// version that has one, as that version sends them, for its trial alone:
+/// nothing is read, the card goes on reading as it was, a failed trial and
+/// a list emptied leave it, and enabling the new version keeps the card.
+#[tokio::test(flavor = "multi_thread")]
+async fn c17_places_of_a_new_version_beside_an_enabled_one_without_a_list_are_for_its_trial_alone() {
+    let lab = lab().await;
+    lab.reply(GEO, Reply::Ok(found()));
+    let id = lab.draft(one_place()).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    assert_eq!(lab.redraft(&id, places()).await, 2);
+    let before = card(&lab, &id).await;
+    assert!(before.1.is_some());
+    let sent = lab.count(FORECAST);
+
+    let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+    assert_eq!(found.target.path, "/v1/forecast", "the new version's target");
+    assert_eq!(code(&choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 1), Entry::Local).await.unwrap_err()), "not_found",
+        "version 1 has no list");
+    let added = choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 2), Entry::Local).await.unwrap();
+    assert!(added.added, "{added:?}");
+    let berlin = search(&lab, &id, 2, "Berlin", Entry::Local).await.unwrap();
+    let added = choices::add(&lab.ws, &id, PLACE, pick(&berlin, 2, 2), Entry::Local).await.unwrap();
+    assert!(added.added, "{added:?}");
+    let kept = list(&lab, &id).await;
+    assert_eq!((kept.revision, kept.items.len(), added.list.clone()), (2, 2, kept.view(8)));
+    assert_eq!(kept.used_for, choices::use_of(&spec::parse(&places()).unwrap(), PLACE).unwrap());
+    assert_eq!((card(&lab, &id).await, lab.count(FORECAST)), (before, sent), "nothing read, the card as it was");
+    let shown = row(&lab, &id).await;
+    assert_eq!(shown["choices"], Value::Null, "Home's card lists version 1's: none");
+    let offered = lab.offer(&id, 2).await.unwrap();
+    assert_eq!(offered.choices.as_ref().unwrap()["place"]["items"].as_array().unwrap().len(), 2, "version 2's review lists them");
+
+    // Version 1 goes on reading its own place, with none of the list.
+    lab.reply(FORECAST, Reply::Ok(one(7.0, "Europe/Berlin")));
+    assert_eq!(lab.run(Utc::now() + Span::minutes(31)).await.len(), 1);
+    assert_eq!(lab.sent(FORECAST).last().unwrap(), "/v1/forecast?latitude=52.52&longitude=13.41&current=temperature_2m");
+    let before = card(&lab, &id).await;
+
+    // A failed trial of version 2 leaves the card.
+    lab.reply(FORECAST, Reply::Status(500));
+    let failed = lab.try_now(&id, 2).await.unwrap();
+    assert_eq!((failed.trial_id.is_none(), failed.error.as_deref()), (true, Some("http_500")), "{failed:?}");
+    assert!(lab.sent(FORECAST).last().unwrap().contains("latitude=43.02%2C52.52&longitude=-108.38%2C13.41"), "it read the list");
+    assert_eq!(card(&lab, &id).await, before, "a failed trial leaves version 1 as it was");
+
+    // Emptying version 2's list reads nothing and leaves version 1's card.
+    let sent = lab.count(FORECAST);
+    for item in kept.items {
+        let left = choices::remove(&lab.ws, &id, PLACE, item.id).await.unwrap();
+        assert_eq!(left["max"], json!(8), "as version 2 holds");
+    }
+    assert!(list(&lab, &id).await.items.is_empty());
+    assert_eq!((card(&lab, &id).await, lab.count(FORECAST)), (before.clone(), sent), "emptied, version 1's card stays");
+    assert_eq!(code(&lab.try_now(&id, 2).await.unwrap_err()), "choices_empty");
+    assert_eq!(card(&lab, &id).await, before);
+
+    // Tried with a place and enabled: the same card reads version 2's list from then on.
+    let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+    assert!(choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 2), Entry::Local).await.unwrap().added);
+    lab.reply(FORECAST, Reply::Ok(one(-3.0, "America/Denver")));
+    let grant = lab.enable(&id, 2).await.unwrap();
+    let now = lab.widget(&id).await;
+    assert_eq!((now.id.as_str(), now.state, now.grant.map(|grant| grant.version), grant.version), (id.as_str(), State::Active, Some(2), 2));
+    assert_eq!(list(&lab, &id).await.used_for, choices::use_of(&spec::parse(&places()).unwrap(), PLACE).unwrap());
+    lab.reply(FORECAST, Reply::Ok(one(-2.0, "America/Denver")));
+    assert_eq!(lab.run(Utc::now()).await.len(), 1);
+    assert_eq!(lab.sent(FORECAST).last().unwrap(), "/v1/forecast?latitude=43.02&longitude=-108.38&current=temperature_2m");
+    assert_eq!(lab.snapshot(&id).await.unwrap().body["view"]["places"], json!([{"now": -2.0, "zone": "America/Denver"}]));
+}
+
+/// Such a place keeps nothing once the widget pauses, starts again under
+/// another epoch, enables another version or its list changes while it is
+/// added; a paused widget takes none.
+#[tokio::test(flavor = "multi_thread")]
+async fn c18_a_new_versions_place_beside_an_enabled_one_keeps_nothing_once_the_widget_or_its_list_changed() {
+    let lab = lab().await;
+    lab.reply(GEO, Reply::Ok(found()));
+    let id = lab.draft(one_place()).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    assert_eq!(lab.redraft(&id, places()).await, 2);
+    let sent = lab.count(FORECAST);
+
+    for restart in [false, true] {
+        let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+        let (there, go) = lab.hold_at("choice");
+        let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+        reached(there, &mut add).await;
+        assert!(schedule::pause(&lab.ws, &id).await.unwrap());
+        if restart {
+            assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+        }
+        go.send(()).unwrap();
+        let late = add.await.unwrap().unwrap();
+        assert_eq!((late.added, late.error.as_deref()), (false, Some("choices_changed")), "{late:?}");
+        assert_eq!(list(&lab, &id).await, choices::List::default());
+        if !restart {
+            let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+            assert_eq!(code(&choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 2), Entry::Local).await.unwrap_err()), "not_active");
+            assert!(schedule::resume(&lab.ws, &id).await.unwrap());
+        }
+    }
+
+    // Another version enabled while it is added.
+    assert_eq!(lab.redraft(&id, with(one_place(), "/title", json!("Berlin 2"))).await, 3);
+    let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+    let (there, go) = lab.hold_at("choice");
+    let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+    reached(there, &mut add).await;
+    lab.enable(&id, 3).await.unwrap();
+    go.send(()).unwrap();
+    let late = add.await.unwrap().unwrap();
+    assert_eq!((late.added, late.error.as_deref()), (false, Some("choices_changed")), "{late:?}");
+    assert_eq!(list(&lab, &id).await, choices::List::default());
+
+    // Its list changed on another device while it is added.
+    let found = search(&lab, &id, 2, "Berlin", Entry::Local).await.unwrap();
+    assert!(choices::add(&lab.ws, &id, PLACE, pick(&found, 2, 2), Entry::Local).await.unwrap().added);
+    let first = list(&lab, &id).await.items[0].id.clone();
+    let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+    let (there, go) = lab.hold_at("choice");
+    let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+    reached(there, &mut add).await;
+    let removed = choices::remove(&lab.ws, &id, PLACE, first).await.unwrap();
+    go.send(()).unwrap();
+    let late = add.await.unwrap().unwrap();
+    assert_eq!((late.added, late.error.as_deref(), late.list.clone()), (false, Some("choices_changed"), removed), "{late:?}");
+    assert_eq!(lab.count(FORECAST), sent + 1, "version 3's trial and nothing else");
+}
+
+/// A list named otherwise is another list: places of the new version's
+/// leave the enabled version's list and card, emptied too, while emptying
+/// the enabled version's own list clears its card as before. A version
+/// whose list the enabled one reads too takes places for the enabled one.
+#[tokio::test(flavor = "multi_thread")]
+async fn c19_a_list_named_otherwise_is_the_new_versions_alone_and_one_named_alike_is_the_enabled_ones() {
+    let lab = lab().await;
+    lab.reply(GEO, Reply::Ok(found()));
+    let id = lab.draft(by_city()).await;
+    let asked = |version: i64, query: &str| Asked { version, query: query.into(), locale: Some("en".into()) };
+    let city = choices::search(&lab.ws, &id, "city", asked(1, "Berlin"), Entry::Local).await.unwrap();
+    assert!(choices::add(&lab.ws, &id, "city", pick(&city, 2, 1), Entry::Local).await.unwrap().added);
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    assert_eq!(lab.redraft(&id, places()).await, 2);
+    let (before, cities, sent) = (card(&lab, &id).await, list_of(&lab, &id, "city").await, lab.count(FORECAST));
+    assert!(before.1.is_some());
+
+    assert_eq!(code(&choices::add(&lab.ws, &id, "city", pick(&city, 0, 2), Entry::Local).await.unwrap_err()), "not_found",
+        "version 2 has no list city");
+    let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
+    assert!(choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 2), Entry::Local).await.unwrap().added);
+    assert_eq!((card(&lab, &id).await, list_of(&lab, &id, "city").await, lab.count(FORECAST)), (before.clone(), cities.clone(), sent));
+    let item = list(&lab, &id).await.items[0].id.clone();
+    choices::remove(&lab.ws, &id, PLACE, item).await.unwrap();
+    assert_eq!((card(&lab, &id).await, list_of(&lab, &id, "city").await), (before, cities.clone()), "emptied, version 1's card stays");
+    choices::remove(&lab.ws, &id, "city", cities.items[0].id.clone()).await.unwrap();
+    assert_eq!(lab.snapshot(&id).await, None, "version 1's own list emptied clears its card at once");
+
+    // Named alike: places are the enabled version's, read first, as before.
+    let other = drafted(&lab, &[2]).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&other, 1).await.unwrap();
+    assert_eq!(lab.redraft(&other, with(places(), "/title", json!("Places 2"))).await, 2);
+    let (kept, sent) = (list(&lab, &other).await, lab.count(FORECAST));
+    let found = search(&lab, &other, 2, "Riverton", Entry::Local).await.unwrap();
+    assert_eq!(code(&choices::add(&lab.ws, &other, PLACE, pick(&found, 0, 2), Entry::Local).await.unwrap_err()), "version_conflict");
+    assert_eq!((list(&lab, &other).await, lab.count(FORECAST)), (kept, sent), "nothing kept or read");
+}

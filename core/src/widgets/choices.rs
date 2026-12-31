@@ -49,10 +49,20 @@
 //!   source asked to wait, which the read service keeps to); the widget is
 //!   not paused or backed off for it. A search ID being added is not added
 //!   again at once (`search_busy`); one that failed may be added again.
+//! - **A new version with a list the enabled one has none of** (lead comment
+//!   17230): no list, or one named otherwise. Its places are searched and
+//!   added as that version sends them, for its trial alone, as a draft's
+//!   are: nothing is read when one is added, and the enabled version's
+//!   grant, snapshot, failures, schedule and list stay as they were until
+//!   the user enables the new one. Written only while the widget is still
+//!   active under that grant and epoch (a pause or another version enabled
+//!   meanwhile keeps nothing). A version whose list the enabled one reads
+//!   too takes places for the enabled version, read first, as above.
 //! - **Removing, ordering and the default read nothing.** A page is given
 //!   the snapshot's values for the items the list holds now alone, in its
-//!   order (`shown`). An empty list clears the snapshot and is read no more
-//!   until an item is added (schedule.rs `tick`).
+//!   order (`shown`). An empty list the enabled version reads clears the
+//!   snapshot and is read no more until an item is added (schedule.rs
+//!   `tick`); another version's leaves the card as it was.
 //!
 //! Every route here is the user's (routes.rs refuses an Agent's
 //! credential), no MCP tool reaches one, and a page's messages choose,
@@ -307,6 +317,35 @@ fn keep_unenabled(db: &Connection, widget_id: &str, name: &str, epoch: i64, seen
     let current: Option<(Option<String>, i64)> = tx.query_row("SELECT grant_id,epoch FROM widgets WHERE id=?1", [widget_id],
         |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
     if !matches!(current, Some((None, at)) if at == epoch) {
+        return Ok(None);
+    }
+    let Some(kept) = write(&tx, widget_id, name, seen, next)? else { return Ok(None) };
+    tx.commit()?;
+    Ok(Some(kept))
+}
+
+/// Whether version `version` of widget `widget_id` reads list `name`.
+fn reads(db: &Connection, widget_id: &str, version: i64, name: &str) -> Result<bool> {
+    let stored = store::version(db, widget_id, version)?.with_context(|| format!("not_found: widget {widget_id} has no version {version}"))?;
+    Ok(spec::parse(&stored.spec)?.choices.contains_key(name))
+}
+
+/// Keeps `next` for version `version`, which an enabled widget does not
+/// read yet and whose list the version it reads has none of (`add`, lead
+/// comment 17230): its trial reads it first, as a draft's does. Only while
+/// the widget is still active under `grant_id` at `epoch`, that grant's
+/// version still reads no list `name`, `version` is still kept and the list
+/// is still revision `seen`; the grant, its snapshot, failures and schedule
+/// are not written. The list as kept then; none, writing nothing, otherwise.
+#[allow(clippy::too_many_arguments)]
+fn keep_aside(db: &Connection, widget_id: &str, name: &str, grant_id: &str, epoch: i64, version: i64, seen: i64, next: &List)
+    -> Result<Option<List>> {
+    let tx = db.unchecked_transaction()?;
+    let current: Option<(State, Option<String>, i64, Option<i64>)> = tx.query_row("SELECT w.state,w.grant_id,w.epoch,g.version
+        FROM widgets w LEFT JOIN widget_grants g ON g.id=w.grant_id WHERE w.id=?1", [widget_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?;
+    let Some((State::Active, Some(grant), at, Some(reading))) = current else { return Ok(None) };
+    if grant != grant_id || at != epoch || reads(&tx, widget_id, reading, name)? || store::version(&tx, widget_id, version)?.is_none() {
         return Ok(None);
     }
     let Some(kept) = write(&tx, widget_id, name, seen, next)? else { return Ok(None) };
@@ -604,22 +643,30 @@ pub(crate) struct Added {
 /// enabled it is kept for its trial, which reads it first (lead decision
 /// 17130 §3), only while it is still not enabled (17196 §2); to an active
 /// widget, under the version it reads, the new list is read once and kept
-/// with that read only as it held (17139). A paused widget takes none until
-/// it is resumed.
+/// with that read only as it held (17139). Under another version, whose list
+/// the version it reads has none of (no list, or one named otherwise), it
+/// is kept for that version's trial alone, read by nothing before (lead
+/// comment 17230, `keep_aside`). A paused widget takes none until it is
+/// resumed.
 pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked: Add, entry: Entry) -> Result<Added> {
     let (id, list_name, version) = (widget_id.to_owned(), name.to_owned(), asked.version);
-    let (widget, spec, kept, limits, run_limits) = ws.stored(move |store| {
+    let (widget, spec, aside, kept, limits, run_limits) = ws.stored(move |store| {
         let db = store.db.read()?;
         let widget = store::widget(&db, &id)?.with_context(|| format!("not_found: no widget {id}"))?;
         let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
         let spec = spec::parse(&stored.spec)?;
-        Ok((widget, spec, list(&db, &id, &list_name)?, limits::get(&db)?, limits::run_limits(&db)?))
+        // Another version than the one it reads, which reads no list of this name.
+        let aside = match &widget.grant {
+            Some(grant) if grant.version != version => !reads(&db, &id, grant.version, &list_name)?,
+            _ => false,
+        };
+        Ok((widget, spec, aside, list(&db, &id, &list_name)?, limits::get(&db)?, limits::run_limits(&db)?))
     })
     .await?;
     let choice = spec.choices.get(name).with_context(|| format!("not_found: version {version} of widget {widget_id} has no list {name}"))?;
     if let Some(grant) = &widget.grant {
-        ensure!(grant.version == version, "version_conflict: widget {widget_id} reads version {}; a place is added for the version it \
-            reads", grant.version);
+        ensure!(grant.version == version || aside, "version_conflict: widget {widget_id} reads version {}, which reads list {name} \
+            too; a place is added for the version it reads", grant.version);
         ensure!(widget.state == State::Active, "not_active: widget {widget_id} is paused; resume it to add a place");
     }
     let used_for = use_of(&spec, name)?;
@@ -646,6 +693,18 @@ pub(crate) async fn add(ws: &Arc<Workspace>, widget_id: &str, name: &str, asked:
         claimed.keep();
         return Ok(Added { added: true, item: Some(item.id), error: None, retry_at: None, list: now.view(choice.max) });
     };
+    if aside {
+        let (id, name_kept, seen, written, epoch, grant_id) =
+            (widget_id.to_owned(), name.to_owned(), kept.revision, next.clone(), widget.epoch, grant.id.clone());
+        ws.widgets.gap("choice").await;
+        let kept = ws.stored(move |store| keep_aside(&*store.db.write()?, &id, &name_kept, &grant_id, epoch, version, seen, &written))
+            .await?;
+        let Some(now) = kept else {
+            return unchanged(ws, widget_id, name, choice.max, "choices_changed".into(), None).await;
+        };
+        claimed.keep();
+        return Ok(Added { added: true, item: Some(item.id), error: None, retry_at: None, list: now.view(choice.max) });
+    }
     if let Some(wait) = ws.widgets.searches.attempt(widget_id, limits.cooldown()) {
         let at = chrono::Utc::now() + chrono::Duration::from_std(wait)?;
         return unchanged(ws, widget_id, name, choice.max, "cooldown".into(), Some(at.to_rfc3339())).await;
@@ -693,24 +752,32 @@ async fn unchanged(ws: &Arc<Workspace>, widget_id: &str, name: &str, max: usize,
 }
 
 /// Changes the list as `change` does to it, reading nothing: refused as
-/// `choices_changed` when it changes nothing it may. An empty list clears
-/// the widget's snapshot at once.
+/// `choices_changed` when it changes nothing it may. The list the enabled
+/// version reads, emptied, clears the widget's snapshot at once; another
+/// version's (`keep_aside`) leaves it (lead comment 17230).
 async fn change(ws: &Arc<Workspace>, widget_id: &str, name: &str, change: impl FnOnce(&List) -> Result<List> + Send + 'static)
     -> Result<Value> {
     let (id, name) = (widget_id.to_owned(), name.to_owned());
     let view = ws.stored(move |store| {
         let db = store.db.write()?;
         let widget = store::widget(&db, &id)?.with_context(|| format!("not_found: no widget {id}"))?;
-        let shown = widget.grant.as_ref().map_or(widget.latest_version, |grant| grant.version);
-        let stored = store::version(&db, &id, shown)?.with_context(|| format!("not_found: widget {id} has no version {shown}"))?;
-        let max = spec::parse(&stored.spec)?.choices.get(&name).map(|choice| choice.max).unwrap_or(spec::MAX_CHOSEN);
+        let max_of = |version: i64| -> Result<Option<usize>> {
+            let stored = store::version(&db, &id, version)?.with_context(|| format!("not_found: widget {id} has no version {version}"))?;
+            Ok(spec::parse(&stored.spec)?.choices.get(&name).map(|choice| choice.max))
+        };
+        // The enabled version's, when it reads this list; else the newest's, whose trial reads it.
+        let read = widget.grant.as_ref().map(|grant| max_of(grant.version)).transpose()?.flatten();
+        let max = match read {
+            Some(max) => max,
+            None => max_of(widget.latest_version)?.unwrap_or(spec::MAX_CHOSEN),
+        };
         let kept = list(&db, &id, &name)?;
         ensure!(kept.revision > 0, "not_found: widget {id} has no list {name} kept");
         let next = change(&kept)?;
         let tx = db.unchecked_transaction()?;
         let written = write(&tx, &id, &name, kept.revision, &next)?
             .with_context(|| format!("choices_changed: widget {id}'s list changed meanwhile; read it again"))?;
-        if written.items.is_empty() {
+        if written.items.is_empty() && read.is_some() {
             tx.execute("DELETE FROM widget_snapshots WHERE grant_id IN (SELECT grant_id FROM widgets WHERE id=?1)", [&id])?;
         }
         tx.commit()?;
