@@ -30,7 +30,7 @@ import {
   askTitle, askUnits, autoClosedOf, authorOf, deckUnits, followMarks, followUpNote, hasDetail, openAsk, passiveConditions, reportOpens, withoutTask, type BlockAction, type BlockFact,
   type BlockFollowUp, type BlockGroup, type ProjectBlock, type RequestBlock, type TaskRow, type Who,
 } from "./request-blocks";
-import { ReplyDetail } from "./ReplyDetail";
+import { DeliveredDetail, ReplyDetail } from "./ReplyDetail";
 import { SectionCard } from "./SectionCard";
 import { withoutFormIds } from "./AskReply";
 import { HistoryBodyState } from "./HistoryBodyState";
@@ -1363,6 +1363,9 @@ function RequestThread({ request, follow, now, stamp, focus, landed, common, ask
             </button>
           ) : null,
         ]} />
+        {/* Its short answer's whole answer, in place (R-134); one the note in its words shows is said there. */}
+        <DeliveredDetail key={update.id} request={request} detail={update.answer?.detail} id={update.id} place="thread"
+          by={who(update)} at={update.at} />
       </li>
     );
   };

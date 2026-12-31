@@ -4,8 +4,10 @@ import { runsText, visibleRuns } from "./card-face.ts";
 import { sectionSummary } from "./card-summary.ts";
 import { summaryOf } from "./report/report-model.ts";
 import { deliveryOf, type BlockDelivery } from "./request-delivery.ts";
+import { answerDetail } from "./request-updates.ts";
+export { answerDetail };
 import type {
-  AutoClosed, DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, ReplyAskLink, ReplyDetail, ReplyPoint, RequestCard, RequestLine, RequestNote,
+  AnswerDetail, AutoClosed, DeliveredSince, Deliverable, Delivery, ProjectRequest, RecordedActor, ReplyAskLink, ReplyDetail, ReplyPoint, RequestCard, RequestLine, RequestNote,
   RequestPull, RequestReply, RouteAgent,
 } from "./project-talk-api";
 import type { Section } from "./types";
@@ -211,19 +213,21 @@ export type DeliveryItem = { item: (Deliverable & DeliveredSince) | null; sectio
  * delivered and the reports they wrote that no result named, the newest that has a report or an answer, else the
  * newest; who reported it (`by`, null where no record says) and when. `round`: "this" when it came after the user's
  * newest follow-up (or with none), "before" when before it. `items`: its reports, PRs and releases in the order named;
- * `answer`: its short answer, `same` when its words are the reply on the card's own words, spaces aside; `lead`: in
- * this round, the lead of the report it newly delivered, as plain text.
+ * `answer`: its short answer, `same` when its words are the reply on the card's own words, spaces aside, and its whole
+ * answer (`detail`, R-134) unless that reply already shows the same one; `lead`: in this round, the lead of the report it
+ * newly delivered, as plain text. `id`: the result that delivered it, so a newer delivery draws its own whole answer.
  *
  * `text`, `body`, `title`, `section` and `item` say it in one: its report first, then its answer, then what it named
  * first (a report's first sentence, else its title; an answer's words), as R-55's result line did.
  */
 export type LookDelivery = {
+  id: string;
   task: string;
   at: string;
   by: Actor;
   round: "this" | "before";
   items: DeliveryItem[];
-  answer: { title: string | null; text: string; same: boolean } | null;
+  answer: { title: string | null; text: string; same: boolean; detail: AnswerDetail | null } | null;
   lead: string | null;
   text: string;
   body: string;
@@ -1120,7 +1124,7 @@ export const sameWords = (a: string | null | undefined, b: string | null | undef
  */
 function deliveredOf(own: readonly TaskRow[], request: ProjectRequest, sections: readonly Section[], follow: BlockFollowUp | null,
   reply: FollowUpNote | null): LookDelivery | null {
-  type Found = { task: string; at: string; by: Actor; items: (Deliverable & DeliveredSince)[]; report: Section | null; read: boolean };
+  type Found = { id: string; task: string; at: string; by: Actor; items: (Deliverable & DeliveredSince)[]; report: Section | null; read: boolean };
   const found: Found[] = [];
   const named = new Set<string>();
   const ids = new Set(own.map((row) => row.task.id));
@@ -1128,13 +1132,14 @@ function deliveredOf(own: readonly TaskRow[], request: ProjectRequest, sections:
     if (!ids.has(card.task.id) || !card.deliverables?.items.length) continue;
     const items = card.deliverables.items;
     for (const d of items) if (d.kind === "report") named.add(`${d.sectionId}:${d.version}`);
-    found.push({ task: card.task.id, at: card.deliverables.reportedAt, by: actorOf(card.deliverables.reportedBy), items, report: null,
+    found.push({ id: `result:${card.deliverables.resultId}`, task: card.task.id, at: card.deliverables.reportedAt, by: actorOf(card.deliverables.reportedBy),
+      items, report: null,
       read: items.some((d) => d.kind === "report" || d.kind === "answer") });
   }
   for (const row of own) {
     for (const report of [row.card, ...row.earlier].filter((s): s is Section => s?.kind === "report")) {
       if (named.has(`${report.id}:${report.version}`)) continue;
-      found.push({ task: row.task.id, at: report.updatedAt, by: writerOf(report), items: [], report, read: true });
+      found.push({ id: `report:${report.id}:${report.version}`, task: row.task.id, at: report.updatedAt, by: writerOf(report), items: [], report, read: true });
     }
   }
   const pool = found.some((one) => one.read) ? found.filter((one) => one.read) : found;
@@ -1157,13 +1162,15 @@ function deliveredOf(own: readonly TaskRow[], request: ProjectRequest, sections:
   const first = newest.report ? null : newest.items.find((d) => d.kind === "report") ?? said ?? newest.items[0];
   const section = newest.report ?? (first?.kind === "report" ? deliveredSection(first, sections) : null);
   const text = section ? reportLine(section) : first?.kind === "answer" ? first.text : first?.title || "";
+  const same = !!said && sameWords(said.text, reply?.note);
   return {
+    id: newest.id,
     task: newest.task,
     at: newest.at,
     by: newest.by,
     round,
     items,
-    answer: said ? { title: said.title, text: said.text, same: sameWords(said.text, reply?.note) } : null,
+    answer: said ? { title: said.title, text: said.text, same, detail: answerDetail(said.detail, same ? reply : null) } : null,
     lead: fresh?.section ? plainOf(sectionSummary(fresh.section)) || null : null,
     text,
     body: section ? leadOf(section) : text,

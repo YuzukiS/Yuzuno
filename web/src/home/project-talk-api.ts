@@ -59,7 +59,13 @@ export type Deliverable =
   | { kind: "pr"; title: string; note: string | null; url: string; repository: string; number: number;
       state: "open" | "merged" | "closed" | "unknown"; observedAt: string | null }
   | { kind: "release"; title: string; note: string | null; url: string; repository: string; tag: string }
-  | { kind: "answer"; title: string | null; note: null; text: string };
+  | { kind: "answer"; title: string | null; note: null; text: string; detail?: AnswerDetail | null };
+
+/**
+ * A short answer's whole answer (R-134, deliverables.rs): Markdown its author wrote for the user, opened in place under
+ * the answer as a note's whole answer is. None for an answer alone, or from an older Core.
+ */
+export type AnswerDetail = { text: string };
 
 /**
  * When a deliverable was first delivered on its task (R-87 §3.2 rule 4): the first result that named the same item (a
@@ -372,7 +378,7 @@ export type NamedDeliverable =
   | { kind: "report"; title: string; note: string | null; key: string; version: number; sectionId: number }
   | { kind: "pr"; title: string; note: string | null; url: string; repository: string; number: number }
   | { kind: "release"; title: string; note: string | null; url: string; repository: string; tag: string }
-  | { kind: "answer"; title: string | null; text: string };
+  | { kind: "answer"; title: string | null; text: string; detail?: AnswerDetail | null };
 
 /**
  * What a request's tasks said and delivered on the way (R-87 §3.3, project_requests/updates.rs), each by the task's key

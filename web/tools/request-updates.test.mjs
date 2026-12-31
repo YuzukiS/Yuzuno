@@ -37,7 +37,7 @@ test("R-79 #6's records: the closing words go with Done, the reopening's with it
   assert.deepEqual([first.listed, first.reused, first.by, first.done], [[v8], [], { agentId: "x266", name: "YN-266 · executor" }, false]);
   assert.deepEqual([done.to, done.closing], ["done", "已完成隔离验证。"], "R2: its closing words are the Done record's");
   assert.deepEqual([reopened.text, reopened.reopened], ["复核第 8 版。", true], "R2: the reopening is its progress, said so");
-  assert.deepEqual([second.listed, second.reused, second.answer, second.done, second.same], [[], [v8], { title: "可以", text: "可以开始。" }, true, null],
+  assert.deepEqual([second.listed, second.reused, second.answer, second.done, second.same], [[], [v8], { title: "可以", text: "可以开始。", detail: null }, true, null],
     "R3: version 8 again, Task done; its answer in other words than the note");
 });
 
@@ -74,6 +74,23 @@ test("R3, R4 every result is an entry: one that named nothing, what was delivere
   assert.deepEqual(entries[4].same, { replyTo: null }, "a note naming none: the note above");
   assert.equal(entries[5].same, null, "other words: both said");
   assert.equal(entries[5].by, null, "no record of who: none");
+});
+
+test("R-134: a short answer's whole answer goes with its result; one the note in its words shows is said there, once", () => {
+  const whole = "**原因**：模板重复读取。\n\n- 未验证：超过 1000 页";
+  const notes = [{ note: "已改为缓存。", by: lead, at: at(1), replyTo: [2], detail: { text: whole } }];
+  const updates = { items: [
+    result(1, 0, [{ ...answer("模板重复读取，已改为缓存。"), detail: { text: whole } }, pr]),
+    result(2, 2, [{ ...answer("已改为缓存。"), detail: { text: ` ${whole} ` } }]),
+    result(3, 3, [{ ...answer("已改为缓存。"), detail: { text: "另一段完整答复。" } }]),
+    result(4, 4, [answer("没有全文。")]),
+  ], more: [] };
+  const [first, same, other, none] = updateEntries(updates, request(notes), fact);
+  assert.deepEqual(first.answer, { title: null, text: "模板重复读取，已改为缓存。", detail: { text: whole } });
+  assert.deepEqual(first.listed, [pr], "the answer apart from what it listed");
+  assert.deepEqual([same.same, same.answer.detail], [{ replyTo: [2] }, null], "the note in its words shows the same whole answer");
+  assert.deepEqual(other.answer.detail, { text: "另一段完整答复。" }, "another whole answer than the note's: said with the result");
+  assert.equal(none.answer.detail, null, "an answer alone, as before");
 });
 
 test("a cancel with its words is its own record; a reopening with no progress is a record; more names the task once", () => {

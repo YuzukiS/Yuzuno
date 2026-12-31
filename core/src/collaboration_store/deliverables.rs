@@ -12,7 +12,11 @@
 //! - `pr`: a pull request this task links (github_links);
 //! - `release`: a GitHub release page of a repository linked to the
 //!   Project; Core keeps the link and its tag, and never reads the page;
-//! - `answer`: a short answer.
+//! - `answer`: a short answer, with its whole answer (`detail`, R-134) when
+//!   the author wrote one: Markdown the user opens in place under it on the
+//!   request, as a front desk note's detail (project_requests/detail.rs).
+//!   Only the words its author gave for the user: Core never fills it from
+//!   the result's summary, outcome or anything else of the task.
 //!
 //! One that fails refuses the whole result, before anything is written.
 //! Where each stands now is read when a request shows it (`shown`): the
@@ -26,6 +30,9 @@ pub(super) const MAX: usize = 6;
 const MAX_LINE: usize = 120;
 /// An answer, in UTF-16 units.
 const MAX_ANSWER: usize = 300;
+/// An answer's whole answer, in characters (code points): as a front desk
+/// note's detail holds (project_requests/detail.rs). More is a report.
+const MAX_DETAIL: usize = crate::project_requests::DETAIL_CHARS;
 
 const KINDS: [&str; 4] = ["report", "pr", "release", "answer"];
 
@@ -43,7 +50,11 @@ pub(super) fn schema() -> Value {
             "version":{"type":"integer","minimum":1,"description":"report: the version delivered; its current one by default."},
             "url":string("pr: a pull request this task links (github_links). release: https://github.com/<owner>/<repo>/releases/tag/<tag> \
                 of a repository linked to the Project; Core does not read the page."),
-            "text":string("answer: the answer, at most 300 characters."),
+            "text":string("answer: the answer, at most 300 characters: the conclusion, also when detail follows."),
+            "detail":{"type":"object","additionalProperties":false,"required":["text"],"properties":{"text":{"type":"string"}},
+                "description":"answer: optional whole answer the user opens in place under it on the request: Markdown text of at most \
+                3000 characters, written for the user (basis, risks, what is unverified). Never the result's summary, logs or internal \
+                evidence; a decision stays an Ask, and a lasting finding a report."},
             "title":string("At most 120 characters, one line; by default the report's or the PR's title, or the release's tag."),
             "note":string("report, pr, release: what it gives the user, one line of at most 120 characters.")}}})
 }
@@ -74,7 +85,7 @@ fn entry_kept(db: &Connection, task: &SharedTask, project: Option<&str>, entry: 
     let fields: &[&str] = match kind {
         "report" => &["kind", "key", "version", "title", "note"],
         "pr" | "release" => &["kind", "url", "title", "note"],
-        _ => &["kind", "text", "title"],
+        _ => &["kind", "text", "title", "detail"],
     };
     if let Some(field) = entry.as_object().into_iter().flat_map(|map| map.keys()).find(|field| !fields.contains(&field.as_str())) {
         bail!("deliverable_invalid: {at} ({kind}) takes {}, not {field}", fields.join(", "));
@@ -131,7 +142,11 @@ fn entry_kept(db: &Connection, task: &SharedTask, project: Option<&str>, entry: 
         }
         _ => {
             let text = line(entry, "text", MAX_ANSWER, at)?.with_context(|| format!("deliverable_invalid: {at}.text is the answer"))?;
-            Ok(json!({"kind":"answer","title":title,"text":text}))
+            let mut kept = json!({"kind":"answer","title":title,"text":text});
+            if let Some(detail) = detail(entry, &text, at)? {
+                kept["detail"] = detail;
+            }
+            Ok(kept)
         }
     }
 }
@@ -150,6 +165,29 @@ fn line(entry: &Value, field: &str, max: usize, at: &str) -> Result<Option<Strin
         }
         Some(_) => bail!("deliverable_invalid: {at}.{field} is text"),
     }
+}
+
+/// An answer's whole answer (R-134): {text}, Markdown kept as given (Home
+/// cleans it when it draws it, as a note's detail); None when left out.
+/// Refused when blank, past `MAX_DETAIL`, or the answer's own words again.
+fn detail(entry: &Value, answer: &str, at: &str) -> Result<Option<Value>> {
+    let object = match entry.get("detail") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(object)) => object,
+        Some(_) => bail!("deliverable_invalid: {at}.detail is an object {{text}}: the whole answer, in Markdown"),
+    };
+    if let Some(field) = object.keys().find(|field| field.as_str() != "text") {
+        bail!("deliverable_invalid: {at}.detail takes text, not {field}; a decision is an Ask, a table or chart a report");
+    }
+    let text = match object.get("text") {
+        Some(Value::String(text)) if !text.trim().is_empty() => text,
+        _ => bail!("deliverable_invalid: {at}.detail.text is the whole answer, in Markdown; leave detail out when the answer says it all"),
+    };
+    let chars = text.chars().count();
+    ensure!(chars <= MAX_DETAIL, "deliverable_invalid: {at}.detail.text is {chars} characters; at most {MAX_DETAIL}: deliver it as a report");
+    let words = |text: &str| text.split_whitespace().collect::<String>();
+    ensure!(words(text) != words(answer), "deliverable_invalid: {at}.detail.text is the answer's own words; leave detail out");
+    Ok(Some(json!({"text":text})))
 }
 
 fn required_url<'a>(entry: &'a Value, at: &str) -> Result<&'a str> {
@@ -178,12 +216,19 @@ fn release(url: &str) -> Option<(String, String)> {
 
 /// One deliverable as the task's results name it again (R-87): a report by
 /// its identity on Home and version, a pull request or a release by its
-/// link, an answer by its words.
+/// link, an answer by its words and those of its whole answer (R-134), so
+/// the same answer with another whole answer is delivered anew.
 fn same_as(item: &Value) -> Option<String> {
     match item["kind"].as_str()? {
         "report" => Some(format!("report:{}:{}", item["sectionId"].as_i64()?, item["version"].as_i64()?)),
         "pr" | "release" => Some(format!("link:{}", item["url"].as_str()?)),
-        "answer" => Some(format!("answer:{}", item["text"].as_str()?)),
+        "answer" => {
+            let text = item["text"].as_str()?;
+            Some(match item["detail"]["text"].as_str() {
+                Some(detail) => format!("answer:{text}\u{1f}{detail}"),
+                None => format!("answer:{text}"),
+            })
+        }
         _ => None,
     }
 }
