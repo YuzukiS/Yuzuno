@@ -335,6 +335,10 @@ fn keep_read(db: &Connection, widget_id: &str, name: &str, grant_id: &str, epoch
     tx.execute("INSERT INTO widget_snapshots(grant_id,run_id,observed_at,body) VALUES(?1,?2,?3,?4)
         ON CONFLICT(grant_id) DO UPDATE SET run_id=excluded.run_id,observed_at=excluded.observed_at,body=excluded.body",
         params![grant_id, run_id, observed_at, serde_json::to_string(body)?])?;
+    // A read that answered ends the card's failures, as a manual run's that answered does (store.rs `finish_run`):
+    // otherwise Home goes on saying it shows the last data, and a refresh waits for a failure's retry, after it.
+    tx.execute("UPDATE widgets SET failures=0,last_error=NULL,last_error_at=NULL,retry_at=NULL,updated_at=?2 WHERE id=?1",
+        params![widget_id, at])?;
     tx.commit()?;
     Ok(Some(kept))
 }

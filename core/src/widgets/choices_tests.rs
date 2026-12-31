@@ -781,3 +781,31 @@ async fn c15_an_adds_read_that_outlasts_the_run_timeout_keeps_nothing() {
     unchanged(&lab, &id, &before, &kept).await;
     assert_eq!(answered_as_kept(&lab, &id, &slow.list).await, kept.revision);
 }
+
+/// An add read and kept is a read that answered: it ends the card's
+/// failures as a manual run that answered does, and leaves its schedule as
+/// it was. Found in the lab (YN-310 round 2): after a failed read, a place
+/// added and read went on showing "the last data" and a refresh still
+/// waited for the failure's retry.
+#[tokio::test(flavor = "multi_thread")]
+async fn c16_an_add_read_and_kept_ends_the_cards_failures_as_a_run_that_answered_does() {
+    let lab = lab().await;
+    let id = drafted(&lab, &[2]).await;
+    lab.reply(FORECAST, Reply::Ok(one(6.5, "Europe/Berlin")));
+    lab.enable(&id, 1).await.unwrap();
+    lab.run(Utc::now()).await;
+    lab.reply(FORECAST, Reply::Status(500));
+    lab.run(Utc::now() + Span::minutes(31)).await;
+    let failed = lab.widget(&id).await;
+    assert_eq!((failed.failures, failed.last_error.is_some(), failed.retry_at.is_some()), (1, true, true), "{failed:?}");
+    assert!(schedule::refresh_now(&lab.ws, &id).await.unwrap_err().to_string().starts_with("rate_limited"));
+
+    let found = search(&lab, &id, 1, "Riverton", Entry::Local).await.unwrap();
+    lab.reply(FORECAST, Reply::Ok(many(&[(7.0, "Europe/Berlin"), (-3.0, "America/Denver")])));
+    let added = choices::add(&lab.ws, &id, PLACE, pick(&found, 0, 1), Entry::Local).await.unwrap();
+    assert!(added.added, "{added:?}");
+    let now = lab.widget(&id).await;
+    assert_eq!((now.failures, now.last_error.as_deref(), now.last_error_at.as_deref(), now.retry_at.as_deref()), (0, None, None, None));
+    assert_eq!(now.next_due, failed.next_due);
+    assert!(schedule::refresh_now(&lab.ws, &id).await.is_ok());
+}
