@@ -152,6 +152,7 @@ export function ProjectHome({
   reading = null,
   followUp = null,
   onDraftTarget,
+  onColumns,
 }: {
   projectId: string;
   /** The project's facts as read; null when Core no longer lists it. */
@@ -194,6 +195,9 @@ export function ProjectHome({
   followUp?: { n: number; seq: number } | null;
   /** The request the draft follows up, each time it changes. */
   onDraftTarget?: (n: number | null) => void;
+  /** The page's width as laid out and whether the team stands beside the requests (R-133), each time either changes;
+   * null once the page is gone. */
+  onColumns?: (width: number | null, beside: boolean) => void;
 }) {
   const language = useLanguage();
   const t = homeText(language);
@@ -444,13 +448,22 @@ export function ProjectHome({
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const read = () => setWide(element.clientWidth >= TEAM_BESIDE);
+    // Its width inside Home's gutters and scrollbar (R-133): the request column's, with the team beside it or not.
+    // A page not laid out (no width) keeps the columns it had.
+    const read = () => {
+      const width = element.clientWidth;
+      setWide(width >= TEAM_BESIDE);
+      if (width > 0) onColumns?.(width, width >= TEAM_BESIDE);
+    };
     read();
-    if (typeof ResizeObserver === "undefined") return;
+    if (typeof ResizeObserver === "undefined") return () => onColumns?.(null, false);
     const observer = new ResizeObserver(read);
     observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
+    return () => {
+      observer.disconnect();
+      onColumns?.(null, false);
+    };
+  }, [onColumns]);
   /**
    * Scrolls to `target`, opens the card or fold that holds it, and settles once it has landed. `keepFolded`: the
    * user folded it while this landing waited, and it stays as they left it (YN-227, the lead's comment 12405); a

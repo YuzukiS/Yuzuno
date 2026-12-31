@@ -68,10 +68,26 @@
   align-items: start;
   margin-top: 18px;
 }
-/* Keep the wide activity column at 300px. On narrower pages it folds below the requests. */
+/* The page's two columns (R-133), worked out here only: the activity column grows with the page, 23.5% of its width
+   from 300 px up to 480 px, and the requests take the rest, 18 px from it, with no limit on the page's width. Under
+   1250 px of page (TEAM_BESIDE) the activity folds below the requests, which then take the whole width. The page's
+   width is as ProjectHome measures it, inside Home's gutters and scrollbar, set on Home's stage with whether the team
+   stands beside (Home.tsx), so the dock under the scroller lines its field up with the request column
+   (project-dock.css) as the Conversation does (project-talk.css). Before it is measured the column is 300 px and the
+   request column falls back to its former 920 px. */
+.home-stage {
+  --team-width: clamp(300px, calc(var(--home-width, 0px) * 0.235), 480px);
+  --request-column: var(--home-width);
+}
+.home-stage[data-team-beside] {
+  --request-column: calc(var(--home-width) - 18px - var(--team-width));
+}
+/* Where ProjectHome also found the team beside (data-team-beside): Chromium sizes Home's container with a classic
+   scrollbar's gutter in it, ProjectHome without, so for those few pixels the team, folded, would stand in the column
+   beside and the dock's field would not line up. */
 @container home (min-width: 1250px) {
-  .project-home-body {
-    grid-template-columns: minmax(0, 1fr) 300px;
+  .home-stage[data-team-beside] .project-home-body {
+    grid-template-columns: minmax(0, 1fr) var(--team-width);
   }
 }
 
@@ -281,8 +297,8 @@
   border: 1px solid var(--line);
   border-radius: 14px;
   background: var(--home-surface);
-  /* Its rows follow the card's own width (R-28): beside the cards it is 300px,
-     folded under them it is the page's width. */
+  /* Its rows follow the card's own width (R-28): beside the cards it is 300 to
+     480 px (R-133), folded under them it is the page's width. */
   container: team / inline-size;
 }
 .project-team:not([open]) {
@@ -375,11 +391,12 @@
 .project-run-details[open] > summary {
   margin-bottom: 6px;
 }
-/* A card narrower than its rows need (R-28): the side column is 300 px, and a
-   phone's folded card about 340. Below 380 a Job line puts its name on the
-   state's line and its Agent under them, and the repositories' Manage goes
-   under them, so a long name is cut by the row rather than the card's border. */
-@container team (max-width: 380px) {
+/* A card narrower than its rows need (R-28): the side column is 300 to 480 px
+   (R-133), and a phone's folded card about 340. Up to 480 a Job line puts its
+   name on the state's line and its Agent under them, so a long name is cut by
+   the row rather than the card's border; a wider side column at 410 px or so
+   put both on one line and cut the name shorter. */
+@container team (max-width: 480px) {
   .project-team .home-job {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);

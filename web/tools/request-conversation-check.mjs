@@ -12,11 +12,13 @@
 //   YUZUNO_UI_DIST=<isolated build> YUZUNO_BROWSER_OUTPUT=<dir> node tools/request-conversation-check.mjs
 // Add --cards to exercise the R-105 progress popup and outputs on the same real page, --stage-checks for R-107's
 // checks and decisions on a report (stage-check-cases.mjs), or --reply-details for R-118's whole answers under the
-// front desk's notes (reply-detail-cases.mjs).
+// front desk's notes (reply-detail-cases.mjs), or --wide for R-133's wide page, its columns, dock and wide cards
+// (wide-layout-cases.mjs).
 import assert from "node:assert/strict";
 import { addCardCases, cardRuns, checkCards } from "./request-card-cases.mjs";
 import { addStageCases, checkStages, stageAgents, stageRoute, stageRuns } from "./stage-check-cases.mjs";
 import { addReplyCases, checkReplies, replyRuns } from "./reply-detail-cases.mjs";
+import { addWideCases, checkWide, wideRuns } from "./wide-layout-cases.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -32,7 +34,8 @@ await mkdir(output, { recursive: true });
 const cards = process.argv.includes("--cards");
 const stages = process.argv.includes("--stage-checks");
 const replies = process.argv.includes("--reply-details");
-const report = { task: replies ? "YN-298" : stages ? "YN-290" : cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], writes: [], unexpected: [], errors: [] };
+const wide = process.argv.includes("--wide");
+const report = { task: wide ? "YN-312" : replies ? "YN-298" : stages ? "YN-290" : cards ? "YN-287" : "YN-273", fixture: "synthetic", runs: [], reads: [], writes: [], unexpected: [], errors: [] };
 const HOST = "localhost:47399";
 let now = Date.now();
 const at = (minutes) => new Date(now - minutes * 60_000).toISOString();
@@ -185,8 +188,10 @@ const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/cs
 const near = (a, b, slack, what) => assert.ok(Math.abs(a - b) <= slack, `${what}: ${a} vs ${b}`);
 const touch = (cdp, type, points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
 
-const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium" });
-const runs = replies ? replyRuns : stages ? stageRuns : cards ? cardRuns : [
+// --wide keeps Chromium's classic scrollbar, which takes its gutter from Home's scroller and not from the dock.
+const browser = await chromium.launch({ headless: true, executablePath: process.env.YUZUNO_BROWSER_BIN || "/usr/sbin/chromium",
+  ...(wide ? { ignoreDefaultArgs: ["--hide-scrollbars"] } : {}) });
+const runs = wide ? wideRuns : replies ? replyRuns : stages ? stageRuns : cards ? cardRuns : [
   { name: "zh-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "zh-Hans" },
   { name: "en-1360", viewport: { width: 1360, height: 900 }, phone: false, language: "en" },
   { name: "zh-phone-390", viewport: { width: 390, height: 844 }, phone: true, language: "zh-Hans" },
@@ -198,14 +203,14 @@ try {
     try {
       await check(run);
     } catch (error) {
-      if (!cards && !stages && !replies) throw error;
+      if (!cards && !stages && !replies && !wide) throw error;
       report.errors.push(`${run.name}: ${error.stack}`);
       console.error(run.name, error);
     }
   }
 } finally {
   await browser.close();
-  await writeFile(join(output, replies ? "reply-details.json" : stages ? "stage-checks.json" : cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
+  await writeFile(join(output, wide ? "wide-layout.json" : replies ? "reply-details.json" : stages ? "stage-checks.json" : cards ? "request-cards.json" : "request-conversation-check.json"), `${JSON.stringify(report, null, 2)}\n`);
 }
 assert.deepEqual(report.unexpected, [], "nothing was asked of another host");
 assert.deepEqual(report.errors, [], "no page errors");
@@ -254,6 +259,7 @@ async function check(run) {
   }, { language: run.language, stream: replies });
   const d = data();
   if (cards) addCardCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
+  if (wide) addWideCases(d, { section, request, node, follow, desk, leadBy, bind, who, ownerOf, at });
   if (replies) addReplyCases(d, { section, request, node, follow, desk, bind, who, ownerOf, at });
   if (stages) {
     stageAgents(agents, base);
@@ -276,7 +282,7 @@ async function check(run) {
       report.unexpected.push(`${method} ${path}`);
       return route.fulfill({ status: 500, json: { error: "not answered by this fixture" } });
     }
-    if (cards && path.includes("/brief/attachments/yn-287/") && path.endsWith(".png")) {
+    if ((cards || wide) && path.includes("/brief/attachments/yn-287/") && path.endsWith(".png")) {
       const kept = path.endsWith("sidebar-light.png") ? images["aaa1.png"] : images["ddd4.png"];
       return route.fulfill({ body: kept.original, contentType: "image/png" });
     }
@@ -328,13 +334,15 @@ async function check(run) {
     const file = `${run.name}-${name}.png`;
     const height = target === page ? 0 : await target.evaluate((el) => el.getBoundingClientRect().height);
     const tall = height > run.viewport.height - 200;
+    // The window as it is now (--wide changes its width), to come back to.
+    const size = page.viewportSize();
     if (tall) {
-      await page.setViewportSize({ width: run.viewport.width, height: Math.min(Math.ceil(height) + 400, 4000) });
+      await page.setViewportSize({ width: size.width, height: Math.min(Math.ceil(height) + 400, 4000) });
       await target.evaluate((el) => el.scrollIntoView({ block: "start" }));
       await page.waitForTimeout(200);
     }
     await target.screenshot({ path: join(output, file) });
-    if (tall) await page.setViewportSize(run.viewport);
+    if (tall) await page.setViewportSize(size);
     result.shots.push(file);
   };
   const tap = async (locator) => (run.phone ? locator.tap() : locator.click());
@@ -366,6 +374,10 @@ async function check(run) {
     if (replies) {
       await checkReplies({ run, page, block, tap, shot, result, pass: (what, facts) => pass(run, what, facts),
         reads: () => report.reads.filter((r) => r.run === run.name && r.requests).length });
+      return;
+    }
+    if (wide) {
+      await checkWide({ run, page, shot, result, pass: (what, facts) => pass(run, what, facts) });
       return;
     }
     if (cards) {

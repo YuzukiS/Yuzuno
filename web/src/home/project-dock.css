@@ -30,9 +30,11 @@
     padding-bottom: max(8px, calc(8px - var(--shell-bottom, 0px)));
   }
 }
-/* As wide as the page's request blocks (§4.3), from the page's left edge. */
+/* As wide as the page's request column (§4.3, R-133), from the page's left edge: the page's own width, which the
+   dock, outside the page's scroller, cannot read (project-home.css). A classic scrollbar takes it from the page and
+   not from the dock, so the measured width, not the dock's, keeps both edges in line. */
 .project-dock-form {
-  max-width: 920px;
+  max-width: var(--request-column, 920px);
   padding: 0;
   border-top: 0;
 }
