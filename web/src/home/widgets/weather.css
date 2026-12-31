@@ -1,0 +1,1001 @@
+/* A weather widget on its Home card (R-130, YN-309 design v2). Colours and type come from Home's tokens (home.css),
+   so every palette and dark mode follows; the weather's own hues (rain, sun, moon) are set per theme here and mixed
+   towards the ink wherever they colour words, so they keep their contrast on Home's surfaces. */
+.home-bg-weather,
+.wx {
+  --wx-rain: #2d6a8c;
+  --wx-sun: #c98a12;
+  --wx-moon: #6170b3;
+  --wx-bolt: #b9800e;
+  --wx-storm: #7a68b0;
+  --wx-snow: #9fb7d6;
+  --wx-rain-ink: color-mix(in srgb, var(--wx-rain) 82%, var(--ink));
+  --wx-ink-3: color-mix(in srgb, var(--ink) 52%, var(--home-surface, var(--paper)));
+  --wx-soft-2: color-mix(in srgb, var(--ink) 11%, var(--home-surface, var(--paper)));
+}
+:root[data-theme="dark"] :is(.home-bg-weather, .wx) {
+  --wx-rain: #8cc2de;
+  --wx-sun: #e8b54a;
+  --wx-moon: #aab5e8;
+  --wx-bolt: #e8b54a;
+  --wx-storm: #a896dc;
+  --wx-snow: #b9cde6;
+}
+/* The places panel covers the card and scrolls inside it. */
+.home-bg-weather {
+  position: relative;
+}
+
+.wx {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 6px;
+  font-size: calc(11px + var(--font-adjust, 3px));
+  line-height: 1.45;
+}
+.wx-i {
+  width: 1em;
+  height: 1em;
+  flex: none;
+}
+.wx-i .i-s { color: var(--wx-sun); }
+.wx-i .i-m { color: var(--wx-moon); }
+.wx-i .i-c { color: var(--wx-ink-3); }
+.wx-i .i-r { color: var(--wx-rain); }
+.wx-i .i-l { color: var(--wx-bolt); }
+.wx-note {
+  margin: 0;
+  color: var(--home-ink-2);
+}
+
+/* Places */
+.wx-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.wx-tabs {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px;
+  margin: -2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wx-tabs::-webkit-scrollbar { display: none; }
+.wx-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  min-height: 32px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--home-ink-2);
+  font: inherit;
+  font-size: calc(10px + var(--font-adjust, 3px));
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 120ms, background-color 120ms;
+}
+.wx-tab:hover { border-color: var(--home-focus); }
+.wx-tab[aria-selected="true"] {
+  border-color: var(--home-focus);
+  background: var(--home-soft);
+  box-shadow: 0 0 0 1px var(--home-focus);
+  color: var(--ink);
+  font-weight: 600;
+}
+.wx-tab-temp {
+  color: var(--home-ink-2);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.wx-tab-default {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-ink, var(--green));
+}
+.wx-tab-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--home-ink-2);
+  cursor: pointer;
+}
+.wx-tab-add:hover:not(:disabled) { border-color: var(--home-focus); color: var(--ink); }
+.wx-tab-add:disabled { cursor: default; opacity: 0.5; }
+.wx-tab-add .wx-i { width: 16px; height: 16px; }
+.wx :focus-visible,
+.wx-sheet :focus-visible,
+.wx-empty :focus-visible {
+  outline: 2px solid var(--home-focus);
+  outline-offset: 2px;
+}
+
+/* The views: one carousel, swiped or picked from the tabs under it. Every view is as tall as the tallest, so
+   nothing jumps. */
+.wx-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.wx-track {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  border-radius: 10px;
+}
+.wx-track::-webkit-scrollbar { display: none; }
+.wx-pane {
+  position: relative;
+  display: flex;
+  flex: 0 0 100%;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--home-soft);
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+.wx-pane.is-more {
+  padding: 0;
+  background: transparent;
+}
+.wx-views {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--home-soft);
+}
+.wx-view-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 2px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--home-ink-2);
+  font: inherit;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wx-view-tab:hover { color: var(--ink); }
+.wx-view-tab[aria-selected="true"] {
+  border-color: var(--home-focus);
+  background: var(--paper);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* Now */
+.wx-pane.is-now[data-tone="clear-day"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-sun) 24%, transparent), transparent 62%), var(--home-soft); }
+.wx-pane.is-now[data-tone="fair-day"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-sun) 15%, transparent), transparent 62%), var(--home-soft); }
+.wx-pane.is-now[data-tone="clear-night"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-moon) 22%, transparent), transparent 62%), var(--home-soft); }
+.wx-pane.is-now[data-tone="rain"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-rain) 20%, transparent), transparent 62%), var(--home-soft); }
+.wx-pane.is-now[data-tone="storm"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-storm) 24%, transparent), transparent 62%), var(--home-soft); }
+.wx-pane.is-now[data-tone="snow"] { background: radial-gradient(130% 120% at 100% 0%, color-mix(in srgb, var(--wx-snow) 30%, transparent), transparent 62%), var(--home-soft); }
+.wx-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 7px;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.wx-city {
+  color: var(--ink);
+  font-size: calc(12px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-local {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.wx-now-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.wx-now-temp {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+.wx-now-icon {
+  width: 40px;
+  height: 40px;
+  stroke-width: 1.6;
+}
+.wx-temp {
+  display: inline-flex;
+  align-items: flex-start;
+  font-size: calc(46px + var(--font-adjust, 3px));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.wx-temp-unit {
+  margin: 0.12em 0 0 0.04em;
+  color: var(--home-ink-2);
+  font-size: 0.36em;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+.wx-now-side {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.wx-cond {
+  margin: 0;
+  font-size: calc(11.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-hilo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-variant-numeric: tabular-nums;
+}
+.wx-next {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  margin: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  list-style: none;
+}
+.wx-next li {
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  min-width: 0;
+}
+.wx-n-time {
+  color: var(--home-ink-2);
+  font-size: calc(8px + var(--font-adjust, 3px));
+  white-space: nowrap;
+}
+.wx-next li:first-child .wx-n-time { color: var(--ink); font-weight: 700; }
+.wx-n-icon { width: 18px; height: 18px; }
+.wx-n-temp {
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wx-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: auto 0 0;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.wx-sum-icon {
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+
+/* Charts: an hour picked by drag, tap or arrows shows in the line above; none picked, the line sums up. */
+.wx-readout {
+  min-height: 2.9em;
+  margin: 0;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  line-height: 1.45;
+}
+/* Vertical swipes still scroll the page; sideways ones pick an hour. */
+.wx-scrub {
+  position: relative;
+  border-radius: 6px;
+  cursor: crosshair;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.wx-h-icons,
+.wx-h-temps,
+.wx-axis,
+.wx-h-plot,
+.wx-p-up,
+.wx-p-down {
+  position: relative;
+}
+.wx-h-icons { height: 20px; }
+.wx-h-temps { height: 16px; }
+.wx-axis {
+  height: 15px;
+  margin-top: 2px;
+}
+.wx-h-icons > span,
+.wx-h-temps > span,
+.wx-axis > span {
+  position: absolute;
+  top: 0;
+  line-height: 1.3;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+.wx-h-icon {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.wx-h-temps > span {
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wx-axis > span {
+  color: var(--home-ink-2);
+  font-size: calc(7.5px + var(--font-adjust, 3px));
+}
+.wx-axis > span.is-now { color: var(--ink); font-weight: 700; }
+.wx-h-plot { height: 64px; }
+.wx-h-plot > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.wx-h-line {
+  fill: none;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.wx-h-area { fill: color-mix(in srgb, var(--ink) 7%, transparent); }
+.wx-h-day,
+.wx-h-dst {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed var(--wx-ink-3);
+}
+.wx-h-day b,
+.wx-h-dst b {
+  position: absolute;
+  left: 3px;
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--home-soft);
+  color: var(--accent-ink, var(--ink));
+  font-size: calc(7px + var(--font-adjust, 3px));
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.wx-h-day b { top: -1px; }
+.wx-h-dst { border-left: 1.5px dashed var(--accent-ink, var(--ink)); }
+.wx-h-dst b { bottom: 3px; }
+.wx-h-dst.is-left b {
+  right: 3px;
+  left: auto;
+}
+.wx-h-sun {
+  position: absolute;
+  bottom: 3px;
+  line-height: 0;
+  transform: translateX(-50%);
+}
+.wx-h-sun .wx-i {
+  display: block;
+  width: 13px;
+  height: 13px;
+}
+.wx-h-dot {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--home-soft);
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translate(-50%, -50%);
+}
+.wx-sel {
+  position: absolute;
+  top: 0;
+  bottom: 17px;
+  width: 0;
+  border-left: 1.5px solid var(--home-ink-2);
+  pointer-events: none;
+}
+
+/* Precipitation: chance above the line, amount below it, and each day's under them, side by side but apart. */
+.wx-pgrid {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: start;
+  gap: 6px;
+}
+.wx-pchart { min-width: 0; }
+.wx-caps {
+  display: grid;
+  color: var(--home-ink-2);
+  font-size: calc(7.5px + var(--font-adjust, 3px));
+  line-height: 1.2;
+}
+.wx-caps.is-hours { grid-template-rows: 40px 24px; }
+.wx-caps.is-hours .c-pop { align-self: end; padding-bottom: 1px; }
+.wx-caps.is-hours .c-mm { padding-top: 3px; }
+.wx-caps .c-pop { color: var(--wx-rain-ink); font-weight: 700; }
+.wx-caps.is-days {
+  grid-template-rows: 15px 16px 15px;
+  align-items: center;
+}
+.wx-p-up {
+  height: 40px;
+  border-bottom: 1px solid var(--wx-ink-3);
+}
+.wx-p-up::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
+}
+.wx-p-down { height: 24px; }
+.wx-p-up > i,
+.wx-p-down > i {
+  position: absolute;
+  width: max(4px, 2.2%);
+  transform: translateX(-50%);
+}
+.wx-p-up > i {
+  bottom: 0;
+  border-radius: 2px 2px 0 0;
+  background: color-mix(in srgb, var(--wx-rain) 50%, transparent);
+}
+.wx-p-up > i.is-low { background: color-mix(in srgb, var(--wx-rain) 24%, transparent); }
+.wx-p-down > i {
+  top: 0;
+  border-radius: 0 0 2px 2px;
+  background: var(--wx-rain);
+}
+/* A missing hour is a dashed stub, never a bar of nothing: no data is not no rain. */
+.wx-p-up > i.is-missing,
+.wx-p-down > i.is-missing {
+  height: 3px;
+  background: repeating-linear-gradient(90deg, var(--wx-ink-3) 0 2px, transparent 2px 4px);
+}
+.wx-p-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+.wx-p-days li {
+  display: grid;
+  grid-template-rows: 15px 16px 15px;
+  align-items: center;
+  justify-items: center;
+  white-space: nowrap;
+}
+.wx-pd-name {
+  color: var(--home-ink-2);
+  font-size: calc(7.5px + var(--font-adjust, 3px));
+}
+.wx-p-days li:first-child .wx-pd-name { color: var(--ink); font-weight: 700; }
+.wx-pd-pop {
+  color: var(--wx-rain-ink);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 700;
+}
+.wx-pd-mm { font-size: calc(8px + var(--font-adjust, 3px)); }
+.wx-pd-pop.is-zero,
+.wx-pd-mm.is-zero {
+  color: var(--home-ink-2);
+  font-weight: 400;
+}
+.wx .is-missing {
+  color: var(--home-ink-2);
+  font-weight: 400;
+}
+
+/* 7 days, on one scale */
+.wx-day-list {
+  display: grid;
+  flex: 1;
+  align-content: space-between;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wx-day {
+  display: grid;
+  /* The day's name, as wide as the language's longest ("Today" in English, two characters in Chinese). */
+  grid-template-columns: var(--wx-d-name, 3.1em) 18px 2.6em 2.1em minmax(28px, 1fr) 2.1em;
+  align-items: center;
+  column-gap: 6px;
+  min-height: 21px;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-variant-numeric: tabular-nums;
+}
+.wx-day-list:lang(zh) { --wx-d-name: 2.4em; }
+.wx-d-name {
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.wx-day:first-child .wx-d-name { font-weight: 700; }
+.wx-d-icon { width: 17px; height: 17px; }
+.wx-d-pop {
+  color: var(--wx-rain-ink);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-weight: 700;
+}
+.wx-d-min {
+  color: var(--home-ink-2);
+  text-align: right;
+}
+.wx-d-max { font-weight: 600; }
+.wx-d-track {
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--wx-soft-2);
+}
+.wx-d-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 5px;
+  border-radius: 3px;
+}
+.wx-d-dot {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--home-soft);
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translate(-50%, -50%);
+}
+
+/* Details */
+.wx-tiles {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 6px;
+}
+.wx-tile {
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--home-soft);
+}
+.wx-t-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 2px;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-t-icon { width: 13px; height: 13px; }
+.wx-t-value {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  margin: 0;
+  font-size: calc(16px + var(--font-adjust, 3px));
+  font-weight: 500;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+}
+.wx-t-value small {
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+  font-weight: 500;
+}
+.wx-t-sub {
+  margin: 2px 0 0;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  line-height: 1.35;
+}
+.wx-wind-dir {
+  display: inline-flex;
+  align-self: center;
+  margin-left: 5px;
+  color: var(--home-ink-2);
+}
+.wx-wind-dir .wx-i { width: 14px; height: 14px; }
+/* The WHO UV bands: low, moderate, high, very high, extreme, on 0–11+. */
+.wx-uv-scale {
+  position: relative;
+  display: block;
+  height: 4px;
+  margin: 5px 0 1px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #6aa84f 0 25%, #e6c53d 25% 50%, #e8913a 50% 68%, #d4503e 68% 95%, #8e5bb5 95%);
+}
+.wx-uv-scale b {
+  position: absolute;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--home-soft);
+  border-radius: 50%;
+  background: var(--ink);
+  transform: translate(-50%, -50%);
+}
+.wx-t-sun {
+  flex-wrap: wrap;
+  gap: 0 10px;
+  font-size: calc(12px + var(--font-adjust, 3px));
+}
+.wx-t-sun span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.wx-sun-i { width: 14px; height: 14px; }
+
+/* A change to the places: what Core is doing, done, or why it stopped. */
+.wx-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 6px 0 0;
+  color: var(--home-ink-2);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.wx-change.is-failed {
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--home-error, #94342a) 9%, var(--home-surface, var(--paper)));
+  color: var(--home-error-ink, var(--ink));
+  font-weight: 500;
+}
+.wx-change.is-failed > p {
+  flex: 1 1 14em;
+  min-width: 0;
+  margin: 0;
+}
+.home-bg-places-list,
+.home-bg-interim {
+  margin: 6px 0 0;
+  color: var(--home-ink-2);
+  overflow-wrap: anywhere;
+}
+
+/* Searching for a place, and confirming what will be sent */
+.wx-search {
+  display: grid;
+  gap: 5px;
+}
+.wx-s-label {
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-s-row {
+  display: flex;
+  gap: 6px;
+}
+.wx-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(10.5px + var(--font-adjust, 3px));
+}
+.wx-s-hint,
+.wx-s-msg {
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.wx-s-msg { margin-top: 4px; font-size: calc(9px + var(--font-adjust, 3px)); }
+.wx-s-msg.is-error { color: var(--home-error-ink, var(--ink)); }
+.wx-results {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wx-result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wx-result:hover:not(:disabled) { border-color: var(--home-focus); }
+.wx-result:disabled { cursor: default; opacity: 0.55; }
+.wx-r-name {
+  font-size: calc(10.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-r-region {
+  margin-left: 7px;
+  color: var(--accent-ink, var(--ink));
+  font-weight: 600;
+}
+.wx-r-meta {
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-variant-numeric: tabular-nums;
+}
+.wx-confirm {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--home-soft);
+  text-align: left;
+}
+.wx-confirm h4 {
+  margin: 0;
+  font-size: calc(11px + var(--font-adjust, 3px));
+}
+.wx-confirm p {
+  margin: 0;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.wx-confirm-facts {
+  margin: 0;
+  color: var(--home-ink-2);
+  font-size: calc(9px + var(--font-adjust, 3px));
+}
+.wx-confirm-facts div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+.wx-confirm-facts dt { font-weight: 600; }
+.wx-confirm-facts dd {
+  min-width: 0;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.wx-sent {
+  /* The query on a line of its own, under what it is. */
+  display: block;
+  font-size: inherit;
+  overflow-wrap: anywhere;
+}
+.wx-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+/* The places panel: covers the card, scrolls inside it */
+.wx-sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  border-radius: inherit;
+  background: var(--home-surface, var(--paper));
+  animation: wx-in 180ms ease-out;
+}
+/* Focused itself only to keep focus in the panel when a control goes; its controls show the ring. */
+.wx-sheet:focus { outline: none; }
+@keyframes wx-in {
+  from { opacity: 0; transform: translateY(6px); }
+}
+.wx-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid var(--line);
+}
+.wx-sheet-head h3 {
+  margin: 0;
+  font-size: calc(12px + var(--font-adjust, 3px));
+}
+.wx-count {
+  margin-left: auto;
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+  font-variant-numeric: tabular-nums;
+}
+.wx-sheet-body {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  gap: 10px;
+  min-height: 0;
+  padding: 10px 14px 14px;
+  overflow: auto;
+}
+.wx-m-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wx-m-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+}
+.wx-m-place {
+  display: grid;
+  min-width: 0;
+}
+.wx-m-name {
+  font-size: calc(10.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-m-region {
+  color: var(--home-ink-2);
+  font-size: calc(8.5px + var(--font-adjust, 3px));
+}
+.wx-m-actions {
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.wx-m-confirm {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--home-error, #94342a) 7%, var(--home-surface, var(--paper)));
+}
+.wx-m-confirm p {
+  margin: 0;
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.wx-badge {
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-ink, var(--green)) 11%, var(--home-surface, var(--paper)));
+  color: color-mix(in srgb, var(--accent-ink, var(--green)) 78%, var(--ink));
+  font-size: calc(8px + var(--font-adjust, 3px));
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+/* No place yet */
+.wx-empty {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 10px 12px 12px;
+  border-radius: 10px;
+  background: var(--home-soft);
+}
+.wx-empty-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: calc(11.5px + var(--font-adjust, 3px));
+  font-weight: 600;
+}
+.wx-empty-icon {
+  width: 18px;
+  height: 18px;
+  color: var(--accent-ink, var(--green));
+}
+.wx-empty-body {
+  margin: 0 0 2px;
+  color: var(--home-ink-2);
+  font-size: calc(9.5px + var(--font-adjust, 3px));
+}
+.wx-empty .wx-results {
+  max-height: 168px;
+  overflow: auto;
+}
+
+/* A trial's answer, in the review */
+.wx-trial {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wx-trial li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--home-soft, var(--paper));
+}
+.wx-trial-icon { width: 18px; height: 18px; }
+.wx-trial-name { font-weight: 600; }
+.wx-trial-now,
+.wx-trial-day {
+  color: var(--home-ink-2, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+.wx-trial-day { margin-left: auto; }
+
+/* A finger's targets are 40 px, as everywhere on Home on a touch screen. */
+@media (hover: none) and (pointer: coarse) {
+  .wx-tab,
+  .wx-view-tab,
+  .wx-input,
+  .wx-result,
+  :is(.wx-sheet, .wx-empty, .wx-change) button {
+    min-height: 40px;
+  }
+  .wx-tab-add {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wx-sheet { animation: none; }
+  .wx-tab { transition: none; }
+  .wx-track { scroll-behavior: auto; }
+}

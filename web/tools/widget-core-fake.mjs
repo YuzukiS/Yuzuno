@@ -57,6 +57,12 @@ export const codeSpec = (extra = {}) => ({
   transform: { lang: "js", fields: { now: { path: "/current/temp" }, lat: { keep: "geo.lat" }, past: { history: true } }, code: CODE_TEXT },
   ...extra,
 });
+/** A weather widget (spec 3, R-130): its places only; Core writes its one read of Open-Meteo's forecast. */
+export const OPEN_METEO = "api.open-meteo.com";
+export const forecastSpec = (places = [], extra = {}) => ({
+  spec: 3, title: "Weather", intervalMinutes: 30, size: "small", source: { type: "weather", places }, display: {},
+  ...extra,
+});
 export const usageSpec = (extra = {}) => ({
   spec: 1, title: "Usage left", intervalMinutes: 5, size: "wide",
   source: { type: "quota", show: ["claude", "codex"] }, display: { quota: "weekLeft" },
@@ -64,12 +70,111 @@ export const usageSpec = (extra = {}) => ({
 });
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+/** weather.rs: what the forecast is asked for, each variable as Open-Meteo names it, as the snapshot names it, and its
+ * kind ([low, high, decimals], "code", "flag" or "time"). */
+const TEMPERATURE = [-100, 70, 1];
+const PERCENT = [0, 100, 0];
+const MILLIMETRES = [0, 1000, 1];
+const SPEED = [0, 500, 1];
+const UV = [0, 30, 1];
+const CURRENT = [["temperature_2m", "temperature", TEMPERATURE], ["apparent_temperature", "apparentTemperature", [-120, 80, 1]],
+  ["weather_code", "weatherCode", "code"], ["is_day", "isDay", "flag"], ["wind_speed_10m", "windSpeed", SPEED],
+  ["wind_direction_10m", "windDirection", [0, 360, 0]], ["wind_gusts_10m", "windGusts", SPEED],
+  ["relative_humidity_2m", "humidity", PERCENT], ["uv_index", "uvIndex", UV]];
+const HOURLY = [["temperature_2m", "temperature", TEMPERATURE], ["weather_code", "weatherCode", "code"],
+  ["precipitation_probability", "precipitationProbability", PERCENT], ["precipitation", "precipitation", MILLIMETRES],
+  ["is_day", "isDay", "flag"]];
+const DAILY = [["weather_code", "weatherCode", "code"], ["temperature_2m_max", "temperatureMax", TEMPERATURE],
+  ["temperature_2m_min", "temperatureMin", TEMPERATURE], ["precipitation_probability_max", "precipitationProbabilityMax", PERCENT],
+  ["precipitation_sum", "precipitationSum", MILLIMETRES], ["sunrise", "sunrise", "time"], ["sunset", "sunset", "time"],
+  ["uv_index_max", "uvIndexMax", UV]];
+export const FORECAST_HOURS = 36;
+export const FORECAST_DAYS = 8;
+/** weather.rs `coordinate`: two decimals, -0.00 as 0.00. */
+const coordinate = (value) => {
+  const text = value.toFixed(2);
+  return text === "-0.00" ? "0.00" : text;
+};
+/** weather.rs `url`: the one read of a weather widget, every place's coordinates in order. */
+export function forecastUrl(places) {
+  const names = (variables) => variables.map(([name]) => name).join(",");
+  return `https://${OPEN_METEO}/v1/forecast?latitude=${places.map((p) => coordinate(p.latitude)).join(",")}`
+    + `&longitude=${places.map((p) => coordinate(p.longitude)).join(",")}&current=${names(CURRENT)}&hourly=${names(HOURLY)}`
+    + `&daily=${names(DAILY)}&timezone=auto&timeformat=unixtime&forecast_hours=${FORECAST_HOURS}&forecast_days=${FORECAST_DAYS}`
+    + "&temperature_unit=celsius&wind_speed_unit=kmh&precipitation_unit=mm";
+}
+/** weather.rs `value_of`: a value of its kind and range, rounded, or null. */
+function weatherValue(value, kind) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (kind === "code") return Number.isInteger(value) && value >= 0 && value <= 99 ? value : null;
+  if (kind === "flag") return value === 0 ? false : value === 1 ? true : null;
+  if (kind === "time") return Number.isInteger(value) && value > 0 ? value : null;
+  const [low, high, decimals] = kind;
+  if (value < low || value > high) return null;
+  const scale = 10 ** decimals;
+  return Math.round(value * scale) / scale;
+}
+/** weather.rs `map`: Open-Meteo's answer for `places` as Home shows it, or the mapping's fault. */
+export function weatherShown(places, answer) {
+  const each = Array.isArray(answer) ? answer : answer && typeof answer === "object" ? [answer] : null;
+  if (!each || each.length !== places.length || !places.length) return { error: "mapping_type" };
+  const shown = [];
+  for (const [i, place] of places.entries()) {
+    const item = each[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { error: "mapping_type" };
+    for (const [units, variable, unit] of [["current_units", "temperature_2m", "°C"], ["current_units", "wind_speed_10m", "km/h"],
+      ["hourly_units", "precipitation", "mm"]]) {
+      const found = item[units]?.[variable];
+      if (found === undefined) return { error: "mapping_missing" };
+      if (found !== unit) return { error: "mapping_type" };
+    }
+    if (item.utc_offset_seconds === undefined || item.current === undefined || item.hourly === undefined || item.daily === undefined) {
+      return { error: "mapping_missing" };
+    }
+    if (!Number.isInteger(item.utc_offset_seconds) || Math.abs(item.utc_offset_seconds) > 18 * 3600) return { error: "mapping_type" };
+    if (item.current.time === undefined) return { error: "mapping_missing" };
+    const time = weatherValue(item.current.time, "time");
+    if (time === null) return { error: "mapping_type" };
+    const current = { time };
+    for (const [name, out, kind] of CURRENT) current[out] = item.current[name] === undefined ? null : weatherValue(item.current[name], kind);
+    const series = (block, variables, most) => {
+      const times = block?.time;
+      if (times === undefined) return { error: "mapping_missing" };
+      if (!Array.isArray(times) || !times.length || times.length > most || !times.every((t) => weatherValue(t, "time") !== null)
+        || times.some((t, k) => k > 0 && times[k - 1] >= t)) return { error: "mapping_type" };
+      const out = { time: times };
+      for (const [name, key, kind] of variables) {
+        const values = block[name];
+        if (values === undefined) out[key] = times.map(() => null);
+        else if (Array.isArray(values) && values.length === times.length) out[key] = values.map((v) => weatherValue(v, kind));
+        else return { error: "mapping_type" };
+      }
+      return { out };
+    };
+    const hourly = series(item.hourly, HOURLY, FORECAST_HOURS + 12);
+    if (hourly.error) return hourly;
+    const daily = series(item.daily, DAILY, FORECAST_DAYS + 8);
+    if (daily.error) return daily;
+    shown.push({ id: place.id, name: place.name, region: place.region ?? "", timezone: place.timezone, utcOffsetSeconds: item.utc_offset_seconds,
+      current, hourly: hourly.out, daily: daily.out });
+  }
+  return { body: { weather: { provider: "open-meteo", places: shown } } };
+}
+const isWeather = (spec) => spec?.source?.type === "weather";
+/** A version tried and enabled with its offer's digest and a trial's ID: spec 2, and a weather widget (spec 3). */
+const readsInSteps = (spec) => spec?.spec === 2 || (spec?.spec === 3 && isWeather(spec));
 /** The SHA-256 of a code's UTF-8 bytes, and how many: what Core offers of it (authorize.rs `offered_code`). */
 export const codeDigest = (code) => createHash("sha256").update(code, "utf8").digest("hex");
 export const codeBytes = (code) => Buffer.byteLength(code, "utf8");
 const at = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const pointer = (value, path) => path.split("/").slice(1).reduce((node, part) => (node == null ? undefined : node[part]), value);
 const refused = (status, code, rest) => ({ status, body: { error: code, message: `${code}: ${rest}` } });
+
+/** map.rs `shown`: a weather widget's places as weather.rs checks them, any other's display. */
+function shownOf(spec, answer, previous = null) {
+  return isWeather(spec) ? weatherShown(spec.source.places ?? [], answer) : mapped(spec, answer, previous);
+}
 
 /** A snapshot from an answer, as map.rs maps it: Metrics of finite numbers, each rounded to its decimals and with
  * its value in the snapshot before as `previous`; a LineChart "c" of `display.line` as [x, y] pairs; and the
@@ -135,6 +240,11 @@ function template(url, placeholders) {
 }
 /** A definition's reads, in order, the source last (`source`), as chain.rs plans them. */
 function readsOf(spec) {
+  if (isWeather(spec)) {
+    // chain.rs `reads`: the URL Core writes for the places, read exactly as written.
+    const source = { type: "http", url: forecastUrl(spec.source.places ?? []), headers: {}, secretHeaders: {} };
+    return [{ id: "source", source, keep: {}, template: template(source.url, false), slots: [] }];
+  }
   const chained = spec.spec >= 2;
   return [...(chained && Array.isArray(spec.before) ? spec.before : []).map((step) => ({ id: step.id, source: step.source, keep: step.keep ?? {},
     cacheMinutes: step.cacheMinutes })), { id: "source", source: spec.source, keep: {} }]
@@ -166,6 +276,28 @@ function keptValue(keep, answer) {
   if ((keep.min !== undefined && value < keep.min) || (keep.max !== undefined && value > keep.max)) return { fault: "keep_type" };
   return { value };
 }
+/** spec.rs `check_places`, as far as a test needs it: the fault's code and message, or null. */
+function placesFault(spec) {
+  const places = spec.source.places ?? [];
+  if (spec.size !== "small") return "size: a weather widget is small";
+  if (places.length > 8) return "places: a weather widget shows at most 8 places";
+  const ids = new Set();
+  for (const place of places) {
+    if (!/^[a-z][a-z0-9-]{0,15}$/.test(place.id ?? "") || ids.has(place.id)) return "places: a place's id is 1 to 16 of a-z, 0-9 and -, starting with a letter, and its own";
+    ids.add(place.id);
+    const two = (value, limit) => Number.isFinite(value) && Math.abs(value) <= limit && Math.abs(Math.round(value * 100) / 100 - value) < 1e-9;
+    if (!two(place.latitude, 90) || !two(place.longitude, 180)) return `places: ${place.id}'s latitude is -90 to 90 and its longitude -180 to 180, each with at most two decimals`;
+    if (typeof place.name !== "string" || !place.name || place.name.trim() !== place.name) return `places: ${place.id}'s name is 1 to 80 characters`;
+  }
+  return null;
+}
+/** What the stand-in's place search finds by default: synthetic places, as weather.rs `candidates` gives them. */
+export const SYNTHETIC_PLACES = [
+  { name: "Northport", admin1: "Coast", admin2: "", country: "Exampleland", countryCode: "EX", population: 120000, timezone: "Europe/Berlin", latitude: 52.52, longitude: 13.41 },
+  { name: "Northfield", admin1: "Plains", admin2: "", country: "Exampleland", countryCode: "EX", population: 8000, timezone: "America/New_York", latitude: 40.71, longitude: -74.01 },
+  { name: "Southbay", admin1: "Harbour", admin2: "", country: "Sampleia", countryCode: "SA", population: 900000, timezone: "Australia/Sydney", latitude: -33.87, longitude: 151.21 },
+  { name: "Eastvale", admin1: "Hills", admin2: "", country: "Sampleia", countryCode: "SA", population: 50000, timezone: "Asia/Kolkata", latitude: 28.61, longitude: 77.21 },
+];
 /** How long a trial's ID enables its version (guard.rs `TRIAL_FOR`). */
 export const TRIAL_FOR = 30 * 60_000;
 const RUN_LIMIT_FIELDS = ["version", "maxSteps", "runTimeoutSeconds", "maxRunKiB"];
@@ -259,6 +391,11 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     runner: "ok",
     outputs: new Map(),
     runLimitsUnreadable: null,
+    // R-130's (a Core that reads spec 3): each weather widget's default place (store.rs `widget_prefs`), the place
+    // searches sent, and what the search answers: `(name, language) => results | {fail}`, or the places below.
+    defaults: new Map(),
+    searches: [],
+    search: null,
   };
   const now = () => clock();
   const reads = (spec) => state.specs.includes(spec?.spec) && !(spec?.spec === 2 && spec && "transform" in spec && !state.code);
@@ -290,7 +427,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
   const later = (spec) => Number.isSafeInteger(spec?.spec) && spec.spec > 1;
   const specRefused = (spec) => (spec?.spec === 2 && spec && "transform" in spec && state.specs.includes(2)
     ? refused(400, "transform", "this Core runs no code on what a widget reads; this definition's transform is a later Core's")
-    : refused(400, "spec_version", `this Core reads widget definitions of spec ${state.specs.filter((n) => n <= 2).join(" and ")}${later(spec) ? `, not spec ${spec.spec}` : ""}`));
+    : refused(400, "spec_version", `this Core reads widget definitions of spec ${state.specs.filter((n) => n <= (state.specs.includes(3) ? 3 : 2)).join(" and ")}${later(spec) ? `, not spec ${spec.spec}` : ""}`));
   const refusal = (route) => {
     const code = state.refuse.get(route);
     return code ? refused(code === "spec_version" ? 400 : 409, code, `refused by this stand-in for ${route}`) : null;
@@ -315,7 +452,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const stored = widget.versions.find((v) => v.version === version);
     const spec = stored.spec;
     if (!reads(spec)) return { error: specRefused(spec).body.error, message: specRefused(spec).body.message };
-    if (chains() && (spec.spec === 1 || spec.spec === 2)) return chainOffer(stored);
+    if (isWeather(spec) && !spec.source.places?.length) {
+      return { error: "source", message: "source: a weather widget is tried and enabled once it names a place; add one first" };
+    }
+    if (chains() && (spec.spec === 1 || spec.spec === 2 || isWeather(spec))) return chainOffer(stored);
     // A later format this Core reads without a source of spec 1's shape: what it reaches, as it would say.
     if (typeof spec.source?.url !== "string" && spec.source?.type !== "quota") {
       return { version, hash: stored.hash, targets: [PRICES], account: "", slots: [], requestsPerDay: 0 };
@@ -390,7 +530,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     const sent = {};
     for (const [name, slot] of Object.entries(read.source.secretHeaders ?? {})) sent[name] = state.keys.get(slot)?.value;
     state.reads.push({ host: read.template.host, path: read.template.path, query: query.join("&"), headers: Object.keys(sent) });
-    return state.sources.get(`${read.template.host}${read.template.path}`) ?? state.sources.get(read.template.host) ?? { fail: "connect" };
+    // A source may answer by what was sent (`(read) => answer`), as a forecast answers for the coordinates asked.
+    const found = state.sources.get(`${read.template.host}${read.template.path}`) ?? state.sources.get(read.template.host);
+    return (typeof found === "function" ? found({ host: read.template.host, path: read.template.path, query: query.join("&") }) : found)
+      ?? { fail: "connect" };
   }
   /** What a step kept of its answer, by `step.field`, or the fault. */
   function keepOf(read, answer, kept) {
@@ -451,7 +594,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         return { ...base, snapshot: fromOutput(out.output ?? out).body, output: out.output ?? out };
       }
       if (read === last) {
-        const out = mapped(spec, answer.json);
+        const out = shownOf(spec, answer.json);
         return { ok: true, observedAt: at(now()), answer: answer.json, ...(out.body ? { snapshot: out.body } : { error: out.error }),
           ...(steps.length ? { steps } : {}) };
       }
@@ -514,7 +657,10 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const running = widget.enabled ? widget.versions.find((v) => v.version === widget.enabled.version) : latest;
       const pending = !widget.enabled || latest.version > widget.enabled.version ? latest : null;
       const { versions: _versions, ...rest } = widget;
-      return { ...rest, title: running.spec.title, size: running.spec.size, intervalMinutes: running.spec.intervalMinutes,
+      // routes.rs `weather_view`, on a Core that reads spec 3: the places of the version shown, and its default while they name it.
+      const weather = !state.specs.includes(3) ? {} : { weather: isWeather(running.spec) ? { places: running.spec.source.places ?? [],
+        default: (running.spec.source.places ?? []).some((p) => p.id === state.defaults.get(widget.id)) ? state.defaults.get(widget.id) : null } : null };
+      return { ...rest, ...weather, title: running.spec.title, size: running.spec.size, intervalMinutes: running.spec.intervalMinutes,
         latestVersion: latest.version, draft: pending && { version: pending.version, hash: pending.hash, author: pending.author, createdAt: pending.createdAt },
         snapshot: widget.snapshot && { ...widget.snapshot, stale: stale(running.spec, widget.snapshot.observedAt) } };
     });
@@ -566,7 +712,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       state.announced++;
       return runId;
     }
-    const answer = chains() && spec.spec === 2 && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
+    const answer = chains() && readsInSteps(spec) && spec.source.type !== "quota" ? chainRun(widget, spec) : read(spec);
     const observedAt = at(now());
     let body = answer.usage;
     let error = answer.fail ?? null;
@@ -586,7 +732,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         }
       }
     } else if (answer.json) {
-      const out = mapped(spec, answer.json, widget.snapshot?.body);
+      const out = shownOf(spec, answer.json, widget.snapshot?.body);
       body = out.body;
       error = out.error ?? null;
       if (typeof out.point === "number") {
@@ -708,6 +854,53 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       state.announced++;
       return { body: { removed } };
     }],
+    // routes.rs `redraft`: a new version of a widget, saved as the user's; the version enabled keeps running.
+    ["POST", /^\/widgets\/([^/]+)\/versions$/, ([id], body) => {
+      if (Object.keys(body ?? {}).join(",") !== "spec" || !body.spec || typeof body.spec !== "object") return refused(400, "invalid_input", "a widget definition: {spec}");
+      const widget = state.widgets.get(id);
+      if (!widget) return refused(404, "not_found", `no widget ${id}`);
+      if (!reads(body.spec)) return specRefused(body.spec);
+      const fault = isWeather(body.spec) ? placesFault(body.spec) : null;
+      if (fault) return refused(400, fault.split(":")[0], fault.split(": ").slice(1).join(": "));
+      const saved = draft(id, body.spec, { author: "user" });
+      const stored = saved.versions[saved.versions.length - 1];
+      state.redrafts = [...(state.redrafts ?? []), { id, version: stored.version }];
+      return { body: { version: stored.version, hash: stored.hash } };
+    }],
+    // routes.rs `search`: the one request a place search sends, kept nowhere.
+    ["POST", /^\/widgets\/weather\/search$/, (_m, body) => {
+      if (!state.specs.includes(3)) return { status: 404, body: { error: "", message: "no route" }, missing: true };
+      if (Object.keys(body ?? {}).sort().join(",") !== "language,name" || typeof body.name !== "string" || typeof body.language !== "string") {
+        return refused(400, "invalid_input", "a place search: {name, language}");
+      }
+      const name = body.name.trim();
+      if ([...name].length < 2 || [...name].length > 64 || /\p{Cc}/u.test(name)) return refused(400, "search", "a place's name is 2 to 64 characters");
+      if (!["zh", "en"].includes(body.language)) return refused(400, "search", "the language is zh or en");
+      state.searches.push({ name, language: body.language });
+      const answer = state.search ? state.search(name, body.language) : SYNTHETIC_PLACES.filter((p) => p.name.toLowerCase().startsWith(name.toLowerCase()));
+      if (answer?.fail === "rate_limited") return refused(429, "rate_limited", "the place search was not answered (rate_limited)");
+      if (answer?.fail) return refused(502, "search_failed", `the place search was not answered (${answer.fail})`);
+      return { body: { results: answer } };
+    }],
+    // routes.rs `put_default_place`: the place shown first on every device; no version, no read, the grant stays.
+    ["PUT", /^\/widgets\/([^/]+)\/weather\/default$/, ([id], body) => {
+      if (!state.specs.includes(3)) return { status: 404, body: { error: "", message: "no route" }, missing: true };
+      if (Object.keys(body ?? {}).join(",") !== "place" || (body.place !== null && typeof body.place !== "string")) {
+        return refused(400, "invalid_input", "the default place: {place}");
+      }
+      const widget = state.widgets.get(id);
+      if (!widget) return refused(404, "not_found", `no widget ${id}`);
+      const shown = widget.versions.find((v) => v.version === (widget.enabled?.version ?? widget.versions.length)).spec;
+      if (!isWeather(shown)) return refused(400, "invalid_input", `widget ${id} is not a weather widget`);
+      if (body.place !== null && !(shown.source.places ?? []).some((p) => p.id === body.place)) {
+        return refused(409, "place_unknown", `widget ${id} shows no place ${body.place}`);
+      }
+      if (body.place === null) state.defaults.delete(id);
+      else state.defaults.set(id, body.place);
+      state.defaultPuts = [...(state.defaultPuts ?? []), { id, place: body.place }];
+      state.announced++;
+      return { body: { default: body.place } };
+    }],
     ["GET", /^\/widgets\/([^/]+)\/versions\/(\d+)$/, ([id, v]) => {
       const widget = state.widgets.get(id);
       const stored = widget?.versions.find((x) => x.version === Number(v));
@@ -722,7 +915,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       // schedule.rs `trial`: the definition is read before the cooldown; a later one asks for its scope (§5.2).
       if (!reads(stored.spec)) return specRefused(stored.spec);
       let made = null;
-      if (chains() && stored.spec.spec === 2) {
+      if (chains() && readsInSteps(stored.spec)) {
         // authorize.rs `asked`: the offer the page shows, every field but `runCode`, none unknown; the offer now.
         const fields = ["hash", "targets", "account", "flowDigest", "runCode"];
         const badCode = state.code && body?.runCode != null
@@ -731,7 +924,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
           return refused(400, "invalid_input", "a trial names the offer it shows: {hash, targets, account, flowDigest, runCode}");
         }
         if (!body?.hash || !Array.isArray(body?.targets) || typeof body?.account !== "string" || !body?.flowDigest) {
-          return refused(409, "needs_newer_page", `version ${v} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot try it. Reload Home`);
+          return refused(409, "needs_newer_page", `version ${v} of widget ${id} is spec ${stored.spec.spec}; this page cannot show all it reads, so it cannot try it. Reload Home`);
         }
         made = offer(widget, stored.version);
         if (made.error) return refused(409, made.error, made.message.split(": ").slice(1).join(": "));
@@ -822,7 +1015,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       const stored = widget?.versions.find((x) => x.version === body.version);
       if (!stored) return refused(404, "not_found", `widget ${id} has no version ${body.version}`);
       if (!reads(stored.spec)) return specRefused(stored.spec);
-      if (later(stored.spec) && !(chains() && stored.spec.spec === 2)) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
+      if (later(stored.spec) && !(chains() && (stored.spec.spec === 2 || isWeather(stored.spec)))) return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is enabled with its trial, from a newer page`);
       const forced = refusal("enable");
       if (forced) return forced;
       if (stored.spec.intervalMinutes < state.limits.minIntervalMinutes) {
@@ -837,13 +1030,13 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
         return refused(409, "offer_changed", `what version ${body.version} of widget ${id} would read with changed; read its offer again`);
       }
       let claimed = null;
-      if (chains() && stored.spec.spec !== 2 && body.flowDigest !== undefined && body.flowDigest !== made.flowDigest) {
+      if (chains() && !readsInSteps(stored.spec) && body.flowDigest !== undefined && body.flowDigest !== made.flowDigest) {
         return offerChanged(made, id, body.version, "the page showed");
       }
-      if (chains() && stored.spec.spec === 2) {
+      if (chains() && readsInSteps(stored.spec)) {
         // authorize.rs `enable`: the digest drawn, and the ID of a trial of this very offer, taken once.
         if (!body.flowDigest || !body.trialId) {
-          return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is spec 2; this page cannot show all it reads, so it cannot enable it. Reload Home`);
+          return refused(409, "needs_newer_page", `version ${body.version} of widget ${id} is spec ${stored.spec.spec}; this page cannot show all it reads, so it cannot enable it. Reload Home`);
         }
         if (body.flowDigest !== made.flowDigest) return offerChanged(made, id, body.version, "the page showed");
         // PR 2-4: a version that runs code is enabled only while code can run, checked before its trial's ID is taken.
@@ -860,6 +1053,13 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
       widget.enabled = { version: body.version, hash: body.hash, targets: body.targets, account: body.account, grantedAt: at(now()) };
       Object.assign(widget, { state: "active", pausedReason: null, pausedBy: null, failures: 0, lastError: null, retryAt: null,
         nextDue: at(now() + stored.spec.intervalMinutes * 60_000) });
+      if (isWeather(stored.spec)) {
+        // store.rs `enable`, as it does for every widget (this stand-in for a weather one only): the snapshot and history
+        // of the grant before are gone, and the version enabled is due at once. authorize.rs `enable`: the default place
+        // stays only while the version enabled names it.
+        Object.assign(widget, { snapshot: null, history: [], nextDue: at(now()) });
+        if (!(stored.spec.source.places ?? []).some((p) => p.id === state.defaults.get(id))) state.defaults.delete(id);
+      }
       state.announced++;
       return { body: { state: "active", grant: widget.enabled } };
     }],
@@ -908,6 +1108,7 @@ export function widgetCore({ clock = () => Date.now(), specs = [1], code = false
     }],
     ["DELETE", /^\/widgets\/([^/]+)$/, ([id]) => {
       const deleted = state.widgets.delete(id);
+      state.defaults.delete(id);
       state.announced++;
       return { body: { deleted } };
     }],

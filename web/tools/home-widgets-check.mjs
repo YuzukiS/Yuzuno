@@ -94,7 +94,7 @@ const words = {
     recheck: "The accounts changed after you confirmed them. Check them again to enable this widget.",
     pausedLater: "Paused: this Core can't read the version it runs, so it has stopped updating; its last data stays below. Update Core, or ask the Agent for a version this Core reads.",
     coreBehind: "This Core can't read this version's definition (format 2). Update Core, or ask the Agent for a version this Core reads.",
-    pageBehind: "This version's definition is in format 3, which this page doesn't know yet. Refresh the page.", updateCore: "Update Core",
+    pageBehind: "This version's definition is in format 4, which this page doesn't know yet. Refresh the page.", updateCore: "Update Core",
     tryChain: "Try once (sends 2 requests)", enableChain: "Enable timed updates (every 30 min, about 49 a day)",
     laterReads: "Paused when Core couldn't read the version it runs. This Core reads it now: Resume reads it again.",
     requests: "Every 30 min · about 49 a day while kept values are reused, at most 96 a day", runLimits: "Limits for reads in steps",
@@ -112,7 +112,7 @@ const words = {
     reviewV2: "审阅版本 2", enableV2: "启用版本 2", recheck: "你确认之后，这组账号有了变化。请重新勾选确认，才能启用这个组件。",
     pausedLater: "已暂停：这个 Core 读不了它运行的版本，已停止更新，下面保留上次的数据。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
     coreBehind: "这个 Core 读不了这个版本的定义（格式 2）。请升级 Core，或让 Agent 生成兼容当前 Core 的版本。",
-    pageBehind: "这个版本的定义是格式 3，这个页面还不认识。请刷新页面。", updateCore: "升级 Core",
+    pageBehind: "这个版本的定义是格式 4，这个页面还不认识。请刷新页面。", updateCore: "升级 Core",
     tryChain: "试读一次（发出 2 个请求）", enableChain: "启用定时更新（每 30 分钟，约 49 次/天）",
     laterReads: "曾因 Core 读不了它运行的版本而暂停。现在这个 Core 能读了：点「恢复」后会再读取。",
     requests: "每 30 分钟 · 复用保留值时约 49 次/天，最多 96 次/天", runLimits: "多步取数上限",
@@ -721,8 +721,8 @@ async function run({ width, height, theme, lang, old = false }) {
       { versionReads: quotaReads(), checkedByHand: 1 });
 
     // A format past this page's on a newer Core still, as a page opened before it was updated sees it: refresh the page.
-    core.state.specs = [1, 2, 3];
-    core.draft("nova", chainSpec({ spec: 3, title: "Nova" }), { author: "agent-1" });
+    core.state.specs = [1, 2, 3, 4];
+    core.draft("nova", chainSpec({ spec: 4, title: "Nova" }), { author: "agent-1" });
     await page.goto(`https://${HOST}/`);
     await page.locator(".toolbar-nav .catchup-nav").first().click();
     await card("nova").waitFor({ timeout: 20_000 });

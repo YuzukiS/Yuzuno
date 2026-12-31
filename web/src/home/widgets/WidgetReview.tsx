@@ -72,9 +72,11 @@ import {
   codeLimits,
   enableOffer,
   isUsage,
+  isWeather,
   lineDiff,
   offerCode,
   PAGE_SPECS,
+  placeOf,
   putKey,
   readKeys,
   readLimits,
@@ -102,6 +104,7 @@ import {
   type SpecCode,
   type SpecSupport,
   type TrialScope,
+  type WeatherPlace,
   type WidgetCapabilities,
   type WidgetLimits,
   type WidgetOffer,
@@ -111,6 +114,7 @@ import {
 import type { Part, WidgetText } from "./widget-text";
 import { partsText, widgetText } from "./widget-text";
 import { WidgetBody } from "./WidgetBody";
+import { WeatherTrial } from "./WeatherWidget";
 import { sha256Hex, utf8 } from "./sha256";
 
 /** Refusals after which the version and its offer are read again: what the user saw no longer stands. */
@@ -749,7 +753,12 @@ export function WidgetReview({
                         : expired ? <p className="home-bg-warn">{t.trialExpired}</p> : null}
                     <TrialSteps t={t} steps={tried.result.steps} />
                     <div className="home-bg-trial-view">
-                      <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
+                      {isWeather(spec) ? (
+                        <WeatherTrial body={trialBody} now={Date.now()}
+                          places={(spec?.source?.places ?? []).map(placeOf).filter((place): place is WeatherPlace => place !== null)} />
+                      ) : (
+                        <WidgetBody body={trialBody} widgetId={`${widget.id}-trial`} title={title} resets={resets} density="high" />
+                      )}
                     </div>
                     <p className="home-note">
                       {tried.result.observedAt && (usage ? t.trialUsageAt(absolute(tried.result.observedAt, time)) : t.trialAt(host ?? "", absolute(tried.result.observedAt, time)))}{" "}
