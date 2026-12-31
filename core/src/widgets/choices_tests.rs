@@ -845,6 +845,15 @@ fn adding(lab: &Lab, id: &str, name: &str, asked: Add) -> tokio::task::JoinHandl
     tokio::spawn(async move { choices::add(&ws, &id, &name, asked, Entry::Local).await })
 }
 
+/// Waits until an add started by `adding` reaches the step held at; an add that ends before (refused at once, as a Core
+/// that adds only for the enabled version refuses a new version's place) fails the test rather than waits for ever.
+async fn reached(there: tokio::sync::oneshot::Receiver<()>, add: &mut tokio::task::JoinHandle<anyhow::Result<choices::Added>>) {
+    tokio::select! {
+        held = there => held.unwrap(),
+        ended = add => panic!("the add ended before the step held: {ended:?}"),
+    }
+}
+
 /// A card enabled with a version that has no list takes places for a new
 /// version that has one, as that version sends them, for its trial alone:
 /// nothing is read, the card goes on reading as it was, a failed trial and
@@ -935,8 +944,8 @@ async fn c18_a_new_versions_place_beside_an_enabled_one_keeps_nothing_once_the_w
     for restart in [false, true] {
         let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
         let (there, go) = lab.hold_at("choice");
-        let add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
-        there.await.unwrap();
+        let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+        reached(there, &mut add).await;
         assert!(schedule::pause(&lab.ws, &id).await.unwrap());
         if restart {
             assert!(schedule::resume(&lab.ws, &id).await.unwrap());
@@ -956,8 +965,8 @@ async fn c18_a_new_versions_place_beside_an_enabled_one_keeps_nothing_once_the_w
     assert_eq!(lab.redraft(&id, with(one_place(), "/title", json!("Berlin 2"))).await, 3);
     let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
     let (there, go) = lab.hold_at("choice");
-    let add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
-    there.await.unwrap();
+    let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+    reached(there, &mut add).await;
     lab.enable(&id, 3).await.unwrap();
     go.send(()).unwrap();
     let late = add.await.unwrap().unwrap();
@@ -970,8 +979,8 @@ async fn c18_a_new_versions_place_beside_an_enabled_one_keeps_nothing_once_the_w
     let first = list(&lab, &id).await.items[0].id.clone();
     let found = search(&lab, &id, 2, "Riverton", Entry::Local).await.unwrap();
     let (there, go) = lab.hold_at("choice");
-    let add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
-    there.await.unwrap();
+    let mut add = adding(&lab, &id, PLACE, pick(&found, 0, 2));
+    reached(there, &mut add).await;
     let removed = choices::remove(&lab.ws, &id, PLACE, first).await.unwrap();
     go.send(()).unwrap();
     let late = add.await.unwrap().unwrap();
