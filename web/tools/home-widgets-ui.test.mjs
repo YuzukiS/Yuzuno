@@ -79,7 +79,7 @@ const panel = () => ({
 /** A page of the bundle over `core` (widgetCore), or over an old Core with no widget routes. With `previews` (an
  * array, kept with each body asked), Core keeps a widget's page for cards and this browser proves it reaches it, as
  * previews.rs and the Portal answer them; without, Home's previews are of no use here and a page isn't shown. */
-function mount(core, { old = false, language, previews } = {}) {
+function mount(core, { old = false, language, previews, phoneOff = false } = {}) {
   const errors = [];
   const requests = [];
   const holds = [];
@@ -125,6 +125,10 @@ function mount(core, { old = false, language, previews } = {}) {
     if (where === "/api/brief-refreshes") return reply(200, { limits: { version: 1, minHours: 1, maxActive: 10, pauseAfterFailures: 3, ranges: {} },
       total: { cards: 0, active: 0, weeklyRuns: 0 }, items: [] });
     if (where === "/api/machine-load") return reply(404, { error: "not_found", message: "not_found: none" });
+    // Through the phone entry while Phone access doesn't include previews: Core refuses every preview (previews.rs).
+    if (phoneOff && where === "/api/previews" && method === "POST") {
+      return reply(400, { error: "preview_unavailable_remote: phone access does not include previews; choose Phone access includes previews in Settings → Phone access, on the computer that runs Core, and Save and apply" });
+    }
     if (previews && where === "/api/previews" && method === "POST") {
       previews.push(body);
       const token = `${body.widget}-${body.version}`;
@@ -2944,4 +2948,68 @@ test("YN-310 · a card's page is given its data once it says it is ready and aga
   assert.equal(page.card("multi").querySelector("iframe.home-card-page-frame"), frame);
   assert.equal(previews.length, 1);
   assert.deepEqual(page.errors, []);
+});
+
+// Lead comment 17211: a page that loaded and never said it is ready (its script failed, say) is not left blank.
+test("YN-310 · a card's page that loads and never says it is ready is replaced by why, its places and a way to load it again; one that says it is ready stays", async (t) => {
+  const core = widgetCore({ specs: [1, 2, 3] });
+  placeSources(core);
+  core.run(enabledPlaces(core));
+  const previews = [];
+  const page = await openHome(core, { previews });
+  t.after(page.close);
+  const card = () => page.card("multi");
+  const frame = await until(() => card()?.querySelector("iframe.home-card-page-frame"), "the card's page", page);
+  const given = postedTo(frame);
+  frame.dispatchEvent(new page.window.Event("load"));
+  // Within the time a page has to say it is ready, the frame stays as it is.
+  await tick(1500);
+  assert.equal(card().querySelector("iframe.home-card-page-frame"), frame);
+  const state = await until(() => card().querySelector('[data-page-state="silent"]'), "why the page shows nothing", page, 8000);
+  assert.equal(words(state.querySelector(".home-note")), "The page didn't start: it never asked for its data, so the card shows none of it.");
+  assert.equal(words(state.querySelector(".home-bg-page-places")), "Places: Exampletown");
+  assert.equal(card().querySelector("iframe.home-card-page-frame"), null, "no blank frame");
+  assert.deepEqual(widgetMessages(given), [], "nothing was given to a page that never asked");
+  // Its card works on: the data's time, a refresh and its places stay.
+  assert.match(words(card()), /Data as of/);
+  assert.ok(card().querySelector(".home-bg-refresh"));
+  // Loaded again, as kept for cards (no new preview); one that says it is ready, even before its load event, stays.
+  page.button("Load the page again", state).click();
+  const again = await until(() => card().querySelector("iframe.home-card-page-frame"), "the page again", page);
+  assert.notEqual(again, frame);
+  const givenAgain = postedTo(again);
+  fromFrame(page, { type: "yuzuno:ready" }, again.contentWindow);
+  again.dispatchEvent(new page.window.Event("load"));
+  await until(() => widgetMessages(givenAgain).length === 1, "its data, once ready", page);
+  await tick(5600);
+  assert.equal(card().querySelector("iframe.home-card-page-frame"), again);
+  assert.equal(card().querySelector('[data-page-state="silent"]'), null);
+  assert.equal(previews.length, 1);
+  assert.deepEqual(page.errors, []);
+});
+
+// Lead comment 17211: where a page can't be shown (the phone entry without previews, or a browser that can't reach
+// them), the card says why and how, names its places, and the card's own actions go on.
+test("YN-310 · where a card's page can't be shown, the card says why (and on the phone entry, how to turn pages on), names its places and keeps its actions", async (t) => {
+  for (const [options, why] of [
+    [{ phoneOff: true }, "Phone access doesn't include pages: turn on Phone access includes previews in Settings → Phone access, on the computer that runs Core."],
+    [{}, "This browser can't show its page on the card."],
+  ]) {
+    const core = widgetCore({ specs: [1, 2, 3] });
+    placeSources(core);
+    core.run(enabledPlaces(core));
+    const page = await openHome(core, options);
+    t.after(page.close);
+    const card = () => page.card("multi");
+    const state = await until(() => card()?.querySelector('[data-page-state="static"]'), "why the page isn't shown", page);
+    assert.equal(words(state.querySelector(".home-note")), why);
+    assert.equal(words(state.querySelector(".home-bg-page-places")), "Places: Exampletown");
+    assert.equal(card().querySelector("iframe"), null);
+    assert.match(words(card()), /Data as of/);
+    // Its places are managed here as anywhere: Home's own panel.
+    await menu(page, card(), "Places");
+    const panel = await until(() => page.document.querySelector(".home-bg-choice-panel"), "its places", page);
+    assert.match(words(panel), /Exampletown/);
+    assert.deepEqual(page.errors, []);
+  }
 });

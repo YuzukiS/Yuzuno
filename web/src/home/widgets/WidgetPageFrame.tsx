@@ -15,6 +15,13 @@ type State =
   | { state: "ready"; at: CardMinted }
   | { state: "static"; why: "here" | "phoneOff" };
 
+/**
+ * How long a loaded page has to say it is ready. Its script runs before its frame's load event (the page is one
+ * self-contained file, with nothing else to wait for), and it says so once its listener is set (the guide's page
+ * contract), so a working page has said so by then; the rest covers a slow device. One that hasn't is not left blank.
+ */
+const PAGE_START_MS = 5000;
+
 /** Pages already proven in this window, by widget, version and digest, until shortly before Core lets them go. */
 const proven = new Map<string, { at: CardMinted; until: number }>();
 /** Forgets what this window was given (tests). */
@@ -28,7 +35,7 @@ export function forgetWidgetPages() {
  * (scripts only), as a Brief card's page is (CardPage.tsx). Core keeps no data in the page: the card gives it the
  * widget's data by message (widget-page.ts), after it says it is ready and whenever the data, the list or the state
  * changes, without loading it again. Once the frame loads anything else the card stops showing it. Where it can't be
- * shown here, the card names its list's places and says why.
+ * shown here, or it loaded and never said it is ready, the card names its list's places and says why.
  */
 export function WidgetPageFrame({ widget, page, stale, title, onManage, trial = false }: {
   widget: BackgroundWidget;
@@ -49,6 +56,8 @@ export function WidgetPageFrame({ widget, page, stale, title, onManage, trial = 
   const [frame, setFrame] = useState(0);
   const [ready, setReady] = useState("");
   const [height, setHeight] = useState<{ of: string; px: number } | null>(null);
+  // The page (as `at` names it) that loaded and never said it is ready in time.
+  const [silent, setSilent] = useState("");
   const key = JSON.stringify([widget.id, page.version, page.sha256]);
 
   useEffect(() => {
@@ -95,6 +104,8 @@ export function WidgetPageFrame({ widget, page, stale, title, onManage, trial = 
   const at = shown.state === "ready" ? `${shown.at.version} ${shown.at.url}` : "";
   const moved = shown.state === "ready" && loads.of === at && loads.n > 1;
   const live = shown.state === "ready" && !moved;
+  const loaded = live && loads.of === at && loads.n > 0;
+  const quiet = live && silent === at && ready !== at;
   const sized = height && height.of === at ? height.px : null;
   // What the page is given now; its own state as it last kept it on this device.
   const message = useMemo(() => widgetPageMessage(widget, language, stale, trial ? null : readPageState(widget.id)),
@@ -150,6 +161,13 @@ export function WidgetPageFrame({ widget, page, stale, title, onManage, trial = 
     };
   }, [live, at, widget.id, widget.choices, trial]);
 
+  // A page that loaded and hasn't said it is ready in time is not shown: the card says so and offers to load it again.
+  useEffect(() => {
+    if (!loaded || ready === at) return;
+    const timer = window.setTimeout(() => setSilent(at), PAGE_START_MS);
+    return () => window.clearTimeout(timer);
+  }, [loaded, ready, at]);
+
   // New data, a changed list or language reach a page that said it is ready, in place: it is not loaded again.
   useEffect(() => {
     if (!live || ready !== at) return;
@@ -157,12 +175,24 @@ export function WidgetPageFrame({ widget, page, stale, title, onManage, trial = 
   }, [message, live, ready, at]);
 
   const places = widget.choices?.items.map((item) => item.show.name ?? item.id) ?? [];
+  const again = () => {
+    setSilent("");
+    setLoads({ of: at, n: 0 });
+    setReady("");
+    setFrame((n) => n + 1);
+  };
   return (
-    <div ref={box} className={`home-card-page home-bg-page${sized ? " is-sized" : ""}`} data-page-state={shown.state}>
-      {moved ? (
+    <div ref={box} className={`home-card-page home-bg-page${sized ? " is-sized" : ""}`} data-page-state={quiet ? "silent" : shown.state}>
+      {quiet ? (
+        <div className="home-card-page-state home-card-page-static" role="status">
+          <p className="home-note">{t.pageSilent}</p>
+          {places.length > 0 && <p className="home-bg-page-places">{t.pagePlaces(places)}</p>}
+          <button type="button" className="secondary-button" onClick={again}>{t.pageReload}</button>
+        </div>
+      ) : moved ? (
         <div className="home-card-page-state" role="status">
           <p>{t.pageMoved}</p>
-          <button type="button" className="secondary-button" onClick={() => { setLoads({ of: at, n: 0 }); setReady(""); setFrame((n) => n + 1); }}>
+          <button type="button" className="secondary-button" onClick={again}>
             {t.pageBack}
           </button>
         </div>
