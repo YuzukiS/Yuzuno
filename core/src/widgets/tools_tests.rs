@@ -513,3 +513,26 @@ async fn the_guides_examples_draft_as_the_guide_says() {
     }
     assert_eq!(lab.requests(), 0, "drafting the examples read nothing");
 }
+
+/// The guide's page example (spec 3, references/widgets.md "Places the user
+/// chooses"), written as text with its page shortened: once its page is
+/// whole it parses and drafts, its page given only the fields it names and
+/// its list's numbers taken by its source alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guides_page_example_drafts_once_its_page_is_whole() {
+    let guide = include_str!("../../../.agents/skills/yuzuno/references/widgets.md");
+    let section = guide.split("### Places the user chooses").nth(1).unwrap();
+    let text = section.split("```text\n").nth(1).unwrap().split("```").next().unwrap();
+    let mut definition: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(definition["spec"], 3);
+    let html = definition["view"]["html"].as_str().unwrap().replace('…', "");
+    definition["view"]["html"] = json!(html);
+    spec::parse(&definition).unwrap();
+    let lab = agents_lab();
+    let drafted = draft(&lab.ws, A, "page-example", None, definition.clone()).await.unwrap();
+    assert_eq!(drafted["needs"]["view"]["fields"], json!(["days", "now"]), "{}", drafted["needs"]);
+    assert_eq!(drafted["needs"]["view"]["bytes"], json!(html.len()));
+    assert_eq!(drafted["needs"]["choices"], json!({"places": {"searchHost": "geocoding.weather.example.com", "sends": ["lat", "lon"],
+        "shows": ["country", "name", "region"], "max": 8}}));
+    assert_eq!(lab.requests(), 0, "drafting it read nothing");
+}

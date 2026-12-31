@@ -75,8 +75,9 @@ pub(crate) fn tool_definition(name: &str) -> Value {
              shows; it is drafted and shown, and runs only where widget_get's capabilities.transforms is ready and only once the \
              user confirms that code. Spec 3 may instead carry a view: one HTML page of its own, at most 96 KiB, that Home shows \
              in the card's sandbox, given only the values its fields name, each by a JSON Pointer of its own \
-             into the source's answer (each and take for a list's items), never a value a read sends. A draft reads nothing, \
-             sends nothing and runs nothing: on Home the user previews it, tries it \
+             into the source's answer (each and take for a list's items), never a value a read sends. Spec 3 may also name a \
+             list of places the user alone picks on Home (choices); only its source's query takes their numbers. A draft \
+             reads nothing, sends nothing and runs nothing: on Home the user previews it, tries it \
              once and enables this exact version. You cannot try, enable, pause, resume, refresh or delete a widget, set its keys, or read what it \
              shows. With widgetId, the definition is that widget's new version, and its enabled version keeps running until the \
              user enables the new one; it is your own latest version of it when equal to that, and otherwise always a new \
@@ -249,6 +250,12 @@ fn needs(spec: &Spec, own: bool) -> Result<Value> {
             view["sha256"] = json!(page.sha256());
         }
         shown["view"] = view;
+    }
+    // A list the user chooses: where its search goes, what each item sends and shows; never an item.
+    if let Some((name, choice)) = spec.choices.iter().next() {
+        let search = chain::search(choice)?;
+        shown["choices"] = json!({name: {"searchHost": search.host(), "sends": choice.send.keys().collect::<Vec<_>>(),
+            "shows": choice.show.keys().collect::<Vec<_>>(), "max": choice.max}});
     }
     Ok(shown)
 }

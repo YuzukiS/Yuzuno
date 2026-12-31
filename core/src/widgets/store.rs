@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS widget_draft_requests(
 /// The tables, made when missing; a Workspace that has them is left as it is.
 pub(crate) fn migrate(db: &Connection) -> Result<()> {
     db.execute_batch(SCHEMA)?;
+    db.execute_batch(super::choices::SCHEMA)?;
     Ok(())
 }
 

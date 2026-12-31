@@ -13,6 +13,10 @@
 //!   in it, null where an item has none, so the items keep their places;
 //!   a value no item has is a pointer that names nothing (`view_missing`), as
 //!   a field's own value missing is.
+//! - **One item for each the user chose** (choices.rs): a definition with a
+//!   list the user chooses takes an answer with as many items in each field
+//!   as the list read holds (`view_items`), so each item's values are its
+//!   own, and the snapshot names the items read (`chosen`).
 //! - **Bounded as a transform's output is**: the data, as Core writes it, is
 //!   at most `transformOutputKiB` (limits.rs `RunLimits`), the bound on what
 //!   a snapshot shows however it was made (`view_too_large`).
@@ -21,6 +25,7 @@
 //! (secrets.rs `Redactor`). The snapshot is `{"view": data}`; Home gives
 //! the page that alone, with the widget's own state (the page bridge).
 use super::{
+    choices::Chosen,
     spec::{self, Shown, View},
     store,
 };
@@ -47,6 +52,8 @@ pub(crate) enum ViewFailure {
     Type,
     /// More than the bound, as Core writes it.
     TooLarge,
+    /// Not one item for each of the list's.
+    Items,
 }
 
 impl ViewFailure {
@@ -55,22 +62,30 @@ impl ViewFailure {
             ViewFailure::Missing => "view_missing",
             ViewFailure::Type => "view_type",
             ViewFailure::TooLarge => "view_too_large",
+            ViewFailure::Items => "view_items",
         }
     }
 }
 
-/// The snapshot of `answer` that a page shows: `{"view": data}`, at most
-/// `max_bytes` of canonical JSON.
-pub(crate) fn snapshot(view: &View, answer: &Value, max_bytes: usize) -> Result<Value, ViewFailure> {
+/// The snapshot of `answer` that a page shows: `{"view": data}`, with the
+/// items of the list read (`chosen`, choices.rs) beside it, each field one
+/// value of each; at most `max_bytes` of canonical JSON.
+pub(crate) fn snapshot(view: &View, answer: &Value, max_bytes: usize, chosen: Option<&Chosen>) -> Result<Value, ViewFailure> {
     let mut data = Map::new();
     for (name, field) in &view.fields {
         let value = match field.shown().ok_or(ViewFailure::Type)? {
             Shown::Value(path) => value(answer.pointer(path).ok_or(ViewFailure::Missing)?)?,
             Shown::Each(each, take) => items(answer.pointer(each).ok_or(ViewFailure::Missing)?, take)?,
         };
+        if chosen.is_some_and(|chosen| value.as_array().map(Vec::len) != Some(chosen.ids.len())) {
+            return Err(ViewFailure::Items);
+        }
         data.insert(name.clone(), value);
     }
-    let body = json!({"view": data});
+    let mut body = json!({"view": data});
+    if let Some(chosen) = chosen {
+        body["chosen"] = json!({chosen.name.clone(): chosen.ids});
+    }
     if store::canonical(&body).len() > max_bytes {
         return Err(ViewFailure::TooLarge);
     }

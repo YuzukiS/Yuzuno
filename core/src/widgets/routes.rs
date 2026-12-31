@@ -10,6 +10,7 @@
 //! a slot or a host, never a value.
 use super::{
     authorize::{self, OfferChanged},
+    choices,
     limits,
     limits::Limits,
     schedule,
@@ -17,11 +18,11 @@ use super::{
     spec,
     store::{self, Widget},
 };
-use crate::{routing_keys::Secret, workspace::Workspace};
+use crate::{routing_keys::Secret, server::RemoteEntry, workspace::Workspace};
 use anyhow::Context as _;
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Extension, Path, State},
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
@@ -52,6 +53,11 @@ pub(crate) fn router() -> Router<Arc<Workspace>> {
         .route("/api/widgets/run-limits", get(get_run_limits).put(put_run_limits))
         .route("/api/widgets/{id}", axum::routing::delete(remove))
         .route("/api/widgets/{id}/versions", post(redraft).layer(DefaultBodyLimit::max(VIEW_BODY_LIMIT)))
+        .route("/api/widgets/{id}/choices/{name}/search", post(search))
+        .route("/api/widgets/{id}/choices/{name}/items", post(add_item))
+        .route("/api/widgets/{id}/choices/{name}/remove", post(remove_item))
+        .route("/api/widgets/{id}/choices/{name}/order", post(order_items))
+        .route("/api/widgets/{id}/choices/{name}/default", post(default_item))
         .route("/api/widgets/{id}/versions/{version}", get(version))
         .route("/api/widgets/{id}/versions/{version}/trial", post(trial))
         .route("/api/widgets/{id}/enable", post(enable))
@@ -100,6 +106,10 @@ impl IntoResponse for Refused {
         // An offer that changed comes with the offer now, for the page to show again.
         if let Some(OfferChanged(offer)) = self.0.downcast_ref::<OfferChanged>() {
             answer["offer"] = json!(offer);
+        }
+        // A read its source asked to wait for: when it may be tried again.
+        if let Some(schedule::Gated(until)) = self.0.downcast_ref::<schedule::Gated>() {
+            answer["retryAt"] = json!(until.to_rfc3339());
         }
         (status, Json(answer)).into_response()
     }
@@ -154,13 +164,30 @@ fn view(db: &rusqlite::Connection, widget: &Widget, running: bool, now: DateTime
             .map(|version| json!({"version": version.version, "hash": version.hash, "author": version.author, "createdAt": version.created_at})),
     };
     // The page it shows its snapshot in, of the version shown (previews.rs `Source::WidgetView`).
-    let page = spec::parse(&spec).ok().and_then(|parsed| parsed.view)
+    let parsed = spec::parse(&spec).ok();
+    let page = parsed.as_ref().and_then(|parsed| parsed.view.as_ref())
         .map(|view| json!({"version": shown, "sha256": view.sha256(), "bytes": view.html.len()}));
+    // Its list the user chooses, never what an item sends; and the snapshot's values for the items it holds now alone.
+    let (choices, snapshot) = match parsed.as_ref().and_then(|parsed| parsed.choices.iter().next().map(|list| (parsed, list))) {
+        None => (Value::Null, snapshot),
+        Some((parsed, (name, choice))) => {
+            let list = choices::list(db, &widget.id, name)?;
+            let mut row = list.view(choice.max);
+            row["name"] = json!(name);
+            row["confirmed"] = json!(list.items.is_empty() || choices::use_of(parsed, name).is_ok_and(|used| used == list.used_for));
+            let snapshot = snapshot.and_then(|mut snapshot| {
+                snapshot["body"] = choices::shown(&snapshot["body"], name, &list)?;
+                Some(snapshot)
+            });
+            (row, snapshot)
+        }
+    };
     Ok(json!({
         "id": widget.id,
         "title": spec["title"],
         "size": spec["size"],
         "page": page,
+        "choices": choices,
         "intervalMinutes": spec["intervalMinutes"],
         "state": widget.state.as_str(),
         "pausedReason": widget.paused.map(|why| why.as_str()),
@@ -312,6 +339,57 @@ async fn refresh(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> An
 
 async fn remove(State(ws): State<Arc<Workspace>>, Path(id): Path<String>) -> Answer {
     Ok(Json(json!({"deleted": schedule::delete(&ws, &id).await?})))
+}
+
+/// The entry the request came through, as the server admitted it: the
+/// phone entry's boundary adds itself; nothing the request says chooses it.
+fn entry(phone: Option<Extension<Arc<RemoteEntry>>>) -> choices::Entry {
+    match phone {
+        Some(Extension(entry)) => choices::Entry::Phone(entry.run()),
+        None => choices::Entry::Local,
+    }
+}
+
+async fn search(State(ws): State<Arc<Workspace>>, phone: Option<Extension<Arc<RemoteEntry>>>, Path((id, name)): Path<(String, String)>,
+    body: Bytes) -> Answer {
+    let asked = parsed(&body, "a search: {version, query, locale}")?;
+    Ok(Json(json!(choices::search(&ws, &id, &name, asked, entry(phone)).await?)))
+}
+
+async fn add_item(State(ws): State<Arc<Workspace>>, phone: Option<Extension<Arc<RemoteEntry>>>, Path((id, name)): Path<(String, String)>,
+    body: Bytes) -> Answer {
+    let asked = parsed(&body, "a place to add: {search, candidate, version, send, show, target}")?;
+    let added = choices::add(&ws, &id, &name, asked, entry(phone)).await?;
+    announce(&ws);
+    Ok(Json(json!(added)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Named {
+    item: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ordered {
+    items: Vec<String>,
+}
+
+async fn remove_item(State(ws): State<Arc<Workspace>>, Path((id, name)): Path<(String, String)>, body: Bytes) -> Answer {
+    let Named { item } = parsed(&body, "the item to remove: {item}")?;
+    let item = item.context("invalid_input: the item to remove: {item}")?;
+    Ok(Json(json!({"list": choices::remove(&ws, &id, &name, item).await?})))
+}
+
+async fn order_items(State(ws): State<Arc<Workspace>>, Path((id, name)): Path<(String, String)>, body: Bytes) -> Answer {
+    let Ordered { items } = parsed(&body, "the items in order: {items}")?;
+    Ok(Json(json!({"list": choices::order(&ws, &id, &name, items).await?})))
+}
+
+async fn default_item(State(ws): State<Arc<Workspace>>, Path((id, name)): Path<(String, String)>, body: Bytes) -> Answer {
+    let Named { item } = parsed(&body, "the item shown first: {item}, or null")?;
+    Ok(Json(json!({"list": choices::set_default(&ws, &id, &name, item).await?})))
 }
 
 async fn get_limits(State(ws): State<Arc<Workspace>>) -> Answer {

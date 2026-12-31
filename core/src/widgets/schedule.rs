@@ -88,6 +88,8 @@
 use super::{
     authorize::{self, Chain, Tried},
     chain::{self, Fault, Values},
+    choices,
+    fetch,
     fetch::{Class, Failure, Plan, Reader, Reading},
     guard::{self, Stop, TrialBook},
     limits::{self, Limits, RunLimits},
@@ -157,6 +159,8 @@ pub(crate) struct Service {
     pub(crate) gaps: Mutex<HashMap<&'static str, Gap>>,
     /// The IDs of trials of spec 2 that may enable their version.
     pub(crate) tried: TrialBook,
+    /// The searches of lists the user chooses, and their adds (choices.rs).
+    pub(crate) searches: choices::Searches,
     /// How many times a run used a step's cached values, for a test.
     #[cfg(test)]
     pub(crate) cache_hits: std::sync::atomic::AtomicUsize,
@@ -256,7 +260,7 @@ fn permits(slot: &mut Option<(u32, Arc<Semaphore>)>, size: u32) -> Arc<Semaphore
 impl Service {
     /// Holds here while a test has a gap at `at` (`Gap`); nothing in a build
     /// that is not a test's.
-    async fn gap(&self, at: &'static str) {
+    pub(super) async fn gap(&self, at: &'static str) {
         #[cfg(test)]
         {
             let gap = self.gaps.lock().unwrap().remove(at);
@@ -541,7 +545,7 @@ fn interval(spec: &Spec, limits: &Limits) -> u32 {
     spec.interval_minutes.max(limits.min_interval_minutes)
 }
 
-fn announce(ws: &Workspace) {
+pub(super) fn announce(ws: &Workspace) {
     let _ = ws.changes.send(json!({"type": "workspace.changed", "scope": "widgets"}));
 }
 
@@ -578,6 +582,8 @@ fn runs_code_only_if(db: &rusqlite::Connection, widget_id: &str, version: i64, c
 
 /// An active widget with what its schedule needs.
 struct Due {
+    /// Its list the user chooses is empty: nothing to read (choices.rs).
+    idle: bool,
     widget: Widget,
     minutes: u32,
     done_through: Option<String>,
@@ -600,15 +606,20 @@ pub(crate) async fn tick(ws: &Arc<Workspace>, now: DateTime<Utc>, spread: bool) 
         for widget in store::list(&db)?.into_iter().filter(|widget| widget.state == State::Active) {
             let Some(grant) = &widget.grant else { continue };
             let Some(version) = store::version(&db, &widget.id, grant.version)? else { continue };
-            let minutes = spec::parse(&version.spec).map(|spec| interval(&spec, &limits)).unwrap_or(limits.min_interval_minutes);
+            let parsed = spec::parse(&version.spec).ok();
+            let minutes = parsed.as_ref().map_or(limits.min_interval_minutes, |spec| interval(spec, &limits));
+            let idle = match &parsed {
+                Some(spec) => choices::of(&db, &widget.id, spec)?.is_some_and(|(_, list)| list.items.is_empty()),
+                None => false,
+            };
             let done_through = store::done_through(&db, &grant.id)?;
-            due.push(Due { widget, minutes, done_through });
+            due.push(Due { idle, widget, minutes, done_through });
         }
         Ok(due)
     })
     .await?;
     let mut ticked = Ticked { started: Vec::new(), next: None };
-    for Due { widget, minutes, done_through } in active {
+    for Due { idle, widget, minutes, done_through } in active {
         let Some(next_due) = widget.next_due.as_deref().and_then(parse) else { continue };
         let ready = widget.retry_at.as_deref().and_then(parse).map_or(next_due, |retry| retry.max(next_due));
         if ready > now {
@@ -620,6 +631,14 @@ pub(crate) async fn tick(ws: &Arc<Workspace>, now: DateTime<Utc>, spread: bool) 
         }
         let step = chrono::Duration::minutes(minutes.into());
         let slot = slot_of(now, minutes);
+        // An empty list reads nothing: on to the next slot, with no run, until a place is added.
+        if idle {
+            let (id, epoch, after) = (widget.id.clone(), widget.epoch, slot + step);
+            let text = slot_text(after);
+            ws.stored(move |store| store::advance(&*store.db.write()?, &id, epoch, &text)).await?;
+            ticked.next = Some(ticked.next.map_or(after, |next| next.min(after)));
+            continue;
+        }
         let through = done_through.as_deref().and_then(parse);
         if through.is_some_and(|through| slot <= through) {
             // Written already: on to the slot after the last one written.
@@ -678,6 +697,8 @@ fn launch(ws: &Arc<Workspace>, run: Run, delay: Duration) {
 enum Ready {
     Run(Box<Prepared>),
     Unsupported,
+    /// Its list the user chooses is empty (choices.rs).
+    Idle,
 }
 
 /// What a run is read and shown with.
@@ -722,6 +743,11 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         } else {
             Reads::Request(authorize::refresh(&db, &keys, &widget).map(Box::new))
         };
+        if let Reads::Request(Ok(chain)) = &reads {
+            if chain.chosen.as_ref().is_some_and(|chosen| chosen.ids.is_empty()) {
+                return Ok((current, Ready::Idle));
+            }
+        }
         let history = if spec.transform.is_some() { store::grant_history(&db, &run_grant)? } else { Vec::new() };
         Ok((current, Ready::Run(Box::new(Prepared {
             spec,
@@ -739,6 +765,14 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         Ok((true, Ready::Run(prepared))) if prepared.spec.transform.is_some() => ws.widgets.transforms(&prepared.run_limits).await.err(),
         _ => None,
     };
+    // The list it read with, whose late read is of another list once it changed.
+    let chosen = match &prepared {
+        Ok((_, Ready::Run(prepared))) => match &prepared.reads {
+            Reads::Request(Ok(chain)) => chain.chosen.clone(),
+            _ => None,
+        },
+        _ => None,
+    };
     // `sent`: it read with its grant's keys (not a usage widget's readings).
     let (outcome, then, points, sent) = match prepared {
         Err(error) => {
@@ -751,6 +785,8 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
         // No later run could read it either: it pauses now, sending nothing,
         // and keeps its last good snapshot. The pause is written only while
         // the widget is still under this run's grant and epoch (store.rs `commit`).
+        // Its list is empty: it sends nothing and writes nothing.
+        Ok((true, Ready::Idle)) => (Outcome::Cancelled { reason: choices::EMPTY.into() }, Then::default(), 0, false),
         Ok((true, Ready::Unsupported)) => {
             eprintln!("Home widget {}: its definition is one a later Core reads, not this one; paused", run.widget_id);
             let then = Then { next_due: None, failure: Some(OnFailure::Pause(Paused::Failing)) };
@@ -774,6 +810,13 @@ async fn execute(ws: &Arc<Workspace>, run: &Run, delay: Duration) -> Result<()> 
     let keys = Keys::of(&ws.data_dir);
     ws.stored(move |store| {
         let db = store.db.write()?;
+        // The list changed since it was read (a place added, removed or moved): what was read is not written.
+        let (outcome, then) = match &chosen {
+            Some(chosen) if choices::revision(&db, &widget_id, &chosen.name)? != chosen.revision => {
+                (Outcome::Cancelled { reason: store::SUPERSEDED.into() }, Then::default())
+            }
+            _ => (outcome, then),
+        };
         if !sent {
             return store::commit(&db, &run_id, outcome, points, &then);
         }
@@ -993,7 +1036,7 @@ async fn read_and_map(ws: &Arc<Workspace>, run: &Run, prepared: Prepared) -> (Ou
         }
     };
     if let Some(view) = &spec.view {
-        return match view::snapshot(view, &reading.body, run_limits.max_view_bytes()) {
+        return match view::snapshot(view, &reading.body, run_limits.max_view_bytes(), chain.chosen.as_ref()) {
             Err(failure) => {
                 let then = OnFailure::Permanent { at: later(at).to_rfc3339(), pause_after: limits.pause_after_failures.into() };
                 (Outcome::Failed { reason: failure.code().into() }, Then { next_due: None, failure: Some(then) })
@@ -1316,8 +1359,8 @@ pub(crate) async fn trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, as
 /// right before it is sent against the keys `account` names, but with no
 /// cached value read or kept.
 #[allow(clippy::too_many_arguments)]
-async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, spec: &Spec, chain: &Chain, limits: &Limits,
-    run_limits: &RunLimits) -> Result<Trial> {
+pub(super) async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account: &str, spec: &Spec, chain: &Chain,
+    limits: &Limits, run_limits: &RunLimits) -> Result<Trial> {
     if chain.chained && chain.reads.len() > run_limits.max_steps as usize {
         return Ok(Trial::failed(Fault::Steps.code(), None, Vec::new()));
     }
@@ -1340,7 +1383,7 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
         let check = trial_check(ws, widget_id, version, account, read);
         let (answer, at) = match ws.widgets.read(plan, limits, check).await {
             Ok(ended) => ended,
-            Err(NotSent::Gated(until)) if i == 0 => bail!("rate_limited: its source asked not to be read again before {}", until.to_rfc3339()),
+            Err(NotSent::Gated(until)) if i == 0 => return Err(Gated(until).into()),
             Err(NotSent::Gated(until)) => return Ok(Trial { retry_at: Some(until.to_rfc3339()), ..ended(steps, "rate_limited".into(), None) }),
             Err(NotSent::Stopped(Stop::Core)) => return Ok(Trial::failed("core_error".into(), None, steps)),
             // The version or a key changed since the trial began: nothing more is sent.
@@ -1367,7 +1410,7 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
         }
         if i == last {
             if let Some(view) = &spec.view {
-                let shown = view::snapshot(view, &reading.body, run_limits.max_view_bytes());
+                let shown = view::snapshot(view, &reading.body, run_limits.max_view_bytes(), chain.chosen.as_ref());
                 return Ok(Trial {
                     ok: true,
                     observed_at: Some(reading.observed_at),
@@ -1435,6 +1478,45 @@ async fn read_trial(ws: &Arc<Workspace>, widget_id: &str, version: i64, account:
             error: None });
     }
     Ok(Trial::failed(Fault::Steps.code(), None, steps))
+}
+
+/// A first read not sent before the time its source asked to wait until
+/// (`Service::read`): refused as `rate_limited`, with that time for Home to
+/// say when to try again (routes.rs `retryAt`).
+#[derive(Debug)]
+pub(crate) struct Gated(pub(crate) DateTime<Utc>);
+
+impl std::fmt::Display for Gated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "rate_limited: its source asked not to be read again before {}", self.0.to_rfc3339())
+    }
+}
+
+impl std::error::Error for Gated {}
+
+/// A read the user asks for that is neither a run nor a trial (choices.rs,
+/// a list's search): planned with no key, checked as a trial's step is
+/// right before it is sent and after its turn, and not sent before a wait
+/// its source asked for (`rate_limited`, with until when). Its answer, or
+/// the code of why there is none.
+pub(super) async fn read_once(ws: &Arc<Workspace>, widget_id: &str, version: i64, read: &chain::Read, url: String, limits: &Limits)
+    -> Result<Reading> {
+    let plan = fetch::plan(&read.at(url), &BTreeMap::new())
+        .map_err(|failure| anyhow::anyhow!("{}: the read was refused before it was sent", failure.code()))?;
+    let dedup = plan.dedup.clone();
+    let check = trial_check(ws, widget_id, version, "", read);
+    match ws.widgets.read(plan, limits, check).await {
+        Ok((Ok(reading), _)) => Ok(reading),
+        Ok((Err(Failure::RateLimited { retry_after, .. }), at)) => {
+            let until = at + chrono::Duration::from_std(retry_after.unwrap_or(limits.cooldown()).max(limits.cooldown()))?;
+            ws.widgets.gate(&dedup, until);
+            Err(Gated(until).into())
+        }
+        Ok((Err(failure), _)) => bail!("{}: the source gave no answer to use", failure.code()),
+        Err(NotSent::Gated(until)) => Err(Gated(until).into()),
+        Err(NotSent::Stopped(Stop::Core)) => bail!("core_error: the read could not be checked before it was sent"),
+        Err(NotSent::Stopped(_)) => bail!("not_found: widget {widget_id} has no version {version} now; nothing was sent"),
+    }
 }
 
 /// A usage widget's trial: what it would show if enabled now, from the

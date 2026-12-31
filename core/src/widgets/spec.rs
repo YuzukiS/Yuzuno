@@ -23,6 +23,13 @@
 //! given those values alone (view.rs): never the answer whole, a URL, a
 //! header or a key; and a definition with one reads no source with a key.
 //!
+//! Spec 3 may also name a list the user chooses on Home (`choices`, PR B):
+//! how a candidate is searched for, the numbers of it the source sends and
+//! the texts of it shown, and how many the list holds. The list itself is
+//! the user's (choices.rs); only the source takes its numbers, as the whole
+//! value of the query parameters the definition names (chain.rs
+//! `Origin::Choice`), and a page of one takes one value of each item.
+//!
 //! A source is an HTTPS GET (`http`), or, since PR2, the subscription quota
 //! reader (`quota`): a usage widget names the scopes it shows (`claude`,
 //! `codex`, `deepseek`) and nothing else, no address, header or key, and
@@ -38,7 +45,7 @@
 //! `destination`, `header`, `secret_slot`, `display`, `attribution`; and for
 //! spec 2 (design r2 §2.2) `inputs`, `steps`, `keep`, `cache`, `reference`,
 //! `flow`, `url_too_long`, `unused_step`, `transform`; and for spec 3
-//! `view`.
+//! `view` and `choices`.
 use super::{address, chain};
 use sha2::{Digest as _, Sha256};
 use anyhow::{anyhow, bail, ensure, Context as _, Result};
@@ -92,6 +99,15 @@ pub(crate) const MAX_BESIDE_PAGE: usize = 64 << 10;
 /// 16 KiB of them (`MAX_POINTER` each), so the definition beside its page
 /// stays the size it always was.
 const MAX_VIEW_PATHS: usize = 64;
+/// The most items a list the user chooses holds: the places of the weather
+/// card the user asked for (R-130), as phase 1 tried it (results/yn-310).
+pub(crate) const MAX_CHOSEN: usize = 8;
+/// The most numbers and texts a list takes of each item.
+const MAX_SENT: usize = 4;
+const MAX_SHOW: usize = 6;
+/// The most decimals a number of the list is sent with: two are about a
+/// kilometre, a city's point, never an exact place (lead decision 17130 §1).
+const MAX_SENT_DECIMALS: u8 = 2;
 /// What a usage widget may show, in the order it shows them.
 pub(crate) const SCOPES: [&str; 3] = ["claude", "codex", "deepseek"];
 /// The shortest interval of a usage widget: the quota reader's own (quota.rs `EVERY`).
@@ -128,6 +144,44 @@ pub(crate) struct Spec {
     /// `display`, which is then `{}`, and of a transform.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) view: Option<View>,
+    /// Spec 3: the list the user chooses on Home whose numbers the source
+    /// sends (choices.rs), by name: one at most.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) choices: BTreeMap<String, Choice>,
+}
+
+/// A list the user chooses on Home (YN-310 PR B): what Home's search reads
+/// for the text the user types, the numbers of a candidate the source is
+/// sent (`send`) and the texts of it the user and the page are shown
+/// (`show`), each at a pointer in a candidate, and how many items it holds.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Choice {
+    pub(crate) search: Search,
+    pub(crate) send: BTreeMap<String, Sent>,
+    pub(crate) show: BTreeMap<String, String>,
+    pub(crate) max: usize,
+}
+
+/// A list's search: an HTTPS GET with no header or key, whose query takes
+/// the text typed (`{query}`) and may take Home's language (`{locale}`);
+/// its candidates are the items at `each` in its answer.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Search {
+    pub(crate) url: String,
+    pub(crate) each: String,
+}
+
+/// A number a list sends of each item: at `path` in its candidate, in
+/// `min..=max`, rounded to `decimals`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Sent {
+    pub(crate) path: String,
+    pub(crate) min: f64,
+    pub(crate) max: f64,
+    pub(crate) decimals: u8,
 }
 
 /// A widget's own page (YN-310, spec 3): one HTML file, `html`, given the
@@ -411,6 +465,8 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
     }
     if version < 3 {
         ensure!(value.get("view").is_none(), "spec_invalid: a spec {version} definition has no view; a page of its own is spec 3");
+        ensure!(value.get("choices").is_none(),
+            "spec_invalid: a spec {version} definition has no choices; a list the user chooses is spec 3");
     }
     match value.pointer("/source/type").and_then(Value::as_str) {
         Some("http" | "quota") => {}
@@ -432,6 +488,11 @@ pub(crate) fn parse(value: &Value) -> Result<Spec> {
         beside["view"]["html"] = Value::String(String::new());
         ensure!(serde_json::to_vec(&beside).map_or(usize::MAX, |bytes| bytes.len()) <= MAX_BESIDE_PAGE,
             "view: a definition with a page of its own is at most {} KiB beside its page", MAX_BESIDE_PAGE >> 10);
+    }
+    if let Some(choices) = value.get("choices") {
+        BTreeMap::<String, Choice>::deserialize(choices).map_err(|error| anyhow!(
+            "choices: a list is {{name: {{\"search\": {{\"url\", \"each\"}}, \"send\": {{name: {{\"path\", \"min\", \"max\", \
+             \"decimals\"}}}}, \"show\": {{name: pointer}}, \"max\": n}}}} ({error})"))?;
     }
     let spec = Spec::deserialize(value).map_err(|error| anyhow!("spec_invalid: {error}"))?;
     spec.check()?;
@@ -456,6 +517,9 @@ impl Spec {
             ensure!(!self.is_quota(), "view: a usage widget shows the quota reader's readings, never a page");
             ensure!(self.transform.is_none(), "view: a definition shows its page or a transform's output, never both");
             view.check(&chain::reads(self)?)?;
+        }
+        if !self.choices.is_empty() {
+            self.check_choices()?;
         }
         self.display.check(self.is_quota(), self.transform.is_some(), self.view.is_some())?;
         if let Some(attribution) = &self.attribution {
@@ -513,7 +577,7 @@ impl Spec {
         let mut ids = BTreeSet::new();
         for step in &self.before {
             ensure!(chain::step_id(&step.id) && !RESERVED_STEPS.contains(&step.id.as_str()) && !self.inputs.contains_key(&step.id)
-                && ids.insert(step.id.as_str()),
+                && !self.choices.contains_key(&step.id) && ids.insert(step.id.as_str()),
                 "steps: a step's id is 1 to 16 of a-z, 0-9 and -, starting with a letter, its own, and neither an input's name, \
                  source nor history");
             ensure!((1..=MAX_STEP_KEEPS).contains(&step.keep.len()), "keep: step {} keeps 1 to {MAX_STEP_KEEPS} values", step.id);
@@ -527,7 +591,7 @@ impl Spec {
         let kept: usize = self.before.iter().map(|step| step.keep.len()).sum();
         ensure!(kept <= MAX_KEEPS, "keep: a definition keeps at most {MAX_KEEPS} values in all");
         let reads = chain::reads(self)?;
-        let mut taken = BTreeSet::new();
+        let (mut taken, mut chosen) = (BTreeSet::new(), BTreeSet::new());
         for (i, read) in reads.iter().enumerate() {
             for (name, value) in &read.source.headers {
                 ensure!(!value.contains(['{', '}']), "header: {name}'s value is fixed; a value goes only in a query parameter");
@@ -548,6 +612,16 @@ impl Spec {
                         taken.insert(format!("{step}.{field}"));
                         keep.most()
                     }
+                    // The user's list: the source alone sends it, each item's number and a comma.
+                    chain::Origin::Choice { choice, field } => {
+                        let list = self.choices.get(choice).filter(|list| list.send.contains_key(field)).with_context(|| {
+                            format!("reference: {{{choice}.{field}}} in step {} is no number a list the user chooses sends", read.id)
+                        })?;
+                        ensure!(i + 1 == reads.len(), "flow: {choice}.{field}, a number of the list the user chooses, is sent by the \
+                            source alone, never by step {}", read.id);
+                        chosen.insert(format!("{choice}.{field}"));
+                        list.max * (chain::most("number", 0) + 3)
+                    }
                 };
             }
             ensure!(most <= address::MAX_URL,
@@ -557,6 +631,12 @@ impl Spec {
         if let Some(transform) = &self.transform {
             transform.check(&self.before, &mut taken)?;
         }
+        for (name, list) in &self.choices {
+            for field in list.send.keys() {
+                ensure!(chosen.contains(&format!("{name}.{field}")),
+                    "choices: {name}.{field} is a number the list sends that the source takes nowhere; the source takes each of them");
+            }
+        }
         for step in &self.before {
             for field in step.keep.keys() {
                 ensure!(taken.contains(&format!("{}.{field}", step.id)),
@@ -564,6 +644,52 @@ impl Spec {
                      or the transform takes", step.id);
             }
         }
+        Ok(())
+    }
+}
+
+impl Spec {
+    /// A list the user chooses (YN-310 PR B): one, for a page of its own;
+    /// its search an `https://` GET as a step's is, with no header or key,
+    /// whose query takes the text typed (`{query}`) once, may take Home's
+    /// language (`{locale}`) and takes nothing else; 1 to `MAX_SENT` numbers
+    /// sent, each at a pointer of its own, in a range, with at most
+    /// `MAX_SENT_DECIMALS` decimals; 1 to `MAX_SHOW` texts shown, each at a
+    /// pointer of its own; 1 to `MAX_CHOSEN` items. The source takes each
+    /// number and no other read takes one (`check_chain`), and its page
+    /// takes one value of each item, every field by `each`.
+    fn check_choices(&self) -> Result<()> {
+        let view = self.view.as_ref().context("choices: a list the user chooses is read for a page of its own (view)")?;
+        ensure!(self.choices.len() == 1, "choices: a definition has one list the user chooses");
+        for (name, choice) in &self.choices {
+            ensure!(chain::value_name(name) && !self.inputs.contains_key(name),
+                "choices: a list is named by 1 to 24 of a-z, 0-9 and _, starting with a letter, and not as an input is");
+            let search = chain::search(choice).map_err(|error| anyhow!("choices: its search is read as a step is ({error:#})"))?;
+            let origins: Vec<&chain::Origin> = search.template.origins().collect();
+            let named = |wanted: &str| origins.iter().filter(|from| matches!(from, chain::Origin::Input(name) if name == wanted)).count();
+            ensure!(named("query") == 1 && named("locale") <= 1 && origins.len() == named("query") + named("locale"),
+                "choices: its search's URL takes the text typed as {{query}}, once, may take Home's language as {{locale}}, and \
+                 takes nothing else");
+            pointer(&choice.search.each, "choices")?;
+            ensure!((1..=MAX_SENT).contains(&choice.send.len()), "choices: a list sends 1 to {MAX_SENT} numbers of each item");
+            for (field, sent) in &choice.send {
+                ensure!(chain::value_name(field), "choices: a number sent is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+                pointer(&sent.path, "choices")?;
+                ensure!(!sent.path.is_empty() && sent.min.is_finite() && sent.max.is_finite() && sent.min < sent.max
+                    && sent.decimals <= MAX_SENT_DECIMALS,
+                    "choices: {name}.{field} is a number at a pointer of its own, from min to max (min < max), with 0 to \
+                     {MAX_SENT_DECIMALS} decimals");
+            }
+            ensure!((1..=MAX_SHOW).contains(&choice.show.len()), "choices: a list shows 1 to {MAX_SHOW} texts of each item");
+            for (field, path) in &choice.show {
+                ensure!(chain::value_name(field), "choices: a text shown is named by 1 to 24 of a-z, 0-9 and _, starting with a letter");
+                pointer(path, "choices")?;
+                ensure!(!path.is_empty(), "choices: {name}'s text {field} is at a pointer of its own");
+            }
+            ensure!((1..=MAX_CHOSEN).contains(&choice.max), "choices: a list holds 1 to {MAX_CHOSEN} items (max)");
+        }
+        ensure!(view.fields.values().all(|field| matches!(field.shown(), Some(Shown::Each(..)))),
+            "view: the page of a list the user chooses takes one value of each item: every field is {{\"each\", \"take\"}}");
         Ok(())
     }
 }
